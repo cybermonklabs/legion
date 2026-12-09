@@ -199,5 +199,5 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
 // workspace; this line holds it for a build with no workspace: the server image
 // (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
-// builds. .github/ci-notes/ci.md, "The gorilla/websocket hold", says why and when it ends.
+// builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

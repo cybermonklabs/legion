@@ -6,7 +6,6 @@ name: CI job envoy-go
 #
 # Five native unit legs and four modelled jobs run beside one another. ci-ok reads them through
 # the caller's result: any failed or cancelled job fails the call.
-# why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -36,12 +35,10 @@ env:
   GOPROXY: https://proxy.golang.org|direct
   # Every go test of these jobs, the scripts' among them, runs each test binary through the
   # wrapper, which records its CPU time; go vet, list and build ignore -exec.
-  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
   # The native unit legs, each over the packages .github/go-legs.yaml gives its number.
-  # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-legs:
     name: envoy-go (leg ${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
@@ -91,7 +88,6 @@ jobs:
           token: ''
           cache: false
       # Restore the native test binaries' objects and modules, including the builds tests start.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -99,7 +95,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -131,13 +126,11 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       # modelreplay remains in native leg 5.
-      # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
       - name: Install pinned Quint for model replay
         if: matrix.leg == 5
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
@@ -153,7 +146,6 @@ jobs:
         working-directory: packages/envoy
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
         continue-on-error: true
@@ -199,7 +191,6 @@ jobs:
           job-status: ${{ job.status }}
 
   # The rows that a load on the runner can fail, on a runner nothing else loads, beside the legs.
-  # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
     name: envoy-go (alone share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
@@ -255,7 +246,6 @@ jobs:
         with:
           persist-credentials: false
       # No test image: no row this job runs starts a container.
-      # why: .github/ci-notes/ci.md#why-envoy-go-alone-pulls-no-test-image
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -267,7 +257,6 @@ jobs:
       # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
       # and the builds its tests start.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -276,7 +265,6 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # No sampler: nothing but the rows that a load on the runner can fail may load this runner.
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -303,7 +291,6 @@ jobs:
         with:
           job: envoy-go
           export-go-env: 'true'
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
@@ -319,7 +306,6 @@ jobs:
           unit: alone
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=600
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
         continue-on-error: true
@@ -397,7 +383,6 @@ jobs:
       # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
       # and the builds its tests start (counted test binaries).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -405,7 +390,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -435,7 +419,6 @@ jobs:
       # rule 7), which does not preload pg_stat_statements, so start a second container on port 5433 for
       # api_pg_stat_test. It starts before the tests, as the round-trip probe below measures it
       # from their start.
-      # why: .github/ci-notes/ci.md#why-envoy-go-race-impossible-starts-a-second-postgres
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
@@ -445,7 +428,6 @@ jobs:
       # The probe names the second Postgres, and api_pg_stat_test's invocation on it (the events
       # file bazel-test writes for that target's first run, shard and attempt in the unit,
       # go_cpu_record.py's PG_STAT_INVOCATIONS).
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
@@ -475,7 +457,6 @@ jobs:
           unit: race-impossible
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=480 --test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
         continue-on-error: true
@@ -563,7 +544,6 @@ jobs:
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
       # and the builds its tests start (go vet targets, cmdtest), and the test binaries of the five
       # packages database-skips.test.sh runs a go test on.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -571,7 +551,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -598,7 +577,6 @@ jobs:
         with:
           job: envoy-go
           export-go-env: 'true'
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
@@ -649,7 +627,6 @@ jobs:
             exit 0
           fi
           packages/envoy/scripts/backend-count.sh --report "$events" -- "${tests[@]}"
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
         continue-on-error: true
@@ -738,7 +715,6 @@ jobs:
       # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
       # and the builds its tests start (dev-stack.sh's eight commands, cmdtest).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -746,7 +722,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -786,8 +761,7 @@ jobs:
         with:
           job: envoy-go
           export-go-env: 'true'
-      # Only what the natslive tag adds across the five packages
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+      # Only what the natslive tag adds across the five packages.
       - name: List the natslive-tagged tests to run
         id: tagged-tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
@@ -798,7 +772,8 @@ jobs:
           f4=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/natsgrant)
           f5=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/cmd/listener)
           echo "filter=$f1,$f2,$f3,$f4,$f5" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
+      # Every 1 s, not the default 200 ms: sampling every 200 ms slowed this job beyond the usual
+      # spread of its run time.
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}", ROUND_TRIPS_EVERY: 1s }
@@ -827,7 +802,6 @@ jobs:
           unit: natslive-plain
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=360
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
         continue-on-error: true

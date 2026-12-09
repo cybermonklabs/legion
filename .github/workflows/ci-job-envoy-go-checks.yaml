@@ -8,15 +8,12 @@ name: CI job envoy-go-checks
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
 # job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# only under its lane label.
 #
 # envoy's script tests, each a bash harness over fakes. The job runs in the merge queue, and on a
 # pull request only under its lane label, `lane:envoy_go_checks`: ci.yaml's envoy_go_checks
-# output carries the event and label terms
-# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and its
-# build, vet, format, generated-code and migration checks are envoy-go-build's, which a pull
-# request runs.
+# output carries the event and label terms, and its build, vet, format, generated-code and
+# migration checks are envoy-go-build's, which a pull request runs.
 #
 # Each script harness is a Bazel target in this job's `envoy-go-checks/envoy-go-checks` unit
 # (`.github/actions/bazel-test`), so Bazel runs only the reached targets in parallel and uploads
@@ -93,7 +90,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -101,7 +97,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -140,7 +135,6 @@ jobs:
           unit: envoy-go-checks
           flags: --test_timeout=900
       # The usage line alone: this job runs no go test, and has no Postgres to read.
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Report the CPU time of each test binary
         if: always()
         continue-on-error: true

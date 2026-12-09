@@ -17,7 +17,7 @@ Each step has a five-minute limit so a stalled mirror does not hold the job unti
 daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
 To measure this setup on a non-draft pull request whose change Bazel's answer says reaches the daemon lane,
-add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
+add `lane:daemon_go_tests` before
 pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
 
 ## Why the PostgreSQL installer avoids the LLVM dependency chain
@@ -109,8 +109,7 @@ The rules the legs keep under Bazel:
   the flags are the unit's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
   whose result GitHub makes out of every job of this file, legs included, so no job here waits
-  for the legs only to pass their result on
-  ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)). Each leg also ends with the
+  for the legs only to pass their result on. Each leg also ends with the
   ci-ok report, so a leg that fails while its merge group is at the front of the queue posts the
   group's failing ci-ok without waiting for the others. A leg whose runner is lost never reaches
   that step, and a leg that fails while its group is behind the front posts nothing; in both cases

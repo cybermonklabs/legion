@@ -1,6 +1,5 @@
 name: CI job formal-models
 
-# why: .github/ci-notes/ci.md#what-formal-models-runs
 on:
   workflow_call:
     inputs:
@@ -32,8 +31,7 @@ jobs:
       # names (their packages and every package they import), the airlock's Lean model build, and
       # the job's step target, which holds the manifest, every file of each model's directory, each
       # code path a model lists and the files the steps read. No step runs it with bazel test: the
-      # models command runs every model, one leg each, once Bazel reaches any of them
-      # (.github/ci-notes/ci.md#the-formal-models-and-the-code-they-cover).
+      # models command runs every model, one leg each, once Bazel reaches any of them.
       BAZEL_UNIT: formal-models/formal-models
       BAZEL_TARGETS: >-
         //packages/envoy/modelreplay/fixturelock:fixturelock_test
@@ -106,11 +104,9 @@ jobs:
       fail-fast: false
       matrix:
         model: ${{ fromJSON(needs.formal-models.outputs.models) }}
-    # why: .github/ci-notes/ci.md#what-formal-models-runs
     timeout-minutes: ${{ inputs.depth == 'deep' && 350 || 25 }}
     env:
       JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 350 || 25 }}
-    # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
     concurrency:
       group: ${{ inputs.depth == 'deep' && format('formal-models-deep-{0}:{1}', github.ref, matrix.model.id) || format('formal-models-ci-{0}:{1}', github.run_id, matrix.model.id) }}
       cancel-in-progress: false
@@ -150,7 +146,6 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-elan-home
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: elan-cache
         if: matrix.model.lean
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -170,7 +165,6 @@ jobs:
         if: matrix.model.fuzz
         id: fuzz-cache
         run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the Go fuzz corpus
         id: fuzz-restore
         if: matrix.model.fuzz

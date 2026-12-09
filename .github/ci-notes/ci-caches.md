@@ -3,8 +3,7 @@
 The derivations and the history behind `.github/workflows/ci-caches.yaml` and
 `.github/workflows/ci-caches-changes.yaml`, the workflows that fill the Actions caches ci.yaml's
 jobs restore. A `# why:` line of either file that names this file names the section here that
-holds the derivation or the record its text rests on; its other `# why:` lines name sections of
-`.github/ci-notes/ci.md`.
+holds the derivation or the record its text rests on.
 A derivation or a history of ci-caches.yaml comes here, and the workflow keeps a line or two beside
 the value or the step it is about, with a `# why:` line that names the section. Its longer comment
 blocks moved here when it neared the 64,000 bytes .github/scripts/check-workflow-files.sh holds each
@@ -14,8 +13,7 @@ workflow file to.
 
 ci-caches.yaml fills the Actions caches ci.yaml's jobs restore, so a pull request or a merge group
 finds them warm. ci.yaml runs on no push to main: the queue tests every change on the tree it
-lands as, so a run on a push to main would only test that tree again
-(.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
+lands as, so a run on a push to main would only test that tree again.
 No step of that workflow saves a cache entry any more, and the actions it calls save only in a
 dispatched or a scheduled run, so the caches it restores need a filler of their own, and
 ci-caches.yaml is it.
@@ -378,8 +376,7 @@ its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since it
 the darwin vets and every package's test binary (ci-caches.yaml's envoy-infra job), and this job reads
 about 3 GB of it. The restore's time is the unpacking: 42 of its 49 s in job 140490649374, the
 download 7. Two
-restores into one module cache do not both land
-(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+restores into one module cache do not both land.
 The job's own entry, built from nothing with its three go commands, is 592 MB: 1,095 MB of modules
 and 3,088 MB of build cache.
 
@@ -609,9 +606,7 @@ run reads. Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rule
 reads each restore of a composite action once for every call, with that call's inputs or the
 action's defaults, and holds its key and paths to a fill workflow's save of its family.
 Each action's own save writes its family, so for these two families the rule checks only that
-a save writes each. The "Caches" paragraph of
-.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs is the record
-of their restores and saves.
+a save writes each.
 
 
 On a hit the action restores the entry and compiles only the command's own packages that changed
@@ -822,14 +817,12 @@ match `airlock-v2:`. Each leg appends its own run ID and attempt to the prefix, 
 rerun that reuses the select job's output still saves under the new attempt's key. Legs at both
 depths restore the newest corpus under that prefix. Only a `deep` leg on `refs/heads/main` saves,
 using the restore step's `cache-primary-key`, and the one deep run of main these legs have is a
-deep dispatch of ci.yaml on main
-(.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth). A branch's deep
+deep dispatch of ci.yaml on main. A branch's deep
 dispatch restores but leaves no entry.
 
 ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
 depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
-and a branch's deep call saves to that branch's cache scope, which main does not read
-(.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
+and a branch's deep call saves to that branch's cache scope, which main does not read.
 
 Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
 reads only the newest entry of a prefix, so a family holds about a week of entries for each ref

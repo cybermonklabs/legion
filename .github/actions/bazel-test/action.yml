@@ -1,8 +1,7 @@
 name: Run one leg of a unit with Bazel
 description: >-
   Runs one leg of one unit of a job of .github/workflows/ci.yaml (a unit is one runner shape of
-  the job, named by its sub-job's BAZEL_UNIT and BAZEL_TARGETS:
-  .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel). It reads the
+  the job, named by its sub-job's BAZEL_UNIT and BAZEL_TARGETS). It reads the
   targets ci.yaml's first job wrote for this leg,
   bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
   `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
@@ -15,8 +14,7 @@ description: >-
   not download, or when the artifact holds no file for this leg, the leg runs the
   unit whole in the same way, on the unit's patterns and legs as the workflows write them (the
   `units` verb of bazel/bazel-select.sh): the rule that a job whose `changes` did not succeed runs
-  its unit whole
-  (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). A leg
+  its unit whole. A leg
   handed a `changes` that succeeded, whose download of bazel-reached failed, fails instead: the
   other legs run their files, and its share of the unit whole could leave out a target its own
   file named. Then,
@@ -84,7 +82,7 @@ inputs:
   go-cpu-exec:
     description: >-
       The CPU record's wrapper, .github/scripts/go-cpu-exec.py, from the workspace's root, for the
-      envoy-go jobs (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary); empty for
+      envoy-go jobs; empty for
       none. Bazel runs each test under it (`--run_under=<wrapper> --bazel`), which writes a row of
       each Go test binary's CPU into `$RUNNER_TEMP/go-test-events/cpu`, where a sandboxed test may
       write it (`--sandbox_writable_path`); the test gets GO_CPU_DIR, GITHUB_JOB and GITHUB_ACTION.

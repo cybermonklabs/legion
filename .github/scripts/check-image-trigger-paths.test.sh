@@ -2723,9 +2723,9 @@ check "  and not pull_request" "$(contains "$out" 'ci.yaml on.pull_request: not 
 check "  nor push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
 
 echo "case: a gate on the changes job's pull_request output admits pull_request alone, as the event term does"
-# .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request: ci.yaml's dispatch-browser-pr
-# job runs where the run selects as a pull request, which the event step (bazel/bazel-select.sh
-# event-fields) says; the other run that selects so is a dispatch, on which no coverage is owed.
+# ci.yaml's dispatch-browser-pr job runs where the run selects as a pull request, which the event
+# step (bazel/bazel-select.sh event-fields) says; the other run that selects so is a dispatch, on
+# which no coverage is owed.
 # These cases give the router's image call that gate in place of its merge-group terms.
 pull_request_output() { # pull_request_output <root> <the output's expression>
   python3 - "$1/.github/workflows/ci.yaml" "$2" <<'PY'

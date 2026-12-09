@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # dispatch-modules-mode prints the check that the lint job's step "Dispatch reaches Envoy through
 # public packages" (.github/workflows/ci-job-lint.yaml) runs first: `check --exact` or `check`, the
-# arguments of `go run ./cmd/dispatch-modules` in packages/envoy
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
+# arguments of `go run ./cmd/dispatch-modules` in packages/envoy.
 #
 # check holds the committed lint rules, the lint's package list and the baseline to what the module
 # notes decide. check --exact also holds them to the bytes `write` makes. The choice:

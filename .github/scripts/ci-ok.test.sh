@@ -368,8 +368,7 @@ check "names envoy-client with its output's label" \
   "$(contains "$out" "^not run at this head: envoy-client (reached by the tool, held back on a pull request; the merge queue runs the suites bazel-diff reaches from its own base, which may be fewer than this head's selection, and lane:envoy_client runs it here only for a need the pull request names)\$")"
 check "and no label named for the job id" "$(is "$(contains "$out" 'lane:envoy-client')" false)"
 # The line is what an author reads on a green ci-ok: it says where the suite runs and names the
-# one label that runs it here, never the label that runs every slow suite
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# one label that runs it here, never the label that runs every slow suite.
 check "and asks for no full-ci" "$(is "$(contains "$out" 'full-ci')" false)"
 check "and names docs, which the tool did not reach, nowhere as not run" \
   "$(is "$(contains "$out" 'not run at this head: docs')" false)"
@@ -607,11 +606,10 @@ check "keeps it a failure" \
 # failed or was cancelled fails the call, and a job its own `if:` skipped fails nothing. So a
 # leg's result reaches ci-ok whole when the legs are jobs of the called file and the one `if:` a
 # job of that file carries is its own units' presence in `bazel_units` (the first job lists every
-# unit that has a reached target, and a job skipped by that test has nothing to fail:
-# .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel). No job of the
-# file waits for the legs to pass their result on: such a job's only work
+# unit that has a reached target, and a job skipped by that test has nothing to fail). No job of
+# the file waits for the legs to pass their result on: such a job's only work
 # is a test of `needs.*.result`, and it costs a second wait for a runner between the last leg and
-# ci-ok (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# ci-ok.
 # Each case below takes one caller as ci.yaml calls it, the classes ci-ok-classes.sh reads off
 # ci.yaml, and two legs of the file, named as GitHub names their check runs.
 # gate_facts <caller> <legs job> <removed job>: one line of facts read off ci.yaml and the file the
@@ -631,8 +629,8 @@ uses = str(jobs[caller].get("uses", ""))
 called = yaml.safe_load((root.parent.parent / uses.removeprefix("./")).read_text())["jobs"]
 UNIT_TERM = re.compile(r"fromJSON\(fromJSON\(inputs\.ci-ok-changes \|\| '\{\}'\)\.outputs\.bazel_units"
                        r" \|\| '\{\}'\)\['([^']+)'\]\['([^']+)'\] != null")
-# The fail-open term (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken),
-# word for word: it only adds runs, so beside a unit term it skips no job that has a unit to run.
+# The fail-open term, word for word: it only adds runs, so beside a unit term it skips no job
+# that has a unit to run.
 FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1].split("[", 1)[0] for key, value in (job.get("env") or {}).items()
@@ -729,10 +727,10 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
 done
 
 echo "case: a dispatch naming as-pull-request-labels is judged as a pull request is"
-# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request.) The EVENT ci.yaml's verdict
-# step hands ci-ok.sh, its expression read off ci.yaml and evaluated as the runner evaluates it
-# (ci_router_outputs.py --verdict-event) over the event and what changes wrote: pull_request where
-# the changes job's pull_request output says the run selects as one, the event's own name otherwise.
+# The EVENT ci.yaml's verdict step hands ci-ok.sh, its expression read off ci.yaml and evaluated
+# as the runner evaluates it (ci_router_outputs.py --verdict-event) over the event and what changes
+# wrote: pull_request where the changes job's pull_request output says the run selects as one, the
+# event's own name otherwise.
 event_of() { # event_of <event> <changes outputs>
   "$script_dir/ci_router_outputs.py" "$script_dir/../workflows/ci.yaml" --event "$1" --changes-outputs "$2" --verdict-event
 }

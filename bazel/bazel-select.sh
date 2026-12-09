@@ -4,8 +4,8 @@
 # this repository's own: a job runs because the tool reached one of its targets, or because one of
 # the cases below runs it whole.
 #
-# A job's units are written in the workflows, in the env: of the sub-job that runs each
-# (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel): BAZEL_UNIT is
+# A job's units are written in the workflows, in the env: of the sub-job that runs each:
+# BAZEL_UNIT is
 # `<ci.yaml job id>/<unit>[<legs>]` ([1] when it has no brackets) and BAZEL_TARGETS its Bazel
 # target patterns, a leading - subtracting; BAZEL_UNIT_<n> and BAZEL_TARGETS_<n>, n from 2 to 9,
 # are further units of the same sub-job. They are read at the head, from every workflow ci.yaml's
@@ -21,7 +21,7 @@
 #       workflow_dispatch inputs, and selects_as_pull_request. That is true on a pull_request
 #       event and on a dispatch that gives the as-pull-request-labels input a list of label names,
 #       `[]` among them, and false on every other event: such a dispatch selects as a pull request
-#       with those labels, none for `[]` (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request),
+#       with those labels, none for `[]`,
 #       and its pull_request field holds them, with no number and no base. This verb is the one
 #       reader of that input.
 #       It refuses an input that is no JSON array of label names, and one given beside every-job,
@@ -43,7 +43,7 @@
 #         formal-models
 #                      FORMAL_MODELS_ALONE is set (a workflow_dispatch of a branch or of main with
 #                      formal-models-deep): the formal-models job alone, whole, and no Bazel at
-#                      all (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
+#                      all.
 #         every-job    EVERY_JOB is set (schedule, a dispatch of main, every-job, a dispatch of a
 #                      ref that is no branch): every job, whole, and no Bazel at all.
 #         no-workspace the base holds no MODULE.bazel (a base older than the Bazel workspace):
@@ -70,8 +70,7 @@
 #       TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE. BASE is the commit ci.yaml's base step found: on a
 #       merge group main's
 #       commit under the group, never the event's base_sha, the head of the group ahead, so a
-#       group's change holds every entry ahead of it
-#       (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The base is fetched
+#       group's change holds every entry ahead of it. The base is fetched
 #       where the checkout lacks it.
 #
 #   answer

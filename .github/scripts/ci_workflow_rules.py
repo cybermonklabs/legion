@@ -367,8 +367,7 @@ def pin_difference(script: str, pinned: str) -> str:
 # a pull request or in a merge group, whose github.ref is a merge ref or the queue's branch and
 # never the ref the comparison names; on a dispatch, of a branch or a tag, and on a scheduled run,
 # the changes job's ref step, whose shell test does not ignore case as `==` does, is what an if:
-# reads to tell whether the run is of main
-# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
+# reads to tell whether the run is of main. Either
 # comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
@@ -490,8 +489,7 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # job's check run is a passing required check, so the term that saves every other job from a dead
 # group would hand that group the check it merges on, concluded by nothing. Each of those jobs
 # runs on every attempt and refuses an attempt above the first in a step, which fails and makes
-# the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
-# and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
+# the check a failure.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
 # expression that is the required check only where a group's first attempt runs it
 # (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of

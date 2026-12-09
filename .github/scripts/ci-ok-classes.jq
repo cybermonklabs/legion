@@ -9,8 +9,7 @@
 #                      ci-ok.sh holds the job to success when the output is 'true' (ci-ok.jq);
 #   pull_request_only  those of them whose `if:` also holds `needs.changes.outputs.pull_request ==
 #                      'true'`: selected only on a run that selects as a pull request, which a
-#                      pull_request run does and a dispatch naming as-pull-request-labels does too
-#                      (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
+#                      pull_request run does and a dispatch naming as-pull-request-labels does too;
 #   merge_group_only   those of them whose `if:` also holds `github.event_name == 'merge_group'`,
 #                      the test rule 13 of check-workflow-files.sh reads a merge-group-only job by
 #                      (`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`), which an `if:`

@@ -4,8 +4,7 @@ name: CI job plugin-pack
 # `.github/workflows/ci.yaml#step-models-chain`, in one file.
 # ci.yaml's job of each id calls this file and passes its own id as `job`. Each caller keeps
 # `needs: changes` and the whole `if:` that decides whether its steps run. So the `if:` each job
-# here carries only picks the job named for the caller
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file). The two share a file because ci.yaml may
+# here carries only picks the job named for the caller. The two share a file because ci.yaml may
 # call no more reusable workflows (.github/scripts/check-workflow-files.sh, rule 5). They are also
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
 # Pi, off the same go-daemon cache family.
@@ -14,8 +13,7 @@ name: CI job plugin-pack
 # request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
 # test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
 # runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# them, runs there only under its lane label.
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
 # packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
@@ -121,7 +119,6 @@ jobs:
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
       # entry holds.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -182,13 +179,10 @@ jobs:
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
   # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
-  # daemon-go
-  # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
+  # daemon-go.
   step-models-chain:
     if: inputs.job == 'step-models-chain'
-    # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone
-    # (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
-    # "Runners").
+    # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone.
     runs-on: ubuntu-24.04
     # The step's own -timeout is 40 minutes. So a hung chain prints the goroutine dump that names
     # the pane it waited for before the runner cancels the job. Around it are the Bun install, the
@@ -253,7 +247,6 @@ jobs:
       # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
       # the objects of the packages that binary imports, which the fill's build of every package's
       # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

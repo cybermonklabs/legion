@@ -1,7 +1,6 @@
 """Bazel target patterns, read as Bazel's command line reads them, and `bazel query`.
 
-A unit's patterns (BAZEL_TARGETS, whitespace-separated, a leading - subtracting:
-.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel) are read left to
+A unit's patterns (BAZEL_TARGETS, whitespace-separated, a leading - subtracting) are read left to
 right, as `bazel test <patterns>` reads them, so `//a/... -//a/b/... //a/b:c_test`
 holds //a/b:c_test. Every script that reads them reads them here, so none comes to read a unit
 otherwise than Bazel and the first job do: bazel/bazel-select.sh, bazel/coverage-list.py,

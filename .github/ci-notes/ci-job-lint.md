@@ -3,8 +3,6 @@
 The derivations and the history of `.github/workflows/ci-job-lint.yaml` and of the checks its steps run.
 Each `# why:` line that points into this file names the section below that holds the derivation or the record its rule rests on.
 A value's own arithmetic stays beside the value.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
-The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
 ## Which steps run in the pool, and in which group
 

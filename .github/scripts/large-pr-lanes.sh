@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# The three halves of the approval-time run of a large pull request
-# (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+# The three halves of the approval-time run of a large pull request.
 #
 # A pull request's run holds the slow suites back (they run in the merge queue), so a defect only
 # a slow suite finds first fails in the queue, which removes the entry and rebuilds every group
@@ -245,7 +244,7 @@ lead() {
 conclude() {
   echo "$1 concluded $2: $3"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    printf '%s\n' "This ci-ok is the verdict of the approval-time run of a large pull request: [$1]($3), $4, concluded $2 (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head)." \
+    printf '%s\n' "This ci-ok is the verdict of the approval-time run of a large pull request: [$1]($3), $4, concluded $2." \
       >>"$GITHUB_STEP_SUMMARY"
   fi
   [ "$2" = success ] && return 0

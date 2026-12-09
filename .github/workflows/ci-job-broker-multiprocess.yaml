@@ -8,8 +8,7 @@ name: CI job broker-multiprocess
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
 # job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# only under its lane label.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -85,8 +84,7 @@ jobs:
           job: broker-multiprocess
           export-go-env: 'true'
       # Only what the multiprocess tag adds: envoy-go runs cmd/cipherd's untagged tests, so the
-      # filter comes from go-tagged-tests.sh at run time
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+      # filter comes from go-tagged-tests.sh at run time.
       - name: List the multiprocess-tagged tests to run
         id: tagged-tests
         run: |

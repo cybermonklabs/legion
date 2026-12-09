@@ -124,7 +124,7 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
-For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
+For a spec you add or change, the applicable browser CI checks
 must pass at the head to prove the change.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also

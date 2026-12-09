@@ -768,8 +768,8 @@ WORKDIR /src/packages/daemon
 # build when one's license cannot be determined. Each binary's notices are read in the directory
 # the go stage builds it in, `legion` in packages/daemon and `agent-secrets` in packages/envoy,
 # both under the root go.work this image copies, so each list names the module versions its binary
-# links (github.com/gorilla/websocket among them at the version that go.work's replace holds:
-# .github/ci-notes/ci.md, "The gorilla/websocket hold").
+# links (github.com/gorilla/websocket among them at the version that go.work's replace holds, the
+# one the pinned ygo fork requires).
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
 # installs it to, so the script finds it and builds it no second time. A stage of its own, so the
 # compile waits for neither the tool nor this step.

@@ -35,7 +35,6 @@ packages/envoy:
   # 139424681328, 139424681325, and cmd/listener alone, which legs 1-2 split, 139424681394).
   # Rebalance from the times the legs' own runs print,
   # `pass <package> <seconds>s` in the unit legs and `ok <package> <seconds>s` in the race legs.
-  # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go:
     # The broker's command, whose time sets the leg's, beside the writer hold's client and the NATS
     # auth service's plain run.

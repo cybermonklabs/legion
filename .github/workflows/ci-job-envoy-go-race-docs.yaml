@@ -83,7 +83,6 @@ jobs:
           cache: false
       # Restore the native race build's objects and modules, including the connection-sizing program.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

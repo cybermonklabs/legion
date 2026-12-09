@@ -41,8 +41,7 @@
  *     on CI, by GITHUB_EVENT_NAME, main's commit under a merge group (the merge base of HEAD with
  *     origin's main, which .github/scripts/edited-migrations-base.sh finds and fetches, run from
  *     the repository's root, and not the payload's `merge_group.base_sha`, the head of the group
- *     ahead: a group then holds every entry ahead of it to the ratchet too,
- *     .github/ci-notes/ci.md#the-commit-a-change-is-measured-against), the first parent of a
+ *     ahead: a group then holds every entry ahead of it to the ratchet too), the first parent of a
  *     pull request's merge ref (on `pull_request`, and on `pull_request_review`, the event of the
  *     approval-time run that .github/workflows/large-pr-lanes.yaml calls ci.yaml under), the
  *     commit a `workflow_dispatch` names in ci.yaml's `migration-base` input, read from the event

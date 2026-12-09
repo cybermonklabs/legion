@@ -23,7 +23,7 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
    package whose names match it. The units are read through `bazel/bazel-select.sh units`
    (each sub-job's BAZEL_UNIT[_<n>] and BAZEL_TARGETS[_<n>], and the `.github/actions/bazel-test`
-   step that runs the unit: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel);
+   step that runs the unit);
    a race unit has --config=race in its flags.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
@@ -232,8 +232,7 @@ def named(pattern: str, have: set) -> list:
 
 def units():
     """[(patterns, flags), ...] of each bazel-test step of each unit `bazel/bazel-select.sh units`
-    reads (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel), or
-    None when that reader fails."""
+    reads, or None when that reader fails."""
     try:
         data = bazel_patterns.read_units()
     except bazel_patterns.UnitsFailed as error:

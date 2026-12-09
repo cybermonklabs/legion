@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `large-pr-lanes.sh`, the three halves of the approval-time run of a large pull request
-# (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head):
+# Tests for `large-pr-lanes.sh`, the three halves of the approval-time run of a large pull request:
 #
 #   label  puts large-pr on a pull request of 100 changed files or 10,000 changed lines or more,
 #          from the pull_request event's payload, takes it off one that is no longer large, writes

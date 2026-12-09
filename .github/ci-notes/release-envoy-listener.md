@@ -430,9 +430,8 @@ on a proof that the two builds serve one database and one message bus side by si
 at the new release's commit whose dispatch-two-builds job passed with the earlier release as its
 previous build. The merge group's run seldom is that proof: its job runs only when Bazel reached
 one of its targets from the group's change, and it pairs the change with the newest release at
-the group's base, which can be older than the release before
-(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone has the
-counts). So once the release is published, the step reads the release before it, the newest
+the group's base, which can be older than the release before. So once the release is published,
+the step reads the release before it, the newest
 legion-envoy-v* tag in the history of this commit that does not name this commit, and runs `gh
 workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that release's commit>`. The
 run is at the release's own commit, the job runs whole, and nothing else of

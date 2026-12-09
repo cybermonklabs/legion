@@ -3,9 +3,7 @@
 # `priority`: a priority pull request merges first, and no other change makes it resolve a
 # conflict it did not make. `.github/workflows/ci.yaml#priority-conflicts` job runs this script on
 # every pull request and every merge group, and ci-ok needs that job, so its failure keeps the
-# change out of main
-# (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails says why
-# it is a check of its own and what it costs).
+# change out of main.
 #
 # Which change a run is:
 #   * pull_request: the pull request the payload names. The run's commit, GITHUB_SHA, is GitHub's
@@ -21,7 +19,7 @@
 #     into one commit whose subject ends with ` (#<number>)`, and builds each group on the group in
 #     front of it, so the range holds the group's own pull request and every entry ahead of it that
 #     has not merged yet: the queue lands those with this group when this group passes, so each is
-#     checked here (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). That script
+#     checked here. That script
 #     refuses a commit whose subject names no pull request, and a range that does not hold the
 #     pull request the group's branch (merge_group.head_ref) names, and the check fails on either.
 #   * any other event, a dispatched run: nothing lands from it, so it passes and reads nothing.

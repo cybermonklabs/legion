@@ -21,8 +21,7 @@ held, and a detail. A test is, by kind:
 
 In a run's list the third field is the ci.yaml job id of the job that ran the test, and the fourth
 the job's name or the file that recorded the test. In the head's list the third field is the
-`<job>/<unit>` that runs the target
-(.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel), or the job id
+`<job>/<unit>` that runs the target, or the job id
 of a job that runs in every merge group, and the fourth the target's label; a `job` line names
 each job of the head's ci.yaml that
 runs in a merge group, with why (its units, or the class ci-ok-classes.jq reads off its if:). A test
@@ -148,8 +147,7 @@ when any test is MISSING.
 
 Both lists read the checkout at --root (default: the root this script is in), which is the head the
 comparison is about. BAZEL names the Bazel command (default: bazel). Its harness is
-bazel/coverage-list.test.sh; how to run it on a scheduled run is in
-.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip.
+bazel/coverage-list.test.sh.
 """
 
 import argparse

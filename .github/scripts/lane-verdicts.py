@@ -13,8 +13,7 @@ job whole, why it does), that the job retains complete native execution, or the 
 request carries. Native admission outputs do not require graph reach. Contradictions between a
 graph-backed output and its tool answer, or between any output and its event/label policy,
 are errors, as are unreadable expressions and ci-ok classes.
-Otherwise it writes no annotation: ci-ok's notice names the suites a run held back
-(.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
+Otherwise it writes no annotation: ci-ok's notice names the suites a run held back.
 
 Why a job runs whole is read from the answer file bazel-select.sh writes beside its outputs
 (answer.json: its `whole` names each job it runs whole and the reason, the plan's mode or a case

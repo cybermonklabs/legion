@@ -4,14 +4,13 @@ name: CI job dispatch-memory
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so each job of this file carries only the
 # `if:` that reads its own unit's presence in `bazel_units`, which skips a unit the tool reached no
-# target of (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+# target of.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
 # job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# only under its lane label.
 #
 # The steps are in two jobs that run beside each other, each the runner of one unit:
 # dispatch-memory, the Dispatch server's memory tests, on Postgres (unit dispatch-memory), and
@@ -77,8 +76,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -112,7 +109,6 @@ jobs:
         run: |
           filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/cmd/dispatch)
           echo "filter=$filter" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the Dispatch server
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
@@ -166,7 +162,6 @@ jobs:
         run: |
           filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/internal/cistore)
           echo "filter=$filter" >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
         uses: ./.github/actions/bazel-test
         with:

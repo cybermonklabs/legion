@@ -14,9 +14,7 @@ In the text moved here, "this file" refers to the workflow,
 The steps of `.github/workflows/ci.yaml#tool-fallback` job, in a file of its own.
 ci.yaml's job of the same id calls this file, and that caller keeps `needs: [changes, ci-images]`
 and the whole `if:` that decides whether these steps run, so this file carries no `if:` of its
-own. The notes on that job,
-.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
-say what the proof is and why it is permanent.
+own.
 
 The split keeps this job's steps out of ci.yaml: on a pull request a change to this file runs
 this job whole, beside tool-fallback-arm and the jobs whose targets read every workflow file
@@ -142,8 +140,7 @@ says what keeps this checkout here.
 On a pull request it is the event's `base.sha`.
 On a merge group it is main's commit under the group, which the step before the checkout finds
 with .github/scripts/edited-migrations-base.sh, and not the event's `base_sha`, the head of the
-group ahead: every step that checks a merge group's change against a base reads that one commit
-(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+group ahead: every step that checks a merge group's change against a base reads that one commit.
 
 ## Why the package's blob is read for every mirrored row
 

@@ -32,8 +32,7 @@ narrowed output is refused by check-image-trigger-paths.sh for a job whose calle
 publishes an image, and worker-image.yaml publishes: `release.yaml` calls it to push main's image,
 and a dispatch of it pushes a branch's. It would also build on the daily run and on a dispatch of
 main or with every-job, whose every-job term sets the output true whatever changed, and on the
-large pull request's approval run
-(.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), whose
+large pull request's approval run, whose
 event is pull_request_review and whose output is the tool's answer: three builds no merge waits
 for. check-image-trigger-paths.sh reads an event term
 (`.github/scripts/check-image-trigger-paths.sh#gate_outputs`): an `if:` that admits merge_group
@@ -45,8 +44,7 @@ merge-group-only job (`.github/scripts/ci_workflow_rules.py#check_rerun_guard`):
 term, the disjunction every other job carries,
 `(github.event_name != 'merge_group' || github.run_attempt == '1')`, reads the same and costs the
 router's file more bytes. A re-run attempt of a merge-group run skips the job, as it skips every
-job but `ci-ok` and `pr-title`: a group is tested once
-(.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries).
+job but `ci-ok` and `pr-title`: a group is tested once.
 
 ci-ok's class. `.github/scripts/ci-ok-classes.jq` reads the job into `selected_by`, by its
 `worker_image` output, and into `merge_group_only`, the class of a job whose `if:` also holds
@@ -64,9 +62,8 @@ this one. ci-router-outputs.test.sh holds the job across the events and the tool
 
 The runs that skip it. A pull request, the approval run and a dispatch of a branch skip it,
 whatever their change, and so does a dispatch that selects as a pull request: its verdict step's
-EVENT is `pull_request` (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), never
-`merge_group`. The daily run, every job a merge group can run
-(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), skips it too,
+EVENT is `pull_request`, never
+`merge_group`. The daily run, every job a merge group can run, skips it too,
 as it did while the job ran on pull requests: its every-job term sets the output true, and the
 event term holds the job back. Main's image is `release.yaml`'s: its call of worker-image.yaml
 builds and probes the image on each push to main whose paths reach the build.

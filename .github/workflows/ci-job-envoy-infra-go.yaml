@@ -5,15 +5,13 @@ name: CI job envoy-infra-go
 # file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
 # whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
 # that is. The two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# .github/scripts/check-workflow-files.sh allows it.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
 # test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
 # runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# them, runs there only under its lane label.
 #
 # The two are the halves of what was one job, and each runs every one of its steps wherever it
 # runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
@@ -21,8 +19,7 @@ name: CI job envoy-infra-go
 # head-only sample per TMPDIR forcing (space, single quote, question mark). A pull request runs
 # this job. envoy-infra-go runs
 # the live tests against nats-server and Postgres, a slow suite: its `envoy_infra_go` output is
-# held back on a pull request without the label lane:envoy_infra_go, so it runs in
-# the merge queue (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+# held back on a pull request without the label lane:envoy_infra_go, so it runs in the merge queue.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -92,7 +89,6 @@ jobs:
       # versions, so a run whose module files main has already filled restores an entry built from
       # the same versions. The live step below is a Bazel run, whose test binaries Bazel's caches
       # hold; the host go its tests run reads this entry.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -121,8 +117,9 @@ jobs:
           f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/seed)
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
           echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
+      # --test_timeout=1500 (25 minutes) fires before the job's 32-minute limit, so a hung test
+      # prints the dump that names it.
       - name: Live tests of envoy-infra against nats-server (natslive)
-        # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -171,7 +168,6 @@ jobs:
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets, the host go builds of the two vet targets below.
       # The race tests are a Bazel run, whose objects Bazel's caches hold.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

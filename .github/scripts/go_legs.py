@@ -23,7 +23,7 @@ Every top-level test of a split package is in exactly one group, and a leg that 
 A module's `twice` names, each with why, the packages two
 jobs each run once in a mode of its own, a plain leg and a race leg: such a package is in the legs
 of exactly two jobs, once in each (in one leg, or split by groups across legs of that job), and is
-refused anywhere else (.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs). Every module's
+refused anywhere else. Every module's
 entry has an `unlisted`, naming the job whose last leg runs each package `go list ./...` prints and
 no place of the file names: a new package then runs in exactly one leg, with a warning, before
 anyone lists it, as a test no group names runs in the group `placed` gives it. A problem that would

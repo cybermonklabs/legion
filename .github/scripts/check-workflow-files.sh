@@ -27,8 +27,7 @@
 #      calls ci.yaml, 45: ci.yaml itself and its whole tree. That is the limit, which keeps four
 #      below GitHub's cap for a surprise and holds ci.yaml to 45, since its caller counts one more;
 #      a job split in two calls the file it was split from, and a new job calls the file of a job
-#      like it
-#      (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
+#      like it;
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.

@@ -4,11 +4,9 @@
 # the changes job's select step, bazel/bazel-select.sh): on a pull request the slow suites' outputs
 # are false without their label. A `lane:<output>` label turns on its own output; modelled suites
 # also need graph reach, while complete native fallbacks do not. Every other label, `full-ci` among them,
-# turns on nothing, since a pull-request push no longer honours `full-ci`
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). On an
+# turns on nothing, since a pull-request push no longer honours `full-ci`. On an
 # approval's pull_request_review run, the event .github/workflows/large-pr-lanes.yaml calls
-# ci.yaml under, every output reads as a merge group's with the same answer, whatever the labels
-# (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+# ci.yaml under, every output reads as a merge group's with the same answer, whatever the labels.
 #
 # The held-back set is read from each output's text, by the label read in its term (held_of,
 # ci_router_outputs.py --held-back), so a broken term cannot drop an output from it.
@@ -17,8 +15,7 @@
 # label literal broken, show that a broken term fails its case rather than leaving the set.
 #
 # It holds a dispatched run's selection and the workflow's cancel key the same way, through the
-# changes job's own steps and the workflow's own `concurrency:`
-# (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job):
+# changes job's own steps and the workflow's own `concurrency:` key:
 # a dispatch of main selects every job whatever the tool answers, a dispatch of a branch selects
 # what a merge group with the same answer selects, the plan step measures a branch's dispatch
 # against its merge base with main as it measures a merge group against main's commit under it,
@@ -29,17 +26,15 @@
 # newer dispatch of a branch cancels that branch's older one while a dispatch of main is never
 # cancelled. A dispatch that names
 # two-builds-previous selects the two-build job and its Go step alone, at a tag or a branch, and
-# is refused on main and beside every-job
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# is refused on main and beside every-job.
 # A scheduled run selects every job whatever the tool answers, is a group of its own, keyed on its
-# run id, never cancelled
-# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and runs
+# run id, never cancelled, and runs
 # no Bazel step, nor does any run that selects every job or the two-build job alone, whatever the
 # plan step wrote. What the select step answers on each of those runs is
 # bazel/bazel-select.test.sh's, which runs that step's script.
 #
-# A dispatch of a branch naming as-pull-request-labels selects as a pull request with those labels
-# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), through the changes job's
+# A dispatch of a branch naming as-pull-request-labels selects as a pull request with those labels,
+# through the changes job's
 # event step, which these cases run (it runs bazel/bazel-select.sh event-fields over the payload
 # the evaluator writes): ["lane:envoy_go"] runs envoy-go's lane alone of the slow suites, [] holds
 # them all back, an empty input selects what the dispatch without it does, and no label list makes
@@ -269,7 +264,7 @@ check "every other lane label still turns its own output on" \
   "$(is "$(off_under "$broken" lane:envoy_go | grep -c '^envoy_go$')" 0)"
 
 # The changes job's step "Say what decided each slow suite on this run" prints one line for each
-# gated output (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
+# gated output. Whether a
 # line says its suite runs is the output's own expression, evaluated over what the step is handed,
 # so these cases hand .github/scripts/lane-verdicts.py the env a workflow's step evaluates to
 # (--step-env), and hold every line to the output it is about, on a
@@ -586,8 +581,7 @@ check "every one of them is true" "$(is "$(off_of "$got")" "")"
 check "ref_is_main is true" "$(is "$(value "$got" ref_is_main)" true)"
 
 echo "case: a scheduled run selects every job, whatever the tool answers"
-# GitHub starts it at main's tip with no input
-# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+# GitHub starts it at main's tip with no input.
 got=$(outputs --event schedule --verdicts false)
 check "every one of them is true" "$(is "$(off_of "$got")" "")"
 check "ref_is_main is true" "$(is "$(value "$got" ref_is_main)" true)"
@@ -694,8 +688,7 @@ got=$("$script_dir/ci_router_outputs.py" "$ci" --event schedule \
 check "on a scheduled run: the plan ran and every Bazel step was skipped" \
   "$(is "$got" '{"OUTCOMES": "plan=success setup=skipped affected=skipped"}')"
 
-# A dispatch that names two-builds-previous runs the two-build job alone
-# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
+# A dispatch that names two-builds-previous runs the two-build job alone:
 # release-envoy-listener.yaml's at a release's tag, which selects every job without the input, and
 # one of a branch. The scope step refuses it beside a dispatch of main or every-job. What the select
 # step answers there is bazel-select.test.sh's two-build row (the two-build job alone, whole), so
@@ -729,8 +722,7 @@ broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ -z "$d
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
 
-# A dispatch that sets formal-models-deep runs the formal-models job alone
-# (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth), of a branch or of
+# A dispatch that sets formal-models-deep runs the formal-models job alone, of a branch or of
 # main. The scope step refuses it on a tag and beside every-job or two-builds-previous. What the
 # select step answers there is bazel-select.test.sh's formal-models row (that job alone, whole),
 # so these cases hand it an answer that reached nothing.
@@ -761,14 +753,14 @@ merge_base=3333333333333333333333333333333333333333
 # A pull request event's own base.sha, older than the merge commit's first parent once main has moved.
 event_base=4444444444444444444444444444444444444444
 # A merge group event's own base_sha: the head of the group ahead of it, for any group behind the
-# queue's front (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+# queue's front.
 group_ahead=6666666666666666666666666666666666666666
 echo "case: the plan step measures a change against the commit it lands onto"
 # The query compares the head with the base it is handed: a branch's dispatch handed none
 # could not ask, where its merge group does. A pull request's base is the first parent of its merge
 # commit, which the base step finds, and never the event's base.sha; a merge group's is main's
 # commit under it, which the base step finds too, and never the event's base_sha, the head of the
-# group ahead (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+# group ahead.
 check "a dispatch of a branch: the merge base the base step finds" \
   "$(is "$(plan_base_of "$ci" --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" "base=$merge_base")"
 check "a merge group: main's commit under it, which the base step finds, not the event's base_sha, the head of the group ahead" \
@@ -980,7 +972,6 @@ echo "case: a plan step that starts before the base step is handed no merge base
 # base, though the base step runs later. A reader that evaluated the env after every step had run
 # would hand it the merge base here as in ci.yaml's own order; this case fails that reader.
 base_step=$(cat <<YAML
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
         $base_if
@@ -1185,10 +1176,10 @@ print(json.dumps(list(range(1, int(legs or 1) + 1)), separators=(",", ":")))
 PY
 }
 echo "case: when changes did not succeed, the fail-open jobs' sub-jobs run, on every leg"
-# .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken: ci.yaml
-# starts daemon-go and text-checks when changes did not succeed, and each of their sub-jobs and
-# gated steps tests its unit in bazel_units, which such a changes did not write; so each carries
-# the same term, and .github/actions/bazel-test then runs the unit whole (bazel/bazel-select.test.sh).
+# ci.yaml starts daemon-go and text-checks when changes did not succeed, and each of their sub-jobs
+# and gated steps tests its unit in bazel_units, which such a changes did not write; so each
+# carries the same term, and .github/actions/bazel-test then runs the unit whole
+# (bazel/bazel-select.test.sh).
 failed=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
 check "daemon-go: all three of its sub-jobs run" \
   "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true ")"
@@ -1234,8 +1225,7 @@ review_differs() {
 }
 
 echo "case: an approval's run selects, value for value, what a merge group selects"
-# .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head: the
-# approval-time run of a large pull request is ci.yaml called on pull_request_review. It must
+# The approval-time run of a large pull request is ci.yaml called on pull_request_review. It must
 # select the same graph-backed work and native policy as the merge group.
 check "every answer yes" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" --verdicts true)" "")"
 check "every answer no" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" --verdicts false)" "")"
@@ -1260,9 +1250,9 @@ check "a merge group still turns it on" "$(is "$(not_value "$broken" true --even
 check "an approval's run differs from the merge group's on exactly pi_legion" \
   "$(is "$(review_differs "$broken" --verdicts true)" "pi_legion=false ")"
 
-# .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request: a dispatch of a branch that
-# names as-pull-request-labels selects as a pull request of that branch with those labels, which
-# only holds slow suites back and adds the jobs only a pull request runs.
+# A dispatch of a branch that names as-pull-request-labels selects as a pull request of that
+# branch with those labels, which only holds slow suites back and adds the jobs only a pull
+# request runs.
 # as_pr_args <labels JSON>: the arguments of a dispatch of a branch naming those labels.
 as_pr_args() { printf '%s\n' --event workflow_dispatch --ref refs/heads/feature --input "as-pull-request-labels=$1"; }
 # pr_args <labels JSON>: the arguments of a pull request carrying those labels.

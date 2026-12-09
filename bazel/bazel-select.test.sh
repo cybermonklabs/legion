@@ -3,13 +3,12 @@
 # for each case that runs a job whole, and the negative rows.
 #
 # Each row builds a small repository of its own: a router (ci.yaml) whose changes job answers
-# from steps.select, the workflows its jobs call, each sub-job's BAZEL_UNIT and BAZEL_TARGETS as
-# .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel writes them, a
+# from steps.select, the workflows its jobs call, each sub-job's BAZEL_UNIT and BAZEL_TARGETS, a
 # base commit and a head commit; the merge-group rows of a group behind another add the head of
 # the group ahead between the two, and take the base from ci.yaml's base step's own script,
 # .github/scripts/edited-migrations-base.sh, as the first job does. The event is a payload the
 # script's own event-fields verb reads, which also says whether the run selects as a pull request
-# (a dispatch naming as-pull-request-labels does; .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request).
+# (a dispatch naming as-pull-request-labels does).
 # bazel-diff's answer is
 # bazel/testdata/select/<change>.bazel-diff.txt and <change>.reached.txt, its raw answer
 # and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,
@@ -1125,8 +1124,7 @@ check "fallback runs after the two whole-graph queries for an unmatched pattern"
 echo "case: the bazel-test action's step runs its unit whole when changes did not succeed or left the leg no file, and fails a leg whose download failed while changes succeeded"
 # .github/actions/bazel-test's run step, as the runner runs it (bash -eo pipefail), in a repository
 # the rows above build, with GITHUB_ACTION_PATH at the action itself, so it calls this
-# bazel-select.sh. Main's rule
-# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken): a job
+# bazel-select.sh. Main's rule: a job
 # whose `changes` did not succeed runs its unit whole. So a leg with a changes result other than
 # success, a leg handed no changes whose download failed, and a leg whose artifact holds no file for
 # it run their share of the unit's patterns, the share a leg of a unit the answer runs whole takes;

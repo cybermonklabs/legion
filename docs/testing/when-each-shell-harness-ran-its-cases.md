@@ -49,4 +49,4 @@ Without it those lines reach the log when the program ends and carry that one ti
 It changes no output and no status; it does change the order in which a Python program's standard output and error reach the log, which is now the order it wrote them.
 
 This repository's artifacts can be downloaded by anyone for those 90 days, and GitHub's log masking does not reach them: the record holds each harness's output as the harness wrote it.
-A pooled command that is given a secret keeps it out of its output, as every harness whose log the wait prints must: lint's quality report gets `GH_TOKEN` for its read of the job's own record, and takes it out of its environment before it starts a tool, git or docker (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job).
+A pooled command that is given a secret keeps it out of its output, as every harness whose log the wait prints must: lint's quality report gets `GH_TOKEN` for its read of the job's own record, and takes it out of its environment before it starts a tool, git or docker.

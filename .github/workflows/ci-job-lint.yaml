@@ -9,15 +9,14 @@ name: CI job lint
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
 # the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
 # job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
-# only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# only under its lane label.
 #
 # The lint job's independent checks run through .github/scripts/harness-pool.sh: each of their
 # steps queues its command and returns, the commands run beside each other, no more at once than
 # the runner has cores, and the step "Wait for the script harnesses and judge them" before the
 # uploads and the ci-ok report is their verdict, with each command's log, exit status and wall and
-# CPU seconds in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool; this job's
-# steps, .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
+# CPU seconds in its log and the job summary
+# (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
 # Three groups of steps stay synchronous. Before the first command is queued: the checkout,
 # Setup Bun and the install (which give the checks node_modules), the bun.lock check (its bun
 # install --lockfile-only rewrites bun.lock, which check-playwright-version.sh and the tree-wide
@@ -126,7 +125,6 @@ jobs:
       # .git/shallow.lock. The condition tests `github.event_name`, as ShellCheck's does, and holds
       # `!cancelled()` as ShellCheck's does, so an earlier failed step (the bun.lock check) does
       # not skip it and ShellCheck, which still runs then, has its base from here.
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find main's commit under this merge group
         id: base
         if: ${{ !cancelled() && github.event_name == 'merge_group' }}
@@ -154,8 +152,7 @@ jobs:
       # writes no output: each of the three still reads its own base, and none takes it from here.
       # Its condition is the union of the three steps' conditions: a pull request, a merge group,
       # and a dispatch that selects as a pull request, whose base is the commit the changes job
-      # found (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request). The checkout
-      # keeps no credentials, so the fetch is anonymous.
+      # found. The checkout keeps no credentials, so the fetch is anonymous.
       - name: Fetch the base commits the daemon API contract check, ShellCheck and the quality report read
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
@@ -185,13 +182,12 @@ jobs:
       # the script harnesses and judge them" is their verdict and prints each one's log. A
       # multi-line script is the body of a shell function, pooled_<entry>, which the step exports
       # and queues under `bash -e`, as GitHub runs a step's own script: nothing of it expands before
-      # the pool runs it, and actionlint's ShellCheck reads it as code
-      # (.github/ci-notes/ci.md#the-harness-pool says why).
+      # the pool runs it, and actionlint's ShellCheck reads it as code.
       # Only on a pull request and a merge group, the two events that have a base to compare
-      # with, and on a dispatch that selects as a pull request, whose base the changes job found
-      # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request): this job also runs on
-      # the bypass check's dispatched run at main's tip, where the change has already merged. The
-      # condition reads the event and the changes job's pull_request output, never its selection.
+      # with, and on a dispatch that selects as a pull request, whose base the changes job found:
+      # this job also runs on the bypass check's dispatched run at main's tip, where the change has
+      # already merged. The condition reads the event and the changes job's pull_request output,
+      # never its selection.
       # The fetch step above brings the base each half compares with, one commit deep and without
       # blobs, and the contract check reads a base file's blob, where a rule needs it, through
       # git's lazy fetch of that partial clone, which passes no depth. On a merge group each half
@@ -205,10 +201,11 @@ jobs:
       # One pooled command runs the daemon API contract check, only while JOB_STATUS is success
       # (every step before this one passed), then ShellCheck, whatever the contract check did; the
       # entry fails when either failed.
-      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       # One ShellCheck process per file, 1 CPU each. A file of 400 KiB or more runs alone, capped
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
+      # --norc and no -x make each file's result depend on that file alone, so a change to one file
+      # cannot add an error to another.
       - name: "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number; then every shell file the change adds or edits with ShellCheck at error severity"
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
@@ -238,7 +235,6 @@ jobs:
       # config or test file that Biome would rewrite fails here instead of on the next person who
       # runs it. The script runs `biome check .` with every diagnostic shown, and also fails on each
       # file Biome skips for its size, which Biome reports only in a warning while it exits 0.
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Check the whole tree with Biome
         run: .github/scripts/harness-pool.sh start check-biome-tree .github/scripts/check-biome-tree.sh
 
@@ -350,7 +346,6 @@ jobs:
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
           .github/scripts/harness-pool.sh start changelog-fold-orphans .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
 
-      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       - name: Check every tracked path has a quality class
         if: ${{ !cancelled() }}
         run: |
@@ -387,7 +382,6 @@ jobs:
       # NATS floor test below runs `go build`, whose modules are read-only files tar cannot replace,
       # so a restore after it logged 1,139 `Cannot open: File exists` lines and `Cache not found`
       # (job 138186405808). That build now reads this entry too.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       #
       # The runner's architecture comes before the OS in this family's key, where the other Go
       # families put it after: the entry holds go-licenses, a program of the runner that built it,
@@ -484,8 +478,7 @@ jobs:
 
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can
-      # break a name, so this job, which every change runs, holds them
-      # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). Its test runs first.
+      # break a name, so this job, which every change runs, holds them. Its test runs first.
       # After the install and setup-go: the check reads each cited TypeScript and JavaScript
       # file through the typescript package under node_modules, with Bun, and each cited Go file
       # through go/scanner, with go run. Both are plain steps after every pooled command is queued,
@@ -515,7 +508,6 @@ jobs:
       # two never run at once: both install golangci-lint into one directory and run it (this step
       # runs it for `prove` and then for the lint, one after the other), and a second golangci-lint
       # started while one runs fails.
-      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       # why: .github/ci-notes/ci-job-lint.md#why-the-boundary-step-ends-before-the-quality-report-starts
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
@@ -541,7 +533,6 @@ jobs:
           if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
           exit "$status"
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # A plain step after the go-notices restore, which runs while the pool works: it writes only
       # the binary, which git ignores and the report step below alone runs, and Go's caches.
       - id: quality-build
@@ -558,7 +549,6 @@ jobs:
         continue-on-error: true
         run: git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # Queued in a pool of its own, in $RUNNER_TEMP/harness-pool/quality: the job's pool counts
       # and judges only the entries of its own directory, so the report runs beside the required
       # checks and only its own wait below, under continue-on-error, judges it. --minutes 15 is the
@@ -612,7 +602,6 @@ jobs:
       # A Go change without its BUILD.bazel change, or a test file in no target, fails lint,
       # so ci-ok fails the run. They run here, on lint's Bazel and its caches, and not in the
       # first job, which every other job waits on.
-      # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
       - name: Check every Go package's BUILD.bazel is the one Gazelle writes
         timeout-minutes: 4
         run: |
@@ -677,7 +666,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # The report writes the conclusion beside summary.md: success, neutral (a PARTIAL row and no
       # FAILED one) or failure (a FAILED row, or a path with no class or an unknown one). A report
       # its 15-minute bound ended wrote none, and is posted as failure. After the quality report's

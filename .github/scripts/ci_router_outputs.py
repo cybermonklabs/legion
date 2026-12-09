@@ -4,18 +4,14 @@ ref, one set of pull request labels, one set of workflow_dispatch inputs and one
 tool (bazel/bazel-select.sh's outputs), read as GitHub Actions evaluates an expression. Its
 harness, ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: a
 `lane:<output>` label turns on that one output, and every other label, `full-ci` among them,
-turns on nothing
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); it holds a
+turns on nothing; it holds a
 dispatched run's selection and the workflow's cancel key to what they promise: a dispatch of
 main selects every job, a dispatch of a branch selects what a merge group with the same answer
 selects and its answer is measured against its merge base with main as a merge group's is
-against its base, and a newer dispatch of a branch cancels that branch's older one
-(.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
+against its base, and a newer dispatch of a branch cancels that branch's older one,
 while a dispatch naming as-pull-request-labels selects as a pull request with those labels and
-never runs a slow suite the same dispatch without them would not
-(.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
-it holds a scheduled run to selecting every job, in a group keyed on its own run id
-(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip); it
+never runs a slow suite the same dispatch without them would not;
+it holds a scheduled run to selecting every job, in a group keyed on its own run id; it
 reads, with --steps, whether each step a called workflow gates on what the changes job hands it
 runs (the step gates go_notices and dispatch_two_builds_go), and, with --jobs, whether each job of
 a called workflow runs and the legs its matrix lists (the fail-open jobs' sub-jobs when `changes`
@@ -88,7 +84,7 @@ against, forty 3s by default: the commit the
 `base` step finds - the first parent of a pull request's merge commit, the merge base with main
 on a merge group and on a dispatch. --pull-base is the pull request event's own base.sha,
 --base by default, which is older than the first parent whenever main has moved since the
-branch's base (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). --group-base is
+branch's base. --group-base is
 the merge group event's own base_sha, --base by default: the head of the group ahead of it, for
 any group behind the queue's front. --step-outputs gives the outputs of the changes
 job's step <id> as that step wrote them, a GITHUB_OUTPUT file of `<name>=<value>` lines, in place
@@ -791,9 +787,8 @@ def steps_of(workflow, document, job_id, outputs, context, result):
     out = []
     for called_id, job in (called.get("jobs") or {}).items():
         job = job or {}
-        # A file two jobs of ci.yaml call holds one job per caller, each `if: inputs.job == '<id>'`
-        # (.github/ci-notes/ci.md#two-jobs-that-call-one-file): a job this caller does not run
-        # runs none of its steps.
+        # A file two jobs of ci.yaml call holds one job per caller, each
+        # `if: inputs.job == '<id>'`: a job this caller does not run runs none of its steps.
         if not runs(job, evaluator, f"job {called_id} of {called_path.name}"):
             continue
         for index, step in enumerate(job.get("steps") or []):

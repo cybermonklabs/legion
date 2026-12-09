@@ -8,8 +8,7 @@
 # ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
 # request (pull_request_review), on a merge group and on a dispatch of a branch that selects by
 # its diff, and hands the base it prints to bazel/bazel-select.sh plan as BASE, the commit
-# bazel/affected.sh compares the head with
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
+# bazel/affected.sh compares the head with. The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
 # run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
 # lint job's step "Find main's commit under this merge group" runs it once for the daemon API
@@ -29,8 +28,7 @@
 #     first parent would check the group's own entry alone; from main a group checks every entry
 #     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
 #     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
-#     failed, and this is what makes that safe
-#     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
+#     failed, and this is what makes that safe. Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
