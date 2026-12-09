@@ -1819,6 +1819,7 @@ go_test(
         "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
+        "//packages/contracts:files_fixtures_going_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
