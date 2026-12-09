@@ -1474,7 +1474,7 @@ describe("a ! command in envoy.json", () => {
       jest.useFakeTimers();
       try {
         const reading = dispatchSettings(env, config);
-        await turnsUntil(() => childPid() > 0, "the command to start its child");
+        await turnsUntil("the command to start its child", () => childPid() > 0);
         jest.advanceTimersByTime(commandTimeoutMs(env));
         dispatch = await reading;
       } finally {

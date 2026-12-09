@@ -25,28 +25,17 @@ the shared answer cache.
 
 ## Running the suite
 
-`bun run test` runs two `bun test` commands, each with the row-deadline preload
-(`--preload @legion/test-fixtures/row-deadline`, beside the one `bunfig.toml` names) and one
-`--timeout`, the command's guard: 45000 ms for the first, and 120000 ms for the second, which runs
-the four files whose rows take far longer than the rest once they set no guard of their own
-(`dispatch-askgate.test.ts`, `askgate-record.test.ts`, `broker-credential-signins.test.ts` and
-`dispatch-write-outcomes.test.ts`); the first runs every other file. A wait of
-`@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before the guard of the command
-that runs it, with a failure that names what it waited for, and it cannot read a row's own number.
-A wait on Bun's fake clock (`turnsUntil`) gives up after 30 s of real time unless its row says
-otherwise, so each guard is longer than that, and the first is 45000 ms rather than twice its
-slowest row. `package.json`'s `"//"` note gives the readings each guard was sized on, and names the
-rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a
-bare `bun test <file>`, a row whose `turnsUntil` waits together outlast the command's guard, the
-files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that
-keep the guard they had before #4437 and hold no shared wait. No row's own guard is shorter than
-a shared wait inside it. Each says why beside its number.
+`bun run test` runs two `bun test` commands, each with the row-deadline preload (`--preload @legion/test-fixtures/row-deadline`, beside the one `bunfig.toml` names) and one `--timeout`, the command's guard: 45000 ms for the first, and 120000 ms for the second, which runs the four files whose rows take far longer than the rest once they set no guard of their own (`dispatch-askgate.test.ts`, `askgate-record.test.ts`, `broker-credential-signins.test.ts` and `dispatch-write-outcomes.test.ts`); the first runs every other file.
+A wait of `@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before the guard of the command that runs it, with a failure that names what it waited for, and it cannot infer a row's own timeout argument.
+A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` from `@legion/test-fixtures/fake-clock`.
+The wait takes no duration and ends at the row's deadline, read in real time while the fake clock stands still.
+`package.json`'s `"//"` note gives the readings each guard was sized on, and names the rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a bare `bun test <file>`, the three `ready` rows of `nats-credential-deadlines.test.ts` (65000 ms), the files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard they had before #4437 and hold no shared wait.
+No row's own guard is shorter than a shared wait inside it.
+Each says why beside its number.
 
-Bun reads the guard from the command line alone. `bunfig.toml` has no `[test] timeout` key, a
-preload that calls `jest.setTimeout` governs the first test file of a run only, and
-`BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4. So a bare `bun test`
-here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's
-script.
+Bun reads the guard from the command line alone.
+`bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
+So a bare `bun test` here runs under Bun's 5,000 ms default and without the row-deadline preload: run the package's script.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row

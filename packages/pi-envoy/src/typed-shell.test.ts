@@ -23,7 +23,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { processEnded } from "@legion/test-fixtures/process-end";
-import { settled, timeLeft } from "@legion/test-fixtures/wait";
+import { settled } from "@legion/test-fixtures/wait";
 import { procmgr } from "@oh-my-pi/pi-utils";
 import {
   runShellCommand,
@@ -66,9 +66,9 @@ interface HeldStep {
  * is in: the command, its streams and its kill still run for real
  * (`@legion/test-fixtures/fake-clock`), and no clock moves unless the row moves it. Each of `steps`
  * is taken in order, once, before the next turn after its `holds` does: the row's own moves, made
- * while the module has not answered yet. The wait's one bound is the row's deadline, read before
- * the clock is held. A command answered before every step was taken fails here, naming the first
- * step not taken, with its answer; a wait that fails stops the command and fails at once.
+ * while the module has not answered yet. The wait's one bound is the row's deadline, read in real
+ * time. A command answered before every step was taken fails here, naming the first step not taken,
+ * with its answer; a wait that fails stops the command and fails at once.
  */
 async function answerOnHeldClock(options: {
   readonly command: string;
@@ -76,7 +76,6 @@ async function answerOnHeldClock(options: {
   readonly limitMs: number;
   readonly steps: readonly HeldStep[];
 }): Promise<ShellCommandResult> {
-  const boundMs = Math.floor(timeLeft());
   const seen: { answer?: ShellCommandResult; taken: number } = { taken: 0 };
   let stop = (): void => {};
   jest.useFakeTimers();
@@ -92,8 +91,7 @@ async function answerOnHeldClock(options: {
   });
   const next = (): HeldStep | undefined => options.steps[seen.taken];
   try {
-    await turnsUntil(() => seen.answer !== undefined, "the command's answer", {
-      boundMs,
+    await turnsUntil("the command's answer", () => seen.answer !== undefined, {
       state: () => `waiting for ${next()?.what ?? "the answer after every step"}`,
       each: () => {
         const step = next();

@@ -30,11 +30,8 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-/** The bound, in real time, of each wait of the `ready` rows below on real I/O or the code's
- *  reaction to it: a hang guard, the fake-clock fixture's own 30 s, never a measure of the code.
- *  The rows read the deadline itself on the fake clock. A row's bound is its two waits and 5 s. */
-const READY_WAIT_MS = 30_000;
-const READY_ROW_MS = 2 * READY_WAIT_MS + 5_000;
+/** The ready rows keep their existing 65 s guard while their waits end at the row's deadline. */
+const READY_ROW_MS = 65_000;
 
 describe("ready", () => {
   /** Starts `ready` and returns what it has come to so far: undefined until it settles, then
@@ -57,9 +54,9 @@ describe("ready", () => {
 
   /** Moves the fake clock, which has not moved since `ready` started, to 1 ms short of
    *  `deadlineMs`, where `ready` must not have settled, and then to it, where it must fail: so
-   *  the failure is the deadline's, and comes when its timer fires, read on the code's own clock
-   *  however loaded the machine. Real time bounds only the wait for the failure, to name a hang:
-   *  a deadline that never fires. */
+   *  the failure is the deadline's, and comes when its timer fires and not before, read on the
+   *  code's own clock however loaded the machine. The wait for the failure ends at the row's
+   *  deadline, naming a deadline that never fires. */
   async function atDeadline(
     outcome: () => string | undefined,
     deadlineMs: number
@@ -69,9 +66,8 @@ describe("ready", () => {
     expect(outcome()).toBeUndefined();
     jest.advanceTimersByTime(1);
     await turnsUntil(
-      () => outcome() !== undefined,
       `ready's failure at its ${deadlineMs} ms deadline`,
-      { boundMs: READY_WAIT_MS }
+      () => outcome() !== undefined
     );
     return outcome();
   }
@@ -106,7 +102,7 @@ describe("ready", () => {
       );
       jest.useFakeTimers();
       const outcome = readying(credential);
-      await turnsUntil(broker.asked, "the broker taking the trade", { boundMs: READY_WAIT_MS });
+      await turnsUntil("the broker taking the trade", broker.asked);
       expect(await atDeadline(outcome, 300)).toBe(
         "NATS_AUTH is broker, but the secrets broker did not answer the trade for the session's token within 0.3 s"
       );
@@ -129,7 +125,7 @@ describe("ready", () => {
       );
       jest.useFakeTimers();
       const outcome = readying(credential, { waitForReady: true, boundMs: 400 });
-      await turnsUntil(broker.asked, "the broker taking the trade", { boundMs: READY_WAIT_MS });
+      await turnsUntil("the broker taking the trade", broker.asked);
       expect(await atDeadline(outcome, 400)).toBe(
         "NATS_AUTH is broker, but the secrets broker did not answer the trade for the session's token within 0.4 s"
       );
@@ -159,9 +155,7 @@ describe("ready", () => {
       try {
         const outcome = readying(credential);
         // The broker's refusal is in before the deadline, so the failure names it.
-        await turnsUntil(() => refused, "the broker refusing the trade", {
-          boundMs: READY_WAIT_MS,
-        });
+        await turnsUntil("the broker refusing the trade", () => refused);
         expect(await atDeadline(outcome, 300)).toBe(
           "NATS_AUTH is broker, and the session's token waits on its registration: the secrets broker has no registration for this pod's session ses_pending yet, and the trade is being retried in the background until it lands (pod_session_not_registered: No registration says this pod may write under the session name 'ses_pending'. A pod writes under a session name its deployment registered for it.)"
         );
@@ -222,7 +216,7 @@ describe("renew", () => {
       const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_unregistered");
       expect(credential.authenticator("nonce")).toBeUndefined();
       // The first trade is refused, and the loop waits out its first slot, at least 1 s.
-      await turnsUntil(() => refused, "the first trade refused");
+      await turnsUntil("the first trade refused", () => refused);
       for (let connect = 2; connect <= 18; connect++) {
         jest.advanceTimersByTime(50);
         expect(credential.authenticator("nonce")).toBeUndefined();
@@ -351,13 +345,13 @@ describe("followNatsCredential", () => {
         outcome = error;
       }
     );
-    await turnsUntil(() => reconnecting, "asked to reconnect with the new session's token");
+    await turnsUntil("asked to reconnect with the new session's token", () => reconnecting);
     jest.advanceTimersByTime(7_999);
     await turn();
     expect(outcome).toBeUndefined();
     expect(rig.stoppedReader()).toBe(false);
     jest.advanceTimersByTime(1);
-    await turnsUntil(() => outcome !== undefined, "the follow's end at 8 s");
+    await turnsUntil("the follow's end at 8 s", () => outcome !== undefined);
     expect(String(outcome)).toContain(
       "the NATS connection did not come back as the new session within 8 s"
     );
@@ -393,7 +387,7 @@ describe("followNatsCredential", () => {
           ended = error instanceof Error ? error.message : String(error);
         }
       );
-      await turnsUntil(() => refused, "the first trade for ses_to refused");
+      await turnsUntil("the first trade for ses_to refused", () => refused);
       jest.advanceTimersByTime(TRADE_DEADLINE_MS - 1);
       await turn();
       expect(ended).toBeUndefined();
@@ -470,7 +464,7 @@ describe("followNatsCredential", () => {
     // turn of the event loop, where a follow that waited on a timer to ask again would not.
     jest.useFakeTimers();
     const following = followNatsCredential(rig.connection, credential);
-    await turnsUntil(() => redialling, "the follow's first reconnect, met by a redial in flight");
+    await turnsUntil("the follow's first reconnect, met by a redial in flight", () => redialling);
     // The in-flight redial comes back, admitted as the old session.
     rig.push("reconnect");
     await turn();

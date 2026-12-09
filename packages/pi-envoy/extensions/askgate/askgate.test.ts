@@ -1383,10 +1383,9 @@ describe("fail-open", () => {
   test("timeout (test 8): the call runs within the deadline, the model call is aborted, and what it billed is recorded", async () => {
     enterRow();
     // The deadline is the gate's own timer, so the row holds the clock: the model call still runs
-    // a millisecond short of the 50 ms the gate armed, and is aborted at them. The waits' one
-    // bound is the row's deadline, read before the clock is held.
+    // a millisecond short of the 50 ms the gate armed, and is aborted at them. The waits end at
+    // the row's deadline, read in real time.
     const ownRow = rowCheck();
-    const boundMs = Math.floor(timeLeft());
     jest.useFakeTimers();
     try {
       const signals: AbortSignal[] = [];
@@ -1402,7 +1401,7 @@ describe("fail-open", () => {
         answer.result = result;
         answer.done = true;
       });
-      await turnsUntil(() => signals.length > 0, "the gate's model call to start", { boundMs });
+      await turnsUntil("the gate's model call to start", () => signals.length > 0);
       stillOn(ownRow, "moving the test's clock to a millisecond short of the gate's deadline");
       jest.advanceTimersByTime(49);
       await turn();
@@ -1411,9 +1410,7 @@ describe("fail-open", () => {
       stillOn(ownRow, "moving the test's clock to the gate's deadline");
       jest.advanceTimersByTime(1);
       expect(signals[0].aborted).toBe(true);
-      await turnsUntil(() => answer.done, "the gate to answer the call it gave up on", {
-        boundMs,
-      });
+      await turnsUntil("the gate to answer the call it gave up on", () => answer.done);
       expect(answer.result?.block).toBeUndefined();
       expect(answer.result?.additionalContext).toContain("The call ran unreviewed.");
       expect(g.entries).toMatchObject([
@@ -1423,7 +1420,7 @@ describe("fail-open", () => {
       if (ownRow()) jest.useRealTimers();
     }
     // What can hang is a model call that never starts or a gate that never answers the call it
-    // gave up on; each wait ends at the row's deadline (`boundMs`), naming what it waited for.
+    // gave up on; each wait ends at the row's deadline, naming what it waited for.
   });
   test("three consecutive failures halt the gate for the session with one notice", async () => {
     enterRow();
@@ -3890,13 +3887,12 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     // `exec` turns into it, to a pidfile `childPidFiles` holds: a kill that reaches bash at any
     // moment leaves no `sleep` unrecorded.
     // The clock moves only once that pid is written, so the kill finds the `sleep` in the group.
-    // The waits' one bound is the row's deadline, read before the clock is held.
+    // The waits end at the row's deadline, read in real time.
     const ownRow = rowCheck();
     const pidFile = path.join(fs.mkdtempSync(path.join(tmpdir(), "dry-run-kill-")), "pid");
     childPidFiles.push(pidFile);
     const pidWritten = () =>
       fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim() !== "";
-    const boundMs = Math.floor(timeLeft());
     jest.useFakeTimers();
     try {
       const ran: { result?: core.DryRunResult } = {};
@@ -3909,10 +3905,10 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
         .then((result) => {
           ran.result = result;
         });
-      await turnsUntil(pidWritten, "the dry run's `sleep` to record its pid", { boundMs });
+      await turnsUntil("the dry run's `sleep` to record its pid", pidWritten);
       stillOn(ownRow, "moving the test's clock to the dry run's limit");
       jest.advanceTimersByTime(100);
-      await turnsUntil(() => ran.result !== undefined, "the dry-run's child to end", { boundMs });
+      await turnsUntil("the dry-run's child to end", () => ran.result !== undefined);
       // Bun reports exitCode null (signalCode "SIGKILL") for a group killed at the limit, and a
       // number for a child that exits on its own: this is the kill, not an exit of bash's own.
       expect(ran.result).toMatchObject({ timedOut: true, exitCode: null });
