@@ -61,7 +61,7 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont, LARGE_FONT, setDefaultFont, XL } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
-import { askCard, selectRow } from "./inbox-pane";
+import { askCard } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";

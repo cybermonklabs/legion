@@ -2222,6 +2222,20 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   font-size: 0.8571429em;
 }
 
+/* Count an inline code chip's side padding on every wrapped fragment, so a long chip stays
+   inside the card's content edge (12 px on a phone), rather than painting its last padding
+   into that inset. Code blocks keep their own scrolling box. */
+[data-ask-card] .dispatch-markdown :not(pre) > code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* A compact Inbox row's preview is 12 px on both layouts. Keep inline code on that type step
+   rather than shrinking it again by prose's relative code size, including in an ask footer. */
+[data-inbox-row] [data-inbox-row-line="two"] [data-inbox-row-text] .dispatch-markdown code {
+  font-size: var(--text-xs);
+}
+
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
@@ -2293,20 +2307,6 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 .dispatch-doc code::before,
 .dispatch-doc code::after {
   content: none;
-}
-
-/* Count an inline code chip's side padding on every wrapped fragment, so a long chip stays
-   inside the card's content edge (12 px on a phone), rather than painting its last padding
-   into that inset. Code blocks keep their own scrolling box. */
-[data-ask-card] .dispatch-markdown :not(pre) > code {
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-
-/* A compact Inbox row's preview is 12 px on both layouts. Keep inline code on that type step
-   rather than shrinking it again by prose's relative code size, including in an ask footer. */
-[data-inbox-row] [data-inbox-row-line="two"] [data-inbox-row-text] .dispatch-markdown code {
-  font-size: var(--text-xs);
 }
 
 /* A document drawn inside an ask card is read beside the question it is about, not as a page of

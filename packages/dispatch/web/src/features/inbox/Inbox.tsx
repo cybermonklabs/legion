@@ -149,7 +149,7 @@ import {
 import { formatAskAge } from "./ask-age";
 import { ASK_CARD, inAskCardHead, outsideAskCard } from "./ask-card";
 import { ASKING_BACK_SELECTOR, askCardActions, useAskCardKeys } from "./ask-card-keys";
-import { type AskOrdinal, askOrdinals } from "./ask-name";
+import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
@@ -2805,10 +2805,6 @@ function InboxBody({
     return [...hand.querySelectorAll<HTMLElement>(selector)].filter(
       (found) => card === null || found.closest(ASK_CARD) === card
     );
-  };
-  const answerHandControls = (selector: string): HTMLElement[] => {
-    const hand = answerHand();
-    return hand === null ? [] : cardControls(hand, selector);
   };
   /** The first control `selector` names in the hand's own question (`cardControls`), found
    *  without gathering the rest: the shortcuts' `when`s ask it on every key press. */

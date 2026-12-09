@@ -38,7 +38,7 @@ import {
   writeDecision,
 } from "./dashboard-seed";
 import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
-import { documentEditor, setSheet } from "./editor";
+import { documentEditor } from "./editor";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
