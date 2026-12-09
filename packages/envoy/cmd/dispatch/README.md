@@ -4823,8 +4823,8 @@ Its census answers `0`: the one table it writes is `20261126040000`'s, which hol
 The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue after it, each with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=`); the store forms queue's pass, which a later release adds to the same loop (below), runs between the live queue's and the bootstrap queue's, and the one-source queue's after all four;
 the tick waits 2 s when any pass was full and 30 s otherwise, and a pass that fails or is full never keeps another from running.
 Only the seed migration writes the bootstrap queue, so the first pass that runs without an error and leaves it empty ends its drain, which logs that once and reads the queue no more for the life of the process; a database whose seed found no text costs the duty that one read and count.
-Its lease has a new name, `refs-forms-decisions`, which the release before does not know: it drains `refs_forms_owed` under `refs-forms`, and a period one of its processes had served under that name would skip this build's pass, and with it the debt the relay writes here, until a period of its own.
-It reserves the one connection of the lease pool it reserved for `refs-forms`, so the pool is no larger.
+Its lease is `refs-drains`, which no earlier build takes: the one-source queue's paragraph below says why.
+The duty reserves the one connection the lease pool holds for the reference drains (`refs drains` in `cmd/dispatch/startup_leases.go`), so the pool is no larger.
 During a roll a process of the release before still drains `refs_forms_owed` with the grammar it knows, so each row it takes is relayed here and indexed again by this build, which costs work and loses nothing.
 A row is re-indexed only while it holds the `enqueued_at` it was listed with, under the source's owner lock (`refs.StillOwed`, `docs.Service.indexOwedDocument`), so a write that lands between the listing and the lock leaves the row for the next pass.
 

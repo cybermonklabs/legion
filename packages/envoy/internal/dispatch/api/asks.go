@@ -760,9 +760,9 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	// The ask's own references are read from the text its refs rows hold, before the reword and
+	// The ask's own references are read from the text its refs rows hold, before the edit and
 	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
-	// nothing for one a block holds, whose text this route wrote into the document itself
+	// nothing for one a block holds, whose text this edit wrote into the document itself
 	// (docs.SetAskBlockText above) and whose index is the document's.
 	indexed := refs.AskIndexedText(ask)
 	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID,

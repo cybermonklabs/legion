@@ -106,7 +106,8 @@ type documentPlan struct {
 // or to the block document itself if it has no issue. Options is how many options it offers.
 // Each is a part beside its question (refs.AskParts). An ask with none takes a free-text answer alone.
 // Withdrawn marks a resolved ask as one its issue's close withdrew (api's planWithdrawal), whose
-// resolution is of kind withdrawn rather than resolved (drawAsk).
+// resolution is of kind withdrawn rather than resolved (drawAsk). Mentions is how many distinct
+// targets its question cites (planAskMentions).
 type askPlan struct {
 	ID        string
 	Issue     int
@@ -120,6 +121,7 @@ type askPlan struct {
 	Withdrawn bool
 	CreatedAt time.Time
 	Follower  string
+	Mentions  int
 }
 
 // commentPlan is one comment. Exactly one of Issue and Document owns it; the rest of the fields
@@ -480,6 +482,35 @@ func (p *seedPlan) planAsks() {
 			ask.State, ask.Withdrawn = "resolved", true
 		}
 		p.asks[index] = ask
+	}
+	p.planAskMentions()
+}
+
+// planAskMentions gives each ask the number of distinct targets its question cites. An
+// expert-press question its own ask indexes takes its whole share of AskMentions, so the
+// profile's count of ask references is exact at every scale: a share of two is two references.
+// A question a document block holds belongs to its document (refs.AskIndexedText), so it shares
+// in no ask budget and keeps the one citation the plain allocation gives it, which the one-source
+// reading is read against. Every other profile gives an ask at most one citation.
+func (p *seedPlan) planAskMentions() {
+	s := p.sizes
+	standalone := 0
+	if s.expertPress {
+		for index := range p.asks {
+			if p.asks[index].BlockDoc < 0 {
+				standalone++
+			}
+		}
+	}
+	position := 0
+	for index := range p.asks {
+		ask := &p.asks[index]
+		if !s.expertPress || ask.BlockDoc >= 0 {
+			ask.Mentions = min(1, share(index, len(p.asks), s.AskMentions))
+			continue
+		}
+		ask.Mentions = share(position, standalone, s.AskMentions)
+		position++
 	}
 }
 

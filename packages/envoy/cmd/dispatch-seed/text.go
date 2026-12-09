@@ -229,17 +229,24 @@ func (p *seedPlan) expertPressDocumentMentions(index int) []string {
 			}
 		}
 	}
-	for slot := 0; len(mentions) < distinct; slot++ {
-		kind := (index + slot) % len(mentionKinds)
-		target := p.mentionText(kind, index+1+slot/len(mentionKinds))
+	mentions = p.fillDistinctMentions(mentions, distinct, index, index+1)
+	for n := range repeats {
+		mentions = append(mentions, mentions[n%distinct])
+	}
+	return mentions
+}
+
+// fillDistinctMentions extends mentions to count distinct targets. Generated slot n names the
+// kind n places after index in the cycle and that kind's target numbered first+n/len(mentionKinds).
+// Entries already in mentions keep their order and participate in the collision check.
+func (p *seedPlan) fillDistinctMentions(mentions []string, count, index, first int) []string {
+	for slot := 0; len(mentions) < count; slot++ {
+		target := p.mentionText((index+slot)%len(mentionKinds), first+slot/len(mentionKinds))
 		// documentReference gives one spelling per document and block; the other kinds use
 		// full ids, so equal spellings here are precisely the collisions to skip.
 		if !slices.Contains(mentions, target) {
 			mentions = append(mentions, target)
 		}
-	}
-	for n := range repeats {
-		mentions = append(mentions, mentions[n%distinct])
 	}
 	return mentions
 }
@@ -263,44 +270,11 @@ func (p *seedPlan) itemBody(random *rand.Rand, blocks int, mention string, bytes
 	return builder.String()
 }
 
-// askCitations is the references each ask's question writes, by the ask's index in the plan. An
-// expert-press question its own ask indexes takes its share of AskMentions as that many distinct
-// targets, as expertPressDocumentMentions fills a document's, so the profile's count of ask
-// references is exact at every scale: a share of two is two references, which one citation would
-// lose. A question a document block holds belongs to its document (refs.AskIndexedText), so it
-// shares in no ask budget and keeps the one citation the plain allocation gives it, which the
-// one-source reading is read against. Every other profile gives an ask at most one citation.
-func (p *seedPlan) askCitations() [][]string {
-	s := p.sizes
-	citations := make([][]string, len(p.asks))
-	standalone := 0
-	if s.expertPress {
-		for _, ask := range p.asks {
-			if ask.BlockDoc < 0 {
-				standalone++
-			}
-		}
-	}
-	position := 0
-	for index, ask := range p.asks {
-		if !s.expertPress || ask.BlockDoc >= 0 {
-			if share(index, len(p.asks), s.AskMentions) > 0 {
-				citations[index] = []string{p.mentionText(index%len(mentionKinds), index)}
-			}
-			continue
-		}
-		distinct := share(position, standalone, s.AskMentions)
-		position++
-		for slot := 0; len(citations[index]) < distinct; slot++ {
-			target := p.mentionText((index+slot)%len(mentionKinds), index+slot/len(mentionKinds))
-			// documentReference gives one spelling per document and block; the other kinds use
-			// full ids, so equal spellings here are precisely the collisions to skip.
-			if !slices.Contains(citations[index], target) {
-				citations[index] = append(citations[index], target)
-			}
-		}
-	}
-	return citations
+// askCitations is the distinct targets the question of ask index writes, as counted by the plan.
+// A single citation names mentionText(index%len(mentionKinds), index), as the default profile does.
+func (p *seedPlan) askCitations(index int) []string {
+	count := p.asks[index].Mentions
+	return p.fillDistinctMentions(make([]string, 0, count), count, index, index)
 }
 
 // askQuestion is an ask's question, opening with the citations it writes. The question is a part

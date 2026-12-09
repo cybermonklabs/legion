@@ -181,24 +181,33 @@ func TestExpertPressSeedProfile(t *testing.T) {
 
 // The expert-press plan's asks hold exactly the profile's ask-reference budget at every scale, the
 // rounded ones too. A question a document block holds belongs to its document (refs.AskIndexedText),
-// so the standalone questions carry the whole budget: at 0.00025 the plan has three asks, one of
-// them a block ask, and three ask references, so one standalone question carries two distinct
-// targets. Each question is read as the writer reads it (writeAsks), and the report refuses a
-// seed whose count differs (reportExpertPressCounts), which TestExpertPressSeedProfile runs at one
-// scale only.
+// so the standalone questions carry the whole budget. At 0.00025 the plan has three asks, one of
+// them a block ask, and three ask references, so the two standalone questions hold three distinct
+// targets between them, one of them two: the boundary a citation per ask loses a reference at.
+// Each question is read as the writer reads it (writeAsks), and the report refuses a seed whose
+// count differs (reportExpertPressCounts), which TestExpertPressSeedProfile runs at one scale only.
 func TestExpertPressAsksHoldTheirReferenceBudgetAtEveryScale(t *testing.T) {
 	t.Parallel()
-	for _, scale := range []float64{0.00025, 0.0005, 0.001, 0.0025} {
-		plan := newPlan(newExpertPressSizes(scale))
-		citations := plan.askCitations()
-		held, blockAsks := 0, 0
+	for _, row := range []struct {
+		scale                          float64
+		standalone, references, widest int
+	}{
+		{scale: 0.00025, standalone: 2, references: 3, widest: 2},
+		{scale: 0.0005, standalone: 5, references: 5, widest: 1},
+		{scale: 0.001, standalone: 11, references: 10, widest: 1},
+		{scale: 0.0025, standalone: 27, references: 25, widest: 1},
+	} {
+		plan := newPlan(newExpertPressSizes(row.scale))
+		held, standalone, widest := 0, 0, 0
 		for index, ask := range plan.asks {
 			var blockID *string
 			if ask.BlockDoc >= 0 {
-				blockAsks++
 				blockID = &ask.BlockID
+			} else {
+				standalone++
 			}
-			question := plan.askQuestion(plan.random, citations[index], itemBodyBytes)
+			citations := plan.askCitations(index)
+			question := plan.askQuestion(plan.random, citations, itemBodyBytes)
 			indexed := refs.AskIndexedText(model.Ask{BlockID: blockID, Question: question})
 			targets := map[refs.Target]struct{}{}
 			for _, ref := range text.Refs(text.Indexed(text.ExtractAt(indexed.Question, seedOrigins))) {
@@ -206,17 +215,20 @@ func TestExpertPressAsksHoldTheirReferenceBudgetAtEveryScale(t *testing.T) {
 					targets[target] = struct{}{}
 				}
 			}
-			if blockID == nil && len(targets) != len(citations[index]) {
+			if blockID == nil && len(targets) != len(citations) {
 				t.Errorf("scale %v: ask %d cites %d targets and its question holds %d distinct ones: %q",
-					scale, index, len(citations[index]), len(targets), citations[index])
+					row.scale, index, len(citations), len(targets), citations)
 			}
 			held += len(targets)
+			widest = max(widest, len(targets))
 		}
-		if blockAsks == 0 {
-			t.Fatalf("scale %v: the plan holds no block ask, so the budget's boundary is read by nothing", scale)
+		if plan.sizes.AskMentions != row.references || standalone != row.standalone {
+			t.Fatalf("scale %v: the plan has %d standalone asks and a budget of %d ask references, want %d and %d",
+				row.scale, standalone, plan.sizes.AskMentions, row.standalone, row.references)
 		}
-		if want := plan.sizes.AskMentions; held != want {
-			t.Errorf("scale %v: the asks hold %d references of their own, want the profile's %d", scale, held, want)
+		if held != row.references || widest != row.widest {
+			t.Errorf("scale %v: the asks hold %d references of their own, at most %d on one ask, want %d and %d",
+				row.scale, held, widest, row.references, row.widest)
 		}
 	}
 }

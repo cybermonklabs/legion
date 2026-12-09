@@ -135,8 +135,8 @@ type AskText struct {
 //     its refs rows are the references of its question, and its part pairs (ask_block_refs) the
 //     references of each part's own text.
 //   - An ask a document block holds indexes its answer alone. The document's version scan and
-//     its block index own the question and the options, which the block writes: a reword of such
-//     an ask writes its text into the document (api's rewordAsk through docs.SetAskBlockText),
+//     its block index own the question and the options, which the block writes: an edit of such
+//     an ask writes its text into the document (api's writeAskEdit through docs.SetAskBlockText),
 //     so each version of that text is a document version and the ask's row is a copy of it, and
 //     one mention has one source. So its refs rows are nothing, and of its parts only the answer
 //     pairs links, from the answer's own written words (model.AskAnswer.Text): the labels an
@@ -150,9 +150,9 @@ type AskText struct {
 //
 // Every writer of an ask's edges reads its text through this: the document service's
 // (planAskReferences, planEditedAskReferences, planAskQuestionAfterParts and the part index
-// under them), the routes' (api's queueNewAskReferences and rewordAsk), the drain's repair of an
-// owed ask (planAskIfOwed), the seed's (cmd/dispatch-seed) and, in SQL, the rebuild's read of an
-// ask's text (sourceRead).
+// under them), the routes' (api's queueNewAskReferences, and writeAskEdit, which a reword and a
+// rewrite both run), the drain's repair of an owed ask (planAskIfOwed), the seed's
+// (cmd/dispatch-seed) and, in SQL, the rebuild's read of an ask's text (sourceRead).
 func AskIndexedText(ask model.Ask) AskText {
 	indexed := AskText{Question: ask.Question, block: ask.BlockID != nil}
 	if indexed.block {

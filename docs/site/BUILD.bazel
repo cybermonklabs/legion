@@ -64,8 +64,7 @@ step_test(
         # directory it reads (source.go). Hold the module's go_tree (bazel/go/defs.bzl), so a
         # new directory it reads needs no hand-kept list and its build constraints omit no file.
         "//packages/envoy:go_tree",
-        # Keep the docs build selected for the key-rule and answer-model directories, including
-        # their shared case files, as the replaced docs-pages trigger did.
+        # Select the complete key-rule and answer-model directories, including their shared fixtures.
         "//packages/envoy/dispatchwire:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
         # cipher-refgen's storeExitCalls walks every non-test Go file under the secretstore

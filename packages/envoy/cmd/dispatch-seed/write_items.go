@@ -62,9 +62,6 @@ const askQuestionBlock = "b1"
 // still owes it (checkNoAsksOwed).
 func (r *seedRun) writeAsks(ctx context.Context) error {
 	seqs := r.askEventSeqs()
-	// Each question's citations are settled for the whole plan at once, since the expert-press
-	// budget is shared over asks that fall in different batches (seedPlan.askCitations).
-	citations := r.plan.askCitations()
 	// An ask costs a part index as a comment costs a block index, so the asks go in the smaller
 	// batches the indexed items are written in.
 	return r.inBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -75,7 +72,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		batch := make([]askRow, 0, to-from)
 		owners := make([]store.Owner, 0, to-from)
 		for index := from; index < to; index++ {
-			row, err := r.drawAsk(index, citations[index])
+			row, err := r.drawAsk(index)
 			if err != nil {
 				return err
 			}
@@ -252,9 +249,9 @@ type askRow struct {
 	resolution  *model.AskResolution
 }
 
-// drawAsk draws the ask at index of the plan: its question, opening with citations, its options,
-// its anchor's words, and its answer or its resolution, in that order, from the run's random
-// source.
+// drawAsk draws the ask at index of the plan: its question, opening with the citations the plan
+// gives it (seedPlan.askCitations), its options, its anchor's words, and its answer or its
+// resolution, in that order, from the run's random source.
 //
 // A resolved ask holds the resolution the resolve route records (api's recordResolution, through
 // docs.WriteAskResolution), and an ask the plan withdrew (askPlan.Withdrawn) the one its issue's
@@ -264,10 +261,10 @@ type askRow struct {
 // of the run falls where it did. The ask's node states the resolution either way (askStoreWrite),
 // and every read of a marked ask's resolution reads it from there. A decline is a delivery's
 // (transitionAsk).
-func (r *seedRun) drawAsk(index int, citations []string) (askRow, error) {
+func (r *seedRun) drawAsk(index int) (askRow, error) {
 	ask := r.plan.asks[index]
 	row := askRow{plan: ask, index: index}
-	row.question = r.plan.askQuestion(r.random, citations, itemBodyBytes)
+	row.question = r.plan.askQuestion(r.random, r.plan.askCitations(index), itemBodyBytes)
 	row.options = r.plan.askOptions(r.random, ask.Options)
 	if ask.Anchored {
 		document := r.plan.documents[ask.Document]
