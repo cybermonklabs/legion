@@ -28,8 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── messages and subscription settings ───────────────────────────────────
@@ -125,7 +128,8 @@ func requireBusSettings(t *testing.T, js natsgo.JetStreamContext, want busSettin
 // delivers that message again, which is one of the repeats a hand-over's in-flight window bounds.
 // Anything else is answered with an empty list.
 type pullRequestFake struct {
-	delay time.Duration
+	delay   time.Duration
+	counted sync.WaitGroup
 
 	mu        sync.Mutex
 	done      map[int][]handling
@@ -171,6 +175,8 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 			return
 		}
 		if r.URL.Query().Get("per_page") == "1" {
+			f.counted.Add(1)
+			defer f.counted.Done()
 			f.mu.Lock()
 			f.done[number] = append(f.done[number], handling{build: build, at: time.Now()})
 			f.mu.Unlock()
@@ -192,6 +198,54 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+// waitCountedIdle joins the counted handlers already entered, including ones whose clients
+// stopped. The drained durable and the fixture's inactive reconcile producer leave only entered
+// handlers to join; this is no guard against requests a producer could start later.
+func (f *pullRequestFake) waitCountedIdle(t *testing.T, within time.Duration) {
+	t.Helper()
+	idle := make(chan struct{})
+	go func() {
+		f.counted.Wait()
+		close(idle)
+	}()
+	deadline := time.Now().Add(within)
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded && giveUp.Before(deadline) {
+		deadline = giveUp
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case <-idle:
+	case <-timer.C:
+		t.Fatalf("counted pull request handlers did not finish within %v", within)
+	}
+}
+
+// checkNoEligiblePartialPullRequests checks the reconcile's counted FetchPullRequest producer.
+// The fake's merged search returns no items, and the unlabelled deploy pull requests fail
+// classification before the intake writes a row, so this fixture leaves that producer no work.
+func checkNoEligiblePartialPullRequests(ctx context.Context, pool *store.Pool) error {
+	var eligible bool
+	if err := pool.QueryRow(ctx, `
+		select exists (
+			select 1 from delivery_pull_requests where partial and unfetchable_at is null
+		)
+	`).Scan(&eligible); err != nil {
+		return fmt.Errorf("read eligible partial pull requests: %w", err)
+	}
+	if eligible {
+		return fmt.Errorf("eligible partial pull requests leave the reconcile's counted handling producer active")
+	}
+	return nil
+}
+
+func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
+	t.Helper()
+	if err := checkNoEligiblePartialPullRequests(testwait.Context(t), pool); err != nil {
+		t.Fatalf("%s, cannot take a handling snapshot: %v", when, err)
+	}
 }
 
 // handled is each pull request's done handlings, by number, in the order they were done, and how
@@ -280,11 +334,122 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 	}
 }
 
-// standbyWindow is how long a restarted process of this tree is watched while a process of the
-// build before holds delivers from a durable: a hold's whole TTL (delivery.intakeHoldTTL, 15 s),
-// two bind attempts (delivery.durableBindInterval, 2 s each) and a margin. A hold the process left
-// behind when it stopped has lapsed within it, so a take-over that waits for that lapse is seen.
-const standbyWindow = 15*time.Second + 2*2*time.Second + 3*time.Second
+// intakeHoldTTL is the production hold's TTL (delivery.intakeHoldTTL). The observation waits for
+// the database to record a renewal beyond the first expiry plus this TTL, not for a quiet span.
+const intakeHoldTTL = 15 * time.Second
+
+type intakeDecision string
+
+const (
+	intakeDecisionNone           intakeDecision = ""
+	intakeDecisionHeld           intakeDecision = "held by another process"
+	intakeDecisionBoundNoHold    intakeDecision = "bound to a process that holds no hold"
+	intakeDecisionBound          intakeDecision = "bound"
+	intakeDecisionBindingChanged intakeDecision = "consumer binding changed"
+)
+
+// readIntakeDecision reads only p's complete lines after the byte cursor, advancing past each
+// complete line, but leaving an unfinished line for the next read. A cursor inside a line skips
+// that line even once it is finished: it did not begin after the observation boundary.
+func readIntakeDecision(p *dispatchProcess, cursor *int) intakeDecision {
+	output := p.Output.String()
+	for *cursor < len(output) {
+		end := strings.IndexByte(output[*cursor:], '\n')
+		if end < 0 {
+			break
+		}
+		start := *cursor
+		*cursor += end + 1
+		if start > 0 && output[start-1] != '\n' {
+			continue
+		}
+		line := output[start : *cursor-1]
+		if name, _ := horizontest.Field(line, "name"); name != bus.DispatchDeliveryDurable {
+			continue
+		}
+		message, _ := horizontest.Field(line, "msg")
+		switch message {
+		case "dispatch delivery: NATS consumer held by another process; standing by":
+			return intakeDecisionHeld
+		case "dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go":
+			return intakeDecisionBoundNoHold
+		case "dispatch delivery: NATS consumer bound":
+			return intakeDecisionBound
+		}
+	}
+	return intakeDecisionNone
+}
+
+// waitForIntakeDecision waits for this process's next terminal events-intake decision, including
+// a forbidden bind, so the caller's ownership assertion judges it. A changed binding also ends
+// the wait rather than hiding a failed ownership assertion behind the missing next refusal.
+func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, within time.Duration, bindingChanged func() bool) intakeDecision {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded && giveUp.Before(deadline) {
+		deadline = giveUp
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if decision := readIntakeDecision(p, &cursor); decision != intakeDecisionNone {
+			return decision
+		}
+		if bindingChanged != nil && bindingChanged() {
+			return intakeDecisionBindingChanged
+		}
+		select {
+		case <-timer.C:
+			t.Fatalf("no terminal %s intake decision %s within %v:\n%s", bus.DispatchDeliveryDurable, when, within, p.Output.String())
+		case <-poll.C:
+		}
+	}
+}
+
+// waitForIntakeHoldRenewal observes one holder/token until its expiry advances a whole TTL.
+// Ownership changes return to the caller's original assertion first; a vanished or replaced
+// hold that assertion cannot explain is an error, never an observation of renewal.
+func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged func() bool) error {
+	t.Helper()
+	ctx := testwait.Context(t)
+	read := func() (holder, token string, expiresAt time.Time, err error) {
+		err = pool.QueryRow(ctx, `
+			select holder::text, token, expires_at from duty_holds where name = $1
+		`, "delivery-intake-"+bus.DispatchDeliveryDurable).Scan(&holder, &token, &expiresAt)
+		return
+	}
+	holder, token, expiry, err := read()
+	if err != nil {
+		return fmt.Errorf("read the events intake's hold before its renewal: %w", err)
+	}
+	var observationErr error
+	renewedPast := expiry.Add(intakeHoldTTL)
+	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
+		if bindingChanged() {
+			return time.Time{}, true
+		}
+		nowHolder, nowToken, expiresAt, err := read()
+		if err != nil {
+			observationErr = fmt.Errorf("read the events intake's hold during its renewal: %w", err)
+			return time.Time{}, true
+		}
+		if nowHolder != holder || nowToken != token {
+			observationErr = fmt.Errorf("the events intake's hold changed from holder %s token %q to holder %s token %q before its renewal", holder, token, nowHolder, nowToken)
+			return time.Time{}, true
+		}
+		return expiresAt, !expiresAt.Before(renewedPast)
+	})
+	return observationErr
+}
+
+func twoBuildsBuffers(builds *twoBuilds) func() string {
+	return func() string {
+		return fmt.Sprintf("the %s:\n%s\nthe %s:\n%s",
+			builds.previousName(), builds.previous().Output.String(), builds.currentName(), builds.current().Output.String())
+	}
+}
 
 // consumerBinding is where the durable delivers and whether a subscriber is bound there.
 func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) string {
@@ -626,9 +791,23 @@ func pullRequestNumbers(first, count int) []int {
 // hold, and the restarted process stands by because takeHold refuses a live hold. A build before
 // holds, such as the first-rollout build, delivers under no hold, and the restarted process
 // stands by because it finds the durable bound to a subject no hold recorded (boundElsewhere).
+//
+// Each hand-over drains delivery-events and joins entered counted fake handlers before the next
+// publication or the handling snapshot. Reconcile stays enabled: no eligible partial row may
+// exist at setup or after either drain, and the fake's empty merged search and unlabelled deploy
+// pull requests leave that counted producer inactive. The final snapshot follows the restarted
+// previous process's terminal events-intake decision and the durable's acknowledgement floor.
+//
+// The restarted current process must report a terminal events-intake decision without taking the
+// binding, then do so again after the same holder/token's recorded expiry advances by a whole
+// 15-second hold TTL. Only complete lines of that process's output count; a bind or changed
+// consumer ends an observation immediately for the ownership assertion to reject. These are
+// boundaries on the observed attempts and published work, not on every future poll of a live
+// process. The separate 65-second settings-poll check remains a span.
 func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	seedPullRequestSettings(t, builds)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before publishing")
 	// One App key for both builds; each build calls its own server of the one fake, so each
 	// handling is recorded with the build that did it.
 	fake := startPullRequestFake(300 * time.Millisecond)
@@ -682,6 +861,9 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	}
 	half := pullRequestMessages / 2
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
+	fake.waitCountedIdle(t, 30*time.Second)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
 	// This tree, stopped above, comes back while the previous build delivers from the durable: it
 	// stands by and never takes the binding from it. A previous build from legion-envoy-v30.21.0 on
@@ -689,11 +871,26 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// delivers under no hold, and the restarted build finds the durable bound elsewhere.
 	binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
 	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
-	time.Sleep(standbyWindow)
-	if bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable); bound > 0 || now != binding {
-		t.Errorf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
-			builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
+	waitForIntakeDecision(t, builds.current(), 0, "after the current build restarted", 60*time.Second, nil)
+	requireStandby := func() {
+		t.Helper()
+		if bound, now := boundLines(builds.current(), bus.DispatchDeliveryDurable), consumerBinding(t, js, bus.DispatchDeliveryDurable); bound > 0 || now != binding {
+			t.Fatalf("the restarted %s took %s from the %s, which delivers from it under no hold: the durable was %s and is %s, and the restarted build logged %d binds:\n%s",
+				builds.currentName(), bus.DispatchDeliveryDurable, builds.previousName(), binding, now, bound, builds.current().Output.String())
+		}
 	}
+	requireStandby()
+	bindingChanged := func() bool {
+		return boundLines(builds.current(), bus.DispatchDeliveryDurable) > 0 || consumerBinding(t, js, bus.DispatchDeliveryDurable) != binding
+	}
+	renewalErr := waitForIntakeHoldRenewal(t, builds.database.Pool, bindingChanged)
+	requireStandby()
+	if renewalErr != nil {
+		t.Fatal(renewalErr)
+	}
+	cursor := builds.current().Output.Len()
+	waitForIntakeDecision(t, builds.current(), cursor, "after the events intake's hold renewed past its original expiry", 90*time.Second, bindingChanged)
+	requireStandby()
 	requireBusSettings(t, js, baseline, "after the current build restarted")
 
 	// The previous build, now the holder, stops with the second half part handled; this tree
@@ -706,7 +903,10 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// handled again is counted. A handling a stopping process abandoned is one of them: it is
 	// counted at its read of the first commit, which it made, and NATS delivers that message again,
 	// so the build that took the durable over handles it once more.
-	time.Sleep(5 * time.Second)
+	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", 60*time.Second, nil)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over", 60*time.Second)
+	fake.waitCountedIdle(t, 30*time.Second)
+	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}
 	for index := range handOvers {
