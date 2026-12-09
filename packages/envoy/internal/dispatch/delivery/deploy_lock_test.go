@@ -34,9 +34,9 @@ func seedLiveCheck(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	return issue
 }
 
-// holdOwner begins a transaction that holds issue's owner lock, as every writer of the issue takes
-// it, until the test ends or it is rolled back.
-func holdOwner(t *testing.T, ctx context.Context, pool *store.Pool, issue string) pgx.Tx {
+// holdIssueOwnerLock begins a transaction that holds issue's owner lock, as every writer of the
+// issue takes it, until the test ends or it is rolled back.
+func holdIssueOwnerLock(t *testing.T, ctx context.Context, pool *store.Pool, issue string) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -107,7 +107,7 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
-	holder := holdOwner(t, ctx, pool, issue)
+	holder := holdIssueOwnerLock(t, ctx, pool, issue)
 
 	finishesWithoutWaiting(t, ctx, pool, "the route's deploy write", func() error {
 		_, created, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1))
@@ -148,7 +148,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
-	holder := holdOwner(t, ctx, pool, issues[0])
+	holder := holdIssueOwnerLock(t, ctx, pool, issues[0])
 	fanned := make(chan error, 1)
 	go func() {
 		_, err := FanOutDeploys(ctx, pool, events.NewBroker())

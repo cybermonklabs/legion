@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/StatusChangeEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "$ref": "#/components/schemas/Issue"
+    },
+    "unwritten": {
+      "items": {
+        "enum": [
+          "comment",
+          "recovery_mark"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "issue",
+    "changed"
+  ],
+  "type": "object"
+}
