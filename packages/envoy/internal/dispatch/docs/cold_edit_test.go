@@ -68,7 +68,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 			if lost, verdict := ledger.LostOps(artifactID); !verdict || len(lost) != 0 {
 				t.Fatalf("the write's lost operations = %v (verdict %t), want none, judged on the store", lost, verdict)
 			}
-			got, err := service.Text(context.Background(), artifactID)
+			got, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}

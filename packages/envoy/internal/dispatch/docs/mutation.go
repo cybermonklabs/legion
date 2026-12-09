@@ -1482,38 +1482,40 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 	return dropped
 }
 
-// Text returns the rendered document the caller sees (readDocument).
-func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
+// Text returns the rendered document the caller sees (readDocument) and the grammar that
+// rendering is written in: the cached rendering's, or the render's own.
+func (s *Service) Text(ctx context.Context, artifactID string) (string, bool, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
-		return "", err
+		return "", false, err
 	case read != nil:
-		return read.markdown, nil
+		return read.markdown, read.math, nil
 	case tree == nil:
-		return "", nil
+		return "", false, nil
 	}
-	return documentMarkdown(tree)
+	return documentMarkdownWritingMath(tree)
 }
 
 // TextWithToken returns canonical markdown and a token over its full Proof tree,
 // including inline marks that canonical Markdown does not render. It answers the markdown and
 // the token the document's latest version stored, without reading the document, where that
 // version is still the document's state (storedText); otherwise it takes the document's
-// rendering or renders the tree readDocument returns.
-func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
-	markdown, token, served, err := s.storedText(ctx, artifactID)
+// rendering or renders the tree readDocument returns. math is the grammar that markdown is
+// written in: the stored version's stamp's, the cached rendering's, or the render's own.
+func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, bool, error) {
+	markdown, token, stamp, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
-		return markdown, token, err
+		return markdown, token, pmdoc.StampReadsMath(stamp), err
 	}
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
-		return "", "", err
+		return "", "", false, err
 	case read != nil:
-		return read.markdown, read.token, nil
+		return read.markdown, read.token, read.math, nil
 	case tree == nil:
-		return "", "", nil
+		return "", "", false, nil
 	}
 	return renderTokenTree(tree)
 }
@@ -1616,38 +1618,46 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 	return tree, &loaded, err
 }
 
-func renderTokenTree(tree *pmdoc.Node) (string, string, error) {
-	markdown, err := documentMarkdown(tree)
+// renderTokenTree is tree's markdown, its document token and the grammar the render wrote it in.
+func renderTokenTree(tree *pmdoc.Node) (string, string, bool, error) {
+	markdown, math, err := documentMarkdownWritingMath(tree)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	token, err := nodeToken(tree)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
-	return markdown, token, nil
+	return markdown, token, math, nil
 }
 
 // Blocks returns each stamped block and its byte range in canonical markdown.
 func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
-	_, blocks, err := s.TextWithBlocks(ctx, artifactID)
+	_, blocks, _, err := s.TextWithBlocks(ctx, artifactID)
 	return blocks, err
 }
 
 // TextWithBlocks returns the canonical markdown and blocks of one document snapshot
-// (readDocument), so their byte ranges index that markdown. The block slice is the
-// caller's own: it may write into it (References).
-func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
+// (readDocument), so their byte ranges index that markdown, and the grammar that markdown is
+// written in, from the same read. The block slice is the caller's own: it may write into it
+// (References).
+func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error) {
+	return s.textWithBlocksMath(ctx, artifactID)
+}
+
+// textWithBlocksMath also returns the grammar of that same rendering, including a cached read.
+func (s *Service) textWithBlocksMath(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
-		return "", nil, err
+		return "", nil, false, err
 	case read != nil:
-		return read.markdown, slices.Clone(read.blocks), nil
+		return read.markdown, slices.Clone(read.blocks), read.math, nil
 	case tree == nil:
-		return "", nil, nil
+		return "", nil, false, nil
 	}
-	return documentBlocks(tree)
+	rendered, err := renderDocumentTree(tree)
+	return rendered.markdown, rendered.blocks, rendered.math, err
 }
 
 // TextWithTokenAndBlocks returns canonical markdown, the whole-document token and blocks of one
@@ -1690,9 +1700,9 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a64560898")
 
 // VersionRenderingBlocks is every block of a stored document version, read from that version's
-// own markdown rather than the live tree: the version parsed as a rendering with a block-id mint of
+// own markdown rather than the live tree: the version read by stamp with a block-id mint of
 // its own (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
-// (documentBlocks). The markdown it answers is that rendering, which the blocks' byte ranges index.
+// (renderDocumentTree). It also returns that rendering's grammar; the byte ranges index that markdown.
 // A block whose stored text names its id keeps it, and only a typed block's opening line can name
 // one. The mint names the id of every other block from the stored text: its n-th id, n from 0, is
 // the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace) of stored's hex
@@ -1707,7 +1717,7 @@ var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a645608
 // past time, since the live document holds the present only). A version holding an element this
 // build does not know is a NewerContentError, any other refusal an OutsideSchemaError
 // (documentSchemaError).
-func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error) {
+func VersionRenderingBlocks(stored string, stamp *int) (string, []model.ArtifactBlock, bool, error) {
 	sum := sha256.Sum256([]byte(stored))
 	const prefix = 2*sha256.Size + 1
 	name := make([]byte, prefix, prefix+20)
@@ -1719,28 +1729,29 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 		n++
 		return uuid.NewSHA1(versionBlockIDNamespace, name).String()
 	}
-	tree, err := pmdoc.ParseRenderingWithBlockIDs(stored, mint)
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(stored, stamp, mint)
 	if err != nil {
-		return "", nil, documentSchemaError(err)
+		return "", nil, false, documentSchemaError(err)
 	}
-	return documentBlocks(tree)
+	rendered, err := renderDocumentTree(tree)
+	return rendered.markdown, rendered.blocks, rendered.math, err
 }
 
 // VersionBlocks is the typed blocks of a stored document version (VersionRenderingBlocks), with
-// the rendering their byte ranges index; it is stored unless a renderer before this build's wrote
-// the version otherwise. Only typed blocks are listed, because only a typed block has the same id
+// the rendering their byte ranges index and that render's grammar, which can differ from stamp's
+// grammar. Only typed blocks are listed, because only a typed block has the same id
 // in every read of the version and in every later version that keeps it: an untyped block's id
 // is named from the version's text and its place (VersionRenderingBlocks), so it is the same in
 // each read of one version and moves with any other change of the text.
-func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
-	markdown, blocks, err := VersionRenderingBlocks(stored)
+func VersionBlocks(stored string, stamp *int) (string, []model.ArtifactBlock, bool, error) {
+	markdown, blocks, math, err := VersionRenderingBlocks(stored, stamp)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	typed := slices.DeleteFunc(blocks, func(block model.ArtifactBlock) bool {
 		return !pmdoc.IsTypedBlock(block.Type)
 	})
-	return markdown, typed, nil
+	return markdown, typed, math, nil
 }
 
 // renderDocumentTree validates tree once, refusing it as pmdoc.TableRows does, and reads it
@@ -1758,12 +1769,13 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	return assembleRenderedBlocks(valid, rows, nil)
 }
 
-// renderedDocument holds a tree's canonical markdown, its blocks, and
+// renderedDocument holds a tree's canonical markdown and its grammar, its blocks, and
 // its document token beside the error that refused that token. A tree holding a value no token can
 // encode outside every block still renders, so the document token's error is the caller's to
 // weigh rather than the rendering's.
 type renderedDocument struct {
 	markdown string
+	math     bool
 	blocks   []model.ArtifactBlock
 	token    string
 	tokenErr error
@@ -1785,13 +1797,17 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 	}
 	var markdown string
 	var offsets []pmdoc.BlockOffset
+	var math bool
 	if rendered != nil {
 		markdown, offsets = rendered.markdown, rendered.offsets
+		math = rendered.layout.WritesMath()
 	} else {
-		markdown, offsets, err = documentMarkdownValidWithOffsets(tree)
+		var layout *pmdoc.Layout
+		markdown, offsets, layout, err = documentRenderingValidWithLayout(tree)
 		if err != nil {
 			return renderedDocument{}, err
 		}
+		math = layout.WritesMath()
 	}
 	tables := make(map[string]*model.BlockTable, len(rows))
 	blocks := make([]model.ArtifactBlock, len(offsets))
@@ -1815,7 +1831,7 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 		}
 		blocks[index].Table = table
 	}
-	return renderedDocument{markdown: markdown, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
+	return renderedDocument{markdown: markdown, math: math, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
 }
 
 // blockTable is a table's rows as the API carries them.

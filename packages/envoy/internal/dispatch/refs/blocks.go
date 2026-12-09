@@ -183,23 +183,28 @@ func indexedBefore(ctx context.Context, q Queryer, artifactID string, version in
 // before wrote during the roll, each of which the block-index reconciliation indexes at the latest
 // owed version alone (docs' indexOwedDocument) - and then the text stands since the earliest of
 // the owed versions from which every version up to this one holds a block of that same text, as
-// the renderer cuts the version's stored markdown (versionBlockTexts). So a version that rewrote
-// a block and a later one that left it alone, indexed in one pass, date the change to the first,
-// and the text-change time a reader takes from the row (c-spec-tie) is that
-// version's. The owed versions are read newest first and only while some block still matches, and
-// not at all on the request path. The read is the plan's, in its write's read phase.
-func textSince(ctx context.Context, q Queryer, artifactID string, version int, versionAt time.Time, indexedBefore int, bodies []*string) ([]int32, []time.Time, error) {
+// the renderer cuts the version's stored markdown (versionBlockTexts), in a version whose stamp
+// reads it in this version's grammar (math, pmdoc.StampReadsMath) unless the text holds no `$`
+// (pmdoc.ReadsAlikeInEitherGrammar). So a version that rewrote a block and a later one that left
+// it alone, indexed in one pass, date the change to the first, and the text-change time a reader
+// takes from the row (c-spec-tie) is that version's. The owed versions are read newest first and
+// only while some block still matches, and not at all on the request path. The read is the plan's,
+// in its write's read phase.
+func textSince(ctx context.Context, q Queryer, artifactID string, version int, versionAt time.Time, math bool, indexedBefore int, bodies []*string) ([]int32, []time.Time, error) {
 	since := make([]int32, len(bodies))
 	at := make([]time.Time, len(bodies))
-	pending := make([]int, len(bodies))
 	for index := range bodies {
-		since[index], at[index], pending[index] = int32(version), versionAt, index
+		since[index], at[index] = int32(version), versionAt
 	}
 	if indexedBefore >= version-1 {
 		return since, at, nil
 	}
+	pending := make([]int, len(bodies))
+	for index := range pending {
+		pending[index] = index
+	}
 	rows, err := q.Query(ctx, `
-		select number, markdown, created_at from artifact_versions
+		select number, markdown, renderer_version, created_at from artifact_versions
 		where artifact_id = $1::uuid and number > $2 and number < $3 and markdown is not null
 		order by number desc
 	`, artifactID, indexedBefore, version)
@@ -210,14 +215,16 @@ func textSince(ctx context.Context, q Queryer, artifactID string, version int, v
 	for len(pending) > 0 && rows.Next() {
 		var number int32
 		var markdown string
+		var stamp *int
 		var created time.Time
-		if err := rows.Scan(&number, &markdown, &created); err != nil {
+		if err := rows.Scan(&number, &markdown, &stamp, &created); err != nil {
 			return nil, nil, fmt.Errorf("read a version of %s no pass indexed: %w", artifactID, err)
 		}
-		held := versionBlockTexts(markdown)
+		held, sameGrammar := versionBlockTexts(markdown, stamp), pmdoc.StampReadsMath(stamp) == math
 		standing := pending[:0]
 		for _, index := range pending {
-			if _, holds := held[*bodies[index]]; holds {
+			body := *bodies[index]
+			if _, holds := held[body]; holds && (sameGrammar || pmdoc.ReadsAlikeInEitherGrammar(body)) {
 				since[index], at[index] = number, created
 				standing = append(standing, index)
 			}
@@ -232,10 +239,11 @@ func textSince(ctx context.Context, q Queryer, artifactID string, version int, v
 }
 
 // versionBlockTexts is the text of every block of a version's stored markdown, as the renderer
-// cuts it for the block index: the markdown read back (pmdoc.ParseRendering) and rendered with its
-// block offsets. A version that does not read back holds no block textSince can match.
-func versionBlockTexts(markdown string) map[string]struct{} {
-	tree, err := pmdoc.ParseRendering(markdown)
+// cuts it for the block index: the markdown read back by its renderer version stamp
+// (pmdoc.ParseStoredRendering, nil for none) and rendered with its block offsets. A version that
+// does not read back holds no block textSince can match.
+func versionBlockTexts(markdown string, stamp *int) map[string]struct{} {
+	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
 		return nil
 	}
@@ -660,7 +668,7 @@ func (b *BlockIndexing) planTextSince(ctx context.Context, q Queryer, index Bloc
 	if err != nil {
 		return err
 	}
-	if b.since, b.sinceAt, err = textSince(ctx, q, b.artifactID, b.version, b.versionAt, before, b.texts[:len(b.ids)]); err != nil {
+	if b.since, b.sinceAt, err = textSince(ctx, q, b.artifactID, b.version, b.versionAt, b.math, before, b.texts[:len(b.ids)]); err != nil {
 		return err
 	}
 	copy(b.textVersions, b.since)

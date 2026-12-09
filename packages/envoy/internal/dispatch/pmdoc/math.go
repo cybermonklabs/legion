@@ -121,11 +121,15 @@ func holdsMath(node *Node) bool {
 	return false
 }
 
-// parseMathRendering is ParseRendering of markdown the renderer wrote, reading a formula between
-// dollars as a math_inline and a dollar fence as a math_block where readMath says so and as text
-// where it does not, whatever this build creates, and a fence whose language is math as code.
-func parseMathRendering(markdown string, readMath bool) (*Node, error) {
-	doc, err := parseMarkdown(blockReader.withMath(readMath, true), markdown, fromStart, true, "", readBackBudget(), nil)
+// ParseRendered reads markdown the server rendered from an existing tree, in the grammar that
+// render used (WritesMath, Layout.WritesMath; a stored version's stamp, ParseStoredRendering):
+// a formula between dollars as a math_inline and a dollar fence as a math_block where math says
+// so and as text where it does not, whatever this build creates, and a fence whose language is
+// math as code. Its tables' padding spends the read-back's budget. It is no reader of fresh
+// request input: a write's markdown keeps its write parser and this build's creation gate, so a
+// write admits no syntax this build does not create.
+func ParseRendered(markdown string, math bool) (*Node, error) {
+	doc, err := parseMarkdown(blockReader.withMath(math, true), markdown, fromStart, true, "", readBackBudget(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +140,7 @@ func parseMathRendering(markdown string, readMath bool) (*Node, error) {
 // ParseStoredRendering is ParseRendering of a stored rendering whose version's renderer_version is
 // rendererVersion, nil where no renderer stamped it, read by its stamp alone and never by what this
 // build creates. A rendering stamped at or above MathRendererVersion is read with both math nodes,
-// as the read-back of a tree holding math reads them (parseMathRendering): its writer used the
+// as the read-back of a tree holding math reads them (ParseRendered): its writer used the
 // math grammar (WritesMath), so it escaped each text dollar that would read as a formula, and
 // every formula the rendering spells is one its tree held. Read as ParseRendering reads it on a
 // build that does not create math, each formula would become text, which a creating build then
@@ -148,7 +152,7 @@ func parseMathRendering(markdown string, readMath bool) (*Node, error) {
 // what this build creates as any write is, and keeps a formula only where the document already
 // holds it (refuseUncreatable, UpdateHolding).
 func ParseStoredRendering(markdown string, rendererVersion *int) (*Node, error) {
-	return parseMathRendering(markdown, StampReadsMath(rendererVersion))
+	return ParseRendered(markdown, StampReadsMath(rendererVersion))
 }
 
 // StampReadsMath reports whether a stored rendering stamped stamp (a version's renderer_version,
@@ -162,7 +166,7 @@ func StampReadsMath(stamp *int) bool {
 
 // ReadsAlikeInEitherGrammar reports whether markdown, a stored rendering or a slice of one, reads
 // as one tree in the math grammar and in the base grammar, as a stored rendering is read
-// (parseMathRendering, a math-language fence as code in both): where it holds no `$`, the one byte
+// (ParseRendered, a math-language fence as code in both): where it holds no `$`, the one byte
 // either math parser opens on (mathInlineParser's and mathBlockParser's Trigger), the two reads
 // are one parse. Markdown holding a `$` may read otherwise in the two, as `$y$` does, a formula in
 // one and text in the other.

@@ -16,23 +16,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// indexedBlock is a block row of a document's index: its id, type and text's sha256 (hex).
+// indexedBlock is a block row of a document's index, with its changed version's grammar.
 type indexedBlock struct {
 	id, typ, sum string
+	math         bool
 }
 
 // indexedBlocks is each block row the index holds for document artifactID, by id, read in the
 // caller's transaction, which holds the document's owner lock.
 func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexedBlock, error) {
 	rows, err := tx.Query(ctx, `
-		select block_id, type, text_sha256 from document_blocks where artifact_id = $1 order by block_id
+		select b.block_id, b.type, b.text_sha256, v.renderer_version
+		from document_blocks b
+		left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
+		where b.artifact_id = $1 order by b.block_id
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the indexed blocks of %s: %w", artifactID, err)
 	}
 	indexed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (indexedBlock, error) {
 		var block indexedBlock
-		err := row.Scan(&block.id, &block.typ, &block.sum)
+		var stamp *int
+		err := row.Scan(&block.id, &block.typ, &block.sum, &stamp)
+		block.math = pmdoc.StampReadsMath(stamp)
 		return block, err
 	})
 	if err != nil {
@@ -45,8 +51,8 @@ func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexed
 // document's live text has moved past its latest version, whatever its issue's status
 // (windowDocument): the version's own stored rendering, with only the blocks the index's rows or
 // the live document also hold (closedVersionBlocks), read in the caller's transaction, which
-// holds the document owner's lock. live and liveBlocks are the document as the server serves it
-// (TextWithBlocks).
+// holds the document owner's lock. live, liveBlocks and liveMath come from one document read.
+// stamp is the stored version's renderer_version, nil where no renderer stamped it.
 //
 // A version this build cannot read back is no reason to leave the document without windows for
 // ever: the failure is logged under warning, to logger (logTo), with artifactID and the error, and
@@ -56,15 +62,18 @@ func heldVersionBlocks(
 	ctx context.Context,
 	logger *slog.Logger,
 	tx pgx.Tx,
-	artifactID, stored, live string,
+	artifactID, stored string,
+	stamp *int,
+	live string,
 	liveBlocks []model.ArtifactBlock,
+	liveMath bool,
 	warning string,
 ) (string, []model.ArtifactBlock, error) {
 	indexRows, err := indexedBlocks(ctx, tx, artifactID)
 	if err != nil {
 		return "", nil, err
 	}
-	held, heldBlocks, err := closedVersionBlocks(stored, live, liveBlocks, indexRows)
+	held, heldBlocks, err := closedVersionBlocks(stored, stamp, live, liveBlocks, liveMath, indexRows)
 	if err != nil {
 		logTo(logger).Warn(warning, "artifact", artifactID, "error", err)
 		return stored, nil, nil
@@ -74,9 +83,9 @@ func heldVersionBlocks(
 
 // closedVersionBlocks is the rendering of the version whose stored markdown is stored, with each
 // block of it that a row of the document's index (indexed, by id) or a block of the live document
-// - live, with liveBlocks (TextWithBlocks) - accounts for, under that row's or live block's id. A
-// block of the version that neither accounts for, and a live block that matches no block of it,
-// are left out, so each block written from this rendering is text that version holds.
+// - live, with liveBlocks and liveMath from one read (textWithBlocksMath) - accounts for, under
+// that row's or live block's id. A block neither accounts for is left out. The version is parsed
+// by its renderer_version (stamp), and dollar-bearing text matches only within its grammar.
 //
 // The passes run in order, each matching only blocks the passes before it left unmatched: typed
 // blocks by id (matchTypedBlocks); the rows, first aligned with the live blocks that have one
@@ -91,8 +100,8 @@ func heldVersionBlocks(
 // block this version changed - and whose block's live text the version does not hold either
 // matches no block, so nothing written from this rendering covers that block, although this
 // version holds it.
-func closedVersionBlocks(stored, live string, liveBlocks []model.ArtifactBlock, indexed []indexedBlock) (string, []model.ArtifactBlock, error) {
-	tree, err := pmdoc.ParseRendering(stored)
+func closedVersionBlocks(stored string, stamp *int, live string, liveBlocks []model.ArtifactBlock, liveMath bool, indexed []indexedBlock) (string, []model.ArtifactBlock, error) {
+	tree, err := pmdoc.ParseStoredRendering(stored, stamp)
 	if err != nil {
 		return "", nil, err
 	}
@@ -100,8 +109,8 @@ func closedVersionBlocks(stored, live string, liveBlocks []model.ArtifactBlock, 
 	if err != nil {
 		return "", nil, err
 	}
-	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
-	match.readLive(live, match.matchTypedBlocks())
+	match := newVersionMatch(markdown, offsets, pmdoc.StampReadsMath(stamp), liveBlocks, indexed)
+	match.readLive(live, liveMath, match.matchTypedBlocks())
 	anchors := match.alignRows()
 	match.claimRows(indexed)
 	match.alignGaps(anchors)
@@ -115,6 +124,7 @@ func closedVersionBlocks(stored, live string, liveBlocks []model.ArtifactBlock, 
 type versionMatch struct {
 	markdown   string
 	offsets    []pmdoc.BlockOffset
+	math       bool
 	liveBlocks []model.ArtifactBlock
 	// firstHolder is, by id, the index in liveBlocks of the first block holding it.
 	firstHolder map[string]int
@@ -126,6 +136,9 @@ type versionMatch struct {
 	used map[string]bool
 	// sums is each block of the version's type and text sha256.
 	sums []string
+	// dollarSums names the type and text sums whose matching also depends on grammar.
+	// It is nil when no indexed row has a different grammar or every version block is dollar-free.
+	dollarSums map[string]bool
 	// versionUntyped is the index in offsets of each untyped block of the version, in document
 	// order, and versionKeys its type and text.
 	versionUntyped []int
@@ -139,10 +152,11 @@ type versionMatch struct {
 
 // newVersionMatch lists the version's blocks and the live blocks' first holders, with no block
 // matched yet.
-func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []model.ArtifactBlock, indexed []indexedBlock) *versionMatch {
+func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, math bool, liveBlocks []model.ArtifactBlock, indexed []indexedBlock) *versionMatch {
 	match := &versionMatch{
 		markdown:    markdown,
 		offsets:     offsets,
+		math:        math,
 		liveBlocks:  liveBlocks,
 		firstHolder: make(map[string]int, len(liveBlocks)),
 		rows:        make(map[string]indexedBlock, len(indexed)),
@@ -155,18 +169,36 @@ func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []
 			match.firstHolder[block.ID] = index
 		}
 	}
+	rowGrammarDiffers := false
 	for _, row := range indexed {
 		match.rows[row.id] = row
+		rowGrammarDiffers = rowGrammarDiffers || row.math != math
 	}
 	for index, offset := range offsets {
 		body := markdown[offset.From:offset.To]
-		match.sums[index] = offset.Type + "\x00" + refs.BlockTextSum(body)
+		sum := offset.Type + "\x00" + refs.BlockTextSum(body)
+		if rowGrammarDiffers && !pmdoc.ReadsAlikeInEitherGrammar(body) {
+			if match.dollarSums == nil {
+				match.dollarSums = make(map[string]bool)
+			}
+			match.dollarSums[sum] = true
+		}
+		match.sums[index] = sum
 		if !pmdoc.IsTypedBlock(offset.Type) {
 			match.versionUntyped = append(match.versionUntyped, index)
 			match.versionKeys = append(match.versionKeys, offset.Type+"\x00"+body)
 		}
 	}
 	return match
+}
+
+// rowKey uses a row's changed-version grammar only for sums of dollar-bearing version blocks.
+func (m *versionMatch) rowKey(row indexedBlock) string {
+	key := row.typ + "\x00" + row.sum
+	if row.math != m.math && m.dollarSums[key] {
+		key += "\x00"
+	}
+	return key
 }
 
 // take gives the version's block at index the id, and reports whether it did. It is the one place
@@ -205,13 +237,18 @@ func (m *versionMatch) matchTypedBlocks() map[string]string {
 // its type and its text in live with each typed block inside it read as the version's text of that
 // block (typedTexts), so a block holding an ask whose state was written since the version still
 // matches.
-func (m *versionMatch) readLive(live string, typedTexts map[string]string) {
+func (m *versionMatch) readLive(live string, math bool, typedTexts map[string]string) {
 	for index, block := range m.liveBlocks {
 		if pmdoc.IsTypedBlock(block.Type) || m.firstHolder[block.ID] != index {
 			continue
 		}
 		m.liveUntyped = append(m.liveUntyped, index)
-		m.liveKeys = append(m.liveKeys, block.Type+"\x00"+versionText(live, m.liveBlocks, index, typedTexts))
+		body := versionText(live, m.liveBlocks, index, typedTexts)
+		key := block.Type + "\x00" + body
+		if math != m.math && !pmdoc.ReadsAlikeInEitherGrammar(body) {
+			key += "\x00"
+		}
+		m.liveKeys = append(m.liveKeys, key)
 	}
 }
 
@@ -238,7 +275,7 @@ func (m *versionMatch) alignRows() [][2]int {
 	var liveIndexed []int
 	for at, index := range m.liveUntyped {
 		if row, held := m.rows[m.liveBlocks[index].ID]; held {
-			liveSums = append(liveSums, row.typ+"\x00"+row.sum)
+			liveSums = append(liveSums, m.rowKey(row))
 			liveIndexed = append(liveIndexed, at)
 		}
 	}
@@ -271,7 +308,7 @@ func (m *versionMatch) claimRows(indexed []indexedBlock) {
 	slices.SortStableFunc(indexed, func(a, b indexedBlock) int { return cmp.Compare(rank(a.id), rank(b.id)) })
 	holders := make(map[string][]string, len(indexed))
 	for _, row := range indexed {
-		key := row.typ + "\x00" + row.sum
+		key := m.rowKey(row)
 		holders[key] = append(holders[key], row.id)
 	}
 	for index, offset := range m.offsets {

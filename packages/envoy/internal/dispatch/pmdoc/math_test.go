@@ -198,6 +198,45 @@ func TestMathStoredRenderingReadsFormulasOnlyFromMathRendererVersion(t *testing.
 	}
 }
 
+func TestParseRenderedUsesTheKnownGrammarOnEitherBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	for _, build := range mathBuilds {
+		for _, row := range []struct {
+			name, markdown, typ string
+			math                bool
+			formulas            []string
+		}{
+			{"base text dollars", "$x$\n", "paragraph", false, nil},
+			{"inline formula", "$x$\n", "paragraph", true, []string{"math_inline x"}},
+			{"math-language code", "```math\n$x$\n```\n", "code_block", true, nil},
+			{"opaque display source", "$$\n:::not_a_document_block{#literal}\n$$\n", "math_block", true, []string{"math_block :::not_a_document_block{#literal}"}},
+		} {
+			t.Run(build.name+"/"+row.name, func(t *testing.T) {
+				onMathBuild(build.creating, func() {
+					tree, err := ParseRendered(row.markdown, row.math)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var formulas []string
+					Walk(tree, func(node *Node) bool {
+						if node.Type == "math_inline" || node.Type == "math_block" {
+							formulas = append(formulas, node.Type+" "+MathSource(node))
+						}
+						return true
+					})
+					if len(tree.Children) != 1 || tree.Children[0].Type != row.typ || !slices.Equal(formulas, row.formulas) {
+						t.Fatalf("known rendering %q read as %+v with formulas %q, want one %s with %q",
+							row.markdown, tree.Children, formulas, row.typ, row.formulas)
+					}
+					if _, err := ParseRendered(":::not_a_document_block{#literal}\n", row.math); err == nil {
+						t.Fatal("a known rendering must still refuse unsupported document syntax outside a formula")
+					}
+				})
+			})
+		}
+	}
+}
+
 // Markdown that holds no `$` reads as one tree in the math grammar and in the base grammar, as a
 // stored rendering is read (ReadsAlikeInEitherGrammar), which the block index takes a block's
 // unchanged sum by across a version of the other grammar; markdown holding a `$` may not, as
@@ -209,16 +248,16 @@ func TestReadsAlikeInEitherGrammarIsTheStoredReadWithoutADollar(t *testing.T) {
 		"- a\n  - b\n\n> quoted \\\\ text\n",
 		"| a | b |\n| --- | --- |\n| 1 | 2 |\n",
 	} {
-		base, baseErr := parseMathRendering(markdown, false)
-		formulas, mathErr := parseMathRendering(markdown, true)
+		base, baseErr := ParseRendered(markdown, false)
+		formulas, mathErr := ParseRendered(markdown, true)
 		if !ReadsAlikeInEitherGrammar(markdown) || baseErr != nil || mathErr != nil || !base.Equal(formulas) {
 			t.Errorf("%q reads alike %t: base %v, math %v, one tree %t; want one tree in either grammar",
 				markdown, ReadsAlikeInEitherGrammar(markdown), baseErr, mathErr, baseErr == nil && mathErr == nil && base.Equal(formulas))
 		}
 	}
 	const formula = "$y$\n"
-	base, baseErr := parseMathRendering(formula, false)
-	formulas, mathErr := parseMathRendering(formula, true)
+	base, baseErr := ParseRendered(formula, false)
+	formulas, mathErr := ParseRendered(formula, true)
 	if ReadsAlikeInEitherGrammar(formula) || baseErr != nil || mathErr != nil || base.Equal(formulas) {
 		t.Fatalf("%q reads alike %t and as one tree in both grammars (%v, %v); want it read apart", formula, ReadsAlikeInEitherGrammar(formula), baseErr, mathErr)
 	}
@@ -508,7 +547,7 @@ func mathFailedLookahead(openers int) string {
 }
 
 // parseCreatingMath is Parse of markdown as a build that creates math reads it, as
-// parseMathRendering(markdown, true) is ParseRendering's. It asks this parse for the math reading
+// ParseRendered(markdown, true) is ParseRendering's. It asks this parse for the math reading
 // rather than through CreateStagedForTest: a counted leaf's parent runs the leaf's operation beside
 // the package's other tests, which that process-wide switch would reach.
 func parseCreatingMath(markdown string) (*Node, error) {
@@ -580,7 +619,7 @@ func mathHeldGroupShapes() []countedShape {
 
 // readingMath is ParseRendering of markdown as a build that creates math reads it.
 func readingMath(markdown string) (*Node, error) {
-	return parseMathRendering(markdown, true)
+	return ParseRendered(markdown, true)
 }
 
 // mathLookaheadShape counts parse(body(n)), at openers/growthStep and openers openers. At each

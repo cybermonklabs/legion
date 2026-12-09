@@ -70,7 +70,7 @@ func awaitRecovered(t *testing.T, service *Service, artifactID string) {
 
 func requireText(t *testing.T, service *Service, artifactID, want string) {
 	t.Helper()
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != want {
+	if got, _, err := service.Text(context.Background(), artifactID); err != nil || got != want {
 		t.Fatalf("document = %q (%v), want %q", got, err, want)
 	}
 }

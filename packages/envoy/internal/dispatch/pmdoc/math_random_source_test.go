@@ -183,7 +183,7 @@ func TestMathSeededSourcesKeepTheirCanonicalFormAndReadBack(t *testing.T) {
 		if cell {
 			markdown = "| h |\n| --- |\n| " + strings.TrimSuffix(markdown, "\n") + " |\n"
 		}
-		tree, err := parseMathRendering(markdown, true)
+		tree, err := ParseRendered(markdown, true)
 		var sources []string
 		if err == nil {
 			sources = formulaSources(tree, "math_inline")

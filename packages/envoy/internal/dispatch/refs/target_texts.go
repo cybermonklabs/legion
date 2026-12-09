@@ -25,8 +25,8 @@ type DocumentBlock struct {
 // the lens read answers for it and its loader cuts its name from (standingText). A target of any
 // other kind is passed over, and a block no current version or revision holds has no entry, which
 // is the block TargetNames answers nothing for either. Its second answer is, by target, where each
-// document's block it holds a text of stands (DocumentBlock), read by the statement that reads
-// the text; it holds no other kind of block.
+// document's block it holds a text of stands (DocumentBlock); its third is that text's renderer
+// stamp, read from its version in the same row as the text. Neither holds other kinds of block.
 //
 // A finding's text is read off its own node in the store, whose row says who may see it, so its
 // statement holds each row to the condition the finding's loader (loadReasoningNodes) holds it to
@@ -40,29 +40,32 @@ type DocumentBlock struct {
 // which stops at the block's stored excerpt: each kind is read in one statement whatever the
 // number of targets, so a batch costs a statement per kind of block it names and none for a
 // kind it does not.
-func BlockTexts(ctx context.Context, q Queryer, who model.Actor, targets []Target) (map[Target]string, map[Target]DocumentBlock, error) {
+func BlockTexts(ctx context.Context, q Queryer, who model.Actor, targets []Target) (map[Target]string, map[Target]DocumentBlock, map[Target]*int, error) {
 	ids := map[string][]string{}
 	for _, target := range targets {
 		ids[target.Kind] = append(ids[target.Kind], target.ID)
 	}
 	texts := make(map[Target]string, len(targets))
 	var documents map[Target]DocumentBlock
+	var stamps map[Target]*int
 	if nodes := ids["block"]; len(nodes) > 0 {
 		rows, err := q.Query(ctx, `
-			select d.node_id, d.artifact_id::text, d.block_id, held.text
+			select d.node_id, d.artifact_id::text, d.block_id, held.text, v.renderer_version
 			from document_blocks d
 			join lateral (
-				select t.text from document_block_texts t
+				select t.text, t.version from document_block_texts t
 				where t.artifact_id = d.artifact_id and t.block_id = d.block_id
 				order by t.version desc limit 1
 			) held on true
+			left join artifact_versions v on v.artifact_id = d.artifact_id and v.number = held.version
 			where d.node_id = any($1) and held.text is not null`, nodes)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read the texts of document blocks: %w", err)
+			return nil, nil, nil, fmt.Errorf("read the texts of document blocks: %w", err)
 		}
 		documents = make(map[Target]DocumentBlock, len(nodes))
-		if err := scanDocumentBlockTexts(rows, texts, documents); err != nil {
-			return nil, nil, fmt.Errorf("read the texts of document blocks: %w", err)
+		stamps = make(map[Target]*int, len(nodes))
+		if err := scanDocumentBlockTexts(rows, texts, documents, stamps); err != nil {
+			return nil, nil, nil, fmt.Errorf("read the texts of document blocks: %w", err)
 		}
 	}
 	for _, item := range itemKinds {
@@ -73,11 +76,11 @@ func BlockTexts(ctx context.Context, q Queryer, who model.Actor, targets []Targe
 		}
 		tables, err := item.tables()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if !tables.revisions() {
 			if err := messageBlockTexts(ctx, q, kind, nodes, texts); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			continue
 		}
@@ -91,10 +94,10 @@ func BlockTexts(ctx context.Context, q Queryer, who model.Actor, targets []Targe
 			) held on true
 			where b.node_id = any($1) and b.position is not null and held.text is not null`, nodes)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
+			return nil, nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
 		}
 		if err := scanBlockTexts(rows, kind, texts); err != nil {
-			return nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
+			return nil, nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
 		}
 	}
 	if nodes := ids[graphstore.KindLensBlock]; len(nodes) > 0 {
@@ -104,25 +107,27 @@ func BlockTexts(ctx context.Context, q Queryer, who model.Actor, targets []Targe
 			where `+heldNodesWhere(graphstore.KindLensBlock),
 			StoredKindOf(graphstore.KindLensBlock), nodes, graphstore.StateGone, VisibilityArg(who))
 		if err != nil {
-			return nil, nil, fmt.Errorf("read the texts of findings: %w", err)
+			return nil, nil, nil, fmt.Errorf("read the texts of findings: %w", err)
 		}
 		if err := scanBlockTexts(rows, graphstore.KindLensBlock, texts); err != nil {
-			return nil, nil, fmt.Errorf("read the texts of findings: %w", err)
+			return nil, nil, nil, fmt.Errorf("read the texts of findings: %w", err)
 		}
 	}
-	return texts, documents, nil
+	return texts, documents, stamps, nil
 }
 
-func scanDocumentBlockTexts(rows pgx.Rows, texts map[Target]string, documents map[Target]DocumentBlock) error {
+func scanDocumentBlockTexts(rows pgx.Rows, texts map[Target]string, documents map[Target]DocumentBlock, stamps map[Target]*int) error {
 	defer rows.Close()
 	for rows.Next() {
 		var nodeID, held string
 		var document DocumentBlock
-		if err := rows.Scan(&nodeID, &document.ArtifactID, &document.BlockID, &held); err != nil {
+		var stamp *int
+		if err := rows.Scan(&nodeID, &document.ArtifactID, &document.BlockID, &held, &stamp); err != nil {
 			return err
 		}
 		target := Target{Kind: "block", ID: nodeID}
 		texts[target], documents[target] = held, document
+		stamps[target] = stamp
 	}
 	return rows.Err()
 }

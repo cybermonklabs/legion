@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -326,4 +327,56 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	}
 	wantCount(t, "first issue", progressOf(t, handler, keys[0]).Tasks, 1, 2)
 	wantCount(t, "last issue", progressOf(t, handler, keys[issues-1]).Tasks, 1, 2)
+}
+
+// An issue read at a cut recounts a drifted version in that version's grammar, including a math
+// fence whose body looks like task items in the base grammar.
+func TestIssueProgressAtTheCutUsesTheStoredStampOnEitherBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	base, math := 4, 100
+	rows := []struct {
+		project, key, artifactID string
+		stamp                    *int
+		total                    int
+	}{
+		{project: "TPMU", total: 2},
+		{project: "TPMB", stamp: &base, total: 2},
+		{project: "TPMM", stamp: &math},
+	}
+	for index := range rows {
+		issue := createInteractionIssue(t, handler, rows[index].project, "Task progress at the cut", "- [x] before\n")
+		rows[index].key, rows[index].artifactID = issue.Key, issue.PrimaryArtifactID
+	}
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	for _, row := range rows {
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into artifact_versions (artifact_id, number, markdown, renderer_version, authors, doc_update_version)
+			values ($1, 2, $2, $3, '[]',
+				coalesce((select max(version) from doc_updates where artifact_id = $1), 0))
+		`, row.artifactID, "$$\n- [ ] x\n- [x] y\n$$\n", row.stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	for _, creating := range []bool{false, true} {
+		t.Run(fmt.Sprintf("creating=%t", creating), func(t *testing.T) {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			for _, row := range rows {
+				read, _ := readAsAlice[struct {
+					Progress model.IssueProgress `json:"progress"`
+				}](t, handler, withAsOf(t, "/api/v1/issues/"+row.key, cut))
+				if row.total == 0 {
+					wantNull(t, row.project+" tasks at the cut", read.Progress.Tasks)
+				} else {
+					wantCount(t, row.project+" tasks at the cut", read.Progress.Tasks, 1, row.total)
+				}
+			}
+		})
+	}
 }

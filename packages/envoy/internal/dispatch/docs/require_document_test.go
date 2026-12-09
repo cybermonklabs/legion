@@ -20,7 +20,7 @@ import (
 // the seed's settlement, which then stores the seed's text first and the write's after it.
 func requireDocument(t *testing.T, service *Service, artifactID, want, what string) {
 	t.Helper()
-	read, err := service.Text(context.Background(), artifactID)
+	read, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the document: %v", err)
 	}
@@ -46,7 +46,7 @@ func requireDocument(t *testing.T, service *Service, artifactID, want, what stri
 // latest is the one before the seed, or the seed's own if a settlement has stored it since.
 func requireUnchanged(t *testing.T, service *Service, artifactID, before, markdown, what string) {
 	t.Helper()
-	read, err := service.Text(context.Background(), artifactID)
+	read, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the document: %v", err)
 	}

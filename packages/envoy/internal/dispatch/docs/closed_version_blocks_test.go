@@ -31,7 +31,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 			}
 			sum := refs.BlockTextSum(live[liveBlocks[0].From:liveBlocks[0].To])
 			indexed := []indexedBlock{{id: "p1", typ: "paragraph", sum: sum}, {id: "p2", typ: "paragraph", sum: sum}}
-			markdown, blocks, err := closedVersionBlocks("Foo.\n\nFoo.\n", live, liveBlocks, indexed)
+			markdown, blocks, err := closedVersionBlocks("Foo.\n\nFoo.\n", nil, live, liveBlocks, false, indexed)
 			if err != nil {
 				t.Fatalf("match the version's blocks: %v", err)
 			}
@@ -56,7 +56,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []model.ArtifactBlock) {
 	t.Helper()
 	ctx := context.Background()
-	live, liveBlocks, err := service.TextWithBlocks(ctx, artifactID)
+	live, liveBlocks, liveMath, err := service.textWithBlocksMath(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read the live document %s: %v", artifactID, err)
 	}
@@ -69,16 +69,17 @@ func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []
 		t.Fatalf("lock the owner of %s: %v", artifactID, err)
 	}
 	var stored string
+	var stamp *int
 	if err := tx.QueryRow(ctx, `
-		select markdown from artifact_versions
+		select markdown, renderer_version from artifact_versions
 		where artifact_id = $1 and markdown is not null order by number desc limit 1
-	`, artifactID).Scan(&stored); err != nil {
+	`, artifactID).Scan(&stored, &stamp); err != nil {
 		t.Fatalf("read the latest version of %s: %v", artifactID, err)
 	}
-	if live == stored {
+	if live == stored && (liveMath == pmdoc.StampReadsMath(stamp) || pmdoc.ReadsAlikeInEitherGrammar(stored)) {
 		t.Fatalf("the live text of %s is its latest version's, want it ahead: %q", artifactID, live)
 	}
-	markdown, blocks, err := heldVersionBlocks(ctx, nil, tx, artifactID, stored, live, liveBlocks,
+	markdown, blocks, err := heldVersionBlocks(ctx, nil, tx, artifactID, stored, stamp, live, liveBlocks, liveMath,
 		"test: cannot read back a document version")
 	if err != nil {
 		t.Fatalf("render the latest version of %s: %v", artifactID, err)
@@ -139,7 +140,7 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 		t.Fatalf("the sweep marked %+v, want %+v", marked, want)
 	}
 	closeDocumentRoom(t, service, spec)
-	live, liveBlocks, err := service.TextWithBlocks(ctx, spec)
+	live, liveBlocks, _, err := service.TextWithBlocks(ctx, spec)
 	if err != nil {
 		t.Fatalf("read the live document: %v", err)
 	}
@@ -219,7 +220,7 @@ func TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows(t *testing.T) {
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
 		t.Fatalf("indexing version 1: tick = %#v", tick)
 	}
-	first, firstBlocks, err := service.TextWithBlocks(ctx, spec)
+	first, firstBlocks, _, err := service.TextWithBlocks(ctx, spec)
 	if err != nil {
 		t.Fatalf("read the live document: %v", err)
 	}
@@ -240,7 +241,7 @@ func TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows(t *testing.T) {
 	})
 	waitForLandedAppends(t, service, spec)
 	closeDocumentRoom(t, service, spec)
-	live, liveBlocks, err := service.TextWithBlocks(ctx, spec)
+	live, liveBlocks, _, err := service.TextWithBlocks(ctx, spec)
 	if err != nil {
 		t.Fatalf("read the live document: %v", err)
 	}
@@ -299,7 +300,7 @@ func TestClosedVersionBlocksMatchesRepeatedTextWithNoRowOnlyWhenItsCountsAgree(t
 			if len(liveBlocks) != len(test.live) {
 				t.Fatalf("the live document renders blocks %#v, want %d", liveBlocks, len(test.live))
 			}
-			markdown, blocks, err := closedVersionBlocks(stored, live, liveBlocks, nil)
+			markdown, blocks, err := closedVersionBlocks(stored, nil, live, liveBlocks, false, nil)
 			if err != nil {
 				t.Fatalf("match the version's blocks: %v", err)
 			}
@@ -336,7 +337,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
 				t.Fatalf("indexing version 1: tick = %#v", tick)
 			}
-			first, firstBlocks, err := service.TextWithBlocks(ctx, spec)
+			first, firstBlocks, _, err := service.TextWithBlocks(ctx, spec)
 			if err != nil {
 				t.Fatalf("read the live document: %v", err)
 			}
@@ -396,7 +397,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 					}
 				}
 			}
-			live, liveBlocks, err := service.TextWithBlocks(ctx, spec)
+			live, liveBlocks, _, err := service.TextWithBlocks(ctx, spec)
 			if err != nil {
 				t.Fatalf("read the live document: %v", err)
 			}
@@ -429,6 +430,46 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 				if texts[index] == "" || texts[index] != liveTexts[id] {
 					t.Errorf("the version's paragraph %q is under live id %s, which holds %q", texts[index], id, liveTexts[id])
 				}
+			}
+		})
+	}
+}
+
+// Every text-matching pass rejects dollar-bearing text in another grammar. Dollar-free text
+// still matches, whether it is claimed from a row or compared with a live block.
+func TestClosedVersionBlocksRejectsDollarTextInAnotherGrammarInEveryPass(t *testing.T) {
+	t.Parallel()
+	stamp := pmdoc.MathRendererVersion
+	for _, mode := range []string{"live gap", "live leftovers", "aligned row", "unplaced row"} {
+		t.Run(mode, func(t *testing.T) {
+			children := []*pmdoc.Node{paragraphNode("literal", "$x$"), paragraphNode("control", "Control.")}
+			stored := "$x$\n\nControl.\n"
+			if mode == "live leftovers" {
+				children = append(children, paragraphNode("literal-again", "$x$"))
+				stored += "\n$x$\n"
+			}
+			live, liveBlocks, err := documentBlocks(&pmdoc.Node{Type: "doc", Children: children})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var indexed []indexedBlock
+			if mode == "aligned row" || mode == "unplaced row" {
+				id := "literal"
+				if mode == "unplaced row" {
+					id = "deleted-literal"
+				}
+				indexed = []indexedBlock{
+					{id: id, typ: "paragraph", sum: refs.BlockTextSum("$x$")},
+					{id: "control", typ: "paragraph", sum: refs.BlockTextSum("Control.")},
+				}
+			}
+			markdown, blocks, err := closedVersionBlocks(stored, &stamp, live, liveBlocks, false, indexed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids, texts := heldParagraphs(markdown, blocks)
+			if !slices.Equal(ids, []string{"control"}) || !slices.Equal(texts, []string{"Control."}) {
+				t.Fatalf("%s matched %v holding %q, want only the dollar-free control", mode, ids, texts)
 			}
 		})
 	}

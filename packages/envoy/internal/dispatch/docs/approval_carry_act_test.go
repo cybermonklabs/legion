@@ -98,7 +98,7 @@ func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 			database, service, artifactID := seededActDocument(t)
 			approved := latestVersionNumber(t, service, artifactID)
 			approveStoredVersion(t, database, artifactID, approved, "alice")
-			before, err := service.Text(context.Background(), artifactID)
+			before, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -107,7 +107,7 @@ func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 			answerActAsk(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, test.wave))
 			settleCurrentGeneration(t, service, artifactID)
 
-			after, err := service.Text(context.Background(), artifactID)
+			after, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,7 +198,7 @@ func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 				t.Fatalf("read when alice approved: %v", err)
 			}
 
-			text, err := service.Text(ctx, artifactID)
+			text, _, err := service.Text(ctx, artifactID)
 			if err != nil {
 				t.Fatal(err)
 			}

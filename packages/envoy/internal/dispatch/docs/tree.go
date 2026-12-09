@@ -376,6 +376,18 @@ func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error
 	return markdown, offsets, nil
 }
 
+// renderTreeWritingMath is renderTree with the grammar that same render wrote the markdown in
+// (pmdoc.RenderWritingMath), with no block offsets or layout, so a write that reads its own
+// rendering back reads it in that grammar.
+func renderTreeWritingMath(tree *pmdoc.Node) (string, bool, error) {
+	markdown, math, err := pmdoc.RenderWritingMath(tree)
+	countDocumentRender(markdown)
+	if err != nil {
+		return "", false, renderTreeError(err)
+	}
+	return markdown, math, nil
+}
+
 // renderTreeWithLayout is renderTreeWithOffsets recording the rendering's pmdoc.Layout as well,
 // from the same render: for a write that hands the operation it writes through the rendering it
 // made of the tree it wrote, which a warm operation offers the room's update observer, whose
@@ -405,6 +417,15 @@ func renderTreeError(err error) error {
 func documentMarkdown(tree *pmdoc.Node) (string, error) {
 	markdown, _, err := documentMarkdownWithOffsets(tree)
 	return markdown, err
+}
+
+// documentMarkdownWritingMath is documentMarkdown with the grammar that same render wrote it in
+// (pmdoc.RenderWritingMath), so a read that answers the rendering names its grammar without
+// walking the tree again.
+func documentMarkdownWritingMath(tree *pmdoc.Node) (string, bool, error) {
+	markdown, math, err := pmdoc.RenderWritingMath(tree)
+	countDocumentRender(markdown)
+	return markdown, math, documentSchemaError(err)
 }
 
 // documentMarkdownWithOffsets is documentMarkdown with each identified block's byte range, from the

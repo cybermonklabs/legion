@@ -127,18 +127,19 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.Issu
 // tasksAtTheCutStatement reads, of the issues whose keys $1 holds, each issue whose primary
 // document's newest version at the cut is not the version its stored task count names
 // (tasks_version, which the issues shadow gives as the row holds it now), with that version's
-// markdown: the newest version that holds markdown, or the empty text. It is the
+// markdown and renderer stamp: the newest version that holds markdown, or the empty text. It is the
 // reconciliation's own reading of a drifted count (docs.RecordTaskProgressMarkdown,
 // docs.TaskProgressDrift), read through the shadows of artifacts and artifact_versions, so it
 // reads the versions at the cut.
 const tasksAtTheCutStatement = `
-		select i.key,
-		       coalesce((
-		         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
-		         where a.issue_key = i.key and a.is_primary and v.markdown is not null
-		         order by v.number desc limit 1
-		       ), '')
+		select i.key, coalesce(latest.markdown, ''), latest.renderer_version
 		from issues i
+		left join lateral (
+			select v.markdown, v.renderer_version
+			from artifacts a join artifact_versions v on v.artifact_id = a.id
+			where a.issue_key = i.key and a.is_primary and v.markdown is not null
+			order by v.number desc limit 1
+		) latest on true
 		where i.key = any($1::text[]) and ` + docs.TaskProgressDrift
 
 // tasksAtTheCut is progress.tasks at the cut ctx carries for each of keys whose primary
@@ -159,10 +160,11 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 	defer rows.Close()
 	for rows.Next() {
 		var key, markdown string
-		if err := rows.Scan(&key, &markdown); err != nil {
+		var stamp *int
+		if err := rows.Scan(&key, &markdown, &stamp); err != nil {
 			return nil, err
 		}
-		counted, err := pmdoc.CountTasksMarkdown(markdown)
+		counted, err := pmdoc.CountTasksMarkdown(markdown, stamp)
 		if err != nil {
 			slog.Warn("dispatch: the issue read at a cut cannot read the spec's version at the cut; counting no task",
 				"issue", key, "error", err)

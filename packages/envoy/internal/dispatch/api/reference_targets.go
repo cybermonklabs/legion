@@ -334,7 +334,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 	if len(blocks) == 0 {
 		return nil
 	}
-	texts, documents, err := refs.BlockTexts(ctx, s.deps.Store.Pool, who, blocks)
+	texts, documents, stamps, err := refs.BlockTexts(ctx, s.deps.Store.Pool, who, blocks)
 	if err != nil {
 		return err
 	}
@@ -389,11 +389,15 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 			contents[target] = whole
 			continue
 		}
-		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
+		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target], renderingRead{stamp: stamps[target], stored: target.Kind == "block"})
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone {
-			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], called[target])
+			source := called[target]
+			if _, document := documents[target]; document {
+				source.rendered, source.math = true, pmdoc.StampReadsMath(stamps[target])
+			}
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
 		}
 	}
 	return nil
@@ -454,8 +458,9 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // document of its own, `---` opens front matter, which it does not in the block.
 //
 // The text is cut only where its last line is a fence and the text, a document's with its
-// containers' prefix off, reads back as one typed block (pmdoc.ParseRendering). The parse checks
-// the shape alone; nothing of the content comes from it. A text that fails that check is answered
+// containers' prefix off, reads back as one typed block, by its row's stamp for a
+// stored document block and by the existing fresh parse for an item.
+// The parse checks the shape alone; nothing of the content comes from it. A text that fails that check is answered
 // as it stands, a document's with that prefix off. So is a block whose fence stands four spaces or
 // a tab in once a document's prefix is off: its lines start at column 0, where such a fence closes
 // nothing, so the lines above it are no typed block. A typed block in a quote, whose lines after
@@ -470,7 +475,7 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // blank line of code is written without the definition's indentation, and the prefix taken off
 // cannot tell those columns from the code's, so such a line can keep other spaces than the
 // document reads in it (withoutPrefix).
-func blockTextContent(whole string, document bool, prefix string) string {
+func blockTextContent(whole string, document bool, prefix string, read renderingRead) string {
 	whole = withoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")
 	columns := 0
@@ -491,7 +496,7 @@ func blockTextContent(whole string, document bool, prefix string) string {
 	if colons := strings.TrimRight(fence, " \t\r"); colons == "" || strings.Trim(colons, ":") != "" {
 		return whole
 	}
-	tree, err := pmdoc.ParseRendering(whole)
+	tree, err := read.parse(whole)
 	if err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
 		return whole
 	}

@@ -148,7 +148,7 @@ func requireTreesOfAskTexts(t *testing.T, what string, trees map[string]json.Raw
 			t.Errorf("%s holds no tree at %q, the path of %q", what, path, text)
 			continue
 		}
-		if want := builtDisplayTree(pmdoc.TextSum(text), text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+		if want := builtDisplayTree(pmdoc.TextSum(text), text, pmdoc.DisplayLatest, pmdoc.DisplayGrammarNow()); !bytes.Equal(tree, want) {
 			t.Errorf("%s holds %s at %q, want the tree of %q, %s", what, tree, path, text, want)
 		}
 	}

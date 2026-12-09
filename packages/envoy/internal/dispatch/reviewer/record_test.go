@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -301,9 +302,74 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question"},
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
-		blockQuestion(&text, test.markdown, test.blockID)
+		blockQuestion(&text, test.markdown, test.blockID, nil)
 		if text.Body != test.want {
 			t.Errorf("%s: the record's question is %q, want %q", name, text.Body, test.want)
 		}
+	}
+}
+
+// A historical record reads wording and preservation rules from the same version's stamp.
+// Base dollars stay editable text on a creating reader; a math-stamped option still keeps its
+// formula markup on a non-creating reader and cannot be replaced through a plain option edit.
+func TestHistoricalDecisionWordingAndPreservationUseTheVersionsRendererStamp(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	for _, row := range []struct {
+		name, question, wantQuestion, option string
+		stamp                                *int
+		creating, refuse                     bool
+	}{
+		{"base stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", new(4), true, false},
+		{"no stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", nil, true, false},
+		{"math stamp on a reading build", "Pay $x$ beside \\$y\\$ now?", "Pay $x$ beside \\$y\\$ now?", "Pay x now", new(100), false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			s := seedRecords(t, database)
+			markdown := ":::ask{#blk urgency=\"med\" multiple=\"false\"}\n" + row.question +
+				"\n\n- A: Pay $x$ now\n- B: Wait\n:::\n"
+			if _, err := database.Pool.Exec(ctx, `
+				update artifact_versions set markdown = $2, renderer_version = $3
+				where artifact_id = $1 and number = 1
+			`, s.notes, markdown, row.stamp); err != nil {
+				t.Fatal(err)
+			}
+			laterStamp := 100
+			if row.refuse {
+				laterStamp = 4
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into artifact_versions (artifact_id, number, markdown, renderer_version, created_at)
+				values ($1, 2, 'A later version with another grammar.', $2, $3)
+			`, s.notes, laterStamp, recordAt.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			record, err := BuildRecord(ctx, database, Subject{
+				Text: Text{Kind: KindDecisionBlock, Body: "The row's plain question.",
+					Options: []model.AskOption{{Label: "A", Description: row.option}, {Label: "B", Description: "Wait"}}},
+				DocumentID: s.notes, BlockID: "blk", At: recordAt,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.Text.Body != row.wantQuestion || record.Document == nil || record.Document.Markdown != markdown {
+				t.Fatalf("historical wording = %q in %+v, want %q from version 1", record.Text.Body, record.Document, row.wantQuestion)
+			}
+			rewrite := record.Text
+			rewrite.Options = []model.AskOption{{Label: "A", Description: row.option + " please"}, {Label: "B", Description: "Wait"}}
+			refused := Preserve(record, "", rewrite)
+			if row.refuse {
+				if refused == nil || refused.Rule != KeepOptionLines ||
+					!strings.Contains(refused.Reason, `the edit rewrites the line of the option "A"`) {
+					t.Fatalf("Preserve = %+v, want the formula-bearing option line kept", refused)
+				}
+			} else if refused != nil {
+				t.Fatalf("Preserve of a literal-dollar option edit = %+v, want it allowed", refused)
+			}
+		})
 	}
 }

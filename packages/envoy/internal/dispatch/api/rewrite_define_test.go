@@ -1559,7 +1559,7 @@ func TestADefineOfADecisionBlockTakesTheBlocksOwnWordsAlone(t *testing.T) {
 // edit's words get it without; and a document is read at that version, which its definition
 // records.
 func TestADefineAtAPastVersionTakesThatVersionsWords(t *testing.T) {
-	t.Parallel()
+	// Not parallel: CreateStagedForTest changes the process's creation policy below.
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	blockID := rig.uploadBlock(rewriteDocument("Wait."))
 	document, past := rig.blockDocument(blockID)
@@ -1598,6 +1598,55 @@ func TestADefineAtAPastVersionTakesThatVersionsWords(t *testing.T) {
 	requests := rig.stand.Requests()
 	if last := requests[len(requests)-1].Text; !strings.Contains(last, defineMarker) || !strings.Contains(last, removed) {
 		t.Fatalf("the document's Define read %q, want the past version's words", last)
+	}
+
+	var markdown string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		document, past).Scan(&markdown); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(markdown, removed) {
+		t.Fatalf("the past version's markdown %q must hold %q", markdown, removed)
+	}
+	markdown = strings.Replace(markdown, removed, "We choose $x$ now.", 1)
+	base, math := pmdoc.RendererVersion, pmdoc.MathRendererVersion
+	for _, row := range []struct {
+		name     string
+		stamp    *int
+		creating bool
+		formula  bool
+	}{
+		{"unstamped dollars on a creating reader", nil, true, false},
+		{"base-stamped dollars on a creating reader", &base, true, false},
+		{"math-stamped formula on a non-creating reader", &math, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := rig.database.Pool.Exec(context.Background(), `
+				update artifact_versions set markdown = $3, renderer_version = $4
+				where artifact_id = $1::uuid and number = $2`, document, past, markdown, row.stamp); err != nil {
+				t.Fatal(err)
+			}
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			read := treesRequest(t, rig.handler, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document, past), true)
+			if read.Code != http.StatusOK {
+				t.Fatalf("read the past version: status=%d body=%s", read.Code, read.Body.String())
+			}
+			tree := decodeBody[struct {
+				MarkdownTree json.RawMessage `json:"markdown_tree"`
+			}](t, read).MarkdownTree
+			requireDollarTree(t, tree, row.formula)
+			// The drawn phrase has no dollar delimiters only when x is a formula. Neither
+			// version's raw question markdown contains this phrase, so the side question
+			// depends on the wording's display read, not a match of its stored bytes.
+			if _, asked := rig.defineAsks(map[string]any{
+				"ask_id": blockID, "version": past, "words": []string{"We choose x now."},
+			}); asked != row.formula {
+				t.Fatalf("the past version sent a side question: %t, want %t", asked, row.formula)
+			}
+		})
 	}
 }
 

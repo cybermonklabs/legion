@@ -835,3 +835,103 @@ func tablePaddingBomb(width int) string {
 		strings.Repeat("| --- ", width) + "|\n" +
 		strings.Repeat("| body |\n", width)
 }
+
+func TestParseRenderedFragmentSpendsTheWriteBudget(t *testing.T) {
+	t.Parallel()
+	t.Run("elements", func(t *testing.T) {
+		budget := NewWriteBudget()
+		first, err := ParseFragment(strings.Repeat("# a\n", MaxDocumentElements/4/2), false, budget)
+		if err != nil {
+			t.Fatalf("the first fragment: %v", err)
+		}
+		markdown, math, err := RenderWritingMath(first)
+		if err != nil {
+			t.Fatalf("render the fragment: %v", err)
+		}
+		if _, err := ParseInline(strings.Repeat("a ", 100), budget); err != nil {
+			t.Fatalf("the inline text beside the fragment: %v", err)
+		}
+		if _, err := ParseRenderedFragment(markdown, math, budget, first); !errors.Is(err, ErrTooManyElements) {
+			t.Fatalf("read the rendered fragment on the same write budget: %v, want ErrTooManyElements", err)
+		}
+	})
+	t.Run("table padding", func(t *testing.T) {
+		budget := NewWriteBudget()
+		first, err := ParseFragment(tablePaddingBomb(72), false, budget)
+		if err != nil {
+			t.Fatalf("the first table: %v", err)
+		}
+		// A live table may hold short rows. Its renderer leaves padding to the parser,
+		// so this read must charge those cells to the budget the first parse spent.
+		for _, row := range first.Children[0].Children[1:] {
+			row.Children = row.Children[:1]
+		}
+		markdown, math, err := RenderWritingMath(first)
+		if err != nil {
+			t.Fatalf("render the short table rows: %v", err)
+		}
+		if _, err := ParseRenderedFragment(markdown, math, budget, first); !errors.Is(err, ErrTablePadding) {
+			t.Fatalf("read the rendered table on the same write budget: %v, want ErrTablePadding", err)
+		}
+	})
+}
+
+func TestParseRenderedFragmentKeepsHeldMathAndLegacyMathCode(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	legacy, err := Parse("```math\nlegacy \\$5 + $$$\n```\n")
+	if err != nil || legacy.Children[0].Type != "code_block" {
+		t.Fatalf("read the legacy math-language code: %v, want code", err)
+	}
+	var native *Node
+	func() {
+		defer CreateStagedForTest()()
+		native, err = Parse("Formula $x$.\n\n$$\nx\n$$\n")
+		if err != nil {
+			t.Fatalf("create the native formulas: %v", err)
+		}
+	}()
+	native.Children[1].Children[0].Text = "x\r"
+	held := &Node{Type: "doc", Children: append(legacy.Children, native.Children...)}
+	markdown, math, err := RenderWritingMath(held)
+	if err != nil || !math {
+		t.Fatalf("render the held formulas: math=%t err=%v", math, err)
+	}
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			onMathBuild(build.creating, func() {
+				read, err := ParseRenderedFragment(markdown, math, NewWriteBudget(), held)
+				if err != nil || !read.Equal(held) {
+					t.Fatalf("read the rendered fragment: %v, want the held code and formulas unchanged", err)
+				}
+				if source := MathSource(read.Children[2]); source != "x\r" {
+					t.Fatalf("display formula source = %q, want its terminal carriage return kept", source)
+				}
+				code, err := ParseRenderedFragment("```math\nx^2\n```\n", true, NewWriteBudget(), nil)
+				if err != nil || len(code.Children) != 1 || code.Children[0].Type != "code_block" {
+					t.Fatalf("read math-language code in the math grammar: %v, want code", err)
+				}
+				literal, err := ParseRenderedFragment("$x$\n", false, NewWriteBudget(), nil)
+				if err != nil || holdsMath(literal) {
+					t.Fatalf("read a base-grammar fragment: %v, want literal dollars", err)
+				}
+				if !build.creating {
+					if _, err := ParseRenderedFragment("$x$\n", true, NewWriteBudget(), nil); !errors.Is(err, ErrSchema) {
+						t.Fatalf("read unheld formula syntax on a non-creating build: %v, want ErrSchema", err)
+					}
+					fresh, err := ParseFragment("$x$\n", false, NewWriteBudget())
+					if err != nil || holdsMath(fresh) {
+						t.Fatalf("read fresh input on a non-creating build: %v, want literal dollars", err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestParseRenderedFragmentDoesNotOpenDocument(t *testing.T) {
+	t.Parallel()
+	read, err := ParseRenderedFragment("---\nname: value\n---\n", false, NewWriteBudget(), nil)
+	if err != nil || len(read.Children) == 0 || read.Children[0].Type != "hr" {
+		t.Fatalf("read a rendered fragment beginning with ---: %v, want a horizontal rule, not front matter", err)
+	}
+}

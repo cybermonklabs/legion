@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -880,6 +881,193 @@ func TestMathUnchangedUploadKeepsTheWriterGrammarAcrossBuilds(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Window reconstruction reads stored text by its stamp and compares each dollar-bearing block
+// only within its grammar. Both resident and cold cached reads must carry the live grammar.
+func TestMathWindowReconstructionReadsEachVersionsGrammarAcrossBuilds(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, writer := range mathBuilds {
+		for _, reader := range mathBuilds {
+			t.Run("written on the "+writer.name+", windowed on the "+reader.name, func(t *testing.T) {
+				t.Run("native display formula with an unsettled paragraph", func(t *testing.T) {
+					const stored = "$$\nx\n$$\n"
+					service, artifactID := seedHoldingMath(t, stored)
+					formula := liveTree(t, service, artifactID).Children[0].ID()
+					saved := saveOnMathBuild(t, writer.creating, service, artifactID, alice)
+					var stamp int
+					if err := service.store.Pool.QueryRow(ctx, `
+						select renderer_version from artifact_versions where artifact_id = $1 and number = $2
+					`, artifactID, saved).Scan(&stamp); err != nil || stamp != pmdoc.MathRendererVersion {
+						t.Fatalf("the stored display formula is stamped %d (%v), want the math renderer", stamp, err)
+					}
+					leaveTheWritersBuild(t, service, artifactID)
+					onMathBuild(t, reader.creating)
+					editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+						tree.Children = append(tree.Children, paragraphNode("later", "Later."))
+						return tree
+					})
+					requireMathVersionWindows(t, service, artifactID, stored, []string{formula})
+					markdown, blocks := heldBlocksOf(t, service, artifactID)
+					if len(blocks) != 1 || blocks[0].Type != "math_block" || markdown[blocks[0].From:blocks[0].To] != "$$\nx\n$$" {
+						t.Fatalf("the stored display formula reconstructed as %q with blocks %+v", markdown, blocks)
+					}
+				})
+
+				t.Run("live literal dollars cannot name a stored formula", func(t *testing.T) {
+					const stored = "$x$\n\nControl.\n"
+					service, artifactID := seedHoldingMath(t, stored)
+					control := liveTree(t, service, artifactID).Children[1].ID()
+					saveOnMathBuild(t, writer.creating, service, artifactID, alice)
+					// No row holds the version's text, so both blocks must match by live text.
+					if _, err := service.store.Pool.Exec(ctx, `
+						update document_blocks set text_sha256 = $2 where artifact_id = $1
+					`, artifactID, refs.BlockTextSum("No matching indexed text.")); err != nil {
+						t.Fatal(err)
+					}
+					leaveTheWritersBuild(t, service, artifactID)
+					onMathBuild(t, reader.creating)
+					editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+						tree.Children[0] = paragraphNode("live-literal", "$x$")
+						return tree
+					})
+					// On the reading build the live and stored bytes are equal. Their grammars
+					// are not, so windowDocument must not use the live blocks as the version's.
+					requireMathVersionWindows(t, service, artifactID, stored, []string{control})
+				})
+
+				for _, mode := range []string{"aligned row", "unplaced row"} {
+					t.Run("indexed literal dollars cannot name a stored formula/"+mode, func(t *testing.T) {
+						const stored = "$x$\n\nControl.\n"
+						service, artifactID := seedHoldingMath(t, stored)
+						tree := liveTree(t, service, artifactID)
+						formula, control := tree.Children[0].ID(), tree.Children[1].ID()
+						earlier := latestVersionNumber(t, service, artifactID)
+						saveOnMathBuild(t, writer.creating, service, artifactID, alice)
+						// The row's changed version, not the latest version, supplies its grammar.
+						// Exercise both a stamped base version and an unstamped one.
+						var stamp *int
+						if mode == "aligned row" {
+							base := 4
+							stamp = &base
+						}
+						if _, err := service.store.Pool.Exec(ctx, `
+							update artifact_versions set markdown = $3, renderer_version = $4
+							where artifact_id = $1 and number = $2
+						`, artifactID, earlier, stored, stamp); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := service.store.Pool.Exec(ctx, `
+							update document_blocks set changed_version = $2 where artifact_id = $1
+						`, artifactID, earlier); err != nil {
+							t.Fatal(err)
+						}
+						leaveTheWritersBuild(t, service, artifactID)
+						onMathBuild(t, reader.creating)
+						editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+							if mode == "aligned row" {
+								tree.Children[0] = paragraphNode(formula, "Changed.")
+							} else {
+								tree.Children = tree.Children[1:]
+							}
+							return tree
+						})
+						requireMathVersionWindows(t, service, artifactID, stored, []string{control})
+					})
+				}
+
+				for _, stampName := range []string{"base stamp", "no stamp"} {
+					t.Run("stored literal dollars keep the "+stampName, func(t *testing.T) {
+						const stored = "$x$\n\nControl.\n"
+						service, artifactID := seedHoldingMath(t, stored)
+						control := liveTree(t, service, artifactID).Children[1].ID()
+						saveOnMathBuild(t, writer.creating, service, artifactID, alice)
+						editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+							tree.Children = append(tree.Children, paragraphNode("saved", "Saved."))
+							return tree
+						})
+						saved := saveOnMathBuild(t, writer.creating, service, artifactID, alice)
+						var stamp *int
+						if stampName == "base stamp" {
+							base := 4
+							stamp = &base
+						}
+						if _, err := service.store.Pool.Exec(ctx, `
+							update artifact_versions set markdown = $3, renderer_version = $4
+							where artifact_id = $1 and number = $2
+						`, artifactID, saved, stored, stamp); err != nil {
+							t.Fatal(err)
+						}
+						leaveTheWritersBuild(t, service, artifactID)
+						onMathBuild(t, reader.creating)
+						editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+							tree.Children[2] = paragraphNode("later", "Later.")
+							return tree
+						})
+						want := stored
+						if reader.creating {
+							want = "\\$x\\$\n\nControl.\n"
+						}
+						requireMathVersionWindows(t, service, artifactID, want, []string{control})
+					})
+				}
+			})
+		}
+	}
+}
+
+// requireMathVersionWindows checks the held rendering and the retained windows consumers read,
+// first from the resident read cache and then from the cold cache, without settling the edit.
+func requireMathVersionWindows(t *testing.T, service *Service, artifactID, want string, wantIDs []string) {
+	t.Helper()
+	ctx := context.Background()
+	waitForLandedAppends(t, service, artifactID)
+	for _, mode := range []string{"resident", "cold"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "cold" {
+				closeDocumentRoom(t, service, artifactID)
+			}
+			markdown, blocks := heldBlocksOf(t, service, artifactID)
+			var ids []string
+			for _, block := range blocks {
+				ids = append(ids, block.ID)
+			}
+			if markdown != want || !slices.Equal(ids, wantIDs) {
+				t.Fatalf("%s reconstruction = %q under %v, want %q under %v", mode, markdown, ids, want, wantIDs)
+			}
+			if windowed, err := service.windowDocument(ctx, artifactID); err != nil || !windowed {
+				t.Fatalf("%s windowDocument = %t, %v", mode, windowed, err)
+			}
+			windows := windowsOf(t, service.store, refs.DocumentWindowKind, artifactID)
+			texts := windowTextsOf(t, service.store, refs.DocumentWindowKind, artifactID)
+			if len(windows) == 0 {
+				t.Fatalf("%s reconstruction left no retained window", mode)
+			}
+			covered := make(map[string]bool)
+			for id, covers := range windows {
+				if strings.Contains(texts[id], "Later.") || strings.Contains(texts[id], "Changed.") {
+					t.Fatalf("window %s holds unsettled text: %q", id, texts[id])
+				}
+				for _, blockID := range covers {
+					if !slices.Contains(wantIDs, blockID) {
+						t.Fatalf("window %s lends a stored block to %s: %v, want only %v", id, blockID, covers, wantIDs)
+					}
+					covered[blockID] = true
+				}
+			}
+			for _, block := range blocks {
+				foundText := false
+				for _, text := range texts {
+					foundText = foundText || strings.Contains(text, markdown[block.From:block.To])
+				}
+				if !covered[block.ID] || !foundText {
+					t.Fatalf("%s block %s has no retained coverage or source: covers=%v, texts=%q", mode, block.ID, windows, texts)
+				}
+			}
+		})
 	}
 }
 

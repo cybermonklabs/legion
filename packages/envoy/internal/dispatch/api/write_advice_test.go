@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -176,7 +177,7 @@ Which transport?
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
 	t.Parallel()
-	blocks := readDocumentBlocks(":::callout{#broken}\nUnclosed\n")
+	blocks := readDocumentBlocks(":::callout{#broken}\nUnclosed\n", false)
 	if blocks != nil {
 		t.Fatalf("invalid markdown document blocks = %#v, want absent", blocks)
 	}
@@ -231,7 +232,7 @@ func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T)
 // ask from the count nor adds the opening quoted in the code to the openings stored as text.
 func TestReadDocumentBlocksReadsPastCode(t *testing.T) {
 	t.Parallel()
-	blocks := readDocumentBlocks("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
+	blocks := readDocumentBlocks("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n", false)
 	if blocks == nil || blocks.DecisionBlocks != 1 || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 1 {
 		t.Fatalf("blocks = %#v (unparsed %#v), want one ask block and the one opening after it", blocks, blocks.UnparsedOpeners)
 	}
@@ -243,7 +244,7 @@ func TestReadDocumentBlocksQuotesLongOpenings(t *testing.T) {
 	t.Parallel()
 	name := strings.Repeat("n", 90)
 	colons := strings.Repeat(":", 90)
-	blocks := readDocumentBlocks("Write :::" + name + "{a=\"b\"} and " + colons + "ask{} as text.\n")
+	blocks := readDocumentBlocks("Write :::"+name+"{a=\"b\"} and "+colons+"ask{} as text.\n", false)
 	if blocks == nil || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 2 ||
 		!strings.Contains(blocks.UnparsedOpeners.Examples[0], ":::"+name+"{") || !strings.Contains(blocks.UnparsedOpeners.Examples[1], colons+"ask{") {
 		t.Fatalf("blocks = %#v, want both long openings quoted whole", blocks)
@@ -1097,4 +1098,55 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 		return err
 	}
 	return handler, database
+}
+
+func TestWriteAdviceReadsTheRenderGrammarOnANonCreatingBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler := newTestHandler(t)
+	createAdviceProject(t, handler, "MATHADVICE")
+	issue := createAdviceIssue(t, handler, "MATHADVICE", "Formula source is not prose", nil)
+	const markdown = "Formula $:::callout{kind=\"note\"}$.\n\n" +
+		"$$\n:::ask{urgency=\"low\"}\nFormula source.\n:::\n$$\n\n" +
+		":::ask{#actual urgency=\"med\"}\nShip it?\n:::\n\n" +
+		"Write :::requirement{#example} as text.\n"
+	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	var artifactID string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		created := dispatchRequest(t, handler, http.MethodPost, target, map[string]string{
+			"name": "formulas.md", "content": markdown,
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create formula document: status=%d body=%s", created.Code, created.Body.String())
+		}
+		artifactID = decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, created).Artifact.ID
+	}()
+	read := treesRequest(t, handler, "/api/v1/artifacts/"+artifactID+"/text", true)
+	if read.Code != http.StatusOK {
+		t.Fatalf("read formula document: status=%d body=%s", read.Code, read.Body.String())
+	}
+	rendered := decodeBody[struct {
+		Markdown     string          `json:"markdown"`
+		MarkdownTree json.RawMessage `json:"markdown_tree"`
+	}](t, read)
+	if !strings.Contains(string(rendered.MarkdownTree), `"type":"math_inline"`) ||
+		!strings.Contains(string(rendered.MarkdownTree), `"type":"math_block"`) {
+		t.Fatalf("the non-creating reader's tree %s must hold both formulas", rendered.MarkdownTree)
+	}
+	// This upload replaces the held tree with its own rendering, so it keeps the formulas
+	// without admitting formula syntax as new input on the non-creating build.
+	replaced := dispatchRequest(t, handler, http.MethodPost, target, map[string]string{
+		"name": "formulas.md", "content": rendered.Markdown,
+	}, "alice")
+	advice := adviceFromResponse(t, replaced.Code, replaced.Body.String())
+	if advice.DecisionBlocks == nil || *advice.DecisionBlocks != 1 {
+		t.Fatalf("replacement advice = %+v, want only the ask outside formula source", advice)
+	}
+	openers := advice.UnparsedOpeners
+	if openers == nil || openers.Count != 1 || len(openers.Examples) != 1 ||
+		!strings.Contains(openers.Examples[0], ":::requirement{#example}") {
+		t.Fatalf("unparsed openers = %+v, want only the prose opening outside both formulas", openers)
+	}
 }

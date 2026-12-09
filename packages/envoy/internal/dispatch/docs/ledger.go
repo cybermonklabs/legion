@@ -138,9 +138,9 @@ type Ledger struct {
 	// numbers is, per document this transaction has numbered a version of, the number it gave the
 	// last one (NextVersion), and latest that version as it will stand once written, which
 	// latestVersion answers for it; now is the transaction's start, read once (Now). latest is read
-	// only while the ledger is unsealed (PendingVersionMarkdown, PendingVersionNumber,
-	// PendingMarkdown, queueFor), and Discard drops it: each entry holds its version's whole
-	// markdown.
+	// only while the ledger is unsealed (pendingVersion, which PendingVersionMarkdown and
+	// QueuedVersionMarkdown read through, PendingVersionNumber, PendingMarkdown, queueFor), and
+	// Discard drops it: each entry holds its version's whole markdown.
 	numbers map[string]int
 	latest  map[string]latestVersionRow
 	now     *time.Time
@@ -458,29 +458,39 @@ func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.
 // since the table holds the row only once Commit has run the queue. False when this transaction
 // queued no such version.
 func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, bool) {
+	pending, queued := l.pendingVersion(artifactID, number)
+	return pending.markdown, queued
+}
+
+// pendingVersion is version number of artifactID as it will stand once written, when it is the
+// version this transaction last numbered and queued and has not written yet.
+func (l *Ledger) pendingVersion(artifactID string, number int) (latestVersionRow, bool) {
 	if l.sealed {
-		return "", false
+		return latestVersionRow{}, false
 	}
 	pending, queued := l.latest[artifactID]
 	if !queued || pending.Number != number {
-		return "", false
+		return latestVersionRow{}, false
 	}
-	return pending.markdown, true
+	return pending, true
 }
 
 // QueuedVersionMarkdown is PendingVersionMarkdown for a reader that holds tx and the context its
-// reads run under rather than the ledger: the markdown of version number of artifactID when the
-// ledger that queues tx's writes (queueFor) numbered and queued that version and has not written
-// it yet. False when no ledger queues tx's writes or it queued no such version; the table then
-// answers for the version. A judgment that a version write asks before its write phase - the form
-// gate of a carry (FormGate), which judges the version the carry would approve - reads that
-// version here, since no read of artifact_versions sees it until the write phase has run.
-func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool) {
+// reads run under rather than the ledger: the markdown of version number of artifactID, and the
+// renderer_version its row will store, when the ledger that queues tx's writes (queueFor)
+// numbered and queued that version and has not written it yet. The reader reads the markdown by
+// that stamp (pmdoc.ParseStoredRendering), as every reader of the row reads it once written.
+// False when no ledger queues tx's writes or it queued no such version; the table then answers
+// for the version. A judgment that a version write asks before its write phase - the form gate of
+// a carry (FormGate), which judges the version the carry would approve - reads that version here,
+// since no read of artifact_versions sees it until the write phase has run.
+func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, *int, bool) {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
-		return "", false
+		return "", nil, false
 	}
-	return ledger.PendingVersionMarkdown(artifactID, number)
+	pending, queued := ledger.pendingVersion(artifactID, number)
+	return pending.markdown, pending.rendererVersion, queued
 }
 
 // PendingVersionNumber is the number of the version of artifactID this transaction last numbered

@@ -66,6 +66,40 @@ func TestTheSectionReaderCutsADecisionsDocumentIntoItsSections(t *testing.T) {
 	}
 }
 
+// A heading inside dollar fences is an unconverted section only when the stored version's
+// grammar reads those fences as text, whatever grammar this build creates.
+func TestTheDecisionsCensusReadsSectionsByTheStoredRendererStamp(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	for _, row := range []struct {
+		name     string
+		stamp    *int
+		creating bool
+		sections int64
+	}{
+		{"base stamp on a creating build", new(4), true, 1},
+		{"no stamp on a creating build", nil, true, 1},
+		{"math stamp on a reading build", new(100), false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := newRestoreIssue(t, "# Spec\n")
+			document := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n")
+			if _, err := issue.database.Pool.Exec(ctx, `
+				update artifact_versions set markdown = $2, renderer_version = $3 where artifact_id = $1
+			`, document, "# Decisions\n\n$$\n\n## A heading between dollars\n\n$$\n", row.stamp); err != nil {
+				t.Fatal(err)
+			}
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			census, err := ReadDecisionsCensus(ctx, issue.database.Pool)
+			if err != nil || census.Documents != 1 || census.UnconvertedSections != row.sections {
+				t.Fatalf("census = %+v, %v, want one document and %d unconverted sections", census, err, row.sections)
+			}
+		})
+	}
+}
+
 // restoreIssue is an issue of a test database, DOC-1 unless another names it, its spec and the
 // documents the decisions step writes, each written through the document service and settled as
 // the release before left it.

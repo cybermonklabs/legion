@@ -452,7 +452,7 @@ func keepOptionLines(record Record, rewrite Text) *NotApplied {
 	if document == nil || !document.Holds || document.BlockID == "" {
 		return nil
 	}
-	err := docs.LostOptionWords(document.Markdown, document.BlockID, rewrite.Options)
+	err := docs.LostOptionWords(document.Markdown, document.BlockID, rewrite.Options, document.rendererVersion)
 	if err == nil {
 		return nil
 	}

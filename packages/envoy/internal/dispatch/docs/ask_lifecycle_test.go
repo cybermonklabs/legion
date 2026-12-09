@@ -651,7 +651,7 @@ func writeIssueAskStates(t *testing.T, service *Service, asks []model.Ask, actor
 // answers each in its asks member (TextWithAsks).
 func documentText(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
-	text, err := service.Text(context.Background(), artifactID)
+	text, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the document: %v", err)
 	}

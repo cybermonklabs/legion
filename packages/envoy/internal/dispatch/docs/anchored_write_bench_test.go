@@ -211,7 +211,7 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 			return err
 		})
 	}
-	text, err := service.Text(context.Background(), fixture.artifactID)
+	text, _, err := service.Text(context.Background(), fixture.artifactID)
 	if err != nil {
 		b.Fatal(err)
 	}

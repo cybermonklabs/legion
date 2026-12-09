@@ -196,8 +196,9 @@ type footnotedReference struct {
 }
 
 // footnotedTree is what the footnote tests below read of a display tree: its footnote references
-// in document order, every character of its text in document order, how many footnote
-// definitions it holds, and how many of its text nodes hold the stand-in's `x` alone.
+// in document order, every character of its text outside a formula in document order, how many
+// footnote definitions it holds, and how many of its text nodes outside a formula hold the
+// stand-in's `x` alone.
 type footnotedTree struct {
 	references  []footnotedReference
 	text        string
@@ -248,6 +249,9 @@ func readFootnotedTree(t *testing.T, tree json.RawMessage) footnotedTree {
 	var walk func(node footnotedTreeNode, inLink bool)
 	walk = func(node footnotedTreeNode, inLink bool) {
 		switch node.Type {
+		case "math_inline":
+			// A formula's text is its source, never a stand-in definition's text.
+			return
 		case "footnote_definition":
 			read.definitions++
 		case "text":
@@ -1272,4 +1276,81 @@ func TestTheReferenceTargetsETagCoversABlocksWholeText(t *testing.T) {
 	if strings.Contains(string(after[0].TextTree), wholeBlockTail) {
 		t.Errorf("the changed block's text_tree is\n\t%s\nwant its new tail alone", after[0].TextTree)
 	}
+}
+
+func TestLiveCoverageReadsTheRenderGrammarOnANonCreatingBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler, _ := blockIndexHandler(t)
+	var issueKey string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		issueKey = createInteractionIssue(t, handler, "LMC", "A live formula requirement",
+			":::requirement{#r1}\n$x$\n:::\n\n"+
+				"$$\n:::requirement{#inside}\nThis directive is formula source.\n:::\n$$\n").Key
+	}()
+	for _, trees := range []bool{false, true} {
+		response := treesRequest(t, handler, "/api/v1/issues/"+issueKey+"/coverage", trees)
+		if response.Code != http.StatusOK {
+			t.Fatalf("coverage with trees %t: status=%d body=%s", trees, response.Code, response.Body.String())
+		}
+		answer := decodeBody[model.IssueCoverage](t, response)
+		if len(answer.Requirements) != 1 || answer.Requirements[0].BlockID != "r1" || answer.Requirements[0].Text != "x" {
+			t.Fatalf("coverage with trees %t lists %+v, want only r1 holding formula x", trees, answer.Requirements)
+		}
+		if trees {
+			requireDollarTree(t, json.RawMessage(answer.Requirements[0].TextTree), true)
+		}
+	}
+}
+
+func TestLiveResultsReadTheRenderGrammarOnANonCreatingBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler, _ := blockIndexHandler(t)
+	issue := createInteractionIssue(t, handler, "LMR", "A live formula check", twoRequirements)
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			":::check{#c1 surface=\"cli\" run=\"echo value\"}\n$x$\n:::\n\n"+
+				"$$\n:::check{#inside surface=\"cli\" run=\"echo inside\"}\nThis directive is formula source.\n:::\n$$\n")
+	}()
+	for _, trees := range []bool{false, true} {
+		response := treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/results", trees)
+		if response.Code != http.StatusOK {
+			t.Fatalf("results with trees %t: status=%d body=%s", trees, response.Code, response.Body.String())
+		}
+		answer := decodeBody[issueCheckResults](t, response)
+		if len(answer.Checks) != 1 || answer.Checks[0].BlockID != "c1" || answer.Checks[0].Text != "x" {
+			t.Fatalf("results with trees %t lists %+v, want only c1 holding formula x", trees, answer.Checks)
+		}
+		if trees {
+			requireDollarTree(t, json.RawMessage(answer.Checks[0].TextTree), true)
+		}
+	}
+}
+
+func TestLiveFootnotesReadTheRenderGrammarOnANonCreatingBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler, _ := blockIndexHandler(t)
+	var issueKey string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		issueKey = createInteractionIssue(t, handler, "LMF", "A live formula beside a note",
+			":::requirement{#r1}\n$x$\n\nRead the note[^k1] first.\n:::\n\n"+
+				"$$\n:::not_a_type{#inside}\nOpaque formula source.\n:::\n$$\n\n"+
+				"[^k1]: The actual note.\n").Key
+	}()
+	response := treesRequest(t, handler, referenceTargetsOf("dispatch://"+issueKey+"/spec#b-r1"), true)
+	if response.Code != http.StatusOK {
+		t.Fatalf("reference targets: status=%d body=%s", response.Code, response.Body.String())
+	}
+	answer := decodeBody[model.ReferenceTargets](t, response).Targets
+	if len(answer) != 1 || answer[0].Gone {
+		t.Fatalf("reference targets gives %+v, want r1", answer)
+	}
+	// The footnote reader must read the live document in its render grammar: the
+	// unknown directive is formula source, not a parse refusal that drops the notes.
+	tree := json.RawMessage(answer[0].TextTree)
+	requireDollarTree(t, tree, true)
+	requireFootnotedTree(t, "the live requirement's tree", tree,
+		&footnotedReference{label: "k1", follows: "Read the note"}, "Read the note", " first.")
 }

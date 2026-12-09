@@ -150,7 +150,7 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 				case "Blocks":
 					got.blocks, got.err = service.Blocks(ctx, id)
 				case "TextWithBlocks":
-					got.text, got.blocks, got.err = service.TextWithBlocks(ctx, id)
+					got.text, got.blocks, _, got.err = service.TextWithBlocks(ctx, id)
 				case "TextWithTokenAndBlocks":
 					got.text, got.token, got.blocks, got.err = service.TextWithTokenAndBlocks(ctx, id)
 				case "BlockPath":

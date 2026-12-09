@@ -192,7 +192,7 @@ func workTable() []workRow {
 		return func(t *testing.T, n int) func() []Finding {
 			document := markdown(n)
 			return func() []Finding {
-				read, err := ExtractDocument("spec.md", 1, document)
+				read, err := ExtractDocument("spec.md", 1, document, nil)
 				if err != nil {
 					t.Fatalf("read %d units: %v", n, err)
 				}
@@ -208,7 +208,7 @@ func workTable() []workRow {
 		return func(t *testing.T, n int) func() []Finding {
 			document := markdown(n)
 			reading := func() Extracted {
-				kept, err := ExtractDocument("spec.md", 1, document)
+				kept, err := ExtractDocument("spec.md", 1, document, nil)
 				if err != nil {
 					t.Fatalf("read %d units: %v", n, err)
 				}

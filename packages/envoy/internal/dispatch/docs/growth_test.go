@@ -172,7 +172,7 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 	artifactID := createDocument(t, service.store, "One line.\n")
 	seedByWriter(t, service, artifactID, 1, strings.Repeat("word ", 230_000)+"\n\n"+ask("chosen")+"\n"+ask("resolved")+"\n"+ask("worded"))
 	settleCurrentGeneration(t, service, artifactID)
-	before, err := service.Text(context.Background(), artifactID)
+	before, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 		settleAskAs(t, service, artifactID, block, blockAskOn(t, service, artifactID, block).ID, alice, change)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	after, err := service.Text(context.Background(), artifactID)
+	after, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}

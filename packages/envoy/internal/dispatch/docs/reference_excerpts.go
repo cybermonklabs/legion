@@ -198,9 +198,10 @@ func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
 // transaction (refs.Reader.Mentions), so the document's own edges, its blocks' and their
 // excerpts read the bare keys, `#id`s and short ids it writes alike. The reading resolves the
 // short ids for the version's writer, the one its block index states every node and tuple as
-// written by (indexedVersionOf). blocks index into markdown, the render they came from; tree, when
-// the caller holds it, is the tree markdown was rendered from, and nil otherwise, for which
-// markdown is read back once (versionTree). The event the caller appends names the counted
+// written by (indexedVersionOf). blocks index into markdown, the render they came from; tree is
+// the tree markdown was rendered from, held by its caller or read back in that render's grammar
+// (versionTree), and nil where the index needs none or none reads back, for which it writes no
+// pointers and no typed facts. The event the caller appends names the counted
 // targets the document's references and their excerpts, its blocks and its blocks' links moved
 // (replaceVersionRefs), since a node is counted once for each block citing it. The reading, the
 // index's plans and the counted targets are worked out where it is called; its writes go through
@@ -232,7 +233,6 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
-	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
 	pointers := blockPointers(blocks, tree)
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
 	if err != nil {
@@ -256,16 +256,17 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	return changes, stated, err
 }
 
-// versionTree is the tree a version's markdown was rendered from: tree, when its caller holds it,
-// and otherwise markdown read back, which only a version holding blocks whose pointers or typed
-// nodes the index writes needs (refs.HoldsTypedBlocks). A version whose markdown does not read
+// versionTree is the tree markdown, a render the server wrote in the grammar math names (the
+// WritesMath of that same render), reads back as, for a caller that holds blocks of that render
+// and not its tree. Only blocks whose pointers or typed nodes the index writes need it
+// (refs.HoldsTypedBlocks); otherwise it is nil and nothing is read. A render that does not read
 // back is indexed with no pointers and no typed facts, as one the server cannot read is with no
 // blocks, and logged to logger, the indexing service's (logTo).
-func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) *pmdoc.Node {
-	if tree != nil || len(blocks) == 0 || (!pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks)) {
-		return tree
+func versionTree(logger *slog.Logger, artifactID, markdown string, math bool, blocks []model.ArtifactBlock) *pmdoc.Node {
+	if len(blocks) == 0 || (!pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks)) {
+		return nil
 	}
-	read, err := pmdoc.ParseRendering(markdown)
+	read, err := pmdoc.ParseRendered(markdown, math)
 	if err != nil {
 		logTo(logger).Warn("dispatch: a document version's block pointers and typed nodes are not indexed: its markdown does not read back",
 			"artifact", artifactID, "error", err)
@@ -885,7 +886,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	}
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
-		markdown, blocks, err := s.TextWithBlocks(ctx, document.FromID)
+		markdown, blocks, _, err := s.TextWithBlocks(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()

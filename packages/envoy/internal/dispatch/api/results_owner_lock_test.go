@@ -57,7 +57,7 @@ type heldCheckReads struct {
 	readingOnce sync.Once
 }
 
-func (d *heldCheckReads) Text(ctx context.Context, artifactID string) (string, error) {
+func (d *heldCheckReads) Text(ctx context.Context, artifactID string) (string, bool, error) {
 	if artifactID != d.artifactID || ctx.Value(heldCheckReadKey{}) == nil {
 		return d.API.Text(ctx, artifactID)
 	}
@@ -66,7 +66,7 @@ func (d *heldCheckReads) Text(ctx context.Context, artifactID string) (string, e
 	if resolve {
 		close(d.resolved)
 		if err := awaitCheckGate(d.release, d.stop); err != nil {
-			return "", err
+			return "", false, err
 		}
 		return d.API.Text(ctx, artifactID)
 	}
@@ -75,7 +75,7 @@ func (d *heldCheckReads) Text(ctx context.Context, artifactID string) (string, e
 	if reading {
 		close(d.reading)
 		if err := awaitCheckGate(d.reread, d.stop); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	return d.API.Text(ctx, artifactID)
@@ -192,17 +192,17 @@ type contendedCheckReads struct {
 	reads int
 }
 
-func (d *contendedCheckReads) Text(ctx context.Context, artifactID string) (string, error) {
+func (d *contendedCheckReads) Text(ctx context.Context, artifactID string) (string, bool, error) {
 	if artifactID != d.artifactID || ctx.Value(heldCheckReadKey{}) == nil {
 		return d.API.Text(ctx, artifactID)
 	}
 	d.reads++
 	if d.reads <= resolutionAttempts {
 		if err := offerCheckRead(d.held, d.reads, d.stop); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if err := awaitCheckGate(d.let, d.stop); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	return d.API.Text(ctx, artifactID)
@@ -287,7 +287,7 @@ type restoredCheckReads struct {
 	resolveOnce sync.Once
 }
 
-func (d *restoredCheckReads) Text(ctx context.Context, artifactID string) (string, error) {
+func (d *restoredCheckReads) Text(ctx context.Context, artifactID string) (string, bool, error) {
 	if artifactID != d.artifactID || ctx.Value(heldCheckReadKey{}) == nil {
 		return d.API.Text(ctx, artifactID)
 	}
@@ -298,14 +298,14 @@ func (d *restoredCheckReads) Text(ctx context.Context, artifactID string) (strin
 	}
 	close(d.resolving)
 	if err := awaitCheckGate(d.moved, d.stop); err != nil {
-		return "", err
+		return "", false, err
 	}
-	markdown, err := d.API.Text(ctx, artifactID)
+	markdown, math, err := d.API.Text(ctx, artifactID)
 	close(d.read)
 	if gate := awaitCheckGate(d.restored, d.stop); gate != nil {
-		return "", gate
+		return "", false, gate
 	}
-	return markdown, err
+	return markdown, math, err
 }
 
 // awaitCheckGate is a wait the held read itself makes: it runs on the request's goroutine, which

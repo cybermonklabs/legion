@@ -2778,6 +2778,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The room's update observer and a live write's shadow count a change of grammar as a content change even when the rendered bytes match, so settlement saves a last formula replaced with the same bytes as literal text.
   If a document token cannot be encoded, or an unchanged upload holds only its parsed read-back, the version still records the writer's renderer number without a token.
   That version is not served by the stored-text fast path, but a rebuild still reads its formulas by its renderer number.
+  Deferred block dating and retained windows read every version by its own stamp, including versions skipped by the first indexing pass.
+  Decision reads, task counts, source ranges, spec extraction and version comparisons use the stamp fetched beside the same version's Markdown.
+  Live coverage, results, footnotes and display trees use the grammar returned by the same render or cached read.
+  Fresh request input keeps the creation gate.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):

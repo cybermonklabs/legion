@@ -932,12 +932,11 @@ const (
 // typedOpening matches a typed block's opening as text: three or more colons, a name, and a brace.
 var typedOpening = regexp.MustCompile(`:{3,}[A-Za-z0-9_-]+\{`)
 
-// readDocumentBlocks reads markdown, a document's canonical markdown - the rendering a write
-// stored, read back (pmdoc.ParseRendering) - for its advice, or nil when it does not read. A
-// caller whose own write already read that rendering back passes the tree to documentBlocksFor
-// instead, which is this parse of the same markdown.
-func readDocumentBlocks(markdown string) *documentBlocks {
-	tree, err := pmdoc.ParseRendering(markdown)
+// readDocumentBlocks reads a write's canonical markdown in the grammar that render used
+// (pmdoc.ParseRendered) for its advice, or nil when it does not read. A caller whose write
+// already read that rendering back passes the tree to documentBlocksFor instead.
+func readDocumentBlocks(markdown string, math bool) *documentBlocks {
+	tree, err := pmdoc.ParseRendered(markdown, math)
 	if err != nil {
 		slog.Warn("dispatch: ask block count failed", "error", err)
 		return nil
@@ -952,10 +951,10 @@ func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 		switch {
 		case pmdoc.TypeWaitsOnPerson(node.Type):
 			blocks.DecisionBlocks++
-		case node.Type == "code_block":
-			// Code is text on purpose, and its children are text nodes, whose own visits read
-			// nothing, so the walk moves on past it: pmdoc.Walk's false stops the whole
-			// traversal, which would leave every block after the code uncounted.
+		case node.Type == "code_block", node.Type == "math_inline", node.Type == "math_block":
+			// Code and formula source are not prose openings. Their text children read nothing
+			// on their own visits, so the walk moves past them: pmdoc.Walk's false stops the
+			// whole traversal, which would leave every block after them uncounted.
 			return true
 		}
 		blocks.readOpenersAsText(node)
@@ -967,12 +966,12 @@ func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 // documentBlocksFor reads, for its advice, the document a write just stored. readBack is the
 // rendering that write stored, read back by its own parse (docs' Ledger.ReadBackOf): the blocks
 // are read from that tree rather than from a second parse of the same markdown, and markdown is
-// parsed here when the write left none.
-func documentBlocksFor(readBack *pmdoc.Node, markdown string) *documentBlocks {
+// parsed in its render's grammar here when the write left none.
+func documentBlocksFor(readBack *pmdoc.Node, markdown string, math bool) *documentBlocks {
 	if readBack != nil {
 		return documentBlocksOf(readBack)
 	}
-	return readDocumentBlocks(markdown)
+	return readDocumentBlocks(markdown, math)
 }
 
 // readOpenersAsText records the typed block openings in node's own text: its text children outside

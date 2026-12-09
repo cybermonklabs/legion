@@ -53,7 +53,7 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 	stored := latestVersionMarkdown(t, service, artifactID)
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
@@ -157,7 +157,7 @@ func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 	defer release()
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
@@ -191,7 +191,7 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 	}
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
@@ -226,7 +226,7 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 	}
 
 	renders := countRenders(t)
-	markdown, token, err := service.TextWithToken(context.Background(), artifactID)
+	markdown, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	counted := len(renders())
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)

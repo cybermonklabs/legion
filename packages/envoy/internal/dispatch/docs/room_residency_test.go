@@ -154,7 +154,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 			defer readers.Done()
 			for running() {
 				round := rounds.Add(1)
-				if _, _, err := service.TextWithToken(context.Background(), artifactID); err != nil {
+				if _, _, _, err := service.TextWithToken(context.Background(), artifactID); err != nil {
 					refuse("read %d: %v", round, err)
 				}
 				if _, err := service.currentToken(context.Background(), artifactID); err != nil {
@@ -296,7 +296,7 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the room's durable appends: %v", err)
 	}
-	if text, err := service.Text(ctx, artifactID); err != nil || text != "second\n" {
+	if text, _, err := service.Text(ctx, artifactID); err != nil || text != "second\n" {
 		t.Errorf("the room after both writes = %q (%v), want \"second\\n\"", text, err)
 	}
 	stored, err := service.persistence.Load(ctx, artifactID)
@@ -352,7 +352,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	}
 	leaves("read outside any transaction")
 
-	if text, err := service.Text(ctx, artifactID); err != nil || text != written {
+	if text, _, err := service.Text(ctx, artifactID); err != nil || text != written {
 		t.Errorf("the document after its room was evicted twice = %q (%v), want the agent's edit, %q", text, err, written)
 	}
 }

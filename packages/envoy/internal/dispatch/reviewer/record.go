@@ -72,6 +72,8 @@ type Document struct {
 	// the text is anchored to. The record shows the document around the first of them it
 	// finds, and from its start where it finds neither.
 	BlockID, Quote string
+	// rendererVersion is the stamp read beside Markdown, for readers of stored block wording.
+	rendererVersion *int
 }
 
 // Record is Dispatch's record of one text: every input of a model call about the
@@ -239,7 +241,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		if issueKey == "" {
 			issueKey, projectKey = owner.issueKey, owner.projectKey
 		}
-		blockQuestion(&record.Text, document.Markdown, subject.BlockID)
+		blockQuestion(&record.Text, document.Markdown, subject.BlockID, document.rendererVersion)
 	}
 	if issueKey != "" {
 		if err := readIssue(ctx, q, issueKey, at, &record); err != nil {
@@ -477,11 +479,13 @@ func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []b
 // documentOwner is the issue or the project a document belongs to.
 type documentOwner struct{ issueKey, projectKey string }
 
-// versionAt is the Markdown of the newest version of the document a.id written at or before $2
-// (no bound where $2 is null), "" where it has none.
-const versionAt = `coalesce((select v.markdown from artifact_versions v
+// versionAt joins the newest version of document a.id written at or before $2, with its renderer
+// stamp (no bound where $2 is null). The left join keeps a document with no version.
+const versionAt = `left join lateral (
+	select v.markdown, v.renderer_version from artifact_versions v
 	where v.artifact_id = a.id and ($2::timestamptz is null or v.created_at <= $2)
-	order by v.number desc limit 1), '')`
+	order by v.number desc limit 1
+) v on true`
 
 // blockQuestion gives text, a decision block's, the block's question as the document's markdown
 // holds it (docs.AskBlockQuestionMarkdown): with the pictures, the links and the marks the ask's
@@ -489,11 +493,11 @@ const versionAt = `coalesce((select v.markdown from artifact_versions v
 // writes them back (the server's rewriteDecisionBlock). It leaves every other kind's text as it
 // is, and keeps the ask row's wording when the version read does not hold the block or cannot be
 // read as a document.
-func blockQuestion(text *Text, markdown, blockID string) {
+func blockQuestion(text *Text, markdown, blockID string, stamp *int) {
 	if text.Kind != KindDecisionBlock || blockID == "" {
 		return
 	}
-	question, err := docs.AskBlockQuestionMarkdown(markdown, blockID)
+	question, err := docs.AskBlockQuestionMarkdown(markdown, blockID, stamp)
 	if err != nil {
 		return
 	}
@@ -506,8 +510,9 @@ func readDocument(ctx context.Context, q queryer, id string, at *time.Time) (Doc
 		document Document
 		owner    documentOwner
 	)
-	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, ''), `+versionAt+`
-		from artifacts a where a.id = $1::uuid`, id, at).Scan(&document.Name, &owner.issueKey, &owner.projectKey, &document.Markdown)
+	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, ''), coalesce(v.markdown, ''), v.renderer_version
+		from artifacts a `+versionAt+` where a.id = $1::uuid`, id, at).
+		Scan(&document.Name, &owner.issueKey, &owner.projectKey, &document.Markdown, &document.rendererVersion)
 	if err != nil {
 		return Document{}, documentOwner{}, fmt.Errorf("reviewer: read document %s: %w", id, err)
 	}
@@ -521,8 +526,8 @@ func readIssue(ctx context.Context, q queryer, key string, at *time.Time, record
 		return fmt.Errorf("reviewer: read issue %s: %w", key, err)
 	}
 	record.IssueKey = key
-	rows, err := q.Query(ctx, `select a.is_primary, a.name, `+versionAt+`
-		from artifacts a where a.issue_key = $1 and (a.is_primary or a.role = 'decisions')
+	rows, err := q.Query(ctx, `select a.is_primary, a.name, coalesce(v.markdown, ''), v.renderer_version
+		from artifacts a `+versionAt+` where a.issue_key = $1 and (a.is_primary or a.role = 'decisions')
 		order by a.is_primary desc, a.created_at`, key, at)
 	if err != nil {
 		return fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
@@ -532,13 +537,14 @@ func readIssue(ctx context.Context, q queryer, key string, at *time.Time, record
 		var (
 			primary        bool
 			name, markdown string
+			stamp          *int
 		)
-		if err := rows.Scan(&primary, &name, &markdown); err != nil {
+		if err := rows.Scan(&primary, &name, &markdown, &stamp); err != nil {
 			return fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
 		}
 		switch {
 		case primary && record.Document == nil:
-			record.Document = &Document{Name: name, Markdown: markdown}
+			record.Document = &Document{Name: name, Markdown: markdown, rendererVersion: stamp}
 		case !primary && record.Decisions == "":
 			record.Decisions = markdown
 		}

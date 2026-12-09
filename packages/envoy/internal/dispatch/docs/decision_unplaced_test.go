@@ -355,6 +355,90 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 	issue.requireRetiredAndOwedNothing(decisions)
 }
 
+// The decision reader uses the version's renderer stamp for both indexed block text and a
+// document that owes its index. The heading exposes whether the dollar-delimited word is text
+// or a formula, independently of the grammar this build creates.
+func TestDecisionReadUsesEachStoredVersionsGrammar(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	for _, row := range []struct {
+		name     string
+		stamp    *int
+		creating bool
+		heading  string
+	}{
+		{"base stamp on a creating build", new(4), true, "Pay $x$ now."},
+		{"no stamp on a creating build", nil, true, "Pay $x$ now."},
+		{"math stamp on a reading build", new(100), false, "Pay x now."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := newRestoreIssue(t, ":::decision{#d1}\nPay $x$ now.\n:::\n")
+			if _, err := issue.database.Pool.Exec(ctx, `
+				update artifact_versions set renderer_version = $2 where artifact_id = $1
+			`, issue.spec, row.stamp); err != nil {
+				t.Fatal(err)
+			}
+			node := decisionread.Node{Kind: refs.BlockNodeKind, ID: issue.refKey(issue.spec) + "#d1"}
+			for _, source := range []string{"indexed text", "owed version"} {
+				t.Run(source, func(t *testing.T) {
+					if source == "owed version" {
+						if _, err := issue.database.Pool.Exec(ctx, `
+							update document_block_versions set version = null where artifact_id = $1
+						`, issue.spec); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if row.creating {
+						defer pmdoc.CreateStagedForTest()()
+					}
+					read, err := decisionread.Decisions(ctx, issue.database.Pool, model.Actor{Kind: "user", ID: "alice"},
+						[]decisionread.Node{node})
+					if err != nil || len(read) != 1 {
+						t.Fatalf("read the decision from %s: %+v, %v", source, read, err)
+					}
+					if read[0].Heading != row.heading {
+						t.Errorf("the decision's heading is %q, want %q", read[0].Heading, row.heading)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Equal word bytes in two render grammars do not move a decision's change back to the text
+// version. The dollar-free control still dates through the grammar change.
+func TestDecisionReadDatesEqualWordBytesByTheirRenderGrammar(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	issue := newRestoreIssue(t, ":::decision{#d1}\nPay $x$ now.\n:::\n\n:::decision{#d2}\nPlain words.\n:::\n")
+	if _, err := issue.database.Pool.Exec(ctx, `
+		update artifact_versions set renderer_version = 4 where artifact_id = $1
+	`, issue.spec); err != nil {
+		t.Fatal(err)
+	}
+	before := latestVersionNumber(t, issue.service, issue.spec)
+	var latest int
+	if err := issue.database.Pool.QueryRow(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, renderer_version, authors)
+		select artifact_id, number + 1, markdown, 100, authors from artifact_versions
+		where artifact_id = $1 order by number desc limit 1
+		returning number
+	`, issue.spec).Scan(&latest); err != nil {
+		t.Fatal(err)
+	}
+	refKey := issue.refKey(issue.spec)
+	read, err := decisionread.Decisions(ctx, issue.database.Pool, model.Actor{Kind: "user", ID: "alice"},
+		[]decisionread.Node{{Kind: refs.BlockNodeKind, ID: refKey + "#d1"}, {Kind: refs.BlockNodeKind, ID: refKey + "#d2"}})
+	if err != nil || len(read) != 2 {
+		t.Fatalf("read the decisions across the grammar change: %+v, %v", read, err)
+	}
+	for index, want := range []int{latest, before} {
+		if read[index].ChangedVersion != want {
+			t.Errorf("decision %s changed in version %d, want %d", read[index].BlockID, read[index].ChangedVersion, want)
+		}
+	}
+}
+
 // R9's first further kind (the spec's R9, and R6's second shape): a section whose body
 // still holds an ask block no row names - a copy of an ask another document of the issue holds,
 // which no work item of the finder moves - has that block moved into the spec first, in the same

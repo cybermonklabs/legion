@@ -194,10 +194,10 @@ type decisionStepCases struct {
 }
 
 // carryInput is what carryVerdict decides on: A's tree and the markdown it is stored with, whether
-// that markdown may spell A's tree otherwise than this build renders it (approvedOtherRenderer:
-// another renderer version stored it or none stamped it, or it is of another grammar,
-// approvedVersion; false for a version this renderer version stored in the grammar this build
-// writes A's tree in), and N's tree, each as its
+// that markdown may spell A's tree otherwise than this build renders it (approvedMaySpellOtherwise,
+// pmdoc.MaySpellOtherwise: another renderer version stored it or none stamped it, or it is of
+// another grammar, approvedVersion; false for a version this renderer version stored in the grammar
+// this build writes A's tree in), and N's tree, each as its
 // own read gives it, which of N's ask blocks show an ask the approver answered after the
 // approval (approverAnswered, approverAnswers), which show an ask that holds an answer among those
 // closing with readings (answeredAskBlocks) and among them all (decided), the answered ask blocks
@@ -210,13 +210,13 @@ type decisionStepCases struct {
 // closes names A as the version its changes are since (carriedChainReasonEnd), and 0 where the
 // person approved A.
 type carryInput struct {
-	approved              *pmdoc.Node
-	approvedText          string
-	approvedOtherRenderer bool
-	version               *pmdoc.Node
-	approverAnswered      map[string]bool
-	answered              map[string]bool
-	carriedTo             int
+	approved                  *pmdoc.Node
+	approvedText              string
+	approvedMaySpellOtherwise bool
+	version                   *pmdoc.Node
+	approverAnswered          map[string]bool
+	answered                  map[string]bool
+	carriedTo                 int
 	// kept for one release: decisions-step
 	decided map[string]bool
 	// kept for one release: decisions-step
@@ -454,9 +454,9 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 // of A, input.approved, when A's stored text,
 // input.approvedText, is what this build renders A's tree to, so that what is compared is the
 // bytes the person approved, or a text another renderer version stored, none stamped or another
-// grammar spelled (input.approvedOtherRenderer), which A's tree holds as this build renders it, as
-// the restore compares it (restoresApprovedText, holdsRendering), so a renderer change between A
-// and N is no difference a case must carry; both trees, taken through every carry case
+// grammar spelled (input.approvedMaySpellOtherwise), which A's tree holds as this build renders
+// it, as the restore compares it (restoresApprovedText, holdsRendering), so a renderer change
+// between A and N is no difference a case must carry; both trees, taken through every carry case
 // (carryCases), render byte for byte the same in one grammar (renderSame); at least one case is
 // one the two trees render apart without, since a
 // version that equals A without any is the restore's to carry (restoresApprovedText), or a change
@@ -479,7 +479,7 @@ func carryVerdict(input carryInput) (string, bool, error) {
 // the rendering of that tree, which no second parse needs to say.
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
 	approvedText, err := pmdoc.Render(input.approved)
-	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
+	if err != nil || approvedText != input.approvedText && !input.approvedMaySpellOtherwise {
 		return "", false, err
 	}
 	// skipped names the cases a comparison is made without: none, for the verdict itself.
@@ -569,11 +569,11 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !agrees || len(shown.nodes) == 0 {
 		return false, err
 	}
-	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, earlier)
+	approved, approvedText, maySpellOtherwise, readable, err := approvedVersion(ctx, logger, tx, artifactID, earlier)
 	if err != nil || !readable {
 		return false, err
 	}
-	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedMaySpellOtherwise: maySpellOtherwise, version: tree}, turnCases)
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}

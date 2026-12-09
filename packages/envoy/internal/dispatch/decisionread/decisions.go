@@ -83,10 +83,11 @@ func TextSum(text string) string {
 //   - ChangedVersion, the version that last changed the decision's own words (refs.DecisionWords),
 //     which a reading added, changed or removed under it does not move: the block's
 //     document_blocks.changed_version, walked back over its
-//     stored texts while the words' sum is unchanged (an ask's, its block's row); ChangedAt is that
-//     version's created_at. A decision whose document owes its block index is walked over the
-//     markdown of the versions the index has not recorded, newest first (walker.changed), and an
-//     ask's words are its question and its options alone, no attribute of its block (ownWords).
+//     stored texts while the words and their render grammar are unchanged (an ask's, its block's
+//     row); ChangedAt is that version's created_at. A decision whose document owes its block index
+//     is walked over the markdown of the versions the index has not recorded, newest first
+//     (walker.changed), and an ask's words are its question and its options alone, no attribute of
+//     its block (ownWords).
 //   - Links, one for each spec node a current `shaped` tuple reaches, FromBlock the node's own
 //     block (the decision's, or the ask's). Event is the tuple's source_event and CreatedAt its at;
 //     CreatedVersion is the version of the decision's document the tuple was written in
@@ -94,9 +95,9 @@ func TextSum(text string) string {
 //     target's text last changed in (its document_blocks.changed_version) and TextChangedAt that
 //     version's created_at. ChangedSinceTie is R5's (textChangedAfterTie): the target's text
 //     changed after the tuple was written, by the two events where both are held, else by the
-//     database's clock. Stale is the release before's rule, which compares text sums
-//     (markStale): the decision's own words as they stand differ from the words its document held
-//     at CreatedVersion, and from the words it held at the version that stood when the target's
+//     database's clock. Stale compares the rendered words and their grammar (markStale): the
+//     decision's own words as they stand differ from the words its document held at CreatedVersion,
+//     and from the words it held at the version that stood when the target's
 //     text last changed (TextChangedAt). A decision whose words changed and changed back reads
 //     the words it was tied at, and one whose words the target's change followed reads the words
 //     it holds, so neither is stale; a link is not stale where either version cannot be read.
@@ -163,15 +164,15 @@ func Decisions(ctx context.Context, q graphstore.Queryer, who model.Actor, nodes
 type staleBasis struct {
 	artifactID, blockID string
 	isType              func(blockType string) bool
-	words               string
+	words               renderedWords
 	held                bool
 }
 
-// markStale sets each link's Stale, the release before's rule, which compares text sums: the link
-// is stale where the decision's own words as they stand differ from the words its document held
-// at the link's CreatedVersion, the version the tie was written in, and from the words it held at
-// the version that stood when the target's text last changed (TextChangedAt), the newest version
-// of the document written at or before that time. A version of the document is its own, never the
+// markStale sets each link's Stale by comparing rendered words and their grammar: the link is
+// stale where the decision's own words as they stand differ from the words its document held at
+// the link's CreatedVersion, the version the tie was written in, and from the words it held at the
+// version that stood when the target's text last changed (TextChangedAt), the newest version of
+// the document written at or before that time. A version of the document is its own, never the
 // version its block last changed in: that version moves when a block is added or removed under
 // the decision, and the words that change and change back leave the sum where it was. The words
 // at the tie are read first, so the time is looked up only for a link whose decision changed
@@ -272,8 +273,9 @@ type heldNode struct {
 // an ask's the document holding its block (asks.block_artifact_id), a block of a type bound at $4
 // (pmdoc.WaitingTypes). The block's texts are every
 // text the block index recorded of it (document_block_texts), newest first, each beside its
-// version's created_at; the document's indexed versions are document_indexed_versions', newest
-// first; and the document owes its block index where document_block_versions holds no version.
+// version's renderer stamp and created_at; the document's indexed versions are
+// document_indexed_versions', newest first; and the document owes its block index where
+// document_block_versions holds no version.
 func nodesRead() string {
 	return `
 	select w.n, g.kind, g.id, g.supertag, g.state,
@@ -281,7 +283,7 @@ func nodesRead() string {
 	       coalesce(doc.kind, ''), doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
 	       q.question, q.issue_key, coalesce(place.block_id, ''),
 	       row.changed_version,
-	       (select json_agg(json_build_object('version', x.version, 'text', x.text, 'at', v.created_at) order by x.version desc)
+	       (select json_agg(json_build_object('version', x.version, 'text', x.text, 'stamp', v.renderer_version, 'at', v.created_at) order by x.version desc)
 	        from document_block_texts x
 	        left join artifact_versions v on v.artifact_id = x.artifact_id and v.number = x.version
 	        where x.artifact_id = doc.id and x.block_id = place.block_id),
@@ -315,10 +317,11 @@ func nodesRead() string {
 }
 
 // storedText is one text the block index recorded of a block: the version it stands from, the
-// block's text (nil where that version deleted the block), and when that version was written.
+// block's text (nil where that version deleted the block), its renderer stamp, and when it was written.
 type storedText struct {
 	Version int        `json:"version"`
 	Text    *string    `json:"text"`
+	Stamp   *int       `json:"stamp"`
 	At      *time.Time `json:"at"`
 }
 
@@ -559,7 +562,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 			return model.Decision{}, staleBasis{}, err
 		}
 		if changed.block != nil {
-			decision.Text = changed.words
+			decision.Text = changed.words.text
 			content, _ := pmdoc.TypedContent(changed.block)
 			for _, child := range content {
 				if heading := plainText(child); heading != "" {
@@ -664,10 +667,11 @@ func (w *walker) version(ctx context.Context, artifactID string, number int) ver
 		return read
 	}
 	var markdown *string
+	var stamp *int
 	var at time.Time
 	read := versionRead{}
-	err := w.q.QueryRow(ctx, `select markdown, created_at from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		artifactID, number).Scan(&markdown, &at)
+	err := w.q.QueryRow(ctx, `select markdown, renderer_version, created_at from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		artifactID, number).Scan(&markdown, &stamp, &at)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
@@ -676,7 +680,7 @@ func (w *walker) version(ctx context.Context, artifactID string, number int) ver
 	default:
 		read.at = &at
 		if markdown != nil {
-			if tree, err := pmdoc.ParseRendering(*markdown); err == nil {
+			if tree, err := pmdoc.ParseStoredRendering(*markdown, stamp); err == nil {
 				read.tree = tree
 			} else {
 				read.unreadable = true
@@ -691,7 +695,7 @@ func (w *walker) version(ctx context.Context, artifactID string, number int) ver
 // it holds as it stands (basis.words), and whether that version could be read at all: a version
 // the document does not hold, or whose markdown is none or does not read back, is not read. A
 // version that holds no such block, or whose block's words do not render, is read and holds
-// other words than the block holds now. Words are equal where their text sums (TextSum) are.
+// other words than the block holds now. Words are equal where their rendered text and grammar are.
 func (w *walker) sameWords(ctx context.Context, basis staleBasis, number int) (same, read bool) {
 	version := w.version(ctx, basis.artifactID, number)
 	if version.tree == nil {
@@ -701,11 +705,18 @@ func (w *walker) sameWords(ctx context.Context, basis staleBasis, number int) (s
 	return held && words == basis.words, true
 }
 
+// renderedWords pairs a block's own rendering with its grammar. Dollar-free text reads alike in
+// either grammar, so it keeps the zero grammar and compares by bytes alone.
+type renderedWords struct {
+	text string
+	math bool
+}
+
 // changedWords is what the walk answers of a block: its own words as it stands, the block they
 // were read off (nil where the document holds no such block now), and the version those words
 // were first held in with that version's time.
 type changedWords struct {
-	words   string
+	words   renderedWords
 	block   *pmdoc.Node
 	version int
 	at      *time.Time
@@ -750,23 +761,23 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 	}
 	// fromMarkdown is the block's words at version n read off n's markdown, and whether n holds
 	// the block.
-	fromMarkdown := func(n int) (string, *pmdoc.Node, bool, *time.Time, bool) {
+	fromMarkdown := func(n int) (renderedWords, *pmdoc.Node, bool, *time.Time, bool) {
 		read := w.version(ctx, node.artifactID, n)
 		if read.tree == nil {
-			return "", nil, false, read.at, read.unreadable
+			return renderedWords{}, nil, false, read.at, read.unreadable
 		}
 		words, block, held := blockWords(read.tree, isType, node.blockID)
 		return words, block, held, read.at, false
 	}
 	// fromRow is the block's words in the text row records, and whether it holds the block.
-	fromRow := func(row int) (string, *pmdoc.Node, bool, bool) {
+	fromRow := func(row int) (renderedWords, *pmdoc.Node, bool, bool) {
 		text := node.texts[row].Text
 		if text == nil {
-			return "", nil, false, false
+			return renderedWords{}, nil, false, false
 		}
-		tree, err := pmdoc.ParseRendering(*text)
+		tree, err := pmdoc.ParseStoredRendering(*text, node.texts[row].Stamp)
 		if err != nil {
-			return "", nil, false, true
+			return renderedWords{}, nil, false, true
 		}
 		words, block, held := blockWords(tree, isType, node.blockID)
 		return words, block, held, false
@@ -843,7 +854,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 
 // blockWords is the own words of the block whose type isType reports and whose id is blockID that
 // tree holds (ownWords), that block, and whether tree holds it and its words render.
-func blockWords(tree *pmdoc.Node, isType func(blockType string) bool, blockID string) (string, *pmdoc.Node, bool) {
+func blockWords(tree *pmdoc.Node, isType func(blockType string) bool, blockID string) (renderedWords, *pmdoc.Node, bool) {
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(block *pmdoc.Node) bool {
 		if isType(block.Type) && refs.TypedBlockID(block) == blockID {
@@ -852,11 +863,11 @@ func blockWords(tree *pmdoc.Node, isType func(blockType string) bool, blockID st
 		return found == nil
 	})
 	if found == nil {
-		return "", nil, false
+		return renderedWords{}, nil, false
 	}
 	words, err := ownWords(found)
 	if err != nil {
-		return "", nil, false
+		return renderedWords{}, nil, false
 	}
 	return words, found, true
 }
@@ -870,10 +881,11 @@ func blockWords(tree *pmdoc.Node, isType func(blockType string) bool, blockID st
 // are the block rendered alone with the readings it closes with left out (refs.DecisionWords); its
 // markdown carries none of its server attributes (decided_by, kept_by and kept_text_sum are
 // `markdown: false`), so they are the words a Keep sums.
-func ownWords(block *pmdoc.Node) (string, error) {
+func ownWords(block *pmdoc.Node) (renderedWords, error) {
+	content, _ := pmdoc.TypedContent(block)
 	if pmdoc.TypeWaitsOnPerson(block.Type) {
-		content, _ := pmdoc.TypedContent(block)
-		return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: content})
+		words, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: content})
+		return renderedWordsOf(words, content), err
 	}
 	attributes, _ := pmdoc.BlockTypeAttributes(block.Type)
 	own := *block
@@ -884,7 +896,16 @@ func ownWords(block *pmdoc.Node) (string, error) {
 		}
 		own.Attrs.Block[name] = value
 	}
-	return refs.DecisionWords(&own)
+	words, err := refs.DecisionWords(&own)
+	return renderedWordsOf(words, content), err
+}
+
+// renderedWordsOf records the grammar the words' own render used, excluding any closing readings.
+func renderedWordsOf(words string, content []*pmdoc.Node) renderedWords {
+	return renderedWords{
+		text: words,
+		math: !pmdoc.ReadsAlikeInEitherGrammar(words) && pmdoc.WritesMath(&pmdoc.Node{Type: "doc", Children: content}),
+	}
 }
 
 // plainText is the text node holds, its children's included, with its lines joined by a space.

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // documentRead reads target as alice and keeps the answer as the equality harness keeps it.
@@ -874,4 +875,78 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	t.Run("after the fill, at the cut before it", func(t *testing.T) { readAll(t, beforeFill, backfilled) })
 	afterFill := takeCut()
 	t.Run("at a cut after the fill", func(t *testing.T) { readAll(t, afterFill, backfilled) })
+}
+
+func TestADocumentReadAtACutUsesItsVersionsStampForTextBlocksAndTree(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	for index, row := range []struct {
+		stamp    *int
+		creating bool
+		formula  bool
+	}{
+		{new(pmdoc.MathRendererVersion), false, true},
+		{new(4), true, false},
+		{nil, true, false},
+	} {
+		markdown := unshownText("A version at the cut.") + "\n\n:::requirement{#r1}\n$x$\n:::\n\n" + waveAsk
+		document := createIssueDocument(t, handler, issue.Key, fmt.Sprintf("cut-grammar-%d.md", index), "Before.\n")
+		settleServed(t, served)
+		storeVersionAs(t, database, document.ID, 1, markdown, row.stamp)
+		cut := databaseCut(t, database)
+		awaitDatabasePast(t, database, cut.Time())
+		func() {
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			// The default grammar's tree for the same bytes must not answer a stored reading.
+			_ = pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest)
+			text := treesRequest(t, handler, withAsOf(t, "/api/v1/artifacts/"+document.ID+"/text", cut), true)
+			if text.Code != http.StatusOK {
+				t.Fatalf("text at the cut: status=%d body=%s", text.Code, text.Body.String())
+			}
+			plain := decodeBody[artifactText](t, text)
+			if plain.Markdown != markdown {
+				t.Fatalf("text at the cut answered %q, want stored %q", plain.Markdown, markdown)
+			}
+			requireDollarTree(t, json.RawMessage(plain.MarkdownTree), row.formula)
+
+			blocked := treesRequest(t, handler, withAsOf(t, "/api/v1/artifacts/"+document.ID+"/text?blocks=true", cut), true)
+			if blocked.Code != http.StatusOK {
+				t.Fatalf("text with blocks at the cut: status=%d body=%s", blocked.Code, blocked.Body.String())
+			}
+			withBlocks := decodeBody[artifactText](t, blocked)
+			requireDollarTree(t, json.RawMessage(withBlocks.MarkdownTree), row.formula)
+			want := "$x$"
+			if row.creating && !row.formula {
+				want = `\$x\$`
+			}
+			if withBlocks.Blocks == nil {
+				t.Fatalf("the text at the cut carries no blocks: %s", blocked.Body.String())
+			}
+			var textBlock *model.ArtifactBlock
+			for index := range *withBlocks.Blocks {
+				if (*withBlocks.Blocks)[index].ID == "r1" {
+					textBlock = &(*withBlocks.Blocks)[index]
+				}
+			}
+			if textBlock == nil || !strings.Contains(sliceMarkdown(withBlocks.Markdown, textBlock.From, textBlock.To), want) {
+				t.Fatalf("text with blocks at the cut gives r1 %+v in %q, want its range to hold %q", textBlock, withBlocks.Markdown, want)
+			}
+
+			blocksRoute := withAsOf(t, "/api/v1/issues/"+issue.Key+"/artifacts/"+document.Slug+"/blocks", cut)
+			response := dispatchRequest(t, handler, http.MethodGet, blocksRoute, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("blocks at the cut: status=%d body=%s", response.Code, response.Body.String())
+			}
+			blocks := decodeBody[[]model.ArtifactBlock](t, response)
+			for _, block := range blocks {
+				if block.ID == "r1" && block.From == textBlock.From && block.To == textBlock.To {
+					return
+				}
+			}
+			t.Fatalf("blocks at the cut are %+v, want r1 at the text route's range %d-%d", blocks, textBlock.From, textBlock.To)
+		}()
+	}
 }

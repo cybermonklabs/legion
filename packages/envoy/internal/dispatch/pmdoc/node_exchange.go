@@ -673,7 +673,7 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 // definition (writeStandInDefinition) of each label of keys it calls, so a call of a label the
 // document defines reads as a reference, as it does in the document's rendering. Where readMath
 // says the document holds math, a pair of dollars reads as a formula, as the read-back of such a
-// document reads its rendering (parseMathRendering), and where it does not, every dollar reads as
+// document reads its rendering (ParseRendered), and where it does not, every dollar reads as
 // text, whatever this build creates: the header the exchange carries decides it (ExchangeFormat).
 // Markdown that reads as anything but one paragraph is refused, since a paragraph's text is all a
 // body of inline Markdown holds, and so is markdown that a stand-in takes any line of.

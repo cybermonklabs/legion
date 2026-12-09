@@ -41,7 +41,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	first := newSchemaRepairService(database)
 	seedServiceText(t, first, artifactID, "before\n")
 	writeSchemaInvalidElement(t, first, artifactID)
-	if _, err := first.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
+	if _, _, err := first.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
 		t.Fatalf("read crafted tree: %v, want ErrDocSchema", err)
 	}
 	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
@@ -54,13 +54,13 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
-	if _, err := second.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
+	if _, _, err := second.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
 		t.Fatalf("read crafted tree after restart: %v, want ErrDocOutsideSchema", err)
 	}
 	if _, err := joinedReplaceText(second, artifactID, "repaired\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("replace unreadable document after restart: %v", err)
 	}
-	if text, err := second.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
+	if text, _, err := second.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
 		t.Fatalf("read repaired document: %q (%v), want repaired markdown", text, err)
 	}
 	if err := docstest.Shutdown(t, context.Background(), second); err != nil {
@@ -73,7 +73,7 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 			t.Errorf("shutdown third service: %v", err)
 		}
 	})
-	if text, err := third.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
+	if text, _, err := third.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
 		t.Fatalf("read repaired document after second restart: %q (%v), want repaired markdown", text, err)
 	}
 }
@@ -105,13 +105,13 @@ func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 	if _, err := joinedReplaceTextNaming(second, artifactID, "repaired\n", alice, named); !errors.Is(err, ErrPreconditionUnavailable) {
 		t.Fatalf("a repair naming a token = %v, want ErrPreconditionUnavailable", err)
 	}
-	if _, err := second.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
+	if _, _, err := second.Text(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
 		t.Fatalf("read after the refused repair: %v, want the document outside the schema, as it stood", err)
 	}
 	if _, err := joinedReplaceText(second, artifactID, "repaired\n", alice); err != nil {
 		t.Fatalf("the repair naming no token: %v", err)
 	}
-	if text, err := second.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
+	if text, _, err := second.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
 		t.Fatalf("read the repaired document: %q (%v), want repaired markdown", text, err)
 	}
 }
@@ -188,7 +188,7 @@ func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *te
 	if _, err := joinedReplaceText(issue.service, issue.spec, head+kept+"Repaired.\n", agent); err != nil {
 		t.Fatalf("the agent's repair keeping q-kept answered %v, want it taken: q-gone left the spec in alice's earlier write", err)
 	}
-	if text, err := issue.service.Text(context.Background(), issue.spec); err != nil || !strings.Contains(text, "Repaired.") {
+	if text, _, err := issue.service.Text(context.Background(), issue.spec); err != nil || !strings.Contains(text, "Repaired.") {
 		t.Fatalf("the repaired spec reads %q (%v), want the agent's repair", text, err)
 	}
 }
@@ -226,7 +226,7 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 			if !errors.As(err, &invalid) {
 				t.Fatalf("replace with an ask block holding only a list: %v, want ErrInvalidAskBlock", err)
 			}
-			text, err := service.Text(context.Background(), artifactID)
+			text, _, err := service.Text(context.Background(), artifactID)
 			if test.unreadable {
 				if !errors.Is(err, ErrDocOutsideSchema) {
 					t.Fatalf("read after the refused repair: %q (%v), want ErrDocOutsideSchema", text, err)
@@ -262,15 +262,15 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 		read func() error
 	}{
 		{"text", func() error {
-			_, err := service.Text(context.Background(), artifactID)
+			_, _, err := service.Text(context.Background(), artifactID)
 			return err
 		}},
 		{"text with token", func() error {
-			_, _, err := service.TextWithToken(context.Background(), artifactID)
+			_, _, _, err := service.TextWithToken(context.Background(), artifactID)
 			return err
 		}},
 		{"text with blocks", func() error {
-			_, _, err := service.TextWithBlocks(context.Background(), artifactID)
+			_, _, _, err := service.TextWithBlocks(context.Background(), artifactID)
 			return err
 		}},
 		{"blocks", func() error {
@@ -297,7 +297,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load render-only violation for repair: %v", err)
 	}
-	if _, _, err := service.TextWithBlocks(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
+	if _, _, _, err := service.TextWithBlocks(context.Background(), artifactID); !errors.Is(err, ErrDocOutsideSchema) {
 		t.Fatalf("read render-only violation: %v, want ErrDocOutsideSchema", err)
 	}
 }

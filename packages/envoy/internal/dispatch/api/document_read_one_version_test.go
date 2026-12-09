@@ -26,7 +26,7 @@ import (
 // does not hold R13 reads on a statement of its own (latestVersionNumber), so this test run against
 // such a build puts the write where that build splits its answer.
 var versionReadStatements = []string{
-	"artifact_id = $1 and markdown = $2 order by number desc limit 1",
+	"where artifact_id = $1 and markdown = $2",
 	"select max(number) from artifact_versions where artifact_id = $1",
 }
 

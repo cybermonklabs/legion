@@ -50,7 +50,7 @@ func (places displayPlaces) drawsCode() bool {
 // (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
 	var read placesRead
-	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
+	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, DisplayGrammarNow(), &read), mode), start, stop, false)
 	if read.noTree {
 		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}
 	}

@@ -661,7 +661,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 
 		// The room loads, and a version pass over it writes nothing, because the document reads
 		// as it did: the settlement a typed document gets, over one nobody typed in.
-		if text, err := documents.Text(ctx, document.ID); err != nil || text != "" {
+		if text, _, err := documents.Text(ctx, document.ID); err != nil || text != "" {
 			t.Fatalf("read the live document = %q, %v; want the empty document it was made as", text, err)
 		}
 		version, err := settleDocumentVersion(roomDatabase, documents, document.ID, model.Actor{Kind: "user", ID: "alice"})
@@ -711,7 +711,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		}
 		issue := createInteractionIssue(t, queueHandler, "QUEUE", "A document settled as it goes", "# Spec\n")
 		document := emptyDocument(t, queueHandler, issue.Key, "Queued notes")
-		if text, err := documents.Text(ctx, document.ID); err != nil || text != "" {
+		if text, _, err := documents.Text(ctx, document.ID); err != nil || text != "" {
 			t.Fatalf("read the live document = %q, %v; want the empty document it was made as", text, err)
 		}
 
@@ -875,7 +875,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 		{what: "the removing process", service: removing, clock: removingClock},
 		{what: "the second process", service: holding, clock: holdingClock},
 	} {
-		if text, err := process.service.Text(ctx, document.ID); err != nil || text != "" {
+		if text, _, err := process.service.Text(ctx, document.ID); err != nil || text != "" {
 			t.Fatalf("%s reads the live document as %q, %v; want the empty document it was made as", process.what, text, err)
 		}
 		awaitSettledOn(t, fmt.Sprintf("%s to hold a room of %s, whose room the removal must close (the rooms it holds)", process.what, document.ID),
@@ -958,7 +958,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 		t.Fatalf("open the document on the third process: response=%#v err=%v", thirdResponse, err)
 	}
 	t.Cleanup(func() { _ = thirdConnection.Close() })
-	if text, err := third.Text(ctx, untouched.ID); err != nil || text != "" {
+	if text, _, err := third.Text(ctx, untouched.ID); err != nil || text != "" {
 		t.Fatalf("the third process reads the live document as %q, %v; want the empty document it was made as", text, err)
 	}
 	testwait.Until(t, fmt.Sprintf("the third process to hold a room of %s, whose room the removal must close (the rooms it holds)", untouched.ID),

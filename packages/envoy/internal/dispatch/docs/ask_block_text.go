@@ -237,7 +237,7 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	if !edit.QuestionMarkdown {
 		return question == current.question
 	}
-	markdown, err := questionMarkdownOf(current.node)
+	markdown, _, err := questionMarkdownOf(current.node)
 	return err == nil && question == markdown
 }
 
@@ -380,42 +380,42 @@ func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdo
 	return doc.Children, refuseNonParagraphs(doc.Children)
 }
 
-// AskBlockQuestionMarkdown is the question of the ask block blockID of markdown as the document
-// holds it: its paragraphs' own markdown, with their pictures, links and marks, which an ask's row
-// leaves out (parseAskBlock reads the text alone). A rewrite of a decision block reads it
-// (reviewer.BuildRecord) and writes its own back the same way (AskBlockEdit.QuestionMarkdown). It
-// is AskBlockWording's question.
-func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
-	question, _, err := AskBlockWording(markdown, blockID)
+// AskBlockQuestionMarkdown is the question of the ask block blockID of stored markdown, read by
+// its renderer stamp: its paragraphs' own markdown, with their pictures, links and marks, which
+// an ask's row leaves out (parseAskBlock reads the text alone). A rewrite of a decision block
+// reads it (reviewer.BuildRecord) and writes its own back the same way
+// (AskBlockEdit.QuestionMarkdown). It is AskBlockWording's question.
+func AskBlockQuestionMarkdown(markdown, blockID string, stamp *int) (string, error) {
+	question, _, _, err := AskBlockWording(markdown, blockID, stamp)
 	return question, err
 }
 
-// AskBlockWording is the wording of the ask block blockID of markdown, read in one parse: its
-// question as the document holds it (AskBlockQuestionMarkdown), and its options as settlement's
-// parse reads them (parseAskBlock), each item's label and description, which an ask's row holds.
+// AskBlockWording is the wording of the ask block blockID of stored markdown, read in one parse
+// by its renderer stamp: its question as the document holds it (AskBlockQuestionMarkdown), and
+// its options as settlement's parse reads them, each item's label and description. questionMath
+// is the grammar the question's own render wrote, which need not be the stored version's grammar.
 // A block whose one parse failure is an empty question is read leniently, as an ask edit reads
-// it (askBlockToEdit). A Define of a decision block drawn at a past version of its document reads
-// the block's wording at that version (the server's defineSubject).
-func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error) {
-	tree, err := pmdoc.Parse(markdown)
+// it (askBlockToEdit). A Define drawn at a past version reads the block's wording at that version.
+func AskBlockWording(markdown, blockID string, stamp *int) (question string, questionMath bool, options []model.AskOption, err error) {
+	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
-		return "", nil, fmt.Errorf("parse the document: %w", err)
+		return "", false, nil, fmt.Errorf("parse the document: %w", err)
 	}
 	block, _, err := askBlockToEdit(tree, blockID)
 	if err != nil {
-		return "", nil, err
+		return "", false, nil, err
 	}
-	question, err := questionMarkdownOf(block.node)
+	question, questionMath, err = questionMarkdownOf(block.node)
 	if err != nil {
-		return "", nil, err
+		return "", false, nil, err
 	}
-	return question, block.options, nil
+	return question, questionMath, block.options, nil
 }
 
 // questionMarkdownOf is the markdown the question paragraphs of an ask block render to, trimmed
-// as a question is (normalizeAskQuestion); the option lists and the readings the block closes
-// with (pmdoc.TypedContent), which are no part of its question, are left out.
-func questionMarkdownOf(block *pmdoc.Node) (string, error) {
+// as a question is (normalizeAskQuestion), and the grammar that render wrote. The option lists
+// and closing readings (pmdoc.TypedContent), which are no part of its question, are left out.
+func questionMarkdownOf(block *pmdoc.Node) (markdown string, math bool, err error) {
 	content, _ := pmdoc.TypedContent(block)
 	paragraphs := []*pmdoc.Node{}
 	for _, child := range content {
@@ -423,11 +423,11 @@ func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 			paragraphs = append(paragraphs, child)
 		}
 	}
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: paragraphs})
+	markdown, math, err = renderTreeWritingMath(&pmdoc.Node{Type: "doc", Children: paragraphs})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return normalizeAskQuestion(markdown), nil
+	return normalizeAskQuestion(markdown), math, nil
 }
 
 // refuseDroppedInlines refuses a markdown question's write (AskBlockEdit.QuestionMarkdown) whose
@@ -481,23 +481,24 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 	return pictures, links
 }
 
-// parsedBlockBody is what the document's own markdown pipeline makes of nodes, which hold text as
-// a caller wrote it: rendering escapes the text so it reads back literally, and parsing supplies
-// the attributes and block ids a hand-built node has no business inventing. The rendering is parsed
-// on budget: the caller write's, which has weighed its text already (pmdoc.WriteBudget.
-// RefusePlainText), or one of its own, which editedOptionList says when and why. refusal is why
-// the text cannot be held, when the renderer or the parser refuses it (ErrDocSchema,
-// pmdoc.ErrSchema); any other error - a refusal of its size, or a panic (pmdoc.ErrPanic), which
-// is pmdoc's bug rather than a reason - is err.
+// parsedBlockBody is what the document's own markdown pipeline makes of nodes, which hold caller
+// text and content the document already holds: rendering escapes text so it reads back literally,
+// and parsing in that render's grammar retains existing formulas and math-language code. It
+// supplies the attributes and block ids a hand-built node has no business inventing. The parse
+// uses budget: the caller write's, which has weighed its text already, or one of its own, which
+// editedOptionList says when and why. refusal is why the text cannot be held when the renderer
+// or the parser refuses it (ErrDocSchema, pmdoc.ErrSchema). Any other error - a size refusal or
+// a panic (pmdoc.ErrPanic), which is pmdoc's bug rather than a reason - is err.
 func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*pmdoc.Node, refusal string, err error) {
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: nodes})
+	held := &pmdoc.Node{Type: "doc", Children: nodes}
+	markdown, math, err := renderTreeWritingMath(held)
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return nil, "", err
 	}
 	if err != nil {
 		return nil, "the text cannot be written as document markdown: " + err.Error(), nil
 	}
-	doc, err := pmdoc.ParseFragment(markdown, false, budget)
+	doc, err := pmdoc.ParseRenderedFragment(markdown, math, budget, held)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, "", err
 	}
@@ -509,9 +510,9 @@ func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*
 
 // verifyAskBlockRoundTrip reads the written block back the ways the rest of Dispatch reads it -
 // settlement's own parser, and, when this edit rewrote text, the canonical markdown a version
-// records and an upload re-parses - and reports the first that does not return want. An error
-// writing or reading it that is no refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug,
-// and is returned as it is.
+// records, read in the grammar its render wrote - and reports the first that does not return want.
+// An error writing or reading it that is no refusal, a panic (pmdoc.ErrPanic) among them, is
+// pmdoc's bug, and is returned as it is.
 func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText, wroteBody bool) error {
 	block, err := askBlockOf(next, blockID)
 	if err != nil {
@@ -523,14 +524,14 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	if !wroteBody {
 		return nil
 	}
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block.node}})
+	markdown, math, err := renderTreeWritingMath(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block.node}})
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return err
 	}
 	if err != nil {
 		return &ErrAskBlockUnrepresentable{Field: "block", Reason: "the text cannot be written as document markdown"}
 	}
-	rendered, err := pmdoc.ParseRendering(markdown)
+	rendered, err := pmdoc.ParseRendered(markdown, math)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return err
 	}

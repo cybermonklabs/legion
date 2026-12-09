@@ -1375,3 +1375,113 @@ func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
 			got.writes, got.read, got.unreadable, printed)
 	}
 }
+
+// The replay's unreadable count uses the stored version's grammar. A directive unknown to this
+// build is raw formula source between math fences, but an unreadable typed block in base text.
+func TestTheSizingReplayReadsEachVersionsRendererStamp(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	const markdown = "$$\n\n:::sizing_future{#f1}\nFormula source.\n:::\n\n$$\n"
+	for _, row := range []struct {
+		name       string
+		stamp      *int
+		creating   bool
+		unreadable int64
+	}{
+		{"base stamp on a creating build", new(4), true, 1},
+		{"no stamp on a creating build", nil, true, 1},
+		{"math stamp on a reading build", new(100), false, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			document := seedIssueDocument(t, database, "CORE", "a22eb3b6-d077-482e-8928-8c501ff13f3b", markdown)
+			if _, err := database.Pool.Exec(ctx, `
+				update artifact_versions set renderer_version = $2 where artifact_id = $1
+			`, document.artifactID, row.stamp); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into document_indexed_versions (artifact_id, version) values ($1::uuid, 1)
+			`, document.artifactID); err != nil {
+				t.Fatal(err)
+			}
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			printed := sizingCensus(t, database)
+			if got := sizedTerms(t, printed)[movedParents]; got.read != 1 || got.unreadable != row.unreadable {
+				t.Fatalf("sizing replay read %d versions, %d unreadable, want one version, %d unreadable\n%s",
+					got.read, got.unreadable, row.unreadable, printed)
+			}
+		})
+	}
+}
+
+// Re-rendering base text on a creating build escapes its dollars. Both versions' changed block
+// texts must keep their explicit ids through that respelling, including the enclosing callout:
+// changing the dollar paragraph's words moves neither it nor the unchanged paragraph beside it.
+func TestTheSizingReplayKeepsBaseDollarBlocksNamedOnACreatingBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	before := renderedTexts(t, ":::callout{#box kind=\"note\" title=\"\"}\n$x$\n\nStays.\n:::\n")
+	after := renderedTexts(t, ":::callout{#box kind=\"note\" title=\"\"}\n$x$ later.\n\nStays.\n:::\n")
+	first, second := before["box"]+"\n", after["box"]+"\n"
+	database := storetest.Open(t)
+	document := seedIssueDocument(t, database, "CORE", "6984c617-ed12-49a8-adfc-e327ccf885b9", first)
+	if _, err := database.Pool.Exec(ctx, `
+		update artifact_versions set renderer_version = 4 where artifact_id = $1
+	`, document.artifactID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, renderer_version, authors)
+		values ($1::uuid, 2, $2, 4, '[{"kind":"user","id":"alice"}]')
+	`, document.artifactID, second); err != nil {
+		t.Fatal(err)
+	}
+	for index, texts := range []map[string]string{before, after} {
+		number := index + 1
+		written := map[string]string{"box": texts["box"], "dollars": texts["p-$x$"]}
+		if number == 1 {
+			written["plain"] = texts["p-Stays"]
+		}
+		for _, block := range slices.Sorted(maps.Keys(written)) {
+			if _, err := database.Pool.Exec(ctx, `
+				insert into document_block_texts (artifact_id, block_id, version, text)
+				values ($1::uuid, $2, $3, $4)
+			`, document.artifactID, block, number, written[block]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into document_indexed_versions (artifact_id, version) values ($1::uuid, $2)
+		`, document.artifactID, number); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer pmdoc.CreateStagedForTest()()
+	printed := sizingCensus(t, database)
+	if got := sizedTerms(t, printed)[movedParents]; got.read != 2 || got.unreadable != 0 || got.writes != 0 {
+		t.Fatalf("sizing replay read %d versions, %d unreadable, and counted %d moves, want two readable versions and no move\n%s",
+			got.read, got.unreadable, got.writes, printed)
+	}
+	placed := placeVersion(document.refKey, &first, new(4))
+	if placed == nil {
+		t.Fatal("the first base-stamped version did not render")
+	}
+	key, ok := replayedBlockText(new(before["p-$x$"]), new(4), placed.math)
+	if !ok {
+		t.Fatal("the stored dollar paragraph did not render")
+	}
+	identities := blockIdentities(placed, map[blockTextKey][]string{key: {"dollars"}})
+	found := false
+	for _, index := range placed.placed {
+		block := placed.blocks[index]
+		if placed.markdown[block.From:block.To] == "\\$x\\$" {
+			found = identities[index].id == "dollars"
+		}
+	}
+	if !found {
+		t.Fatal("the escaped dollar paragraph lost its explicit block id")
+	}
+}

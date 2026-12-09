@@ -284,30 +284,36 @@ func tiesOf(section decisionSection, ties map[string][]string) []string {
 // ReadDecisionsCensus reads, through q, what the census of `census --store` prints of the
 // decisions step's third phase (graphcensus.DecisionsCensus): the decisions documents that stand
 // (decisions_documents()), how many sections they hold still - each one a section no rule has
-// converted yet, read off the newest version of each through the section reader - and each spec
-// whose answered asks left it (graphcensus.ReadRestoreWork), with those asks. A newest version
-// outside the Proof schema is counted as one unconverted section, since the step cannot read it.
+// converted yet, read off the newest version of each by its renderer stamp through the section
+// reader - and each spec whose answered asks left it (graphcensus.ReadRestoreWork), with those
+// asks. A newest version outside the Proof schema is counted as one unconverted section.
 //
 // kept for one release: decisions-documents-fn
 func ReadDecisionsCensus(ctx context.Context, q graphstore.Queryer) (graphcensus.DecisionsCensus, error) {
 	var census graphcensus.DecisionsCensus
 	rows, err := q.Query(ctx, `
-		select coalesce((
-			select v.markdown from artifact_versions v where v.artifact_id = d.id order by v.number desc limit 1
-		), '')
+		select coalesce(v.markdown, ''), v.renderer_version
 		from decisions_documents() d
+		left join lateral (
+			select v.markdown, v.renderer_version from artifact_versions v
+			where v.artifact_id = d.id order by v.number desc limit 1
+		) v on true
 		order by d.issue_key, d.id
 	`)
 	if err != nil {
 		return census, fmt.Errorf("read the decisions documents: %w", err)
 	}
-	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type storedRendering struct {
+		Markdown string
+		Stamp    *int
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedRendering])
 	if err != nil {
 		return census, fmt.Errorf("read the decisions documents: %w", err)
 	}
 	census.Documents = int64(len(texts))
-	for _, markdown := range texts {
-		tree, err := pmdoc.ParseRendering(markdown)
+	for _, stored := range texts {
+		tree, err := pmdoc.ParseStoredRendering(stored.Markdown, stored.Stamp)
 		if err != nil {
 			census.UnconvertedSections++
 			continue

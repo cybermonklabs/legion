@@ -49,26 +49,34 @@ func varyOnDisplayTrees(handler http.HandlerFunc) http.HandlerFunc {
 // than one group keyed by the mode and the text, because that key would be a copy of a text that
 // can be megabytes long, made for every build.
 var (
-	displayTreeBuilds     singleflight.Group
-	bodyDisplayTreeBuilds singleflight.Group
+	displayTreeBuilds     = make(map[pmdoc.DisplayGrammar]*singleflight.Group)
+	bodyDisplayTreeBuilds = make(map[pmdoc.DisplayGrammar]*singleflight.Group)
+	displayTreeBuildsMu   sync.Mutex
 )
 
 // builtDisplayTree is the tree of a text whose sum its caller already holds, read in mode once
 // however many goroutines want it. The version mode is read outside the singleflight: its one
 // reader is a past version's own text, which no list repeats and no second shaper asks for at the
 // same moment.
-func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) json.RawMessage {
-	var builds *singleflight.Group
+func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode, grammar pmdoc.DisplayGrammar) json.RawMessage {
+	var groups map[pmdoc.DisplayGrammar]*singleflight.Group
 	switch mode {
 	case pmdoc.DisplayLatest:
-		builds = &displayTreeBuilds
+		groups = displayTreeBuilds
 	case pmdoc.DisplayBody:
-		builds = &bodyDisplayTreeBuilds
+		groups = bodyDisplayTreeBuilds
 	default:
-		return pmdoc.DisplayJSONOf(sum, markdown, mode)
+		return grammar.DisplayJSONOf(sum, markdown, mode)
 	}
+	displayTreeBuildsMu.Lock()
+	builds := groups[grammar]
+	if builds == nil {
+		builds = &singleflight.Group{}
+		groups[grammar] = builds
+	}
+	displayTreeBuildsMu.Unlock()
 	built, _, _ := builds.Do(markdown, func() (any, error) {
-		return pmdoc.DisplayJSONOf(sum, markdown, mode), nil
+		return grammar.DisplayJSONOf(sum, markdown, mode), nil
 	})
 	tree, _ := built.(json.RawMessage)
 	return tree

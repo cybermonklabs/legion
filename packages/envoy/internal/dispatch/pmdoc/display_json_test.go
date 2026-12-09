@@ -430,3 +430,43 @@ func TestDisplaySnippetJSONBodyModeDropsHTMLComments(t *testing.T) {
 		})
 	}
 }
+
+func TestDisplayCacheSeparatesInputAndStoredRenderingGrammars(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	for _, creating := range []bool{false, true} {
+		markdown := "```math\nz\n```\n\n$x$\n"
+		if creating {
+			markdown = strings.Replace(markdown, "z\n", "w\n", 1)
+		}
+		func() {
+			if creating {
+				defer CreateStagedForTest()()
+			}
+			// Read input first, including its math-language fence on a creating build.
+			_ = DisplayJSON(markdown, DisplayVersion)
+			for _, math := range []bool{false, true} {
+				grammar := DisplayRenderingGrammar(math)
+				var root struct {
+					Content []struct {
+						Type    string `json:"type"`
+						Content []struct {
+							Type string `json:"type"`
+							Text string `json:"text"`
+						} `json:"content"`
+					} `json:"content"`
+				}
+				tree := grammar.DisplayJSON(markdown, DisplayVersion)
+				if err := json.Unmarshal(tree, &root); err != nil {
+					t.Fatalf("decode the rendering's tree: %v", err)
+				}
+				if len(root.Content) != 2 || root.Content[0].Type != "code_block" || len(root.Content[1].Content) != 1 {
+					t.Fatalf("the rendering's tree does not hold code followed by one inline value: %s", tree)
+				}
+				inline := root.Content[1].Content[0]
+				if math && inline.Type != "math_inline" || !math && (inline.Type != "text" || inline.Text != "$x$") {
+					t.Fatalf("creating %t, math %t: the inline reading is %+v: %s", creating, math, inline, tree)
+				}
+			}
+		}()
+	}
+}

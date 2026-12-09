@@ -1514,3 +1514,39 @@ func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 		}
 	}
 }
+
+func TestAPinsFootnoteParseCacheSeparatesStoredGrammars(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	const markdown = ":::requirement{#r1}\nRead the note[^k1] first.\n:::\n\n$$\n[^k1]: Inside the fence.\n$$\n"
+	document := createIssueDocument(t, handler, issue.Key, "pin-grammar.md", markdown)
+	settleServed(t, served)
+	target := "/api/v1/references?" + url.Values{"to": {
+		refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+document.Slug, "r1") + "@v1",
+	}}.Encode()
+	for _, creating := range []bool{false, true} {
+		func() {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			for _, stamp := range []*int{new(4), new(pmdoc.MathRendererVersion), nil, new(4)} {
+				storeVersionAs(t, database, document.ID, 1, markdown, stamp)
+				response := treesRequest(t, handler, target, true)
+				if response.Code != http.StatusOK {
+					t.Fatalf("read the pin: status=%d body=%s", response.Code, response.Body.String())
+				}
+				answer := decodeBody[graphReferencesRead](t, response)
+				if answer.Node.Pin == nil {
+					t.Fatalf("the graph read carries no pin: %s", response.Body.String())
+				}
+				var reference *footnotedReference
+				if !pmdoc.StampReadsMath(stamp) {
+					reference = &footnotedReference{label: "k1", follows: "Read the note"}
+				}
+				requireFootnotedTree(t, "the stored pin's tree", json.RawMessage(answer.Node.Pin.TextTree), reference,
+					"Read the note", " first.")
+			}
+		}()
+	}
+}

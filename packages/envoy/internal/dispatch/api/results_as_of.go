@@ -39,14 +39,15 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 // One batch reads the version and what the index recorded of its blocks, and nothing is read
 // from the live document.
 func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]model.CheckBlock, error) {
-	markdown, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
+	markdown, _, stamp, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
-	checks, err := checkBlocksOfRendering(artifact.ID, markdown, recorded, trees)
+	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the check blocks of document %s: %w", artifact.ID, err)
 	}
+	checks := checkBlocksOfRendering(artifact.ID, tree, recorded, trees)
 	if len(checks) == 0 {
 		return []model.CheckBlock{}, nil
 	}
@@ -54,12 +55,12 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-// checkBlocksOfRendering is checkBlocksIn of markdown, a rendering of document artifactID, with
+// checkBlocksOfRendering is checkBlocksIn of a tree already read in its own grammar, with
 // texts the text the block index stores for each block, by id (visitTypedBlocks).
-func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func checkBlocksOfRendering(artifactID string, tree *pmdoc.Node, texts map[string]renderingText, trees *displayTreeReader) []model.CheckBlock {
 	var checks []model.CheckBlock
 	var typedTrees []typedBlockTree
-	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
+	visitTypedBlocks("check", tree, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []model.CheckResult{}
 		checks = append(checks, check)
@@ -67,13 +68,10 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 			typedTrees = append(typedTrees, tree)
 		}
 	})
-	if err != nil {
-		return nil, err
-	}
 	for index, tree := range typedTrees {
 		registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, tree.markdown, tree.source)
 	}
-	return checks, nil
+	return checks
 }
 
 // checksAtTheCut completes checks, the checks of a read of the results at the cut ctx carries,

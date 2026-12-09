@@ -458,9 +458,9 @@ func (r *renderer) block(n *Node, prefix string) {
 			written := 0
 			if prefix != "" {
 				// writeCodeLinePrefix reads the line ahead only in a footnote definition with no
-				// quote inside it; elsewhere every line takes the whole prefix.
-				frame := r.scope()
-				footnote := frame.footnote != nil && frame.quotes == frame.footnote.quotes
+				// quote inside it (inFootnoteBelowQuotes); elsewhere every line takes the whole
+				// prefix. The frame is the same for every line, so that is decided once here.
+				footnote := r.scope().inFootnoteBelowQuotes()
 				r.writeDisplayLinePrefix(source, prefix, footnote)
 				for index := range len(source) {
 					if char := source[index]; char == '\n' || char == '\r' && index+1 < len(source) && source[index+1] != '\n' {
@@ -821,7 +821,7 @@ func (r *renderer) writeCodeText(node *Node, prefix string) {
 // nothing with no indentation after the prefix's last quote marker (`> `) - the code's first line
 // as well as a later one.
 func (r *renderer) writeCodeLinePrefix(rest, prefix string) {
-	if frame := r.scope(); frame.footnote != nil && frame.quotes == frame.footnote.quotes && blankLineAhead(rest) {
+	if frame := r.scope(); frame.inFootnoteBelowQuotes() && blankLineAhead(rest) {
 		switch marker := strings.LastIndex(prefix, "> "); {
 		case rest != "" && rest[0] != '\n':
 			prefix = prefix[:frame.footnote.indentAt] + prefix[frame.footnote.indentAt+len(definitionIndent):]

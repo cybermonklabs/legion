@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -444,5 +445,58 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	}
 	if later, err := ReadLegacySourceView(ctx, database.Pool, historyA1, 1); err != nil || !reflect.DeepEqual(later, first) {
 		t.Fatalf("A1 version 1 read after later writes = %+v (%v), want the first read, %+v", later, err, first)
+	}
+}
+
+// A source view's block paths follow its stored grammar, not this process's creation policy.
+func TestHistoricalSourceViewUsesTheStoredStampOnEitherBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	const markdown = "$$\n:::requirement{#inside}\nx\n:::\n$$\n"
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Before.\n")
+	if _, err := database.Pool.Exec(t.Context(), `
+		update artifact_versions set markdown = $2, renderer_version = 100 where artifact_id = $1;
+	`, artifactID, markdown); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into artifact_versions (artifact_id, number, markdown, renderer_version, authors)
+		values ($1, 2, $2, 4, '[]'), ($1, 3, $2, null, '[]')
+	`, artifactID, markdown); err != nil {
+		t.Fatal(err)
+	}
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			for _, row := range []struct {
+				number int
+				types  []string
+			}{
+				{1, []string{"math_block"}},
+				{2, []string{"paragraph", "requirement", "paragraph", "paragraph"}},
+				{3, []string{"paragraph", "requirement", "paragraph", "paragraph"}},
+			} {
+				view, err := ReadLegacySourceView(t.Context(), database.Pool, artifactID, row.number)
+				if err != nil {
+					t.Fatalf("read version %d: %v", row.number, err)
+				}
+				var types []string
+				for _, block := range view.Blocks {
+					types = append(types, block.Type)
+				}
+				if view.Markdown != markdown || !reflect.DeepEqual(types, row.types) {
+					t.Fatalf("version %d lists %v of %q, want %v of %q", row.number, types, view.Markdown, row.types, markdown)
+				}
+				if row.number != 1 {
+					typed := view.Blocks[1]
+					const want = ":::requirement{#inside}\nx\n:::"
+					if typed.SavedID != "inside" || typed.Typed == nil || view.Markdown[typed.Typed.From:typed.Typed.To] != want {
+						t.Fatalf("version %d's requirement = %+v, want its saved id and exact source range %q", row.number, typed, want)
+					}
+				}
+			}
+		})
 	}
 }

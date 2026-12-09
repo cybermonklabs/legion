@@ -34,6 +34,8 @@ type LegacyVersion struct {
 	RefKey string
 	// Markdown is the version's markdown exactly as it was stored.
 	Markdown string
+	// RendererVersion is the version's renderer stamp, nil for base grammar.
+	RendererVersion *int
 	// Recovered is each block id a reader recovered for a block the markdown names no id for, from
 	// the version's own records alone, keyed by the block's path (pmdoc.SourceBlock.Path): such an
 	// id is the version's saved metadata, as an id the markdown names is. A recovered id for a
@@ -83,9 +85,9 @@ type LegacySourceBlock struct {
 
 // BuildLegacySourceView is the source view of version: its blocks as its bytes list them
 // (pmdoc.VersionSource), and the identity of each (LegacySourceBlock), which depends on the
-// document, the version's number and its bytes alone. Every saved id is reserved before a block
-// id is chosen for any block that has none, so a choice never takes an id the version holds
-// further on. It reads and writes nothing. A version the parse refuses is the refusal a stored
+// document, the version's number, its bytes and its renderer stamp. Every saved id is reserved
+// before a block id is chosen for any block that has none, so a choice never takes an id the
+// version holds further on. It reads and writes nothing. A version the parse refuses is the refusal a stored
 // version's blocks give (documentSchemaError): a NewerContentError for an element this build does
 // not know, an OutsideSchemaError for any other.
 func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
@@ -96,7 +98,7 @@ func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
 	if version.RefKey == "" {
 		return LegacySourceView{}, fmt.Errorf("version %d of document %s names no ref_key to address its saved ids under", version.Number, artifact)
 	}
-	listed, err := pmdoc.VersionSource(version.Markdown)
+	listed, err := pmdoc.VersionSource(version.Markdown, version.RendererVersion)
 	if err != nil {
 		return LegacySourceView{}, documentSchemaError(err)
 	}
@@ -186,10 +188,11 @@ func (e *VersionWithoutMarkdownError) Error() string {
 	return fmt.Sprintf("version %d of document %s stores no markdown and no file's bytes", e.Number, e.ArtifactID)
 }
 
-// legacyVersionStatement reads version $2 of document $1: its markdown, whether the row records a
-// byte version (its bytes, or the hash of the object holding them), and the document's ref_key.
+// legacyVersionStatement reads version $2 of document $1: its markdown and renderer stamp, whether
+// the row records a byte version (its bytes, or the hash of the object holding them), and the
+// document's ref_key.
 const legacyVersionStatement = `
-		select v.markdown, v.content is not null or v.sha256 is not null, a.ref_key
+		select v.markdown, v.renderer_version, v.content is not null or v.sha256 is not null, a.ref_key
 		from artifact_versions v join artifacts a on a.id = v.artifact_id
 		where v.artifact_id = $1 and v.number = $2`
 
@@ -206,9 +209,10 @@ func ReadLegacySourceView(ctx context.Context, q Queryer, artifactID string, num
 		return LegacySourceView{}, fmt.Errorf("a version's source view names its document by UUID, not %q: %w", artifactID, err)
 	}
 	var markdown *string
+	var stamp *int
 	var file bool
 	var refKey string
-	if err := q.QueryRow(ctx, legacyVersionStatement, artifact.String(), number).Scan(&markdown, &file, &refKey); err != nil {
+	if err := q.QueryRow(ctx, legacyVersionStatement, artifact.String(), number).Scan(&markdown, &stamp, &file, &refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return LegacySourceView{}, fmt.Errorf("document %s has no version %d: %w", artifact, number, err)
 		}
@@ -217,5 +221,5 @@ func ReadLegacySourceView(ctx context.Context, q Queryer, artifactID string, num
 	if markdown == nil {
 		return LegacySourceView{}, &VersionWithoutMarkdownError{ArtifactID: artifact.String(), Number: number, File: file}
 	}
-	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})
+	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown, RendererVersion: stamp})
 }

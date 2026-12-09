@@ -24,10 +24,10 @@ type API interface {
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
 	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
-	Text(ctx context.Context, artifactID string) (string, error)
-	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
+	Text(ctx context.Context, artifactID string) (string, bool, error)
+	TextWithToken(ctx context.Context, artifactID string) (string, string, bool, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
-	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error)
+	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error)
 	TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error)
 	BlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error)
 	SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
@@ -50,7 +50,7 @@ type API interface {
 	DecisionHeading(ctx context.Context, q graphstore.Queryer, artifactID, blockID string) (HeadingDecision, bool, error)
 	// kept for one release: stored-ask-state
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
-	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
+	VersionAskedText(ctx context.Context, artifactID, markdown string, stamp *int, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
 	CopiesOf(ctx context.Context, ask model.Ask) ([]string, error)

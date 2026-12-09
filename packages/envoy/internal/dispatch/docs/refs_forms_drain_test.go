@@ -89,7 +89,7 @@ func createIndexedDocument(t *testing.T, database *store.Store, service *Service
 		t.Fatalf("create %s: %v", slug, err)
 	}
 	seedServiceText(t, service, document, markdown)
-	live, _, err := service.TextWithBlocks(ctx, document)
+	live, _, _, err := service.TextWithBlocks(ctx, document)
 	if err != nil {
 		t.Fatalf("read %s: %v", slug, err)
 	}
@@ -401,7 +401,7 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 				if err := service.Evict(ctx, stuck[index]); err != nil {
 					t.Fatalf("evict %s: %v", stuck[index], err)
 				}
-				if _, _, err := service.TextWithBlocks(ctx, stuck[index]); !errors.Is(err, ErrDocNewerContent) {
+				if _, _, _, err := service.TextWithBlocks(ctx, stuck[index]); !errors.Is(err, ErrDocNewerContent) {
 					t.Fatalf("read %s: %v, want ErrDocNewerContent", stuck[index], err)
 				}
 			})
@@ -469,7 +469,7 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 		}
 		return tick
 	}
-	live, _, err := service.TextWithBlocks(ctx, notes)
+	live, _, _, err := service.TextWithBlocks(ctx, notes)
 	if err != nil {
 		t.Fatalf("read the notes: %v", err)
 	}
@@ -537,7 +537,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 	}
 	index := func(version int) {
 		t.Helper()
-		live, blocks, err := service.TextWithBlocks(ctx, document)
+		live, blocks, liveMath, err := service.textWithBlocksMath(ctx, document)
 		if err != nil {
 			t.Fatalf("read the document: %v", err)
 		}
@@ -552,7 +552,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil, nil)
+		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, versionTree(service.logger, document, live, liveMath, blocks), nil)
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

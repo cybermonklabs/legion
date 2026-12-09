@@ -149,19 +149,17 @@ const storedVersionSQL = `
 // took between the two either reached the store, which moved the stamp this read already holds,
 // or is still owed here. That the room is there at all is read first, so a document no room
 // holds costs this read nothing before it goes the way it always went.
-func (s *Service) storedText(ctx context.Context, artifactID string) (string, string, bool, error) {
+func (s *Service) storedText(ctx context.Context, artifactID string) (string, string, *int, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
-	// A failed room's recovery is waited out first, as every read of the document waits for it
-	// (heldTree), so a read of a room this process is rebuilding is refused rather than served
-	// from a version written before the failure.
+	// A failed room's recovery is waited out before a version is served.
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
-		return "", "", false, err
+		return "", "", nil, false, err
 	}
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
 	var markdown, token, row *string
 	var head *int64
@@ -170,24 +168,21 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (string, st
 	if err := s.store.Pool.QueryRow(ctx, storedVersionSQL, artifactID).Scan(
 		&markdown, &token, &head, &row, &renderer, &stamp.Version, &stamp.Row,
 	); err != nil {
-		return "", "", false, fmt.Errorf("read the document's stored version: %w", err)
+		return "", "", nil, false, fmt.Errorf("read the document's stored version: %w", err)
 	}
 	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
 	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
-	// The counts are the room's state's, which outlives the room itself (roomState), so an
-	// update a room that has since been evicted or failed still owes keeps its document off this
-	// path.
+	// The state outlives the room, so an evicted or failed room's owed updates
+	// still keep the document off this path.
 	if s.hasPendingUpdates(artifactID) || s.hasDurableAppend(artifactID) {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
-	// A room evicted since has no instance for the document this read found (instanceOf), so its
-	// cursor is nil and the read is not served.
 	if cursor := s.cursorOf(live); cursor == nil || cursor.heldThrough() != *head {
-		return "", "", false, nil
+		return "", "", nil, false, nil
 	}
-	return *markdown, *token, true, nil
+	return *markdown, *token, renderer, true, nil
 }

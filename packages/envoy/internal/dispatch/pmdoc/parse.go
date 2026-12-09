@@ -124,13 +124,16 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
 }
 
-// ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
-// (SetBlockIDGenerator), minting the id of every block the rendering leaves without one, so a
-// reader whose ids come from the rendering itself (docs.VersionRenderingBlocks) stamps a read-back
-// from it without installing it for the whole process. mint must not be nil, and it must keep
-// returning ids that are new and not empty, as ParseWithBlockIDs' mint must.
-func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
-	return parseStampedAt(markdown, fromStart, readBackBudget(), mint)
+// ParseRenderingWithBlockIDs reads a stored rendering by its renderer stamp, with mint
+// supplying the id of every block the rendering leaves without one. mint has the same
+// contract as ParseWithBlockIDs.
+func ParseRenderingWithBlockIDs(markdown string, stamp *int, mint func() string) (*Node, error) {
+	doc, err := parseMarkdown(blockReader.withMath(StampReadsMath(stamp), true), markdown, fromStart, true, "", readBackBudget(), nil)
+	if err != nil {
+		return nil, err
+	}
+	ensureBlockIDs(doc, mint)
+	return doc, nil
 }
 
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
@@ -305,6 +308,14 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", budget)
 }
 
+// ParseRenderedFragment reads a server-rendered fragment in the grammar its render used, keeping
+// math-language fences as code and formula source bytes unchanged. It shares the write's budget
+// and validation with ParseFragmentHolding, but never reads front matter. An element this build
+// cannot create must already occur in held; no block IDs are carried from held.
+func ParseRenderedFragment(markdown string, math bool, budget *WriteBudget, held *Node) (*Node, error) {
+	return parseForWriteWithReader(blockReader.withMath(math, true), markdown, nil, held, false, "", budget)
+}
+
 // ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, after
 // that block's last child, as ParseFragmentHolding parses one written between blocks: its blocks
 // are read as that block's children rather than a document's, so a block of a type whose parents
@@ -340,7 +351,14 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if holdsMath(held) {
 		reader = blockReader.withMath(true, live != nil)
 	}
-	doc, err := parseMarkdown(reader, LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
+	return parseForWriteWithReader(reader, LineFeeds(markdown), live, held, readFrontmatter, within, budget)
+}
+
+// parseForWriteWithReader shares the write's budget, validation and block IDs across request
+// input and rendered fragments. Its caller chooses the grammar and normalizes request line
+// endings; a rendering's bytes already belong to its tree and are kept verbatim.
+func parseForWriteWithReader(reader markdownReader, markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
+	doc, err := parseMarkdown(reader, markdown, fromStart, readFrontmatter, within, budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +368,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	// A write may keep an element live holds that this build cannot create, never add one.
+	// An element this build cannot create must already occur in held.
 	if err := refuseUncreatable([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}
@@ -481,7 +499,7 @@ func parseMarkdown(
 // withMath is reader reading a formula between dollars and a dollar fence as math where readMath
 // says so and as text where it does not, whatever this build creates, and a math-language fence
 // as code where keepMathCode says so: a read whose grammar its document or its data decides
-// (parseForWriteHolding, parseMathRendering, readExchangeInline) rather than this build.
+// (parseForWriteHolding, ParseRendered, readExchangeInline) rather than this build.
 func (reader markdownReader) withMath(readMath, keepMathCode bool) markdownReader {
 	reader.math = mathOff
 	if readMath {
@@ -824,7 +842,7 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
-	back, err := parseMathRendering(r.b.String(), r.math)
+	back, err := ParseRendered(r.b.String(), r.math)
 	if err != nil {
 		refusal := renderedNesting(block, err)
 		return BlockReadBack{Read: refusal, Shape: refusal}

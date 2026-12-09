@@ -43,10 +43,11 @@ func recordTaskProgress(
 // RecordTaskProgressMarkdown is RecordTaskProgress for a caller that holds the canonical markdown
 // it has just stored as the document's version rather than the tree: issue creation and an upload
 // insert their version row themselves, after the document write, and record the count once the
-// row exists so tasks_version names it. The markdown is read for its task items alone
-// (pmdoc.CountTasksMarkdown): a count never needs the whole document to fit the Proof schema.
-func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string) error {
-	progress, err := pmdoc.CountTasksMarkdown(markdown)
+// row exists so tasks_version names it. stamp is that row's renderer_version. The markdown is read
+// by that stamp for its task items alone (pmdoc.CountTasksMarkdown): a count never needs the whole
+// document to fit the Proof schema.
+func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string, stamp *int) error {
+	progress, err := pmdoc.CountTasksMarkdown(markdown, stamp)
 	if err != nil {
 		return fmt.Errorf("count the stored document's task items: %w", err)
 	}
@@ -227,14 +228,15 @@ func (s *Service) reconcileTaskProgressBatch(
 		}
 	}
 	rows, err := tx.Query(ctx, `
-		select i.key,
-		       coalesce((
-		         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
-		         where a.issue_key = i.key and a.is_primary and v.markdown is not null
-		         order by v.number desc limit 1
-		       ), ''),
+		select i.key, coalesce(latest.markdown, ''), latest.renderer_version,
 		       `+latestPrimaryVersion+`
 		from issues i
+		left join lateral (
+			select v.markdown, v.renderer_version
+			from artifacts a join artifact_versions v on v.artifact_id = a.id
+			where a.issue_key = i.key and a.is_primary and v.markdown is not null
+			order by v.number desc limit 1
+		) latest on true
 		where i.key = any($1::text[]) and `+TaskProgressDrift+`
 		order by i.key
 	`, locked)
@@ -244,12 +246,13 @@ func (s *Service) reconcileTaskProgressBatch(
 	type drifted struct {
 		key      string
 		markdown string
+		stamp    *int
 		version  int
 	}
 	var batch []drifted
 	for rows.Next() {
 		var issue drifted
-		if err := rows.Scan(&issue.key, &issue.markdown, &issue.version); err != nil {
+		if err := rows.Scan(&issue.key, &issue.markdown, &issue.stamp, &issue.version); err != nil {
 			rows.Close()
 			return 0, false, fmt.Errorf("scan drifted issue task count: %w", err)
 		}
@@ -269,7 +272,7 @@ func (s *Service) reconcileTaskProgressBatch(
 		// The markdown is read for its task items alone, so a spec the Proof schema refuses
 		// elsewhere (a table row wider than its header) is still counted, and only markdown the
 		// reader cannot read at all is counted as none.
-		counted, err := pmdoc.CountTasksMarkdown(issue.markdown)
+		counted, err := pmdoc.CountTasksMarkdown(issue.markdown, issue.stamp)
 		if err != nil {
 			s.log().Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
 				"issue", issue.key, "error", err)

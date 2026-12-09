@@ -534,7 +534,7 @@ func TestStoredOrderHeldBrowserEditInAParagraphTheAgentDeletes(t *testing.T) {
 func TestStoredOrderEditAfterTheForkReadIsNotInTheWritesVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	_, token, err := service.TextWithToken(context.Background(), artifactID)
+	_, token, _, err := service.TextWithToken(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the document token: %v", err)
 	}

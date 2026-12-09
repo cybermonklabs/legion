@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // GET /api/v1/artifacts/{id}/changes answers what changed between two stored versions of one
@@ -691,7 +693,7 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			changes, err := compareVersions(tc.before, tc.after)
+			changes, err := compareVersions(tc.before, nil, tc.after, nil)
 			if err != nil {
 				t.Fatalf("compare the two versions: %v", err)
 			}
@@ -799,5 +801,36 @@ func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {
 		if refusal := decodeBody[refusedAnswer](t, response); response.Code != refused.status || refusal.Code != refused.code || refusal.Error == "" {
 			t.Errorf("GET %s: status=%d body=%s, want %d %s with a message", refused.path, response.Code, response.Body.String(), refused.status, refused.code)
 		}
+	}
+}
+
+func TestAVersionChangeSetComparesTheGrammarOfEachStoredTextAndCut(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	const formula = "## Value\n\n:::requirement{#r1}\n$x$\n:::\n"
+	const literal = "## Value\n\n:::requirement{#r1}\n\\$x\\$\n:::\n"
+	for _, creating := range []bool{false, true} {
+		t.Run(fmt.Sprintf("creating_%t", creating), func(t *testing.T) {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			for index, row := range []struct {
+				before, after string
+				stamp         *int
+			}{
+				{formula, formula, new(4)},
+				{formula, formula, nil},
+				{literal, formula, new(pmdoc.MathRendererVersion)},
+			} {
+				document := uploadVersionsTo(t, handler, issue.Key, fmt.Sprintf("grammar-%t-%d.md", creating, index), "One.\n", "Two.\n")
+				settleServed(t, served)
+				storeVersionAs(t, database, document, 1, row.before, row.stamp)
+				storeVersionAs(t, database, document, 2, row.after, new(pmdoc.MathRendererVersion))
+				requireChanges(t, readChanges(t, handler, document, 1, 2),
+					[]servedSection{{Heading: "Value", Occurrence: 0, Change: "changed"}},
+					[]servedBlockRef{{ID: "r1", Type: "requirement", Change: "changed"}})
+			}
+		})
 	}
 }

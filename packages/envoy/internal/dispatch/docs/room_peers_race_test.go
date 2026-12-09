@@ -50,7 +50,7 @@ func TestThreeBrowsersAndTheAPIEditOneRoomAtOnce(t *testing.T) {
 		}
 		return typed() > before
 	})
-	text, err := service.Text(context.Background(), artifactID)
+	text, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the document: %v", err)
 	}

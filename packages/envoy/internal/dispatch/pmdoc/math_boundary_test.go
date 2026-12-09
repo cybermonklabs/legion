@@ -103,7 +103,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		{"same table cell prose", "| h |\n| --- |\n| $X$ } |\n", "| h |\n| --- |\n| $\\text{a$ \\} |\n"},
 		{"same table cell formula", "| h |\n| --- |\n| $X$ $}$ |\n", "| h |\n| --- |\n| $\\text {a$ $}$ |\n"},
 	} {
-		tree, err := parseMathRendering(row.template, true)
+		tree, err := ParseRendered(row.template, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +114,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 			}
 			return true
 		})
-		canonical, err := parseMathRendering(row.written, true)
+		canonical, err := ParseRendered(row.written, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +148,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		{"display whitespace-only line in a footnote", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    X\n    $$\n\nBelow.\n", "a\n \nb", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\n \n    b\n    $$\n\nBelow.\n", ""},
 		{"display whitespace-only CR LF line in a footnote", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    X\n    $$\n\nBelow.\n", "a\r\n \r\nb", "Text[^a].\n\n[^a]: Note.\n\n    $$\n    a\r\n \r\n    b\n    $$\n\nBelow.\n", ""},
 	} {
-		template, err := parseMathRendering(row.template, true)
+		template, err := ParseRendered(row.template, true)
 		if err != nil {
 			t.Fatal(err)
 		}

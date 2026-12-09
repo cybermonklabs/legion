@@ -81,7 +81,7 @@ func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 
-	_, token, err := service.TextWithToken(ctx, id)
+	_, token, _, err := service.TextWithToken(ctx, id)
 	if err != nil {
 		t.Fatalf("read token: %v", err)
 	}

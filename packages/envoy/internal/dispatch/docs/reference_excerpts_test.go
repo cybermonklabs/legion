@@ -76,7 +76,7 @@ func TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent(t *testing.
 		if err := service.Evict(ctx, document); err != nil {
 			t.Fatalf("evict %s: %v", document, err)
 		}
-		if _, _, err := service.TextWithBlocks(ctx, document); !errors.Is(err, ErrDocNewerContent) {
+		if _, _, _, err := service.TextWithBlocks(ctx, document); !errors.Is(err, ErrDocNewerContent) {
 			t.Fatalf("read %s: %v, want ErrDocNewerContent", document, err)
 		}
 	}

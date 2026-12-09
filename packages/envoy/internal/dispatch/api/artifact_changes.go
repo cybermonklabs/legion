@@ -154,12 +154,12 @@ func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 // for a large document as soon as both versions are stored, without waiting for the index's
 // deferred pass over its blocks (deferBlockIndexBlocks). It never reads the file store.
 func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int) {
-	before, after, err := s.twoVersionsMarkdown(r.Context(), artifactID, from, to)
+	before, beforeStamp, after, afterStamp, err := s.twoVersionsMarkdown(r.Context(), artifactID, from, to)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(before, after)
+	changes, err := compareVersions(before, beforeStamp, after, afterStamp)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -179,14 +179,14 @@ func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 // refusal GET …/versions/{number} serves it with as a file (bytelessVersionRefusal), since its row
 // names no type. Neither is read as "", which would answer a change set against a text no version
 // holds.
-func (s *server) twoVersionsMarkdown(ctx context.Context, artifactID string, from, to int) (string, string, error) {
+func (s *server) twoVersionsMarkdown(ctx context.Context, artifactID string, from, to int) (string, *int, string, *int, error) {
 	stored, err := s.versionsMarkdown(ctx, artifactID, []int{from, to})
 	if err != nil {
-		return "", "", err
+		return "", nil, "", nil, err
 	}
 	for _, number := range []int{from, to} {
 		if _, held := stored[number]; !held {
-			return "", "", errorf(apicode.NotFound, "the document has no version %d", number)
+			return "", nil, "", nil, errorf(apicode.NotFound, "the document has no version %d", number)
 		}
 	}
 	for _, number := range []int{from, to} {
@@ -195,11 +195,11 @@ func (s *server) twoVersionsMarkdown(ctx context.Context, artifactID string, fro
 			continue
 		}
 		if version.file {
-			return "", "", errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
+			return "", nil, "", nil, errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
 		}
-		return "", "", s.bytelessVersionRefusal(artifactID, number, nil)
+		return "", nil, "", nil, s.bytelessVersionRefusal(artifactID, number, nil)
 	}
-	return *stored[from].markdown, *stored[to].markdown, nil
+	return *stored[from].markdown, stored[from].stamp, *stored[to].markdown, stored[to].stamp, nil
 }
 
 // cutVersion is one stored version as a change set compares it: the text it cuts to once its
@@ -207,6 +207,7 @@ func (s *server) twoVersionsMarkdown(ctx context.Context, artifactID string, fro
 // and its typed blocks.
 type cutVersion struct {
 	text   string
+	math   bool
 	units  []cutUnit
 	blocks []cutBlock
 }
@@ -220,6 +221,7 @@ type cutVersion struct {
 type cutUnit struct {
 	key   placeKey
 	text  string
+	math  bool
 	after sectionKey
 }
 
@@ -254,6 +256,7 @@ func (unit cutUnit) named(change string) artifactSectionChange {
 type placeKey struct {
 	section    sectionKey
 	run        string
+	math       bool
 	placed     bool
 	at         sectionKey
 	occurrence int
@@ -279,20 +282,20 @@ type cutBlock struct {
 // It names what differs first (nameChanges), and then says whether the change set is unchanged,
 // here and in no other place: one that is not decision-only and names no unit and no block is
 // unchanged, whatever its two texts were. So no pair of texts can answer a change that names
-// nothing. Two stored texts that are the same are never parsed, since they cut to one text and
-// name nothing, and the same line makes them unchanged.
-func compareVersions(before, after string) (artifactChanges, error) {
+// nothing. Equal stored bytes need no parse only when their grammars agree, or when
+// no dollar can make the grammars read them differently.
+func compareVersions(before string, beforeStamp *int, after string, afterStamp *int) (artifactChanges, error) {
 	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
-	if before != after {
-		earlier, err := readCutVersion(before)
+	if before != after || pmdoc.StampReadsMath(beforeStamp) != pmdoc.StampReadsMath(afterStamp) && !pmdoc.ReadsAlikeInEitherGrammar(before) {
+		earlier, err := readCutVersion(before, beforeStamp)
 		if err != nil {
 			return artifactChanges{}, err
 		}
-		later, err := readCutVersion(after)
+		later, err := readCutVersion(after, afterStamp)
 		if err != nil {
 			return artifactChanges{}, err
 		}
-		if earlier.text == later.text {
+		if earlier.text == later.text && (earlier.math == later.math || pmdoc.ReadsAlikeInEitherGrammar(earlier.text)) {
 			changes.DecisionOnly = true
 		} else {
 			nameChanges(&changes, earlier, later)
@@ -324,7 +327,7 @@ func nameChanges(changes *artifactChanges, earlier, later cutVersion) {
 			}
 			return unit.key
 		},
-		func(a, b cutUnit) bool { return a.text == b.text },
+		func(a, b cutUnit) bool { return a.text == b.text && a.math == b.math },
 		movedUnits(earlier.units, later.units),
 		func(unit cutUnit, change string) {
 			changes.Sections = append(changes.Sections, unit.named(change))
@@ -350,52 +353,56 @@ func nameChanges(changes *artifactChanges, earlier, later cutVersion) {
 func keyRuns(earlier, later []cutUnit) {
 	type spot struct {
 		text  string
+		math  bool
 		after sectionKey
 	}
 	inEarlier := map[spot]struct{}{}
 	for _, unit := range earlier {
 		if unit.isRun() {
-			inEarlier[spot{unit.text, unit.after}] = struct{}{}
+			inEarlier[spot{unit.text, unit.math, unit.after}] = struct{}{}
 		}
 	}
 	inBoth := map[spot]struct{}{}
 	for _, unit := range later {
-		if _, held := inEarlier[spot{unit.text, unit.after}]; unit.isRun() && held {
-			inBoth[spot{unit.text, unit.after}] = struct{}{}
+		if _, held := inEarlier[spot{unit.text, unit.math, unit.after}]; unit.isRun() && held {
+			inBoth[spot{unit.text, unit.math, unit.after}] = struct{}{}
 		}
 	}
 	for _, units := range [][]cutUnit{earlier, later} {
-		left := map[string]int{}
+		left := map[placeKey]int{}
 		for index := range units {
 			unit := &units[index]
 			if !unit.isRun() {
 				continue
 			}
-			if _, held := inBoth[spot{unit.text, unit.after}]; held {
-				unit.key = placeKey{run: unit.text, placed: true, at: unit.after}
+			if _, held := inBoth[spot{unit.text, unit.math, unit.after}]; held {
+				unit.key = placeKey{run: unit.text, math: unit.math, placed: true, at: unit.after}
 				continue
 			}
-			unit.key = placeKey{run: unit.text, occurrence: left[unit.text]}
-			left[unit.text]++
+			identity := placeKey{run: unit.text, math: unit.math}
+			unit.key = placeKey{run: unit.text, math: unit.math, occurrence: left[identity]}
+			left[identity]++
 		}
 	}
 }
 
-// readCutVersion parses one stored version with the parser every read of a stored text uses
-// (pmdoc.ParseRendering, as typedBlocksIn parses), cuts its ask blocks out of the tree
-// (docs.WithoutAskBlocks) and renders what is left once, with the offset of every block in that
-// text.
-func readCutVersion(markdown string) (cutVersion, error) {
-	tree, err := pmdoc.ParseRendering(markdown)
+// readCutVersion reads one stored version by its stamp, cuts its ask blocks out,
+// and renders what is left once, keeping that render's grammar beside its text.
+func readCutVersion(markdown string, stamp *int) (cutVersion, error) {
+	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
 		return cutVersion{}, err
 	}
 	cut := docs.WithoutAskBlocks(tree)
-	text, offsets, err := pmdoc.RenderWithBlockOffsets(cut)
+	text, offsets, layout, err := pmdoc.RenderWithLayout(cut)
 	if err != nil {
 		return cutVersion{}, err
 	}
-	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, markdown)}, nil
+	units := cutUnits(cut, text, offsets)
+	for index := range units {
+		units[index].math = layout.WritesMath() && !pmdoc.ReadsAlikeInEitherGrammar(units[index].text)
+	}
+	return cutVersion{text: text, math: layout.WritesMath(), units: units, blocks: cutTypedBlocks(cut, markdown)}, nil
 }
 
 // cutUnits cuts a version's cut text into its top-level units, in document order: its `##`

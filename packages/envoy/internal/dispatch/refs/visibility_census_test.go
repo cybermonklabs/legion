@@ -510,7 +510,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return err
 		})
 		record("BlockTexts", "BlockTexts of every kind at once", func() error {
-			_, _, err := BlockTexts(ctx, recorder, who, everyKind)
+			_, _, _, err := BlockTexts(ctx, recorder, who, everyKind)
 			return err
 		})
 	})

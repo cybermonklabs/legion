@@ -182,7 +182,7 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *Service, artifactID string, version int, requireStamp int) {
 	t.Helper()
 	ctx := context.Background()
-	markdown, blocks, err := service.TextWithBlocks(ctx, artifactID)
+	markdown, blocks, _, err := service.TextWithBlocks(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read document %s: %v", artifactID, err)
 	}

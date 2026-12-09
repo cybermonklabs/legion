@@ -169,7 +169,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		return fmt.Errorf("index references: %w", err)
 	}
 	if document.Primary {
-		if err := docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest.markdown); err != nil {
+		if err := docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest.markdown, nil); err != nil {
 			return fmt.Errorf("record task progress: %w", err)
 		}
 	}

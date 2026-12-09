@@ -219,11 +219,11 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		// Supplied markdown is a caller's write, so a block pointer, a check block or a reading it
 		// introduces over the latest version is checked: the rules that read a check block alone
-		// first, then those that read the database. That version is read back as the tree before
-		// the write; one that does not read back holds no pointer, no check block and no reading.
+		// first, then those that read the database. That version is read back by its renderer
+		// stamp as the tree before the write; an unreadable version holds none of those blocks.
 		// The check blocks the write introduces are found once, for both refusals that read them.
 		var prior *pmdoc.Node
-		if latestTree, err := pmdoc.ParseRendering(latest.markdown); err == nil {
+		if latestTree, err := pmdoc.ParseStoredRendering(latest.markdown, latest.rendererVersion); err == nil {
 			prior = latestTree
 		}
 		introduced := introducedCIChecks(tree, prior)

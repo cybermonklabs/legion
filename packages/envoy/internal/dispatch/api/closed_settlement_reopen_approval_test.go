@@ -840,7 +840,7 @@ const respellDecisionSpec = "Context\n\n- first\n\n- second\n\n- third\n\n" +
 // A reopen carries an approval of a closed issue's version that another renderer version stored:
 // R5's case compares the version the settlement after the reopen writes with that stored text
 // as this build reads it, once the server-owned attributes of their ask blocks are taken off both
-// (docs.carryVerdictOver, carryInput.approvedOtherRenderer). As in
+// (docs.carryVerdictOver, carryInput.approvedMaySpellOtherwise). As in
 // TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved, the close withdraws the spec's
 // decision and the settlement on the closed issue writes version L showing it resolved, here
 // stored as another renderer version stored it, in another spelling of its loose list

@@ -265,7 +265,7 @@ func (d *unreadableSpecDocs) restoreReads() int {
 	return d.failed
 }
 
-func (d *unreadableSpecDocs) Text(ctx context.Context, artifactID string) (string, error) {
+func (d *unreadableSpecDocs) Text(ctx context.Context, artifactID string) (string, bool, error) {
 	d.mu.Lock()
 	broken := d.broken != "" && artifactID == d.broken
 	if broken {
@@ -273,7 +273,7 @@ func (d *unreadableSpecDocs) Text(ctx context.Context, artifactID string) (strin
 	}
 	d.mu.Unlock()
 	if broken {
-		return "", errors.New("the document this test stands on is unreadable")
+		return "", false, errors.New("the document this test stands on is unreadable")
 	}
 	return d.API.Text(ctx, artifactID)
 }

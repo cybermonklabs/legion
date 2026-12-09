@@ -252,7 +252,7 @@ func TestABlockAskingTheSameQuestionWithOtherOptionsUnderTheSameIDOpensItsOwnAsk
 	if blocks := openAskBlocksOn(t, service, second); blocks != "decision" {
 		t.Fatalf("the second document's open asks = %q, want its own decision", blocks)
 	}
-	text, err := service.Text(context.Background(), second)
+	text, _, err := service.Text(context.Background(), second)
 	if err != nil {
 		t.Fatalf("read the second document: %v", err)
 	}
@@ -794,7 +794,7 @@ func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
 					t.Fatalf("the copy owes %d settlements once its source's wording was restored at %s, want one", owed, restoration)
 				}
 				settleCurrentGeneration(t, service, copied)
-				text, err := service.Text(ctx, copied)
+				text, _, err := service.Text(ctx, copied)
 				if err != nil {
 					t.Fatalf("read the copy: %v", err)
 				}
@@ -812,7 +812,7 @@ func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
 				if owed := copyOwed(t, service, copied); owed != 0 {
 					t.Fatalf("the copy owes %d settlements after a second restoration, want none", owed)
 				}
-				if again, err := service.Text(ctx, copied); err != nil || again != text {
+				if again, _, err := service.Text(ctx, copied); err != nil || again != text {
 					t.Fatalf("the copy changed after a second restoration (%v):\n%s", err, again)
 				}
 			})
@@ -859,7 +859,7 @@ func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 			}
 			settleCurrentGeneration(t, service, original)
 			requireCopiedStates(t, service, original, opener...)
-			text, err := service.Text(ctx, original)
+			text, _, err := service.Text(ctx, original)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}

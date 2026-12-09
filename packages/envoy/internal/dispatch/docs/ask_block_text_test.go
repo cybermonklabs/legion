@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // flipDecision is a decision block whose question holds a link and a picture, as a Legion
@@ -27,7 +28,7 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	seedServiceText(t, service, artifactID, flipDecision)
 	settleCurrentGeneration(t, service, artifactID)
 
-	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, artifactID), "flip")
+	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, artifactID), "flip", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestAskBlockQuestionMarkdownLeavesOutTheReadingsABlockClosesWith(t *testing
 		"Should the audit run first? See [the run](https://ci.test/runs/7)\n\n" +
 		"- Ship: Release it\n- Hold: Wait for review\n\n" +
 		":::reading{#r1}\nThe agent reads it as [Ship](https://ci.test/ship).\n:::\n::::\n"
-	question, err := AskBlockQuestionMarkdown(markdown, "flip")
+	question, err := AskBlockQuestionMarkdown(markdown, "flip", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,5 +110,203 @@ func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	}
 	if markdown := liveMarkdownOf(t, service, artifactID); strings.Contains(markdown, "![Flip rate](") {
 		t.Fatalf("a plain edit wrote a picture:\n%s", markdown)
+	}
+}
+
+// A question edit on a build that only reads math reads the edited block back in the grammar its
+// render wrote. The formula in the option it leaves alone, and the one in the reading the block
+// closes with, stay formulas in the live document, served text and saved version.
+func TestSetAskBlockTextKeepsAnUnchangedFormulaOnABuildThatOnlyReadsMath(t *testing.T) {
+	// Not parallel: seedHoldingMath calls pmdoc.CreateStagedForTest, which changes the process-wide
+	// creation policy.
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const priced = "::::ask{#price urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich price?\n\n" +
+		"- Low: Pay $x$ now\n- High: Pay more\n\n:::reading{#r1}\nThe agent reads it as $x$.\n:::\n::::\n"
+	service, artifactID := seedHoldingMath(t, priced)
+	question := "Which price now?"
+	var stored AskBlockText
+	if err := joinedWrite(service, func(ctx context.Context) (err error) {
+		stored, err = service.SetAskBlockText(ctx, artifactID, "price", AskBlockEdit{Question: &question}, alice)
+		return err
+	}); err != nil {
+		t.Fatalf("edit the question of an ask holding a formula: %v", err)
+	}
+	if stored.Question != question || len(stored.Options) != 2 ||
+		stored.Options[0] != (model.AskOption{Label: "Low", Description: "Pay x now"}) {
+		t.Fatalf("the row takes %+v, want the new question and the option formula read as x", stored)
+	}
+	requireFormulas := func(where string, tree *pmdoc.Node) {
+		t.Helper()
+		formulas := 0
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.Type == "math_inline" && pmdoc.MathSource(node) == "x" {
+				formulas++
+			}
+			return true
+		})
+		if formulas != 2 {
+			rendered, _ := pmdoc.Render(tree)
+			t.Fatalf("%s holds %d formulas x, want the option's and the reading's:\n%s", where, formulas, rendered)
+		}
+	}
+	requireFormulas("the live document", liveTree(t, service, artifactID))
+	served, math, err := service.Text(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := pmdoc.ParseRendered(served, math)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireFormulas("the served text", tree)
+	snapshotAndCommitVersion(t, service, artifactID, alice)
+	var saved string
+	var stamp *int
+	if err := service.store.Pool.QueryRow(ctx, `
+		select markdown, renderer_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&saved, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	if tree, err = pmdoc.ParseStoredRendering(saved, stamp); err != nil {
+		t.Fatal(err)
+	}
+	requireFormulas("the saved version", tree)
+}
+
+// An options edit reparses the merged list in its render's grammar without converting an
+// existing math-language code block into a formula or changing another option's formula.
+func TestAskOptionsEditKeepsExistingMathAndMathLanguageCode(t *testing.T) {
+	// Not parallel: seedHoldingMath calls pmdoc.CreateStagedForTest.
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	service, artifactID := seedHoldingMath(t, ":::ask{#price urgency=\"med\" multiple=\"false\"}\nWhich price?\n\n"+
+		"- Low: Pay $x$ now\n- High: Pay more\n:::\n")
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		item := askBlockLists(firstAsk(tree))[0].Children[0]
+		code := codeBlockNode("legacy <- \"$x$\"")
+		code.Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("math")}
+		item.Children = append(item.Children, code)
+		return tree
+	})
+	before := askOptionList(t, service, artifactID).Children[0]
+	options := []model.AskOption{{Label: "Low", Description: "Pay x now"}, {Label: "High", Description: "Pay more later"}}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.SetAskBlockText(ctx, artifactID, "price", AskBlockEdit{Options: &options}, alice)
+		return err
+	}); err != nil {
+		t.Fatalf("edit the other option: %v", err)
+	}
+	if after := askOptionList(t, service, artifactID).Children[0]; !after.EqualWithBlockIDs(before) {
+		t.Fatal("the unchanged option lost its formula, legacy code or block ids")
+	}
+	served, math, err := service.Text(ctx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := pmdoc.ParseRendered(served, math)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servedItem := askBlockLists(firstAsk(tree))[0].Children[0]
+	if !servedItem.Equal(before) {
+		t.Fatalf("the served option lost its formula or legacy code:\n%s", served)
+	}
+	snapshotAndCommitVersion(t, service, artifactID, alice)
+	var saved string
+	var stamp *int
+	if err := service.store.Pool.QueryRow(ctx, `
+		select markdown, renderer_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&saved, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	tree, err = pmdoc.ParseStoredRendering(saved, stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item := askBlockLists(firstAsk(tree))[0].Children[0]; !item.Equal(before) {
+		t.Fatalf("the saved option lost its formula or legacy code:\n%s", saved)
+	}
+}
+
+// Stored wording keeps literal dollars as text and formulas as formulas, independently of the
+// reader build's creation policy. The question reader and the full wording reader share the stamp.
+func TestStoredAskBlockWordingReadsItsRendererStamp(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	for _, row := range []struct {
+		name, question, wantQuestion, wantOption string
+		stamp                                    *int
+		creating, wantMath                       bool
+	}{
+		{"base stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $y$ now", new(4), true, true},
+		{"no stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $y$ now", nil, true, true},
+		{"base stamp on a reading build", "Pay $x$ now?", "Pay $x$ now?", "Pay $y$ now", new(4), false, false},
+		{"math stamp on a reading build", "Pay $x$ beside \\$z\\$ now?", "Pay $x$ beside \\$z\\$ now?", "Pay y now", new(100), false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			markdown := ":::ask{#price urgency=\"med\" multiple=\"false\"}\n" + row.question + "\n\n- Low: Pay $y$ now\n:::\n"
+			question, math, options, err := AskBlockWording(markdown, "price", row.stamp)
+			if err != nil || question != row.wantQuestion || math != row.wantMath || len(options) != 1 ||
+				options[0] != (model.AskOption{Label: "Low", Description: row.wantOption}) {
+				t.Fatalf("wording = %q (math %t), %+v, %v, want %q (math %t) and option %q",
+					question, math, options, err, row.wantQuestion, row.wantMath, row.wantOption)
+			}
+			if question, err := AskBlockQuestionMarkdown(markdown, "price", row.stamp); err != nil || question != row.wantQuestion {
+				t.Fatalf("question markdown = %q, %v, want %q", question, err, row.wantQuestion)
+			}
+		})
+	}
+}
+
+// Conversion rebuilds existing section nodes as a decision or a reading on a build that only
+// reads math. The spec already holds math, so the move creates no new element type there.
+// Each resulting block keeps its section's formula in the saved spec.
+func TestDecisionConversionKeepsExistingDecisionAndReadingFormulas(t *testing.T) {
+	// Not parallel: CreateStagedForTest seeds formulas before the non-creating conversion.
+	ctx := context.Background()
+	var issue *restoreIssue
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		issue = newRestoreIssue(t, "# Spec\n\nThe spec already holds $z$.\n\n"+
+			":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich price?\n:::\n")
+	}()
+	ask := issue.answer(issue.spec, "q1", "The lower price.")
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		issue.document("decisions-md", "decisions.md", false, "decisions",
+			"# Decisions\n\n## An independent price\n\nPay $x$ now.\n\n"+
+				"## The answer's price\n\nThe answer dispatch://DOC-1/ask/"+ask+" means pay $y$ now.\n")
+	}()
+	if result := issue.run(true); result.Decisions != 1 || result.Readings != 1 || !result.Retired {
+		t.Fatalf("conversion = %+v, want one decision, one reading and the document retired", result)
+	}
+	var saved string
+	var stamp *int
+	if err := issue.database.Pool.QueryRow(ctx, `
+		select markdown, renderer_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, issue.spec).Scan(&saved, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := pmdoc.ParseStoredRendering(saved, stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "decision" || node.Type == "reading" {
+			pmdoc.Walk(node, func(child *pmdoc.Node) bool {
+				if child.Type == "math_inline" {
+					found[node.Type] = pmdoc.MathSource(child)
+				}
+				return true
+			})
+		}
+		return true
+	})
+	if found["decision"] != "x" || found["reading"] != "y" {
+		t.Fatalf("converted formulas = %v, want decision x and reading y:\n%s", found, saved)
 	}
 }

@@ -277,7 +277,7 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 		if len(row.markdown) != row.size || hex.EncodeToString(sum[:]) != row.sum {
 			t.Fatalf("%s: the literal is %d bytes of sha256 %x, want %d bytes of %s", row.name, len(row.markdown), sum, row.size, row.sum)
 		}
-		blocks, err := VersionSource(row.markdown)
+		blocks, err := VersionSource(row.markdown, nil)
 		if err != nil {
 			t.Fatalf("%s: VersionSource: %v", row.name, err)
 		}
@@ -287,7 +287,7 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 		checkTypedSources(t, row.name, row.markdown, blocks, row.typed)
 		// The daemon cuts a body from the range the listing gives, never from the expected bytes.
 		checkBodies(t, row.name, row.markdown, typedSourcesOf(blocks), row.bodies)
-		again, err := VersionSource(row.markdown)
+		again, err := VersionSource(row.markdown, nil)
 		if err != nil || !reflect.DeepEqual(again, blocks) {
 			t.Errorf("%s: a second listing is %+v (%v), want the first, %+v", row.name, again, err, blocks)
 		}
@@ -300,7 +300,7 @@ func TestTypedSourceRangesCutOriginalBytes(t *testing.T) {
 	}
 	// The listing's own reading is of a typed block the schema declares; any other bare name is
 	// the malformed directive the document parser refuses.
-	if _, err := VersionSource(":::unknown\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), malformedDirectiveReason) {
+	if _, err := VersionSource(":::unknown\nBody.\n:::\n", nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), malformedDirectiveReason) {
 		t.Errorf("the listing of a version holding `:::unknown` = %v, want the refusal of a malformed directive", err)
 	}
 }
@@ -336,7 +336,7 @@ func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 	} {
 		stored := strings.ReplaceAll(markdown, "\n", row.ending)
 		firstText, secondText := strings.ReplaceAll(first, "\n", row.ending), strings.ReplaceAll(second, "\n", row.ending)
-		blocks, err := VersionSource(stored)
+		blocks, err := VersionSource(stored, nil)
 		if err != nil {
 			t.Fatalf("%s: VersionSource: %v", row.name, err)
 		}
@@ -351,14 +351,14 @@ func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 			t.Errorf("%s: the second task stands %d characters in, as many as its bytes; the fixture shows no byte count", row.name, characters)
 		}
 	}
-	lineFeeds, err := VersionSource(markdown)
+	lineFeeds, err := VersionSource(markdown, nil)
 	if err != nil {
 		t.Fatalf("VersionSource: %v", err)
 	}
 	checkBodies(t, "line feeds", markdown, typedSourcesOf(lineFeeds), []string{"Café 🧪 ship.", "中文 € é."})
 
 	const withNul = "a\x00b\r\n\r\n:::requirement{#r-nul}\r\nx\x00y\r\n:::\r\n"
-	blocks, err := VersionSource(withNul)
+	blocks, err := VersionSource(withNul, nil)
 	if err != nil {
 		t.Fatalf("a version holding U+0000: %v", err)
 	}
@@ -369,7 +369,7 @@ func TestSourceRangesKeepCRLFAndMultibyteBytes(t *testing.T) {
 	// Front matter holding U+0000 and ending its lines with CR LF: the parse reads the blocks after
 	// it from where it ends, and the listing counts the range from the version's first byte.
 	const withFrontmatter = "---\r\ntitle: a\x00b\r\n---\r\n\r\n:::requirement{#r-front}\r\nx\x00y\r\n:::\r\n"
-	blocks, err = VersionSource(withFrontmatter)
+	blocks, err = VersionSource(withFrontmatter, nil)
 	if err != nil {
 		t.Fatalf("a version opening with front matter: %v", err)
 	}
@@ -586,7 +586,7 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 				name += " with CR LF"
 			}
 			stored := strings.ReplaceAll(row.markdown, "\n", ending)
-			blocks, err := VersionSource(stored)
+			blocks, err := VersionSource(stored, nil)
 			if err != nil {
 				t.Fatalf("%s: VersionSource: %v", name, err)
 			}

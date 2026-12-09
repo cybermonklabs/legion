@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -595,7 +597,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 }
 
 // windowDocument writes the windows of one document whose windows do not stand for its blocks,
-// in a transaction of its own: it reads the document the server serves (TextWithBlocks) with no
+// in a transaction of its own: it reads the document and its grammar (textWithBlocksMath) with no
 // transaction held, then, under the document owner's advisory lock, which every version write
 // takes first, writes the windows of the stored latest version's blocks (lockArtifactOwner,
 // refs.WriteDocumentWindows). It writes no block row and no reference: the index of this
@@ -605,8 +607,8 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 //
 // What is windowed is the text the version write indexed: the stored markdown of the latest
 // version, whatever the document's settlement state and whatever its issue's status. Where the
-// live text is that markdown byte for byte, the live render's blocks are it. Where it is not - an
-// edit landed that no settlement has written a version for, on an open issue or a closed one -
+// live text is that markdown byte for byte in the same grammar, the live render's blocks are it.
+// Otherwise - an edit landed that no settlement has written a version for, on an open or closed issue -
 // the version's own rendering is read back and its blocks take the ids the index holds for them,
 // pass by pass (heldVersionBlocks): a window of a text no version holds would cover blocks the
 // index does not hold, and a document under continuous editing would otherwise keep no window
@@ -617,7 +619,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // same way, as indexOwedDocument indexes one: its blocks came from its version's own markdown,
 // which is what is embedded.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	markdown, blocks, err := s.TextWithBlocks(ctx, artifactID)
+	markdown, blocks, liveMath, err := s.textWithBlocksMath(ctx, artifactID)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -639,11 +641,12 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	var stored string
+	var stamp *int
 	err = tx.QueryRow(ctx, `
-		select v.markdown from artifact_versions v
+		select v.markdown, v.renderer_version from artifact_versions v
 		where v.artifact_id = $1 and v.markdown is not null
 		order by v.number desc limit 1
-	`, artifactID).Scan(&stored)
+	`, artifactID).Scan(&stored, &stamp)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
@@ -653,8 +656,8 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	switch {
 	case unreadable || markdown == "" && len(blocks) == 0:
 		markdown, blocks = stored, nil
-	case markdown != stored:
-		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
+	case markdown != stored || liveMath != pmdoc.StampReadsMath(stamp) && !pmdoc.ReadsAlikeInEitherGrammar(stored):
+		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, stamp, markdown, blocks, liveMath,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {
 			return false, err
@@ -1069,22 +1072,29 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 
 // indexOwedDocument indexes one owed document at its latest version with the full version index
 // (indexRenderedVersion): references, excerpts recorded by the record rule (refs.RecordExcerpts),
-// blocks, block texts and the indexed version. It reads the document the server serves
-// (TextWithBlocks) with no transaction held, then, under the document owner's lock, which every
-// version write holds first, re-checks that the latest version is still the one listed and the
-// document still owed, by either mark owedDocuments lists it by and with the same rule for a mark
-// of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or will,
-// and it does nothing.
+// blocks, block texts and the indexed version. It reads the document the server serves and the
+// grammar its text is written in (textWithBlocksMath) with no transaction held, then, under the
+// document owner's lock, which every version write holds first, re-checks that the latest
+// version is still the one listed and the document still owed, by either mark owedDocuments
+// lists it by and with the same rule for a mark of a higher marking rule (refs.OwedMarkListed);
+// otherwise another writer has indexed it or will, and it does nothing.
 //
-// The live text is indexed only where it is the latest version's text: when the document owes no
-// settlement, or owes one but its live markdown equals the version's stored markdown byte for
-// byte. A document whose live text is ahead of its latest version, and differs from it, is
-// skipped and reported liveAhead, and stays owed, whatever its issue's status: indexing it at
-// that version would date a later edit's blocks to it. Its settlement indexes it when it writes
-// the next version, and a closed issue's document settles as an open one's does: the ask states
-// the issue's close, its final sweep and the repair write into the live document, and an edit
-// the close could not settle, are saved by that settlement (RunSettlementResumption takes such a
-// document when no room does), so a block is first indexed at the first version that holds it.
+// A pending settlement leaves the document liveAhead and owed when its live bytes differ from
+// the version's, or its live grammar differs from the version's stamp and its text holds `$`.
+// Equal bytes can be two trees in those grammars: `$y$` is a formula in one and text in the other.
+// Indexing that live text at this version would date a later edit's blocks to it. Its settlement
+// indexes it when it writes the next version. A closed issue's document settles as an open one's
+// does: the ask states the issue's close, its final sweep and the repair write into the live
+// document, and an edit the close could not settle, are saved by that settlement
+// (RunSettlementResumption takes such a document when no room does), so a block is first indexed
+// at the first version that holds it.
+//
+// With no settlement pending, a grammar mismatch on dollar-bearing live text uses the stored
+// version's own bytes and stamp-read tree (storedVersionBlocks). All other readable documents
+// use the live render: equal bytes while a settlement is pending, or any bytes otherwise.
+// Dollar-free text keeps that path even across grammars (pmdoc.ReadsAlikeInEitherGrammar). The
+// live render's tree, where the index needs one, is read back in the grammar that same render
+// used (versionTree with the read's liveMath), never in the version's stamp or this build's.
 //
 // A document the server cannot read (ErrDocumentUnloadable, ErrDocOutsideSchema) or that has no
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
@@ -1127,7 +1137,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, err := s.TextWithBlocks(ctx, document.id)
+	markdown, blocks, liveMath, err := s.textWithBlocksMath(ctx, document.id)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -1155,21 +1165,22 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	var version int
 	var stored string
+	var stamp *int
 	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.markdown, v.created_at,
+		select v.number, v.markdown, v.renderer_version, v.created_at,
 		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
-			select number, markdown, created_at from artifact_versions
+			select number, markdown, renderer_version, created_at from artifact_versions
 			where artifact_id = b.artifact_id and markdown is not null
 			order by number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -1179,10 +1190,13 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if version != document.version || !owed {
 		return false, false, nil
 	}
+	// Live text holding a `$` in another grammar than the version's stamp reads is not the
+	// version's text, even byte for byte: equal bytes in two grammars can be two trees.
+	otherGrammar := liveMath != pmdoc.StampReadsMath(stamp) && !pmdoc.ReadsAlikeInEitherGrammar(markdown)
 	switch {
 	case unreadable || markdown == "" && len(blocks) == 0:
 		markdown, blocks = stored, nil
-	case markedAt != nil && markdown != stored:
+	case markedAt != nil && (markdown != stored || otherGrammar):
 		return false, true, nil
 	}
 	if settle != nil {
@@ -1190,6 +1204,15 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		if err != nil || !owes {
 			return false, false, err
 		}
+	}
+	var tree *pmdoc.Node
+	switch {
+	case otherGrammar:
+		blocks, tree = s.storedVersionBlocks(document.id, stored, stamp, markdown, blocks)
+		markdown = stored
+	case len(blocks) > 0:
+		// The live blocks come from the read that gave liveMath, so it is their render's grammar.
+		tree = versionTree(s.logger, document.id, markdown, liveMath, blocks)
 	}
 	// The event that recorded this version is read before the index pass: it is the cause every
 	// node and tuple of the pass carries, and on this path it already exists, while on the
@@ -1200,7 +1223,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
-	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, nil, nil)
+	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, tree, nil)
 	if err != nil {
 		return false, false, err
 	}
@@ -1226,6 +1249,40 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	return true, false, nil
+}
+
+// storedVersionBlocks reads stored by its version's stamp, not the live tree's grammar.
+// Live block ids are reused only when both renderings equal stored and their ordered block
+// types and ranges agree. A typed block must also keep the id its opening line names.
+// Otherwise the version is indexed as stored text with no blocks, as an unreadable document
+// is: a new parse's untyped ids name no live block, and a re-render in another grammar could
+// record sums that the version's stamp reads as another tree.
+func (s *Service) storedVersionBlocks(artifactID, stored string, stamp *int, live string, liveBlocks []model.ArtifactBlock) ([]model.ArtifactBlock, *pmdoc.Node) {
+	const unread = "dispatch: block index cannot read back a document version; its latest version is indexed with no blocks"
+	tree, err := pmdoc.ParseStoredRendering(stored, stamp)
+	if err != nil {
+		s.log().Warn(unread, "artifact", artifactID, "error", err)
+		return nil, nil
+	}
+	if live != stored {
+		return nil, nil
+	}
+	rendering, offsets, err := documentMarkdownWithOffsets(tree)
+	if err != nil {
+		s.log().Warn(unread, "artifact", artifactID, "error", err)
+		return nil, nil
+	}
+	if rendering != stored || len(offsets) != len(liveBlocks) {
+		return nil, nil
+	}
+	for index, offset := range offsets {
+		block := liveBlocks[index]
+		if offset.Type != block.Type || offset.From != block.From || offset.To != block.To ||
+			pmdoc.IsTypedBlock(offset.Type) && offset.ID != block.ID {
+			return nil, nil
+		}
+	}
+	return liveBlocks, tree
 }
 
 // versionEventID is the id of the event that recorded version: its artifact.version, or for

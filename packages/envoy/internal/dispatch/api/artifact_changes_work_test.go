@@ -73,7 +73,7 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 	if size := pmdoc.MeasureDocument(requirementsVersion(blocks, word, word)); size.TooLong() || size.TooHeavy() {
 		t.Fatalf("the version of %d requirements measures %+v, past what one upload may send", blocks, size)
 	}
-	if cut, err := readCutVersion(requirementsVersion(blocks, word, word)); err != nil || len(cut.blocks) != blocks {
+	if cut, err := readCutVersion(requirementsVersion(blocks, word, word), nil); err != nil || len(cut.blocks) != blocks {
 		t.Fatalf("the cut of a version of %d requirements kept %d of its typed blocks (%v), want every one", blocks, len(cut.blocks), err)
 	}
 
@@ -83,7 +83,7 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 		var total int64
 		writtenIDReads = func(bytes int) { total += int64(bytes) }
 		defer func() { writtenIDReads = nil }()
-		changes, err := compareVersions(before, after)
+		changes, err := compareVersions(before, nil, after, nil)
 		if err != nil {
 			t.Fatalf("compare two versions of %d requirements: %v", blocks, err)
 		}

@@ -107,7 +107,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	})
 	letTheColdFoldFinish(t)
 	// The read meets the history that does not decode itself, the state a rebuild repairs.
-	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("read over-cap history: %v, want ErrDocumentUnloadable", err)
 	}
 	ctx := context.Background()
@@ -134,7 +134,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit rebuild: %v", err)
 	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "before\n" {
+	if text, _, err := service.Text(context.Background(), artifactID); err != nil || text != "before\n" {
 		t.Fatalf("read rebuilt document: %q (%v), want latest version markdown", text, err)
 	}
 	var updates, versions int
@@ -209,7 +209,7 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 			t.Errorf("shutdown service: %v", err)
 		}
 	})
-	if _, err := service.Text(ctx, artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, _, err := service.Text(ctx, artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("read the history ygo refuses: %v, want ErrDocumentUnloadable", err)
 	}
 }
@@ -250,7 +250,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 			t.Errorf("shutdown service: %v", err)
 		}
 	})
-	_, readErr := service.Text(ctx, artifactID)
+	_, _, readErr := service.Text(ctx, artifactID)
 	if readErr == nil {
 		t.Fatal("the history ygo refuses read as a document")
 	}
@@ -260,7 +260,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 		t.Fatalf("the read offered a rebuild (%v), and the rebuild failed: %v", readErr, err)
 	}
-	if text, err := service.Text(ctx, artifactID); err != nil || text != "before\n" {
+	if text, _, err := service.Text(ctx, artifactID); err != nil || text != "before\n" {
 		t.Fatalf("read the rebuilt document: %q (%v), want the latest saved version", text, err)
 	}
 }
@@ -365,7 +365,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 		t.Fatalf("rebuild from a version past the element limit: %v", err)
 	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != heavy {
+	if text, _, err := service.Text(context.Background(), artifactID); err != nil || text != heavy {
 		t.Fatalf("the rebuilt document reads %d bytes (%v), want the version's %d", len(text), err, len(heavy))
 	}
 }
@@ -420,7 +420,7 @@ func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *
 	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 		t.Fatalf("rebuild from a version holding an element this build cannot create: %v", err)
 	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != staged {
+	if text, _, err := service.Text(context.Background(), artifactID); err != nil || text != staged {
 		t.Fatalf("the rebuilt document reads %q (%v), want the version's %q", text, err, staged)
 	}
 }
@@ -536,6 +536,50 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 	}
 }
 
+// The prior version's grammar decides whether supplied markdown introduces a check. Dollar
+// fences hold an existing check in a base version and hide the same lines inside a math block
+// in a math version. A broken existing check is left alone; a newly introduced one is refused.
+func TestARebuildChecksIntroducedBlocksAgainstThePriorVersionsRendererStamp(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	check := ciCheckOf("c1", `run="go test ./..." `+ciCheckKept)
+	for _, row := range []struct {
+		name     string
+		stamp    *int
+		creating bool
+		refused  bool
+	}{
+		{"base stamp on a creating build", new(4), true, false},
+		{"no stamp on a creating build", nil, true, false},
+		{"math stamp on a reading build", new(100), false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Before.\n")
+			service := storeLatestVersion(t, database, artifactID, "$$\n\n"+check+"\n$$\n")
+			if _, err := database.Pool.Exec(ctx, `
+				update artifact_versions set renderer_version = $2 where artifact_id = $1
+			`, artifactID, row.stamp); err != nil {
+				t.Fatal(err)
+			}
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			_, written, err := rebuildDocument(t, service, artifactID, &check)
+			if row.refused {
+				var invalid *ErrInvalidCICheck
+				if !errors.As(err, &invalid) || invalid.BlockID != "c1" {
+					t.Fatalf("rebuild introducing a broken check = %v, want ErrInvalidCICheck naming c1", err)
+				}
+				return
+			}
+			if err != nil || !written.Wrote {
+				t.Fatalf("rebuild retaining the stored check = %+v, %v, want a saved version", written, err)
+			}
+		})
+	}
+}
+
 // An ask whose question is empty and whose options follow is kept where the document service
 // already holds it and refused where a caller writes it: the live tree stores it, since a person's
 // edit can empty a question and this package repairs such a block through its question
@@ -563,7 +607,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	})
 	settleCurrentGeneration(t, service, artifactID)
 
-	stored, err := service.Text(context.Background(), artifactID)
+	stored, _, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("the tree path: %v, want the document stored", err)
 	}
@@ -588,7 +632,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	if _, _, err := rebuildDocument(t, rebuilding, second, nil); err != nil {
 		t.Fatalf("rebuilding the stored version: %v, want it rebuilt", err)
 	}
-	if text, err := rebuilding.Text(context.Background(), second); err != nil || text != stored {
+	if text, _, err := rebuilding.Text(context.Background(), second); err != nil || text != stored {
 		t.Fatalf("the rebuild restored %q (%v), want the stored bytes", text, err)
 	}
 

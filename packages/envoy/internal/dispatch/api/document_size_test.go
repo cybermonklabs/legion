@@ -38,12 +38,12 @@ func (w *renderWatch) record(read, artifactID string) {
 	}
 }
 
-func (w *renderWatch) Text(ctx context.Context, artifactID string) (string, error) {
+func (w *renderWatch) Text(ctx context.Context, artifactID string) (string, bool, error) {
 	w.record("Text", artifactID)
 	return w.API.Text(ctx, artifactID)
 }
 
-func (w *renderWatch) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
+func (w *renderWatch) TextWithToken(ctx context.Context, artifactID string) (string, string, bool, error) {
 	w.record("TextWithToken", artifactID)
 	return w.API.TextWithToken(ctx, artifactID)
 }
@@ -53,7 +53,7 @@ func (w *renderWatch) Blocks(ctx context.Context, artifactID string) ([]model.Ar
 	return w.API.Blocks(ctx, artifactID)
 }
 
-func (w *renderWatch) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
+func (w *renderWatch) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error) {
 	w.record("TextWithBlocks", artifactID)
 	return w.API.TextWithBlocks(ctx, artifactID)
 }

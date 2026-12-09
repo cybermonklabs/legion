@@ -56,7 +56,7 @@ func TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument(t *
 			}
 			retireTestDocument(t, database, notes.ID)
 			written := readDocumentWrites(t, database, notes.ID)
-			markdown, err := documentService.Text(context.Background(), notes.ID)
+			markdown, _, err := documentService.Text(context.Background(), notes.ID)
 			if err != nil {
 				t.Fatalf("read the retired notes.md before the delete: %v", err)
 			}
@@ -76,7 +76,7 @@ func TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument(t *
 			}
 
 			unwritten(t, database, notes.ID, "the delete of "+test.name, written)
-			if after, err := documentService.Text(context.Background(), notes.ID); err != nil || after != markdown {
+			if after, _, err := documentService.Text(context.Background(), notes.ID); err != nil || after != markdown {
 				t.Errorf("the retired notes.md after the delete = %q (%v), want the %q it held", after, err, markdown)
 			}
 		})

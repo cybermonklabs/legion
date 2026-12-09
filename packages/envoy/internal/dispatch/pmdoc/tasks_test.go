@@ -83,7 +83,7 @@ func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	if got := CountTasks(back); got != want {
 		t.Fatalf("CountTasks of the rendering %q = %+v, want %+v", markdown, got, want)
 	}
-	if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
+	if got, err := CountTasksMarkdown(markdown, nil); err != nil || got != want {
 		t.Fatalf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, want)
 	}
 }
@@ -110,7 +110,7 @@ func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "a table row holding 6 cells where its table has 2") {
 		t.Fatalf("ParseRendering refused for another reason: %v", err)
 	}
-	got, err := CountTasksMarkdown(markdown)
+	got, err := CountTasksMarkdown(markdown, nil)
 	if err != nil {
 		t.Fatalf("CountTasksMarkdown: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseRendering(%q): %v", markdown, err)
 		}
-		fromMarkdown, err := CountTasksMarkdown(markdown)
+		fromMarkdown, err := CountTasksMarkdown(markdown, nil)
 		if err != nil {
 			t.Fatalf("CountTasksMarkdown(%q): %v", markdown, err)
 		}
@@ -153,7 +153,7 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 			t.Fatalf("CountTasksMarkdown(%q) = %+v, CountTasks = %+v", markdown, fromMarkdown, fromTree)
 		}
 	}
-	if _, err := CountTasksMarkdown(strings.Repeat("> ", 200) + "- [x] deep\n"); err == nil {
+	if _, err := CountTasksMarkdown(strings.Repeat("> ", 200)+"- [x] deep\n", nil); err == nil {
 		t.Fatal("CountTasksMarkdown read markdown nested past the reader's bound")
 	}
 }
@@ -172,7 +172,7 @@ func TestCountTasksMarkdownCountsPastOtherSchemaRefusals(t *testing.T) {
 			} else if !strings.Contains(err.Error(), test.refusal) {
 				t.Fatalf("ParseRendering refused for another reason: %v", err)
 			}
-			got, err := CountTasksMarkdown(test.markdown)
+			got, err := CountTasksMarkdown(test.markdown, nil)
 			if err != nil {
 				t.Fatalf("CountTasksMarkdown: %v", err)
 			}
@@ -182,6 +182,35 @@ func TestCountTasksMarkdownCountsPastOtherSchemaRefusals(t *testing.T) {
 			}
 			if got != want {
 				t.Fatalf("CountTasksMarkdown = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestCountTasksMarkdownUsesTheStoredStampOnEitherBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	const markdown = "$$\n- [ ] x\n- [x] y\n$$\n"
+	base, math := 4, 100
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range []struct {
+				name  string
+				stamp *int
+				want  TaskProgress
+			}{
+				{"unstamped", nil, TaskProgress{Done: 1, Total: 2}},
+				{"base", &base, TaskProgress{Done: 1, Total: 2}},
+				{"math", &math, TaskProgress{}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					got, err := CountTasksMarkdown(markdown, row.stamp)
+					if err != nil || got != row.want {
+						t.Fatalf("counted %+v (%v), want %+v", got, err, row.want)
+					}
+				})
 			}
 		})
 	}

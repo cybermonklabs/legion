@@ -258,7 +258,7 @@ func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 						t.Errorf("%s: the rules of a sentence judge %q, and the page shows %q with its code in code font", finding.Node, finding.Excerpt, shown)
 					}
 				}
-				extracted, err := specform.ExtractDocument(read.Name, read.Version, markdown)
+				extracted, err := specform.ExtractDocument(read.Name, read.Version, markdown, nil)
 				if err != nil {
 					t.Fatalf("read %s version %d: %v", read.Name, read.Version, err)
 				}

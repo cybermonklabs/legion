@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -79,7 +80,7 @@ func createOwedDocument(t *testing.T, database *store.Store, service *Service, i
 	}
 	seedServiceText(t, service, id, markdown)
 	if stored == "" {
-		live, _, err := service.TextWithBlocks(ctx, id)
+		live, _, _, err := service.TextWithBlocks(ctx, id)
 		if err != nil {
 			t.Fatalf("read document %s: %v", slug, err)
 		}
@@ -128,7 +129,7 @@ func reconcileBlockIndex(t *testing.T, service *Service, cursor string) BlockInd
 // holderOf is the id of the innermost block of the document's live text holding reference.
 func holderOf(t *testing.T, service *Service, artifactID, reference string) string {
 	t.Helper()
-	markdown, blocks, err := service.TextWithBlocks(context.Background(), artifactID)
+	markdown, blocks, _, err := service.TextWithBlocks(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read %s: %v", artifactID, err)
 	}
@@ -218,7 +219,7 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	`, spec, written); err != nil {
 		t.Fatalf("write the document's reference: %v", err)
 	}
-	markdown, blocks, err := service.TextWithBlocks(ctx, spec)
+	markdown, blocks, _, err := service.TextWithBlocks(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,6 +300,216 @@ func TestBlockIndexSkipsADocumentWhoseLiveTextIsAheadOfItsVersion(t *testing.T) 
 	}
 }
 
+// Equal bytes in two grammars can be two trees. A pending settlement leaves that document
+// liveAhead; without one the index reads the stored version by its stamp. Matching block
+// ranges keep their live ids and stored-byte sums. A creating reader respells base-grammar
+// dollars, so those ranges cannot be reused and the stored text is indexed with no blocks.
+// A $-free control is still indexed while its settlement is pending.
+func TestBlockIndexReadsAnOwedVersionsGrammarWhenItsLiveBytesMatch(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	base, math := 4, pmdoc.MathRendererVersion
+	formula := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "math_inline", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}
+	}
+	literal := func() *pmdoc.Node { return &pmdoc.Node{Type: "text", Text: "$x$"} }
+	rows := []struct {
+		name     string
+		stamp    *int
+		liveMath bool
+	}{
+		{"base stamp with a live formula", &base, true},
+		{"no stamp with a live formula", nil, true},
+		{"math stamp with live literal dollars", &math, false},
+	}
+	for _, writer := range mathBuilds {
+		for _, reader := range mathBuilds {
+			for _, row := range rows {
+				// Only the reading build writes the text $x$ in the same bytes as a formula.
+				if !row.liveMath && reader.creating {
+					continue
+				}
+				t.Run(row.name+"/written on the "+writer.name+", indexed on the "+reader.name, func(t *testing.T) {
+					const stored = "$x$\n\nControl.\n"
+					// The document starts from the tree its version's stamp reads `$x$` as, and a
+					// browser's edit turns it into the other grammar's tree of the same bytes. Either
+					// build writes `\$x\$` as text, but only a creating build writes `$x$` as a
+					// formula, so a reading writer's document takes its formula from a browser first.
+					seed, live := stored, literal
+					if row.liveMath {
+						seed, live = "\\$x\\$\n\nControl.\n", formula
+					}
+					database, service := blockIndexService(t)
+					var document, control string
+					func() {
+						if writer.creating {
+							defer pmdoc.CreateStagedForTest()()
+						}
+						document = createOwedDocument(t, database, service, "CORE-1", "", "spec", seed, stored)
+						control = createOwedDocument(t, database, service, "CORE-1", "", "control", "Control.\n", "Control.\n")
+					}()
+					func() {
+						// A browser can put either tree into a live document; keep its paragraph id.
+						defer pmdoc.CreateStagedForTest()()
+						edit := func(child *pmdoc.Node) {
+							editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
+								tree.Children[0].Children = []*pmdoc.Node{child}
+								return tree
+							})
+						}
+						if !row.liveMath && !writer.creating {
+							edit(formula())
+						}
+						edit(live())
+					}()
+					if _, err := database.Pool.Exec(ctx, `
+						update artifact_versions set renderer_version = $2 where artifact_id = $1 and number = 1
+					`, document, row.stamp); err != nil {
+						t.Fatal(err)
+					}
+					leaveTheWritersBuild(t, service, document)
+					onMathBuild(t, reader.creating)
+					markdown, blocks, liveMath, err := service.textWithBlocksMath(ctx, document)
+					if err != nil || markdown != stored || len(blocks) != 2 || liveMath != row.liveMath {
+						t.Fatalf("the two grammars must hold the same bytes: live %q, blocks %+v, math %t (%v), want %q in math %t",
+							markdown, blocks, liveMath, err, stored, row.liveMath)
+					}
+					var pending bool
+					if err := database.Pool.QueryRow(ctx, `
+						select exists (select from doc_settlements_pending where artifact_id = $1)
+					`, document).Scan(&pending); err != nil || !pending {
+						t.Fatalf("the grammar change owes a settlement = %t (%v), want true", pending, err)
+					}
+					indexed, liveAhead, err := service.indexOwedDocument(ctx, owedDocument{id: document, version: 1}, nil)
+					if err != nil || indexed || !liveAhead {
+						t.Fatalf("pending settlement: indexed=%t liveAhead=%t (%v), want it left liveAhead", indexed, liveAhead, err)
+					}
+					if version := blockIndexAt(t, database, document); version != nil {
+						t.Fatalf("pending settlement indexed at version %d, want the document still owed", *version)
+					}
+
+					// The control's grammar is the one this read gives: stamp the control in the other
+					// grammar, so its dollar-free text exercises the fast path across grammars.
+					_, controlBlocks, controlMath, err := service.textWithBlocksMath(ctx, control)
+					if err != nil || len(controlBlocks) != 1 {
+						t.Fatalf("read the $-free control: blocks %+v (%v)", controlBlocks, err)
+					}
+					controlStamp := math
+					if controlMath {
+						controlStamp = base
+					}
+					if _, err := database.Pool.Exec(ctx, `
+						update artifact_versions set renderer_version = $2 where artifact_id = $1 and number = 1
+					`, control, controlStamp); err != nil {
+						t.Fatal(err)
+					}
+					if err := database.Pool.QueryRow(ctx, `
+						select exists (select from doc_settlements_pending where artifact_id = $1)
+					`, control).Scan(&pending); err != nil || !pending {
+						t.Fatalf("the $-free control owes a settlement = %t (%v), want true", pending, err)
+					}
+					indexed, liveAhead, err = service.indexOwedDocument(ctx, owedDocument{id: control, version: 1}, nil)
+					if err != nil || !indexed || liveAhead {
+						t.Fatalf("$-free control: indexed=%t liveAhead=%t (%v), want it indexed", indexed, liveAhead, err)
+					}
+					requireOwedBlockText(t, database, control, controlBlocks[0].ID, "Control.", 1, &controlStamp)
+
+					settle(t, database, document)
+					indexed, liveAhead, err = service.indexOwedDocument(ctx, owedDocument{id: document, version: 1}, nil)
+					if err != nil || !indexed || liveAhead {
+						t.Fatalf("no settlement pending: indexed=%t liveAhead=%t (%v), want the stored version indexed", indexed, liveAhead, err)
+					}
+					wantBlocks := 2
+					if reader.creating && !pmdoc.StampReadsMath(row.stamp) {
+						// Reading text dollars on a creating build renders them escaped.
+						// Those ranges do not index the stored bytes, so no live id is reused.
+						wantBlocks = 0
+					} else {
+						requireOwedBlockText(t, database, document, blocks[0].ID, "$x$", 1, row.stamp)
+						requireOwedBlockText(t, database, document, blocks[1].ID, "Control.", 1, row.stamp)
+					}
+					var count int
+					if err := database.Pool.QueryRow(ctx, `select count(*) from document_blocks where artifact_id = $1`, document).Scan(&count); err != nil || count != wantBlocks {
+						t.Fatalf("the stored version has %d indexed blocks (%v), want %d", count, err, wantBlocks)
+					}
+					if version := blockIndexAt(t, database, document); version == nil || *version != 1 {
+						t.Fatalf("the stored version is indexed at %v, want version 1", version)
+					}
+				})
+			}
+		}
+	}
+}
+
+// requireOwedBlockText checks the index's block text, sum and changed version together with the
+// grammar that changed version's stamp reads, so no live-grammar sum is borrowed by another stamp.
+func requireOwedBlockText(t *testing.T, database *store.Store, artifactID, blockID, want string, version int, stamp *int) {
+	t.Helper()
+	var changed int
+	var sum, body string
+	var gotStamp *int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select b.changed_version, b.text_sha256, t.text, v.renderer_version
+		from document_blocks b
+		join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
+		join document_block_texts t on t.artifact_id = b.artifact_id and t.block_id = b.block_id and t.version = b.changed_version
+		where b.artifact_id = $1 and b.block_id = $2
+	`, artifactID, blockID).Scan(&changed, &sum, &body, &gotStamp); err != nil {
+		t.Fatalf("read the indexed text of block %s: %v", blockID, err)
+	}
+	if changed != version || body != want || sum != refs.BlockTextSum(want) || !reflect.DeepEqual(gotStamp, stamp) {
+		t.Fatalf("block %s changed at %d, text %q, sum %s, stamp %v; want version %d, text %q, sum %s, stamp %v",
+			blockID, changed, body, sum, gotStamp, version, want, refs.BlockTextSum(want), stamp)
+	}
+}
+
+// A math-stamped live decision read on a reading build: its display formula's source is opaque
+// only in the math grammar its render used. Read in the build's grammar, the directive-shaped
+// line refuses the whole tree and the decision's indexed values are silently left out.
+func TestBlockIndexKeepsDecisionFactsFromMathRenderedOnAReadingBuild(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	const source = ":::not_a_document_block{#formula-source}"
+	const markdown = ":::decision{#d1 uncertainty=\"high\"}\n$$\n" + source + "\n$$\n:::\n"
+	var document string
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		document = createOwedDocument(t, database, service, "CORE-1", "", "math-decision", markdown, "")
+	}()
+	stamp := pmdoc.MathRendererVersion
+	var stored string
+	if err := database.Pool.QueryRow(ctx, `
+		update artifact_versions set renderer_version = $2
+		where artifact_id = $1 and number = 1 returning markdown
+	`, document, stamp).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	live, blocks, math, err := service.textWithBlocksMath(ctx, document)
+	if err != nil || live != stored || !math {
+		t.Fatalf("the reading build must serve the stored math rendering: live %q, stored %q, math %t (%v)",
+			live, stored, math, err)
+	}
+	var formula bool
+	for _, block := range blocks {
+		if block.Type == "math_block" && live[block.From:block.To] == "$$\n"+source+"\n$$" {
+			formula = true
+		}
+	}
+	if !formula {
+		t.Fatalf("the live decision has no display formula holding %q: %+v", source, blocks)
+	}
+	indexed, liveAhead, err := service.indexOwedDocument(ctx, owedDocument{id: document, version: 1}, nil)
+	if err != nil || !indexed || liveAhead {
+		t.Fatalf("index the math-rendered decision: indexed=%t liveAhead=%t (%v)", indexed, liveAhead, err)
+	}
+	address := blockAddress(t, database, document, "d1")
+	uncertainty, held, err := graphstore.CurrentValue(ctx, database.Pool, refs.BlockNodeKind, address, refs.ValueUncertainty)
+	if err != nil || !held || uncertainty != "high" {
+		t.Fatalf("the decision's indexed uncertainty is %q (held %t, %v), want high; formula source must not be read as document syntax", uncertainty, held, err)
+	}
+}
+
 // A closed issue's document is indexed as an open issue's is: owing a settlement, with its live
 // text its latest version's byte for byte, it is indexed at that version, where the index is
 // exact. The issue's close changes nothing of that.
@@ -355,7 +566,7 @@ func TestAClosedIssuesDocumentIsLeftOwedLikeAnOpenOneUntilItSettles(t *testing.T
 	}
 	for _, document := range twins {
 		closeDocumentRoom(t, service, document.id)
-		live, _, err := service.TextWithBlocks(ctx, document.id)
+		live, _, _, err := service.TextWithBlocks(ctx, document.id)
 		if err != nil {
 			t.Fatalf("read the live document of %s: %v", document.issue, err)
 		}
@@ -482,7 +693,7 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	}
 	live := func(id string) string {
 		t.Helper()
-		markdown, _, err := service.TextWithBlocks(ctx, id)
+		markdown, _, _, err := service.TextWithBlocks(ctx, id)
 		if err != nil {
 			t.Fatalf("read %s: %v", id, err)
 		}
@@ -580,7 +791,7 @@ func writeAsAnOlderBuild(t *testing.T, database *store.Store, service *Service, 
 		t.Fatalf("no text of %s holds %q", artifactID, from)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	live, _, err := service.TextWithBlocks(ctx, artifactID)
+	live, _, _, err := service.TextWithBlocks(ctx, artifactID)
 	if err != nil || !strings.Contains(live, to) {
 		t.Fatalf("live text after the edit = %q (%v), want it to hold %q", live, err, to)
 	}
@@ -1232,7 +1443,7 @@ func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *test
 		model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("edit the document past its latest version: %v", err)
 	}
-	live, _, err := service.TextWithBlocks(ctx, document)
+	live, _, _, err := service.TextWithBlocks(ctx, document)
 	if err != nil {
 		t.Fatalf("read the live text of the document: %v", err)
 	}

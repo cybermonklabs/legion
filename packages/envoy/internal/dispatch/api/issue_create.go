@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -482,8 +483,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
 	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
 	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
-	// The count is queued after the version's insert, so it names that version (LEGION-542).
-	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown); err != nil {
+	// The count is queued after the version's insert, so it names that version. A count read from
+	// markdown takes the renderer stamp that queued row stores.
+	_, specRenderer, queued := docs.QueuedVersionMarkdown(documentCtx, tx, artifactID, specVersion.Number)
+	if !queued {
+		s.writeHandlerError(w, r, fmt.Errorf("the spec's version %d is not queued on this transaction", specVersion.Number))
+		return
+	}
+	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown, specRenderer); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -698,7 +705,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
 	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
+		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown, pmdoc.StampReadsMath(specRenderer))
 	}
 	// The check runs after the write commits. Its result rides the advice even if the advice read fails.
 	suggestions := s.relatedCheck(r.Context(), relatedInput{

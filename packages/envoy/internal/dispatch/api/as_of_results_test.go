@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -612,4 +613,47 @@ func settledResultsCut(t *testing.T, database *store.Store, served *server) asof
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
 	return cut
+}
+
+func TestChecksAtACutReadTheStoredVersionsGrammar(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, served := browserDocumentServer(t)
+	const markdown = ":::check{#visible surface=\"cli\" run=\"echo value\"}\n$x$\n:::\n\n" +
+		"$$\n:::check{#inside surface=\"cli\" run=\"echo inside\"}\nInside the dollar fence.\n:::\n$$\n"
+	for _, row := range []struct {
+		project  string
+		stamp    *int
+		creating bool
+		formula  bool
+	}{
+		{"CUTA", new(pmdoc.MathRendererVersion), false, true},
+		{"CUTB", new(4), true, false},
+		{"CUTC", nil, true, false},
+	} {
+		issue := createInteractionIssue(t, handler, row.project, "Check grammar", "The spec.\n")
+		document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "Before.\n").Artifact
+		settleServed(t, served)
+		storeVersionAs(t, database, document.ID, 1, markdown, row.stamp)
+		cut := databaseCut(t, database)
+		awaitDatabasePast(t, database, cut.Time())
+		func() {
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			route := withAsOf(t, "/api/v1/issues/"+issue.Key+"/results", cut)
+			response := treesRequest(t, handler, route, true)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", route, response.Code, response.Body.String())
+			}
+			answer := decodeBody[issueCheckResults](t, response)
+			want := 2
+			if row.formula {
+				want = 1
+			}
+			if len(answer.Checks) != want || answer.Checks[0].BlockID != "visible" {
+				t.Fatalf("checks at the cut are %+v, want %d with visible first", answer.Checks, want)
+			}
+			requireDollarTree(t, json.RawMessage(answer.Checks[0].TextTree), row.formula)
+		}()
+	}
 }

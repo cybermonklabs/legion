@@ -411,7 +411,7 @@ func (f *heldWriteFixture) expectFailedResponse(t *testing.T, responses <-chan *
 
 func (f *heldWriteFixture) liveText(t *testing.T) string {
 	t.Helper()
-	text, err := f.docs.Text(context.Background(), f.issue.PrimaryArtifactID)
+	text, _, err := f.docs.Text(context.Background(), f.issue.PrimaryArtifactID)
 	if err != nil {
 		t.Fatalf("read live document: %v", err)
 	}
@@ -442,7 +442,7 @@ func (f *heldWriteFixture) waitForLiveText(t *testing.T, want string) {
 func waitForLiveText(t *testing.T, documentService *docs.Service, artifactID, want string) {
 	t.Helper()
 	testwait.Until(t, "the live document to show "+strconv.Quote(want)+" (the text last read)", func() (string, bool) {
-		text, err := documentService.Text(context.Background(), artifactID)
+		text, _, err := documentService.Text(context.Background(), artifactID)
 		if err != nil {
 			t.Fatalf("read live document: %v", err)
 		}

@@ -53,7 +53,7 @@ func ReadBack(doc *Node) (*Node, error) {
 // the two grammars are two trees. read is false where stored reads as no document, and then
 // nothing was rendered; err is the refusal of the read or of the render.
 func RenderingOf(stored string, readMath bool) (rendering string, math, read bool, err error) {
-	tree, err := parseMathRendering(stored, readMath)
+	tree, err := ParseRendered(stored, readMath)
 	if err != nil {
 		return "", false, false, err
 	}
@@ -167,7 +167,7 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 		return WrittenReadBack{}, err
 	}
 	markdown := r.b.String()
-	back, err := parseMathRendering(markdown, r.math)
+	back, err := ParseRendered(markdown, r.math)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
 }
 

@@ -730,7 +730,7 @@ func TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 				t.Fatalf("accept %q over %q: %v", test.accepted, test.quote, err)
 			}
 			stored := storedMarkdown(t, service.store, artifactID)
-			read, err := service.Text(context.Background(), artifactID)
+			read, _, err := service.Text(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}

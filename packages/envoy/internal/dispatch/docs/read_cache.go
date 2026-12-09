@@ -92,6 +92,7 @@ type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
 	markdown   string
+	math       bool
 	token      string
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
@@ -317,7 +318,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *replicaRendering) 
 	if content.tokenErr != nil {
 		return nil, content.tokenErr
 	}
-	read := &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths}
+	read := &documentRead{markdown: content.markdown, math: content.math, token: content.token, blocks: content.blocks, paths: paths}
 	if pmdoc.HoldsAskBlock(tree.Node()) {
 		read.tree = tree.Node()
 	}

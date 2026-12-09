@@ -51,7 +51,7 @@ const everyForm = "# Fixture\n" +
 const fixtureWhere = "spec.md version 4"
 
 func TestExtractReadsEachFormOfText(t *testing.T) {
-	got, err := ExtractDocument("spec.md", 4, everyForm)
+	got, err := ExtractDocument("spec.md", 4, everyForm, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestExtractReadsEachFormOfText(t *testing.T) {
 }
 
 func TestExtractCountsWhatItRead(t *testing.T) {
-	got, err := ExtractDocument("spec.md", 4, everyForm)
+	got, err := ExtractDocument("spec.md", 4, everyForm, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestExtractCountsWhatItRead(t *testing.T) {
 	if !reflect.DeepEqual(got.Counts, want) {
 		t.Errorf("Counts = %v, want %v", got.Counts, want)
 	}
-	none, err := ExtractDocument("notes.md", 1, "# Notes\n\nProse with no text of The Spec.\n")
+	none, err := ExtractDocument("notes.md", 1, "# Notes\n\nProse with no text of The Spec.\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestExtractReadsLevelOneShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := ExtractDocument("spec.md", 10, string(markdown))
+	got, err := ExtractDocument("spec.md", 10, string(markdown), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestExtractReadsLevelOneShape(t *testing.T) {
 // its heading and in the table, is two texts, the second named "<node> (2)".
 func TestExtractNamesARepeatedID(t *testing.T) {
 	markdown := ":::requirement{#a}\nLegion lands a change.\n:::\n\n:::requirement{#a}\nOne. Two. Three.\n:::\n"
-	got, err := ExtractDocument("spec.md", 1, markdown)
+	got, err := ExtractDocument("spec.md", 1, markdown, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestExtractNamesARepeatedID(t *testing.T) {
 	}
 	component := "## Records (component `r`)\n\nIt holds each record.\n\n" +
 		"| Id | Kind | Name | Purpose |\n| --- | --- | --- | --- |\n| `r` | component | Records | It keeps each record. |\n"
-	twice, err := ExtractDocument("spec.md", 1, component)
+	twice, err := ExtractDocument("spec.md", 1, component, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestExtractNamesARepeatedID(t *testing.T) {
 // code fence, as a how-to writes one, is no text of The Spec.
 func TestExtractSkipsCodeFences(t *testing.T) {
 	markdown := "```\n:::requirement{#example}\nOne. Two. Three.\n:::\n- **<statement>** `<id>` · under: `<parent id>` · check: `none`\n```\n\n~~~\nPurpose of x: One. Two.\n~~~\n"
-	got, err := ExtractDocument("the-spec.md", 2, markdown)
+	got, err := ExtractDocument("the-spec.md", 2, markdown, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestALineUnderTermsThatIsNoTermLineIsNotDroppedInSilence(t *testing.T) {
 		"1. **drift**: The slow change of the clock of one machine.",
 	} {
 		markdown := "# Terms\n\n" + line + "\n"
-		extracted, err := ExtractDocument("terms.md", 4, markdown)
+		extracted, err := ExtractDocument("terms.md", 4, markdown, nil)
 		if err != nil {
 			t.Fatalf("ExtractDocument(%q): %v", line, err)
 		}
@@ -245,7 +245,7 @@ func TestALineUnderTermsThatIsNoTermLineIsNotDroppedInSilence(t *testing.T) {
 			t.Errorf("%q under # Terms: the extractor read terms %#v and Check found nothing, so the definition is dropped in silence", line, extracted.Terms)
 		}
 	}
-	extracted, err := ExtractDocument("terms.md", 4, "# Terms\n\n- **drift**: The slow change of the clock of one machine.\n")
+	extracted, err := ExtractDocument("terms.md", 4, "# Terms\n\n- **drift**: The slow change of the clock of one machine.\n", nil)
 	if err != nil || len(extracted.Terms) != 1 || extracted.Terms[0].Name != "drift" {
 		t.Fatalf("control, the plan's form: ExtractDocument = %#v, %v, want the one term drift", extracted.Terms, err)
 	}
@@ -263,7 +263,7 @@ func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 		"### Dispatch\n\n" +
 		"- **session**: One conversation of an agent.\n\n" +
 		"## Notes\n\nThis paragraph is under Notes.\n"
-	got, err := ExtractDocument("spec.md", 12, markdown)
+	got, err := ExtractDocument("spec.md", 12, markdown, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,12 +300,12 @@ func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 // term.
 func TestATermsHeadingInAnotherFormIsNotDroppedInSilence(t *testing.T) {
 	body := "\n\n- **heartbeat**: A pulse of a pump.\n"
-	extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n## Terms"+body)
+	extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n## Terms"+body, nil)
 	if err != nil || len(extracted.Terms) != 1 {
 		t.Fatalf("control, ## Terms: ExtractDocument = %#v, %v, want the one term heartbeat", extracted.Terms, err)
 	}
 	for _, heading := range []string{"## terms", "## TERMS", "## **Terms**", "## Terms:"} {
-		extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n"+heading+body)
+		extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n"+heading+body, nil)
 		if err != nil {
 			t.Fatalf("ExtractDocument under %q: %v", heading, err)
 		}
@@ -327,7 +327,7 @@ func TestATermsHeadingInAnotherFormIsAFinding(t *testing.T) {
 		{"## terms", "terms"}, {"## TERMS", "TERMS"}, {"## **TERMS**", "TERMS"}, {"## Terms:", "Terms:"},
 		{"### __terms__ :", "terms :"}, {"# *Terms*:", "Terms:"},
 	} {
-		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+c.heading+"\n\n- **heartbeat**: A pulse of a pump.\n\nEach term has one definition.\n")
+		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+c.heading+"\n\n- **heartbeat**: A pulse of a pump.\n\nEach term has one definition.\n", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +342,7 @@ func TestATermsHeadingInAnotherFormIsAFinding(t *testing.T) {
 		}
 	}
 	for _, heading := range []string{"# Terms", "#### Terms", "## Glossary", "## Definitions", "## Terms of use", "## The terms"} {
-		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+heading+"\n\n- **heartbeat**: A pulse of a pump.\n")
+		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+heading+"\n\n- **heartbeat**: A pulse of a pump.\n", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -359,7 +359,7 @@ func TestATermsHeadingInAnotherFormIsAFinding(t *testing.T) {
 // which is a terms-heading finding.
 func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTerms(t *testing.T) {
 	for _, heading := range []string{"## **Terms**", "## *Terms*", "### __Terms__", "## Terms ##", "Terms\n-----"} {
-		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+heading+"\n\n- **heartbeat**: A pulse of a pump.\n")
+		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+heading+"\n\n- **heartbeat**: A pulse of a pump.\n", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -371,7 +371,7 @@ func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTerms(t *testing.T) {
 			t.Errorf("Check under %q = %#v, want no finding", heading, findings)
 		}
 	}
-	got, err := ExtractDocument("spec.md", 12, "# Spec\n\n## **Terms:**\n\n- **heartbeat**: A pulse of a pump.\n")
+	got, err := ExtractDocument("spec.md", 12, "# Spec\n\n## **Terms:**\n\n- **heartbeat**: A pulse of a pump.\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTerms(t *testing.T) {
 // whose term line is a term, and "## `TERMS`" is a terms-heading finding named by the words the
 // page shows. Its body keeps the code font, as the body of every text does.
 func TestATermsHeadingInCodeFontIsReadAsThePageShowsIt(t *testing.T) {
-	got, err := ExtractDocument("spec.md", 12, "# Spec\n\n## `Terms`\n\n- **heartbeat**: A pulse of a pump.\n")
+	got, err := ExtractDocument("spec.md", 12, "# Spec\n\n## `Terms`\n\n- **heartbeat**: A pulse of a pump.\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestATermsHeadingInCodeFontIsReadAsThePageShowsIt(t *testing.T) {
 	if !reflect.DeepEqual(got.Terms, want) || len(got.Texts) != 0 {
 		t.Errorf("under ## `Terms`: Terms = %#v, Texts = %#v; want the term heartbeat and no text", got.Terms, got.Texts)
 	}
-	got, err = ExtractDocument("spec.md", 12, "# Spec\n\n## `TERMS`\n\n- **heartbeat**: A pulse of a pump.\n")
+	got, err = ExtractDocument("spec.md", 12, "# Spec\n\n## `TERMS`\n\n- **heartbeat**: A pulse of a pump.\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestADecisionBlockUnderTermsIsAFindingThatNamesWhereItGoes(t *testing.T) {
 		}},
 		{"above the heading", "# Spec\n\n" + block + "\n## Terms\n\n" + term, nil},
 	} {
-		got, err := ExtractDocument("spec.md", 12, test.markdown)
+		got, err := ExtractDocument("spec.md", 12, test.markdown, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -439,6 +439,47 @@ func TestADecisionBlockUnderTermsIsAFindingThatNamesWhereItGoes(t *testing.T) {
 		}
 		if !reflect.DeepEqual(nodes, test.want) {
 			t.Errorf("%s: the findings name %q, want %q", test.name, nodes, test.want)
+		}
+	}
+}
+
+// A term line is read in the grammar of its version's stamp, never in the one this build creates.
+// One stored line, "- **cost**: The price $x$ of one run.", holds the text `$x$` where a
+// base-grammar renderer wrote it, since that grammar spells a text dollar bare, and a formula
+// where a math-grammar renderer wrote it. On a build that creates math, a version stamped in the
+// base grammar, and one that no renderer stamped, keep `$x$` in the definition. On a build that
+// does not create math, a version stamped in the math grammar keeps the formula, which is no word
+// of the definition (shownWords): the definition is the words on either side of it, each with the
+// space it holds, so two spaces stand where the formula is.
+func TestATermLineIsReadInTheGrammarOfItsVersionsStamp(t *testing.T) {
+	// Not parallel: the build that creates math is pmdoc.CreateStagedForTest's, which the whole
+	// process shares.
+	const markdown = "# Terms\n\n- **cost**: The price $x$ of one run.\n"
+	definition := func(name string, stamp *int) string {
+		t.Helper()
+		got, err := ExtractDocument("terms.md", 4, markdown, stamp)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(got.Terms) != 1 || got.Terms[0].Name != "cost" {
+			t.Fatalf("%s: Terms = %#v, want the one term cost", name, got.Terms)
+		}
+		return got.Terms[0].Definition
+	}
+	baseStamp, mathStamp := 4, pmdoc.MathRendererVersion
+	if got, want := definition("stamped in the math grammar", &mathStamp), "The price  of one run."; got != want {
+		t.Errorf("stamped %d, read on a build that does not create math: the definition is %q, want %q, $x$ read as a formula, which is no word", mathStamp, got, want)
+	}
+	defer pmdoc.CreateStagedForTest()()
+	for _, row := range []struct {
+		name  string
+		stamp *int
+	}{
+		{"stamped 4", &baseStamp},
+		{"unstamped", nil},
+	} {
+		if got, want := definition(row.name, row.stamp), "The price $x$ of one run."; got != want {
+			t.Errorf("%s, read on a build that creates math: the definition is %q, want %q, its dollars as text", row.name, got, want)
 		}
 	}
 }
