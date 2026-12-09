@@ -140,7 +140,7 @@ var refusalClasses = []pmdoc.Refusal{
 // LoggedError logs a document refusal by its fixed class and other errors unchanged.
 // The error returned to the writer keeps its full message.
 func LoggedError(err error) slog.Value {
-	if class := pmdoc.RefusalClass(err, refusalClasses...); class != "" {
+	if class := RefusalClass(err); class != "" {
 		return slog.StringValue(class)
 	}
 	return slog.AnyValue(err)

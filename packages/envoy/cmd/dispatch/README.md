@@ -7569,6 +7569,10 @@ Use the route and time to find the request's access-log line, which records its 
 Document parsing and read-back refusals also omit document text from their logs while keeping the full refusal for the caller.
 A read-back mismatch logs its block id and difference kind; a parse refusal logs its class.
 
+Ask-repair interval summaries use the same structured error group, so a document refusal and a pass deadline remain visible together without document text.
+Boot tasks use that group when an error chain contains a recognized document refusal; other boot failures retain their existing diagnostic message.
+Counts, retry decisions and caller refusals are unchanged.
+
 ## Reads at a past time
 
 A read route of kind *answers* takes `as_of`, a past time, and answers what existed at that time, the cut, from the records that Dispatch keeps.

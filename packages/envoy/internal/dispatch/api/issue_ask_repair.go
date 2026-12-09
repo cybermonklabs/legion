@@ -145,14 +145,14 @@ func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
 // the issues it did not repair; or markedSince and retry as they were, when it could not list its
 // candidates.
 func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Time, retry []string) (*time.Time, []string) {
-	passCtx, cancel := context.WithTimeout(ctx, issueAskRepairTimeout)
+	passCtx, cancel := s.clock().WithTimeout(ctx, issueAskRepairTimeout)
 	defer cancel()
 	repair, began, unrepaired, err := s.repairIssueAsks(passCtx, markedSince, retry)
 	if repair.Changed() {
 		slog.Info("dispatch: repaired the asks of closed and reopened issues", repair.LogArgs()...)
 	}
 	if err != nil && ctx.Err() == nil {
-		slog.Error("dispatch: repair the asks of closed and reopened issues", append(repair.LogArgs(), "error", docs.LoggedError(err))...)
+		slog.Error("dispatch: repair the asks of closed and reopened issues", append(repair.LogArgs(), "error", docs.LoggedFault(err))...)
 	}
 	if began.IsZero() {
 		return markedSince, retry
