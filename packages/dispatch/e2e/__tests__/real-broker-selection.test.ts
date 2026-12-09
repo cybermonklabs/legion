@@ -112,6 +112,16 @@ describe("the files a `playwright test` command line keeps", () => {
       argv: playwrightArgv("-x", "-g", "a live broker session"),
     },
     {
+      title: "an unrelated spec as the directory of the `--output` that `-x-output` ends in",
+      argv: playwrightArgv("-x-output", unrelatedSpec),
+    },
+    {
+      // After the `--` that `-x-` ends in every token is a filter, and the line holds no `--`
+      // token for Playwright's drop to count from.
+      title: "the spec's name after the `--` that `-x-` ends in, where `--grep` is a filter too",
+      argv: playwrightArgv("-x-", "--grep", "broker-approval", unrelatedSpec),
+    },
+    {
       // Playwright's own `new RegExp` throws on `[` when it reads the files, and that run ends.
       title: "a filter that is no regular expression, beside an unrelated spec",
       argv: playwrightArgv(unrelatedSpec, "["),
@@ -155,6 +165,21 @@ describe("the files a `playwright test` command line keeps", () => {
     {
       title: "the spec's name as `-g`'s value inside its own token",
       argv: playwrightArgv("-gbroker-approval", unrelatedSpec),
+    },
+    {
+      title: "the spec's path as the directory of the `--output` that `-x-output` ends in",
+      argv: playwrightArgv("-x-output", "e2e/broker-approval.e2e.ts", unrelatedSpec),
+    },
+    {
+      title: "an unrelated spec after the `--` that `-x-` ends in, which drops no filter",
+      argv: playwrightArgv("-x-", unrelatedSpec),
+    },
+    {
+      // `-3` is a filter, so the one token after the `--` that `--grep` took drops it alone:
+      // `args.slice(0, 2 - 1)` keeps the unrelated spec. Skipped as a flag, it left one filter
+      // for the drop to cut, and every file was kept.
+      title: "an unrelated spec beside a negative number that the drop after a taken `--` cuts",
+      argv: playwrightArgv(unrelatedSpec, "--grep", "--", "-3"),
     },
     {
       title: "the spec's path as `--output`'s value",
@@ -202,6 +227,18 @@ describe("the files a `playwright test` command line keeps", () => {
     // `--grep` takes the `--ui` as its value, and the `--ui` behind the `--` is a dropped filter.
     expect(userInterface(playwrightArgv("--grep", "--ui", unrelatedSpec))).toBe(false);
     expect(userInterface(playwrightArgv(unrelatedSpec, "--", "--ui"))).toBe(false);
+    // `-x-ui` is `-x --ui`, and a `--ui` after the `--` that `-x-` ends in is a filter.
+    expect(userInterface(playwrightArgv("-x-ui", unrelatedSpec))).toBe(true);
+    expect(userInterface(playwrightArgv("-x-", "--ui", unrelatedSpec))).toBe(false);
+  });
+
+  test("a negative number is a filter that Playwright tests against each file's path", () => {
+    // No short option of Playwright's is a digit, so commander reads `-3` as a positional
+    // (playwright-core/lib/utilsBundle.js:55139 at playwright 1.64.1). The paths are fixed here,
+    // since the checkout's own path may hold a `-3`.
+    const files = filesOnCommandLine(playwrightArgv("-3"));
+    expect(files?.keeps("/checkout/e2e/broker-approval.e2e.ts")).toBe(false);
+    expect(files?.keeps("/checkout/e2e/row-3.e2e.ts")).toBe(true);
   });
 
   // The option table is the one `e2e/playwright-argv.ts` holds, whose own test re-reads it from
@@ -266,6 +303,16 @@ describe("which processes start the pair", () => {
     rowLimit("short")
   );
 
+  test(
+    "a negative-number filter leaves only the unrelated spec after the post-dash drop",
+    async () => {
+      expect(await pairIn(playwrightArgv(unrelatedSpec, "--grep", "--", "-3"))).toEqual(
+        startsNeither
+      );
+    },
+    rowLimit("short")
+  );
+
   // Each line is one reading of its own, both at once, so the row's limit is read from the list.
   const namingTheSpec = [
     playwrightArgv("e2e/broker-approval.e2e.ts"),
@@ -325,6 +372,25 @@ describe("which processes start the pair", () => {
       for (const pair of pairs) expect(pair).toEqual(startsBoth);
     },
     rowLimit({ atOnce: reachingEveryProject.map(() => "short" as const) })
+  );
+
+  // Each line is one reading of its own, all at once, so the row's limit is read from the list.
+  // Each cluster ends in a token of its own (`optionThatEnds`, `e2e/playwright-argv.ts`):
+  // `--output` takes the unrelated spec as its directory, `--ui` is a user-interface session, and
+  // after the `--` of `-x-` every token is a filter, the `--grep` and the `--project=stub` too.
+  const clustersReachingTheSpec = [
+    playwrightArgv("-x-output", unrelatedSpec),
+    playwrightArgv("-x-ui", unrelatedSpec),
+    playwrightArgv("-x-", "--grep", "broker-approval", unrelatedSpec),
+    playwrightArgv("-x-", "e2e/broker-approval.e2e.ts", "--project=stub"),
+  ];
+  test(
+    "lines whose cluster ends in `--output`, `--ui` or `--` start both where they reach the spec",
+    async () => {
+      const pairs = await Promise.all(clustersReachingTheSpec.map((argv) => pairIn(argv)));
+      for (const pair of pairs) expect(pair).toEqual(startsBoth);
+    },
+    rowLimit({ atOnce: clustersReachingTheSpec.map(() => "short" as const) })
   );
 
   // Each environment is one reading of its own, all at once, so the row's limit is read from the

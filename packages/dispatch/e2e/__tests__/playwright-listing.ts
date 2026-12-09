@@ -83,9 +83,7 @@ export function projectArguments(projects: readonly string[]): string[] {
 
 /** `bunx playwright test --config e2e/playwright.config.ts <rest>` as the runner, the process
  *  that evaluates the configuration, reads it: the whole `process.argv`, with the executable, the
- *  script, the `test` command word and the rest. The two readers of a runner's command line,
- *  `clock-selection.test.ts` and `real-broker-selection.test.ts`, write every row through this,
- *  so the two spell that argv one way. */
+ *  script, the `test` command word and the rest. */
 export function playwrightArgv(...rest: readonly string[]): readonly string[] {
   return [
     "/usr/local/bin/bun",

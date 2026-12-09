@@ -209,6 +209,9 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
 # next word always, and those written with `[value]`, which take it only when it starts with no
 # dash, so never an `--output`, and which end a cluster of short options. A short option that
 # takes a value takes the rest of its cluster where there is one (`-Gx`), else the next word.
+# After any other letter, a rest that begins with a dash is read again as a word of its own,
+# `-<rest>`, as Playwright's parser does: `-x-output DIR` is `-x --output DIR`, and `-x-` ends
+# the options as `--` does.
 # e2e/__tests__/visual-run.test.ts reads both lists against that help and fails when they differ.
 # The status stays the container's however the lines go: a write to a closed stderr fails and is
 # ignored, and a write to a pipe whose reader has gone would raise SIGPIPE and end this shell
@@ -220,7 +223,9 @@ if [ "$status" -ne 0 ]; then
   trap '' PIPE
   output=""
   next=""
-  for arg in "$@"; do
+  while [ "$#" -gt 0 ]; do
+    arg=$1
+    shift
     case $next in
       output) output=$arg ;;
     esac
@@ -251,6 +256,12 @@ if [ "$status" -ne 0 ]; then
           esac
           case $playwright_optional_options in
             *" -$letter "*) break ;;
+          esac
+          case $cluster in
+            -*)
+              set -- "-$cluster" "$@"
+              break
+              ;;
           esac
         done
         ;;

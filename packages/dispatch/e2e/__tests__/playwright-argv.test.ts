@@ -1,16 +1,12 @@
 /** `e2e/playwright-argv.ts`'s classification, against the help of the Playwright this checkout
  *  installs.
  *
- *  Three readers in this tree take their rule from that classification, all in
- *  `e2e/configurations.ts`. `projectsOnCommandLine` asks about a DASH token - is this
- *  `--project` an option of the run or another option's value? `clockFileOnCommandLine` asks
- *  the same of a `--ui` and of a `--`, and asks of a NON-DASH token whether it is a positional
- *  filter or some option's value, and `filesOnCommandLine` asks that of every token. A raise of
- *  Playwright that adds, renames, drops or reclassifies an option that takes a value moves all
- *  three readings silently, and each answers wrongly in a direction nobody looks at: a run given
- *  the stubbed layer's answer meets no stack, a command that names a wall-clock file with no
- *  project is refused or let through on the wrong token, and a run starts the real secrets
- *  broker it cannot reach, or leaves out the one a spec it runs needs.
+ *  A reader of a command line takes its rule from that classification. A raise of Playwright that
+ *  adds, renames, drops or reclassifies an option that takes a value moves every such reading
+ *  silently, and each answers wrongly in a direction nobody looks at: a run given the stubbed
+ *  layer's answer meets no stack, a command that names a wall-clock file with no project is
+ *  refused or let through on the wrong token, and a run starts the real secrets broker it cannot
+ *  reach, or leaves out the one a spec it runs needs.
  *
  *  Which options take a value is a fact about another program's interface, so this checkout
  *  cannot derive it - it can only read it where that program states it and keep the reading
@@ -22,7 +18,7 @@
 
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { optionValueClasses, valuesTakenAt } from "../playwright-argv";
+import { optionThatEnds, optionValueClasses, valuesTakenAt } from "../playwright-argv";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -139,4 +135,33 @@ test("a short option inside its cluster takes the rest of the token and nothing 
   expect(valuesTakenAt(["-xgbroker-approval", "e2e/rich-list-tab.e2e.ts"], 0)).toBe(0);
   // `-u` takes `j` as its mode, so no `-j` is read and the `1` is a positional.
   expect(valuesTakenAt(["-uj", "1"], 0)).toBe(0);
+});
+
+// After a flag letter commander reads the rest of the token again as a token of its own,
+// `-<rest>` (`activeGroup`, playwright-core/lib/utilsBundle.js:55126 at playwright 1.64.1), so a
+// rest that begins with a dash is a long option or the separator.
+test("a cluster ends in the token commander reads after its flag letters", () => {
+  expect(optionThatEnds("-xg")).toBe("-g");
+  expect(optionThatEnds("-x-output")).toBe("--output");
+  expect(optionThatEnds("-x-ui")).toBe("--ui");
+  expect(optionThatEnds("-x-")).toBe("--");
+  // `-x3` is `-x` and the negative number `-3`, which commander reads as a positional.
+  expect(optionThatEnds("-x3")).toBe("-3");
+  // A letter that takes a value takes the rest of the token, and the cluster ends in no option.
+  expect(optionThatEnds("-gbroker-approval")).toBeUndefined();
+  expect(optionThatEnds("-xgbroker-approval")).toBeUndefined();
+  expect(optionThatEnds("-uj")).toBeUndefined();
+  // A token that is no cluster is read as it stands, a negative number included.
+  for (const token of ["--output", "-g", "-", "-3", "-1.5", "e2e/claim.e2e.ts"]) {
+    expect(optionThatEnds(token)).toBe(token);
+  }
+});
+
+test("a cluster that ends in a long option takes what that option takes", () => {
+  // `-x-output other-row` is `-x --output other-row`: `other-row` is the output directory.
+  expect(valuesTakenAt(["-x-output", "other-row"], 0)).toBe(1);
+  expect(valuesTakenAt(["-x-project", "chromium", "firefox", "--list"], 0)).toBe(2);
+  // `--ui` and the separator take nothing.
+  expect(valuesTakenAt(["-x-ui", "other-row"], 0)).toBe(0);
+  expect(valuesTakenAt(["-x-", "--grep", "other-row"], 0)).toBe(0);
 });
