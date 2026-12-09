@@ -90,6 +90,17 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 			t.Errorf("NewOutboxRow returned %+v; want no row for another issue's claim", row)
 		}
 	})
+	t.Run("malformed claim", func(t *testing.T) {
+		malformed := want
+		malformed.Claim = "not-a-claim"
+		row, err := NewOutboxRow("LEGION-208", malformed, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+		if err == nil || !strings.Contains(err.Error(), string(malformed.Claim)) {
+			t.Errorf("NewOutboxRow error = %v; want a refusal naming %s", err, malformed.Claim)
+		}
+		if !reflect.DeepEqual(row, OutboxRow{}) {
+			t.Errorf("NewOutboxRow returned %+v; want no row for a malformed claim", row)
+		}
+	})
 }
 
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
