@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/cmd/listener/role_withdrawal_index.go b/packages/envoy/cmd/listener/role_withdrawal_index.go
+--- a/packages/envoy/cmd/listener/role_withdrawal_index.go
++++ b/packages/envoy/cmd/listener/role_withdrawal_index.go
+@@ -223,13 +223,20 @@
+ 
+ // recoveryMessage removes one routing prefix only when the record's agent subject, role and
+ // actual forward message id establish that provenance. It does not reinterpret a user key alone.
++// A forward is named by its dedupe key - the publish route's, and a role-lane forward of a key that
++// names its upstream event - or by its event id - a role-lane forward of any other key
++// (roleForward.msgID) - and a forward past a withdrawn frame extends either root.
+ func recoveryMessage(original roleStoredFrame) contracts.Envelope {
+ 	item := original.frame
+-	root := bus.ForwardMsgID(item.DedupeKey, original.stored.Subject)
+-	forwardID := original.stored.MsgID == root || strings.HasPrefix(original.stored.MsgID, root+withdrawnFrameMark)
+-	if forwardID && strings.HasPrefix(original.stored.Subject, contracts.AgentTopicPrefix) && storedFrameRole(item, "") != "" && strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
+-		item.DedupeKey = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
++	if !strings.HasPrefix(original.stored.Subject, contracts.AgentTopicPrefix) || storedFrameRole(item, "") == "" || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
++		return item
+ 	}
++	for _, root := range [...]string{bus.ForwardMsgID(item.DedupeKey, original.stored.Subject), bus.ForwardMsgID(item.EventID, original.stored.Subject)} {
++		if original.stored.MsgID == root || strings.HasPrefix(original.stored.MsgID, root+withdrawnFrameMark) {
++			item.DedupeKey = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
++			return item
++		}
++	}
+ 	return item
+ }
+ 
