@@ -488,11 +488,17 @@ export interface WriteRunning {
 }
 
 /** A write a deadline ended while Dispatch is, or may be, still running it: the same request
- *  under its key collects the outcome, so a caller sends nothing else in its place. */
-export function writeStillRunning(
-  error: unknown
-): error is DispatchWriteUnsettledError & { readonly running: WriteRunning } {
-  return error instanceof DispatchWriteUnsettledError && error.running !== undefined;
+ *  under its key collects the outcome, so a caller sends nothing else in its place. Only a keyed
+ *  write's ending is running, so its key is always there. */
+export function writeStillRunning(error: unknown): error is DispatchWriteUnsettledError & {
+  readonly key: string;
+  readonly running: WriteRunning;
+} {
+  return (
+    error instanceof DispatchWriteUnsettledError &&
+    error.key !== undefined &&
+    error.running !== undefined
+  );
 }
 
 /** Whether Dispatch confirmed a run (`409 KEY_IN_FLIGHT`), or silence alone suggests one. */
@@ -969,7 +975,9 @@ function requestSignal(signal: AbortSignal | undefined, deadlineMs: number): Abo
  * for the final answer, and every later request of the client shares that deadline; a named
  * deadline or signal still ends the wait. `runWithinMs: 0` keeps the in-flight window.
  * An upload keeps the schedule alone, since each repeat sends its whole body again.
- * A call that stores nothing keeps the schedule and the client's deadline.
+ * A call that stores nothing keeps only the in-flight asking: once its attempt was cut off for
+ * silence or answered `409 KEY_IN_FLIGHT`, it asks every `inFlightPauseMs` at most until
+ * `inFlightWithinMs`, with no run window, no deadline extension and no run-wait notice.
  * `pause` and `now` are the timer and monotonic clock, which a test replaces.
  * `armSilence` is an attempt's silence cut, which a test replaces to see each time an attempt's
  * progress disarms its cut and arms another, and to say itself when the silence has lasted.
@@ -4467,8 +4475,9 @@ export class DispatchClient {
    * `proxy-refused`, `proxy-failed`, `proxy-unsettled`), whether the write names the proxy (`via`)
    * or a CI job's `HTTPS_PROXY` does; one through `via` ends with the proxy's refusal
    * (`#proxyRefusal`). An upload (a body of `STREAMED_BODY_MIN` or more, sent as a stream) keeps
-   * the schedule alone. A call that stores nothing keeps that schedule and the client's deadline.
-   * The first run wait extends the default client's deadline once. Later requests share that
+   * the schedule alone. A call that stores nothing asks sooner once an attempt may still be
+   * running, until `inFlightWithinMs`, and keeps the client's deadline. The first run wait of a
+   * call that stores extends the default client's deadline once. Later requests share that
    * finite deadline, with no extension for another run wait. A maker's named deadline or signal
    * is never extended. `onRunWait` is told once per write (`DispatchWriteRetry`).
    */
@@ -4520,6 +4529,9 @@ export class DispatchClient {
     // Read once on entering the wait: repeated silence never extends the run window.
     let runUntil: number | undefined;
     let toldRunWait = false;
+    // A call that stores nothing whose attempt may still be running: it asks sooner, as every
+    // write did before the run window, until `inFlightWithinMs`.
+    let inFlight = false;
     // The latest failure of the credential's own, never the call's stop (`limit.reason`), since a
     // presentation last answered. Before anything may have landed, it is why nothing was sent, so
     // a deadline or a stop that ends the wait for the next presentation ends the write with it,
@@ -4650,17 +4662,15 @@ export class DispatchClient {
     for (;;) {
       const step = writeStep(state, event, stores);
       state = step.state;
-      if (
-        stores &&
-        (event === "silence" || event === "in-flight") &&
-        !upload &&
-        runUntil === undefined &&
-        mayStartRunAt !== undefined
-      ) {
-        runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
-        progress.running = true;
-        this.#extendOnce(runUntil - this.#now() + silenceMs);
-        limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+      if ((event === "silence" || event === "in-flight") && !upload) {
+        if (!stores) {
+          inFlight = true;
+        } else if (runUntil === undefined && mayStartRunAt !== undefined) {
+          runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
+          progress.running = true;
+          this.#extendOnce(runUntil - this.#now() + silenceMs);
+          limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+        }
       }
       switch (step.action) {
         case "settle":
@@ -4715,8 +4725,10 @@ export class DispatchClient {
           let scheduled: number | undefined;
           let latest: number;
           if (runUntil === undefined) {
-            scheduled = pausesMs[paced - 1];
-            latest = Math.min(started + withinMs, lastAsk);
+            scheduled = inFlight
+              ? Math.min(pausesMs[paced - 1] ?? inFlightPauseMs, inFlightPauseMs)
+              : pausesMs[paced - 1];
+            latest = Math.min(started + (inFlight ? inFlightWithinMs : withinMs), lastAsk);
           } else {
             scheduled =
               now < lastAsk

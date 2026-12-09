@@ -549,6 +549,9 @@ agent's process, ends such a write at that deadline as still running on Dispatch
 and the same request under that key collects the outcome once Dispatch's run ends.
 An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
 attempts.
+A call that writes nothing (`dispatch related`, `dispatch result --dry-run`, the check an upload
+runs first) keeps only the in-flight asking once an attempt may still be running: every 3 seconds or
+less until 55 seconds, with no run window, no deadline extension and no run-wait notice.
 Every Dispatch that carries `b1c42d1d7d` judges the key on every `POST` and `PATCH` route, so the
 command asks nothing before it asks again.
 Dispatch makes the write once per key, so the command never makes a write twice.

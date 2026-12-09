@@ -340,26 +340,92 @@ test.each([
   }
 );
 
-// A call that writes nothing (a conversion, a dry run) has no run of Dispatch's to wait for: an
-// attempt of it cut off for silence keeps the ordinary schedule, inside the client's own deadline,
-// and tells its maker of no run wait.
-test("a call that stores nothing keeps its deadline and sends no run-wait notice", async () => {
-  const { retry, stall, elapsed } = fakePacing();
-  const waits: DispatchRunWait[] = [];
-  const fetchImpl = keyedLayer(async (_input, init) => stall(init?.signal)) as typeof fetch;
-  const dispatch = new DispatchClient(
-    "http://dispatch.test",
-    bearerCredential("secret"),
-    fetchImpl,
-    {
-      writeRetry: retry,
-      onRunWait: (wait) => waits.push(wait),
-    }
-  );
+// A call that writes nothing (a conversion, a related-item check, a dry run) keeps only the
+// in-flight asking while Dispatch may still be working on an attempt it got. Answered
+// 409 KEY_IN_FLIGHT, the call asks under its key every 3 s at most until 55 s, as every keyed call
+// did before the run window, and collects an answer that comes inside that time. It never extends
+// the client's deadline and tells its maker of no run wait.
+const writingNothing = [
+  {
+    name: "a round trip",
+    call: (dispatch: DispatchClient) => dispatch.markdownRoundTrip("# Notes\n"),
+    answer: { markdown: "# Notes\n" },
+    result: "# Notes\n",
+  },
+  {
+    name: "a related-item check",
+    call: (dispatch: DispatchClient) => dispatch.related("DSP", { title: "Retry webhooks" }),
+    answer: { outcome: "none", search: "meaning_and_keywords", related: [] },
+    result: { outcome: "none", search: "meaning_and_keywords", related: [] },
+  },
+];
 
-  const error = await dispatch.markdownRoundTrip("# Notes\n").catch((error: unknown) => error);
+test.each(writingNothing)(
+  "$name still running at 41 s is asked every 3 s and collected, inside the client's deadline",
+  async (row) => {
+    const { retry, advance, elapsed } = fakePacing();
+    const asked: number[] = [];
+    const keys = new Set<string>();
+    const waits: DispatchRunWait[] = [];
+    const fetchImpl = keyedLayer(async (_input, init) => {
+      init?.signal?.throwIfAborted();
+      asked.push(elapsed());
+      keys.add(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+      return elapsed() < 41_000 ? keyInFlight() : Response.json(row.answer);
+    }) as typeof fetch;
+    const dispatch = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      {
+        writeRetry: retry,
+        onRunWait: (wait) => waits.push(wait),
+      }
+    );
 
-  expect(elapsed()).toBeLessThan(DISPATCH_TOOL_DEADLINE_MS);
-  expect(waits).toEqual([]);
-  expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-});
+    await expect(row.call(dispatch)).resolves.toEqual(row.result);
+
+    expect(keys.size).toBe(1);
+    expect(asked.at(-1)).toBeGreaterThanOrEqual(41_000);
+    const gaps = asked.slice(1).map((at, index) => at - (asked[index] ?? at));
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(retry.inFlightPauseMs);
+    expect(waits).toEqual([]);
+    // The client's deadline is still its own 60 s: a read past it sends nothing.
+    const sent = asked.length;
+    advance(DISPATCH_TOOL_DEADLINE_MS - elapsed() + 1_000);
+    await expect(dispatch.getArtifact("doc-1")).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(asked).toHaveLength(sent);
+  }
+);
+
+test.each(writingNothing)(
+  "$name answered KEY_IN_FLIGHT throughout stops asking at 55 s, with no run-wait notice",
+  async (row) => {
+    const { retry, elapsed } = fakePacing();
+    const asked: number[] = [];
+    const waits: DispatchRunWait[] = [];
+    const fetchImpl = keyedLayer(async (_input, init) => {
+      init?.signal?.throwIfAborted();
+      asked.push(elapsed());
+      return keyInFlight();
+    }) as typeof fetch;
+    const dispatch = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      {
+        writeRetry: retry,
+        onRunWait: (wait) => waits.push(wait),
+      }
+    );
+
+    const error = await row.call(dispatch).catch((error: unknown) => error);
+
+    expect(asked.at(-1)).toBeGreaterThan(retry.inFlightWithinMs - retry.inFlightPauseMs);
+    expect(Math.max(...asked)).toBeLessThanOrEqual(retry.inFlightWithinMs);
+    expect(elapsed()).toBeLessThan(DISPATCH_TOOL_DEADLINE_MS);
+    expect(waits).toEqual([]);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ code: IDEMPOTENCY_KEY_IN_FLIGHT });
+  }
+);

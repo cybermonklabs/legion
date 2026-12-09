@@ -99,7 +99,7 @@ export const RECORD_SHUT_DOWN = "the session shut down before Dispatch answered 
 export interface RecordStillRunning {
   readonly recordError: string;
   readonly write: "append" | "create";
-  readonly key: string | undefined;
+  readonly key: string;
   readonly told: boolean;
 }
 
