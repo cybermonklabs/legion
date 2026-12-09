@@ -75,7 +75,7 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
 // the bus project (`busProjectNames`, the same module), in one listing.
 // They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds none of the 53 clock rows in five files, including
+// project holds none of the clock rows of the six clock files, including
 // `inbox-dismissed-timing.e2e.ts`, or any row of `answer-parties.bus.e2e.ts`. With only the default
 // listing, this tool originally refused with "the listing names no real-stack row in them:
 // heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.

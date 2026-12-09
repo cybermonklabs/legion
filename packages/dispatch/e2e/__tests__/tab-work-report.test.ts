@@ -2,16 +2,20 @@ import { expect, test } from "bun:test";
 
 import {
   type Breach,
+  type BusySettle,
   broadRuleLines,
+  type CrashWhere,
   type GroupUnknown,
   type HiddenTab,
   judgeCrash,
   judgeLists,
   judgeLost,
   judgeSockets,
+  judgeStop,
   type ListAnswer,
   type ListRead,
   type LostJudgment,
+  type StepCompletion,
   unreadAnswer,
   withCrashes,
 } from "../tab-work/bounds";
@@ -27,8 +31,8 @@ import { exitOf, readVerdict, reportLines, type TabWorkVerdict } from "../tab-wo
 
 // The report the runner prints from a run's verdict file: every `tab-work` line, then the
 // breaches, then the UNKNOWNs; and its exit, 2 when any checked page, class or group is UNKNOWN
-// for any cause but a renderer crash of its own page that the run names as a breach, else 1 when
-// any checked bound breaks or such a crash's UNKNOWN stands, else 0.
+// for any cause but a renderer crash of its own page or a busy settle that the run names as a
+// breach, else 1 when any checked bound breaks or such a cause's UNKNOWN stands, else 0.
 
 const line = (page: TabWorkLine["page"]): TabWorkLine => ({
   classes: [
@@ -185,7 +189,7 @@ test("a run whose only UNKNOWNs are a renderer crash it names as a breach exits 
     "UNKNOWN hidden: board: the renderer crashed at architecture.sync_failed"
   );
   expect(report.at(-1)).toBe(
-    "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash the run names (exit 1)"
+    "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash or busy settle the run names (exit 1)"
   );
   // Beside a breach of another tab, the run still exits 1.
   expect(exitOf(verdict({ breaches: [breach, crashed.breach], unknowns: crashed.unknowns }))).toBe(
@@ -251,6 +255,105 @@ test("the verdict file reads a crash back as written, and refuses a malformed on
   expect(() =>
     readVerdict(withBreach({ ...crashed.breach, crash: { where: "the load" } }))
   ).toThrow("breaches[0].crash.page names no page: null");
+});
+
+/** A busy settle as a run's stop names it (`judgeStop`): the issue tab stalled at its bound, half
+ *  the wall time waited spent in tasks, and the other tabs' probes answered with each other kind of
+ *  TaskDuration read: rejected, with no TaskDuration, unanswered and missing. */
+const busySettle: BusySettle = {
+  boundMs: 600_000,
+  pages: ["issue"],
+  probes: [
+    {
+      answered: true,
+      clockMs: 1_765_000_000_000,
+      clockRead: "read",
+      page: "issue",
+      taskTime: { answeredAtMs: 725_300, ms: 341_256, state: "read" },
+    },
+    {
+      answered: true,
+      clockMs: 1_765_000_001_101,
+      clockRead: "read",
+      page: "inbox",
+      taskTime: { detail: "cdpSession.send: Target closed", state: "rejected" },
+    },
+    {
+      answered: true,
+      clockMs: 1_765_000_001_101,
+      clockRead: "read",
+      page: "board",
+      taskTime: { state: "no-task-duration" },
+    },
+    {
+      answered: true,
+      clockMs: 1_765_000_001_101,
+      clockRead: "read",
+      page: "agents",
+      taskTime: { state: "unanswered" },
+    },
+    {
+      answered: true,
+      clockMs: 1_765_000_001_101,
+      clockRead: "read",
+      page: "spec",
+      taskTime: { state: "missing" },
+    },
+  ],
+  stalled: [{ clockMs: 1_765_000_000_000, page: "issue", readWallMs: 720_300, taskMs: 300_006 }],
+  targetMs: 1_765_000_001_101,
+  waitedMs: 600_012,
+  what: "context.clock.runFor for ask.answered's settle",
+  where: "ask.answered",
+};
+const busyStopped = judgeStop(
+  {
+    busy: busySettle,
+    error: "busy settle: the readings it names",
+    page: null,
+    what: busySettle.what,
+    where: busySettle.where,
+  },
+  ["issue", "inbox"],
+  ["the load", "ask.answered", "the hidden step"],
+  new Map<CrashWhere, StepCompletion>([["the load", { state: "completed" }]]),
+  [],
+  true
+);
+
+test("the verdict file reads a busy settle back as written, every probe and task-time read with it, and the run exits 1; it refuses a malformed one", () => {
+  const named = busyStopped.breach;
+  if (named === null) throw new Error("the busy settle's stop named no breach");
+  const written = verdict({ breaches: [named], unknowns: busyStopped.unknowns });
+  expect(written.unknowns.every((item) => item.busyOf !== undefined)).toBe(true);
+  const read = readVerdict(JSON.stringify(written));
+  expect(read).toEqual(written);
+  expect(exitOf(read)).toBe(1);
+  const report = reportLines(read);
+  expect(report).toContain(
+    "breach requests: issue ask.answered: busy settle: the readings it names, 1"
+  );
+  expect(report.at(-1)).toBe(
+    "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash or busy settle the run names (exit 1)"
+  );
+  const withBusy = (busy: unknown) =>
+    JSON.stringify({ ...written, breaches: [{ ...named, busy }] });
+  const noPage = withBusy({ ...busySettle, pages: [] });
+  expect(() => readVerdict(noPage)).toThrow("breaches[0].busy.pages names no stalled page");
+  const noClock = withBusy({ ...busySettle, stalled: [{ page: "issue" }] });
+  expect(() => readVerdict(noClock)).toThrow(
+    "breaches[0].busy.stalled[0].clockMs is no finite number"
+  );
+  const [probe] = busySettle.probes;
+  const zeroRead = withBusy({ ...busySettle, probes: [{ ...probe, taskTime: { state: "zero" } }] });
+  expect(() => readVerdict(zeroRead)).toThrow(
+    "breaches[0].busy.probes[0].taskTime is no task-time read"
+  );
+  const [first] = written.unknowns;
+  const napping = { ...first, busyOf: { ...first?.busyOf, where: "the nap" } };
+  expect(() => readVerdict(JSON.stringify({ ...written, unknowns: [napping] }))).toThrow(
+    'unknowns[0].busyOf.where names no step or class: "the nap"'
+  );
 });
 
 const wentSilent = judgeLost(
@@ -368,7 +471,7 @@ test("a list answer its page's crash cut off is that crash's UNKNOWN, naming the
     `UNKNOWN lists: board: the project's issues, which the board reads: 1 of 2 answers to ${BOARD_ISSUES} went uncounted: the renderer crashed at architecture.sync_failed before they were read`
   );
   expect(report.at(-1)).toBe(
-    "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash the run names (exit 1)"
+    "tab-work: a checked bound breaks; each UNKNOWN is a renderer crash or busy settle the run names (exit 1)"
   );
 });
 

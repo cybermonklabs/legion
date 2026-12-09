@@ -18,23 +18,32 @@ import {
   type WindowOutcome,
 } from "../tab-work/assembly";
 import {
+  type BusySettleCause,
   type CrashWhere,
   type GroupUnknown,
   type HiddenTab,
+  judgeSettle,
+  judgeStop,
   type ListRead,
   type OwnerIssueRead,
+  type RendererCrash,
   type RunStop,
+  type SettleAtBound,
+  type SettleProbe,
   SIGNED_OUT_CLOCK_MS,
   type SignInSteps,
   type StepCompletion,
   TAB_WORK_GROUPS,
+  type TaskTimeRead,
   unansweredPages,
+  withCrashes,
   withinBound,
 } from "../tab-work/bounds";
 import { classCall } from "../tab-work/classes";
 import { singleRunLines } from "../tab-work/compare";
 import { LINE_PREFIX, type TabWorkLine } from "../tab-work/line";
 import {
+  BusySettleError,
   boundedStep,
   boundedTabCall,
   cleanupCalls,
@@ -42,11 +51,13 @@ import {
   inOwnResource,
   type LifecycleBounds,
   readEventHead,
+  type SettleCall,
+  type TabProbeResult,
 } from "../tab-work/orchestration";
 import { TAB_WORK_PAGE_NAMES, type TabWorkPage } from "../tab-work/pages";
 import type { ShownRead, TabAnswer } from "../tab-work/reads";
 import { requestRecorder } from "../tab-work/recorder";
-import { exitOf, readVerdict } from "../tab-work/report";
+import { exitOf, readVerdict, type TabWorkVerdict } from "../tab-work/report";
 import {
   accountSpan,
   clientFrame,
@@ -104,10 +115,46 @@ const SIGNED_IN: SignInSteps = {
   signedOutClockMs: SIGNED_OUT_CLOCK_MS,
   signedOutStop: null,
 };
+/** The page-clock time the fixture's ask.answered settle moves every tab to, and a stalled tab's,
+ *  which has not moved since the settle's start. */
+const SETTLE_TARGET_MS = 1_765_000_001_101;
+const STALLED_CLOCK_MS = SETTLE_TARGET_MS - 1_101;
+/** Each tab's TaskDuration at the settle's start, and its read, answered 5 s into the run. */
+const START_TASK_MS = 41_250;
+const START_READ: TaskTimeRead = { answeredAtMs: 5_000, ms: START_TASK_MS, state: "read" };
+/** How long after its start read's answer each probe's TaskDuration read answers. */
+const READ_WALL_MS = 720_300;
+/** A busy tab's task time over the settle: more than half of any wall time a bound of 1 ms waits
+ *  in a unit row. */
+const BUSY_TASK_MS = 600_000;
+
+/** The ask.answered settle's start reads of each tab of `open`, and its target, as the row reads
+ *  them before its clock call. */
+function settleCall(open: readonly TabWorkPage[]): SettleCall {
+  return {
+    starts: new Map(open.map((page): [TabWorkPage, TaskTimeRead] => [page, START_READ])),
+    targetMs: SETTLE_TARGET_MS,
+    where: "ask.answered",
+  };
+}
+
+/** An open tab's answered probe at the settle's bound: its page clock at `clockMs`, and its
+ *  TaskDuration read `taskMs` of task time past its start read. */
+function settleProbe(page: TabWorkPage, clockMs = SETTLE_TARGET_MS, taskMs = 25): SettleProbe {
+  return {
+    answered: true,
+    clockMs,
+    clockRead: "read",
+    page,
+    taskTime: { answeredAtMs: 5_000 + READ_WALL_MS, ms: START_TASK_MS + taskMs, state: "read" },
+  };
+}
+
 type Failure =
   | "none"
   | "load"
   | "clock"
+  | "busy"
   | "captures"
   | "context"
   | "observer"
@@ -277,19 +324,35 @@ async function runFixture(
     if (!noCrash.includes(failure) && classType === "architecture.sync_failed") {
       lost.push({ cause: "crash", page: "board", seq: log.length, where, words: oom });
     }
-    if (failure === "clock" && classType === "ask.answered") {
+    // The ask.answered settle reaches its bound, and every tab the context still holds open
+    // answers its probe. In the clock run each of their page clocks reached the settle's target,
+    // so no tab is stalled; in the busy run the issue tab's has not moved, and that tab spent the
+    // settle in main-thread tasks.
+    if ((failure === "clock" || failure === "busy") && classType === "ask.answered") {
       observeRead("issue", "/api/v1/asks/partial");
-      await boundedTabCall(what, new Promise<never>(() => undefined), 1, async () => {
-        const unanswered = await unansweredPages(
-          measured(),
-          async () => {
-            probes += 1;
-            return true;
-          },
-          1
-        );
-        return unanswered.length;
-      });
+      const busy = failure === "busy" ? "issue" : null;
+      await boundedTabCall(
+        what,
+        new Promise<never>(() => undefined),
+        1,
+        async () => {
+          const unanswered = await unansweredPages(
+            measured(),
+            async () => {
+              probes += 1;
+              return true;
+            },
+            1
+          );
+          return {
+            closed: unanswered.length,
+            probes: measured().map((page) =>
+              page === busy ? settleProbe(page, STALLED_CLOCK_MS, BUSY_TASK_MS) : settleProbe(page)
+            ),
+          };
+        },
+        settleCall(measured())
+      );
     }
     if (classType === "comment.created") {
       if (failure === "refused" || failure === "refused-then-hidden") return refusal;
@@ -682,6 +745,193 @@ describe("reading the event head before a window", () => {
   });
 });
 
+// `boundedTabCall` at a settle's bound. Where every tab the context holds open answered its probe,
+// the probe's readings alone decide the stop, whatever the call does during the probe; a call that
+// is no settle and answers during the probe goes on. A tab that answered no probe is lost first,
+// and the call is waited on again.
+describe("a call at its bound, and a settle's probe readings", () => {
+  const what = "context.clock.runFor for ask.answered's settle";
+  /** Every step before the ask.answered window, each measured to its end. */
+  const completion = new Map<CrashWhere, StepCompletion>(
+    planned
+      .slice(0, planned.indexOf("ask.answered"))
+      .map((step): [CrashWhere, StepCompletion] => [step, { state: "completed" }])
+  );
+  /** The probe of each tab after the issue tab, each answered at the settle's target. */
+  const settled = TAB_WORK_PAGE_NAMES.slice(1).map((page) => settleProbe(page));
+
+  /** What a call came to: its value, or what it threw. */
+  interface CallOutcome {
+    error?: unknown;
+    value?: string;
+  }
+
+  /** Runs `boundedTabCall` at a bound of 1 ms inside `completeMeasuredRun`, as the row runs its
+   *  measured calls, on a call that answers `"moved"` while its tabs are probed, the probe
+   *  answering `probed`. Answers what the call came to, what each probe was handed, and each stop
+   *  the run recorded. */
+  async function probedCall(probed: TabProbeResult, settle?: SettleCall) {
+    const call = Promise.withResolvers<string>();
+    const handed: (Omit<SettleAtBound, "probes"> | undefined)[] = [];
+    const outcome: CallOutcome = {};
+    const stops: RunStop[] = [];
+    await completeMeasuredRun({
+      at: () => ({ page: null, what, where: "ask.answered" }),
+      cleanup: () => [],
+      cleanupMs: 1,
+      diagnose: () => undefined,
+      finalize: async () => undefined,
+      measure: async () => {
+        try {
+          outcome.value = await boundedTabCall(
+            what,
+            call.promise,
+            1,
+            async (_, atBound) => {
+              handed.push(atBound);
+              // The call answers while the probe reads the tabs, as a clock call that ends inside
+              // the probe window does.
+              call.resolve("moved");
+              return probed;
+            },
+            settle
+          );
+        } catch (error) {
+          outcome.error = error;
+          throw error;
+        }
+      },
+      prepareCleanup: () => undefined,
+      stopped: (stop) => {
+        stops.push(stop);
+      },
+    });
+    return { handed, outcome, stops };
+  }
+
+  /** The verdict of a run that `stop` stopped in the ask.answered window, every step before it
+   *  measured and no tab lost. */
+  function stopVerdict(stop: RunStop): TabWorkVerdict {
+    const stopped = judgeStop(stop, TAB_WORK_PAGE_NAMES, planned, completion, [], true);
+    const groups = withCrashes([], [stopped]);
+    return {
+      breaches: groups.flatMap((item) => item.breaches),
+      broadRules: [],
+      checked: TAB_WORK_GROUPS,
+      leftOut: [],
+      lines: [],
+      shape: "ci",
+      summary: [],
+      unknowns: [
+        ...stopped.unknowns.filter((item) => item.group === "run"),
+        ...groups.flatMap((item) => item.unknowns),
+      ],
+      verdictVersion: 1,
+    };
+  }
+
+  test("a busy settle whose call answers during the probe is still the stop: the call rejects with the busy settle, and its stop's verdict exits 1", async () => {
+    const settle = settleCall(TAB_WORK_PAGE_NAMES);
+    const probes = [settleProbe("issue", STALLED_CLOCK_MS, BUSY_TASK_MS), ...settled];
+    const { handed, outcome, stops } = await probedCall({ closed: 0, probes }, settle);
+    expect(outcome.value).toBeUndefined();
+    const { error } = outcome;
+    if (!(error instanceof BusySettleError)) throw new Error(`no busy settle: ${String(error)}`);
+    // The judgment takes the wall time the probe was handed.
+    expect(handed).toEqual([{ ...settle, boundMs: 1, waitedMs: expect.any(Number), what }]);
+    const waitedMs = handed[0]?.waitedMs;
+    if (waitedMs === undefined) throw new Error("the probe was handed no settle");
+    expect(waitedMs).toBeGreaterThan(0);
+    expect(error.busy).toEqual({
+      boundMs: 1,
+      pages: ["issue"],
+      probes,
+      stalled: [
+        {
+          clockMs: STALLED_CLOCK_MS,
+          page: "issue",
+          readWallMs: READ_WALL_MS,
+          taskMs: BUSY_TASK_MS,
+        },
+      ],
+      targetMs: SETTLE_TARGET_MS,
+      waitedMs,
+      what,
+      where: "ask.answered",
+    });
+    expect(error.message).toStartWith("busy settle: ");
+    expect(stops).toEqual([
+      { busy: error.busy, error: error.message, page: null, what, where: "ask.answered" },
+    ]);
+    const [stop] = stops;
+    if (stop === undefined) throw new Error("the run recorded no stop");
+    const verdict = stopVerdict(stop);
+    expect(verdict.breaches).toEqual([
+      expect.objectContaining({ busy: error.busy, classType: "ask.answered", page: "issue" }),
+    ]);
+    expect(exitOf(verdict)).toBe(1);
+  });
+
+  test("a settle that is no busy settle, its stalled tab below half, whose call answers during the probe still rejects with the readings, and its stop's verdict exits 2", async () => {
+    const settle = settleCall(TAB_WORK_PAGE_NAMES);
+    const probes = [settleProbe("issue", STALLED_CLOCK_MS, 0), ...settled];
+    const { outcome, stops } = await probedCall({ closed: 0, probes }, settle);
+    expect(outcome.value).toBeUndefined();
+    expect(outcome.error).toBeInstanceOf(Error);
+    expect(outcome.error).not.toBeInstanceOf(BusySettleError);
+    const message = outcome.error instanceof Error ? outcome.error.message : "";
+    expect(message).toStartWith(
+      `${what}: no answer in 0.001 s, and every tab the context holds open answered a probe in 120 s; not a busy settle: a stalled tab's task time is below half the wall time waited; `
+    );
+    expect(message).toContain(
+      `issue: stalled, page-clock ${STALLED_CLOCK_MS} ms < target ${SETTLE_TARGET_MS} ms, task time 0 ms, read-to-read wall time ${READ_WALL_MS} ms`
+    );
+    expect(stops).toEqual([{ error: message, page: null, what, where: "ask.answered" }]);
+    const [stop] = stops;
+    if (stop === undefined) throw new Error("the run recorded no stop");
+    const verdict = stopVerdict(stop);
+    expect(verdict.breaches).toEqual([]);
+    expect(verdict.unknowns.filter((item) => item.busyOf !== undefined)).toEqual([]);
+    expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a call with no settle that answers during the probe goes on with its value", async () => {
+    const { handed, outcome, stops } = await probedCall({ closed: 0, probes: [] });
+    expect(outcome).toEqual({ value: "moved" });
+    expect(handed).toEqual([undefined]);
+    expect(stops).toEqual([]);
+  });
+
+  test("at a settle's bound, a tab that answers no probe is lost and no busy settle is named, though every other reading is busy: the call, freed by that tab's close, goes on with its value", async () => {
+    const settle = settleCall(TAB_WORK_PAGE_NAMES);
+    const hung: SettleProbe = {
+      answered: false,
+      clockMs: null,
+      clockRead: "unanswered",
+      page: "agents",
+      taskTime: { state: "unanswered" },
+    };
+    const probes = [
+      settleProbe("issue", STALLED_CLOCK_MS, BUSY_TASK_MS),
+      settleProbe("inbox"),
+      settleProbe("board"),
+      hung,
+      settleProbe("spec"),
+    ];
+    // The probe loses the agents tab and closes it, which ends the call's wait on that tab.
+    const { handed, outcome, stops } = await probedCall({ closed: 1, probes }, settle);
+    expect(outcome).toEqual({ value: "moved" });
+    expect(handed).toEqual([{ ...settle, boundMs: 1, waitedMs: expect.any(Number), what }]);
+    expect(stops).toEqual([]);
+    // The readings that tab's loss names are no busy settle.
+    const [atBound] = handed;
+    if (atBound === undefined) throw new Error("the probe was handed no settle");
+    expect(judgeSettle({ ...atBound, probes }).why).toStartWith(
+      "not a busy settle: a tab did not answer the probe; "
+    );
+  });
+});
+
 describe("the measured row and its concrete report finalizer", () => {
   test("a load failure writes partial raw data and UNKNOWN coverage without starting later pages", async () => {
     const out = directories();
@@ -735,7 +985,7 @@ describe("the measured row and its concrete report finalizer", () => {
     expect(exitOf(verdict)).toBe(2);
   });
 
-  test("a clock failure retains completed windows and partial raw work, separate from the earlier Board crash", async () => {
+  test("a clock failure at the settle's bound, every tab answering and none stalled, is no busy settle: it exits 2, and retains completed windows and partial raw work, separate from the earlier Board crash", async () => {
     const out = directories();
     const { called, diagnostics, probes, verdict } = await runFixture(out, "clock");
     expect(called).toEqual([
@@ -805,8 +1055,80 @@ describe("the measured row and its concrete report finalizer", () => {
         why: expect.stringContaining("context.clock.runFor for ask.answered's settle"),
       }),
     ]);
+    // The settle reached its bound with every tab the context still holds open answering at the
+    // settle's target page-clock time, the crashed Board unprobed: no tab is stalled, so it is no
+    // busy settle, and its stop is an UNKNOWN that names the readings.
+    const [stopped] = verdict.unknowns.filter((item) => item.group === "run");
+    expect(stopped?.why).toContain("not a busy settle: no tab is stalled; ");
+    expect(stopped?.why).toContain("wall-time bound 1 ms");
+    for (const page of TAB_WORK_PAGE_NAMES.filter((name) => name !== "board")) {
+      expect(stopped?.why).toContain(`${page}: probe answered, page-clock ${SETTLE_TARGET_MS} ms`);
+    }
+    expect(stopped?.why).not.toContain("board: probe");
+    expect(verdict.breaches.filter((item) => item.busy !== undefined)).toEqual([]);
+    expect(verdict.unknowns.filter((item) => item.busyOf !== undefined)).toEqual([]);
     expect(diagnostics[0]).toContain("every tab the context holds open answered a probe in 120 s");
     expect(exitOf(verdict)).toBe(2);
+  });
+
+  test("a busy settle after the Board's crash exits 1 through the row's report and verdict file, naming both breaches, and the crashed tab is no tab that left the probe unanswered", async () => {
+    const out = directories();
+    const { called, probes, verdict } = await runFixture(out, "busy");
+    expect(called).toEqual([
+      ...TAB_WORK_PAGE_NAMES.map((page) => `load ${page}`),
+      "window architecture.sync_failed",
+      "window comment.created",
+      "window ask.answered",
+      "close context",
+      "close captures",
+      "close observer",
+    ]);
+    // Only the four tabs the context still holds open are probed: the crash closed the Board's.
+    expect(probes).toBe(TAB_WORK_PAGE_NAMES.length - 1);
+    const crashed: RendererCrash = { page: "board", where: "architecture.sync_failed" };
+    const named = verdict.breaches.filter(
+      (item) => item.crash !== undefined || item.busy !== undefined
+    );
+    expect(named.map((item) => [item.page, item.crash, item.busy?.pages])).toEqual([
+      ["board", crashed, undefined],
+      ["issue", undefined, ["issue"]],
+    ]);
+    const busy = named.find((item) => item.busy !== undefined);
+    expect(busy).toMatchObject({ classType: "ask.answered", group: "requests", page: "issue" });
+    expect(busy?.why).toStartWith("busy settle: ");
+    expect(busy?.busy).toMatchObject({
+      boundMs: 1,
+      targetMs: SETTLE_TARGET_MS,
+      what: "context.clock.runFor for ask.answered's settle",
+      where: "ask.answered",
+    });
+    expect(busy?.busy?.probes.map((probe) => [probe.page, probe.answered])).toEqual([
+      ["issue", true],
+      ["inbox", true],
+      ["agents", true],
+      ["spec", true],
+    ]);
+    expect(busy?.busy?.stalled).toEqual([
+      { clockMs: STALLED_CLOCK_MS, page: "issue", readWallMs: READ_WALL_MS, taskMs: BUSY_TASK_MS },
+    ]);
+    // The Board's UNKNOWNs keep its crash as their one cause; every other UNKNOWN, the run's own
+    // and sign-in's among them, has the busy settle as its one cause.
+    const cause: BusySettleCause = {
+      pages: ["issue"],
+      what: "context.clock.runFor for ask.answered's settle",
+      where: "ask.answered",
+    };
+    const board = verdict.unknowns.filter((item) => item.page === "board");
+    expect(board.length).toBeGreaterThan(0);
+    expect(board.map((item) => [item.crashOf, item.busyOf])).toEqual(
+      board.map(() => [crashed, undefined])
+    );
+    const others = verdict.unknowns.filter((item) => item.page !== "board");
+    expect(others.filter((item) => item.group === "run")).toHaveLength(1);
+    expect(others.map((item) => [item.busyOf, item.crashOf])).toEqual(
+      others.map(() => [cause, undefined])
+    );
+    expect(exitOf(verdict)).toBe(1);
   });
 
   for (const failure of ["captures", "context", "observer", "close-bound"] as const) {

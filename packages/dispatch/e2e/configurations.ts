@@ -304,9 +304,10 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
 }
 
 /** The projects whose rows are read from the wall clock: that a card's draw holds the main thread
- *  for less than a second, measured through `e2e/main-thread-hold.ts`, and the timings in
+ *  for less than a second, measured through `e2e/main-thread-hold.ts`, the timings in
  *  `agent-workspace-timing.e2e.ts`, `agent-workspace-budget.e2e.ts` and
- *  `inbox-dismissed-timing.e2e.ts`. They run one row at a time so that a reading measures the
+ *  `inbox-dismissed-timing.e2e.ts`, and the task time `tab-work-task-time.e2e.ts` reads against a
+ *  page held busy for a wall-clock span. They run one row at a time so that a reading measures the
  *  page's own work. They are named here for the reason `stubProjectNames` above gives:
  *  the config selects its projects with this list, a bun test holds each of them to the fields
  *  that keep them out of the default selection and at one row at a time, and the three modules
@@ -329,6 +330,7 @@ export const clockSpecNames: readonly string[] = [
   "heavy-bodies",
   "inbox-dismissed-timing",
   "nested-directive",
+  "tab-work-task-time",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in
