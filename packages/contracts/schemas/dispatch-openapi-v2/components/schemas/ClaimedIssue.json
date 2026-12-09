@@ -1,0 +1,207 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "advances": {
+      "items": {
+        "$ref": "#/components/schemas/IssueAdvance"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "advances_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "assignee": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "blocked_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueClaim"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "components": {
+      "$ref": "#/components/schemas/IssueComponents"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decisions_artifact_id": {
+      "type": "string"
+    },
+    "due_date": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "external_links": {
+      "items": {
+        "$ref": "#/components/schemas/ExternalLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_seq": {
+      "type": "integer"
+    },
+    "legion_managed_status": {
+      "type": "boolean"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "plan_artifact_id": {
+      "type": "string"
+    },
+    "primary_artifact_id": {
+      "type": "string"
+    },
+    "priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "rank": {
+      "type": "string"
+    },
+    "repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "resolved_repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "route": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "verification_artifact_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "project",
+    "number",
+    "title",
+    "status",
+    "priority",
+    "resolved_priority",
+    "priority_from",
+    "rank",
+    "labels",
+    "parent",
+    "blocked_by",
+    "advances",
+    "advances_revision",
+    "assignee",
+    "claim",
+    "components",
+    "external_links",
+    "route",
+    "repo",
+    "resolved_repo",
+    "due_date",
+    "created_by",
+    "created_at",
+    "updated_at",
+    "closed_at",
+    "primary_artifact_id",
+    "verification_artifact_id",
+    "plan_artifact_id",
+    "decisions_artifact_id",
+    "last_seq"
+  ],
+  "type": "object"
+}
