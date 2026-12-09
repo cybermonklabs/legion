@@ -1270,7 +1270,9 @@ The checker accepts only this matrix-flag form and checks its literal against th
 
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
-It is two targets, `//.github/ci/jobs:tool_fallback_test` in an x86-64 shard and `:tool_fallback_arm_test` in an arm64 one, each a harness that runs its steps as a runner runs a job's steps, each install action whole (`.github/ci/jobs/steps.sh` and the Go command in `tools/cmd/ci-composite`).
+The live proof of the second source every tool install of this repository has: it faults the hosts the first sources are on, installs every tool through the source .github/ci-tools.yaml names for it, and then serves eighteen corrupted payloads and reads the refusal of every one of them.
+It is two targets, `//.github/ci/jobs:tool_fallback_test` in an x86-64 shard and `:tool_fallback_arm_test` in an arm64 one, each a harness that runs the steps of the jobs it replaced (tool-fallback, and tool-fallback-arm with tool-fallback-arm-bazel) as a runner runs a job's steps, each install action whole (`.github/ci/jobs/steps.sh` and the Go command in `tools/cmd/ci-composite`).
+.github/ci-notes/ci-job-tool-fallback.md holds the derivation of each step and case, and says in its first lines where a run of the targets departs from the jobs' steps.
 
 It is permanent rather than a scaffold.
 A second source nothing exercises rots — a copy nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873).
@@ -1278,15 +1280,21 @@ This repository's own principle is that testing means booting and running it, so
 
 Once the fault is up, no step of the proof needs a GitHub release host to answer.
 Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm, PyPI or get.pulumi.com — or, for the Pulumi CLI, whose primary is get.pulumi.com and whose second source is the release asset, the origin serving that release's own staged bytes; the bytes the corrupted cases serve were staged before the fault; and the one case about a binary a third party installed seeds mise's install directory from that staged payload rather than downloading one inside the fault.
+The remote cache keeps the result green on every other day: each target holds .bun-version, the manifest, the helper beside it, the Bazel-built ci-composite binary and the actions it installs with (the x86-64 one every file under .github/actions), and not the worker image's Dockerfile, so a change that reaches none of them is served the result a run already passed, and only a change to what the proof reads runs it again.
 Both fetch from the network on purpose: they are members of R13's exception class (bazel/fetch/targets.json), and the cache serves their results whole.
+.github/scripts/ci-tools-proof.sh is the rig both harnesses drive, and .github/scripts/ci-tools-proof.test.sh holds its ladder-report verb to logs of its own.
 The copies this proof reads are filled by the changes job (#what-the-changes-job-copies-and-why-the-order-is-the-point), which every shard needs, so the copy of a new row lands before either target reads it.
 
 THE JOB TOKEN MISE READS GITHUB'S API WITH.
+Five of the six install-jj installs of the two targets give the job token to mise, for its GitHub reads, in their second step, as a runner does: three of the four in the x86-64 harness, and both in the arm64 one.
+The sixth, base-jj, the install with nowhere to go, fails in its first step, so its second step never reads `github.token`.
+Only two of the five reach GitHub with the token, the x86-64 harness's case 5 and the arm64 harness's first install-jj, which both run before the fault.
+The fault refuses the GitHub reads of the other three.
 ci-composite reads `github.token` from the file that CI_COMPOSITE_GITHUB_TOKEN_FILE names each time it evaluates the expression, and both targets take one env, `.github/ci/jobs/BUILD.bazel#_TOOL_FALLBACK_ENV`, which names one constant path, /var/tmp/legion-ci/github-token.
 So a test's key holds the path and never the token, which is in no argument, environment value, data file or runfile of the test.
 The shard job writes the token there in a step of its own, before Bazel runs the entry's tests (setup-bazel has already built its helpers with Bazel by then), and no Bazel command's environment holds it.
 GitHub discards the job's runner, and the file with it, at the job's end.
-The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable.
+The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable; the targets keep their sandbox.
 Off CI the file is absent, and mise reads GitHub's API with no token, as it did before.
 Under `GITHUB_ACTIONS=true` a token that is not there (no file named, or the file absent, empty or only whitespace) fails the install, so no CI run reads the API without the token in silence.
 A file that cannot be read fails the install everywhere, and each failure names the path and never the content.
@@ -1300,12 +1308,13 @@ So what this proof does not drive is that action's own download code; what it dr
 
 READING THIS PROOF WHEN IT IS RED.
 The target's test.log is the job's log as the jobs' were: each step opens a `::group::` naming its command, each step of an install action prints `composite-action: <action>: <step>`, and a step that fails ends the run with `::error::step: <command> exited <status>, so the job fails here`.
+The rig's own refusals are `::error::ci-tools-proof:` lines, and the helper's are `::error::ci-tools:` lines, which name the row and the source that served the bytes.
 
 BEFORE YOU PUT A BOUND ON A STEP OF THIS PROOF: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
 Each install carries the jobs' `timeout-minutes: 11` as its step's `--timeout 660` (steps.sh hands it to timeout(1)), and a step its bound ends leaves the same outcome behind as a step that failed on its own.
 So on a step with no `--continue-on-error` a bound is loud: it fails the run.
-On one of the installs whose control passes a step whose outcome is `failure`, a bound is silent: a hang would satisfy that control and leave the run green, where the target's own timeout would have failed it.
-That is why each of those installs is timed as well as read, and why a new bound on a step some later assertion accepts the failure of needs the same treatment or none at all (dispatch://INFRA-2605).
+On one of the twenty-six installs whose control passes a step whose outcome is `failure`, a bound is silent: a hang would satisfy that control and leave the run green, where the target's own timeout would have failed it.
+That is why each of those installs is timed as well as read - the eight with nowhere to go by .github/scripts/tool-fallback-nowhere-controls.sh, the eighteen corrupted cases by `report` itself - and why a new bound on a step some later assertion accepts the failure of needs the same treatment or none at all (dispatch://INFRA-2605).
 
 ## The arm64 half of the tool fallback proof
 
@@ -1318,7 +1327,7 @@ The npm half says which source served it as well, because neither the version no
 What says it is the fault proxy's own 504 for github.com after the probe, the refusal that sent the install to its second source.
 The stand-in of oven-sh/setup-bun reads no Actions cache (#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red), and the npm half takes ~/.bun/bin away before its install all the same, so no Bun the healthy half left behind satisfies it.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64, changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own.
-`setup-bazel`'s arm64 rows (bazelisk-aarch64 and bazel-aarch64) are proved the same way.
+`setup-bazel`'s arm64 rows (bazelisk-aarch64 and bazel-aarch64) are proved the same way by the steps of tool-fallback-arm-bazel, the second job the target runs, with a RUNNER_TEMP and a HOME of its own, as a second runner had.
 
 ## The browser suite's targets in this router
 

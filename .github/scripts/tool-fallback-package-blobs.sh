@@ -6,7 +6,7 @@
 #
 # Who runs it: the x86_64 tool fallback proof, .github/ci/jobs/tool-fallback.test.sh, first of its
 # steps;
-# .github/ci-notes/ci-job-tool-fallback.md#package-blob-precheck says
+# .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row says
 # why a cold row is a refusal here where the filler leaves one green. It takes no argument, and
 # runs from the root of the copy of that target's files, which holds it.
 #
