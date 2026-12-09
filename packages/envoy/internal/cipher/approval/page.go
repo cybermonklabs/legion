@@ -477,7 +477,7 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 	if d.DecisionMode == "per-key" {
 		v.MayDecide = len(d.Keys) > 0
 		v.Approver = "each key's authorized approver"
-		if len(d.Keys) == 1 {
+		if len(d.Keys) > 0 && !slices.ContainsFunc(d.Keys, func(k wire.KeyDecisionResp) bool { return k.Approver != d.Keys[0].Approver }) {
 			v.Approver = approverText(d.Keys[0].Approver)
 		}
 	}
