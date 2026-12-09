@@ -253,8 +253,8 @@ func (s *standIn) answerUnreadable(w http.ResponseWriter) {
 	_, _ = w.Write(body)
 }
 
-// entry is raw as the contract's entry: exactly its eight fields, the token the one claim.NewToken
-// builds from legion_project, issue and role, the time RFC 3339 UTC.
+// entry is raw as the contract's entry: exactly its eight fields, an agent token of its role on
+// legion_project and issue, and the time RFC 3339 UTC.
 func (s *standIn) entry(raw []byte) (Entry, error) {
 	var fields map[string]any
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -273,8 +273,9 @@ func (s *standIn) entry(raw []byte) (Entry, error) {
 	if err := strictly(raw, &entry); err != nil {
 		return Entry{}, err
 	}
-	token, err := claim.NewToken(entry.LegionProject, entry.Issue, claim.Role(entry.Role))
-	if err != nil || string(token) != entry.RoleToken {
+	_, agent, ok := claim.Token(entry.RoleToken).Cut()
+	token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
+	if !ok || !claim.AgentOfRole(agent, claim.Role(entry.Role)) || err != nil || string(token) != entry.RoleToken {
 		return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
 	}
 	if at, err := time.Parse(time.RFC3339, entry.StartedAt); err != nil || at.Location() != time.UTC || !strings.HasSuffix(entry.StartedAt, "Z") {
@@ -306,6 +307,73 @@ func testerRow(t *testing.T, session string, minute int) store.AgentConversation
 		Session: session, Project: legionProject, Issue: "LEGION-7", Role: claim.RoleTester, Token: token(t, "LEGION-7", claim.RoleTester),
 		Harness: runtime.BackendOmp, Location: "/sessions/" + session + ".jsonl",
 		StartedAt: time.Date(2026, 10, 20, 9, minute, 0, 0, time.UTC), Source: store.ConversationRegistered,
+	}
+}
+
+func TestEntryOfPreservesNumberedAgentTokenAndRejectsMismatchedClaims(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		token claim.Token
+		valid bool
+	}{
+		{"first agent", "legion-sjawharlegion-legion-7-implementer", true},
+		{"numbered agent", "legion-sjawharlegion-legion-7-implementer-2", true},
+		{"other role", "legion-sjawharlegion-legion-7-reviewer-2", false},
+		{"other issue", "legion-sjawharlegion-legion-8-implementer-2", false},
+		{"other project", "legion-otherproject-legion-7-implementer-2", false},
+		{"malformed token", "implementer-2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := testerRow(t, "ses-implementer-2", 0)
+			row.Role, row.Token = claim.RoleImplementer, tc.token
+			got, why := entryOf(row)
+			if !tc.valid {
+				if why == "" || got != (Entry{}) {
+					t.Fatalf("entry = %+v, refusal %q; want the mismatched claim rejected", got, why)
+				}
+				return
+			}
+			want := Entry{SessionID: row.Session, LegionProject: legionProject, Issue: row.Issue, Role: "implementer",
+				RoleToken: string(tc.token), Title: "Legion implementer · LEGION-7", Harness: "omp",
+				StartedAt: row.StartedAt.UTC().Format(registryTime)}
+			if why != "" || got != want {
+				t.Fatalf("entry = %+v, refusal %q; want %+v with the actual claim token", got, why, want)
+			}
+		})
+	}
+}
+
+func TestMirrorPublishesNumberedAgentsActualTokenAtBootAndRegistration(t *testing.T) {
+	t.Parallel()
+	listener, server := newStandIn(t)
+	first := testerRow(t, "ses-implementer", 0)
+	first.Role, first.Token = claim.RoleImplementer, "legion-sjawharlegion-legion-7-implementer"
+	numbered := first
+	numbered.Session, numbered.Token = "ses-implementer-2", "legion-sjawharlegion-legion-7-implementer-2"
+	st := &fakeStore{rows: []store.AgentConversation{first, numbered}}
+	log := &logs{}
+	m, clock := runMirror(t, server, st, log)
+	clock.wait(t)
+	batches, _, _ := listener.snapshot()
+	if len(batches) != 1 || len(batches[0]) != 2 {
+		t.Fatalf("boot batches = %+v; want both agents' conversations", batches)
+	}
+	for i, row := range []store.AgentConversation{first, numbered} {
+		if got := batches[0][i]; got.SessionID != row.Session || got.RoleToken != string(row.Token) || got.Role != "implementer" {
+			t.Errorf("boot entry = %+v; want session %s under its actual token %s", got, row.Session, row.Token)
+		}
+	}
+	recorder := Recorder{Store: st, Harness: func(claim.Role) runtime.Backend { return runtime.BackendOmp },
+		Now: clock.Now, Mirror: m, Log: log.logger()}
+	recorder.Registered(context.Background(), supervise.Claim{
+		Token: numbered.Token, Project: legionProject, Tree: "LEGION-1", Issue: numbered.Issue, Role: numbered.Role,
+		Session: "ses-implementer-2-next", SessionFile: "/sessions/ses-implementer-2-next.jsonl",
+	})
+	clock.wait(t)
+	_, puts, _ := listener.snapshot()
+	if len(puts) != 1 || puts[0].SessionID != "ses-implementer-2-next" || puts[0].RoleToken != string(numbered.Token) || puts[0].Role != "implementer" {
+		t.Fatalf("registration puts = %+v; want the numbered agent's session and actual token", puts)
 	}
 }
 

@@ -386,21 +386,25 @@ func TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools(t *testing.T) {
 }
 
 // TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject checks New refuses a present non-object
-// compat at each route level, with an error naming the file, provider and model (when applicable)
-// and no model request. Valid compat maps are covered by
-// TestAnswerRouteVariantsDeclareOnlyCurrentTools.
+// compat at each route level. It also checks model and modelOverrides mappings with keys that are
+// not strings. The error names the file, provider and model (when applicable).
+// No model request is sent.
+// Valid compat maps are covered by TestAnswerRouteVariantsDeclareOnlyCurrentTools.
 func TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject(t *testing.T) {
 	const listed = "answer-compat-validation"
 	api := anthropicMessages
 	r := newRig(t, api, withRoutes(builtInRoutes))
 	for _, tc := range []struct {
-		name, add, model string
+		name, add, model, problem string
 	}{
 		{name: "provider null", add: "    compat: null\n"},
 		{name: "provider sequence", add: "    compat: [true]\n"},
 		{name: "listed model scalar", add: "    models:\n      - id: " + listed + "\n        compat: false\n", model: listed},
 		{name: "listed model sequence", add: "    models:\n      - id: " + listed + "\n        compat: [true]\n", model: listed},
 		{name: "model override sequence", add: "    modelOverrides:\n      " + api.model + ":\n        compat: [true]\n", model: api.model},
+		{name: "listed model non-string key", add: "    models:\n      - id: " + listed + "\n        1: x\n", model: listed, problem: "mapping has a key that is not a string"},
+		{name: "model override non-string key", add: "    modelOverrides:\n      " + api.model + ":\n        1: x\n", model: api.model, problem: "mapping has a key that is not a string"},
+		{name: "modelOverrides non-string key", add: "    modelOverrides:\n      1: x\n", problem: "modelOverrides is not an object with string keys"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFile(t, r.answers.RoutesFile, builtInRoutes(api, r.stand.baseURL())+tc.add)
@@ -409,7 +413,11 @@ func TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject(t *testing.T) {
 			if err == nil {
 				t.Fatal("New took the routes file; want it refused")
 			}
-			want := []string{r.answers.RoutesFile, "provider " + api.provider, "compat is not an object"}
+			problem := tc.problem
+			if problem == "" {
+				problem = "compat is not an object"
+			}
+			want := []string{r.answers.RoutesFile, "provider " + api.provider, problem}
 			if tc.model != "" {
 				want = append(want, "model "+tc.model)
 			}

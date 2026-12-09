@@ -2342,11 +2342,12 @@ func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 // an edit or resolution of one, the answer to, a reply on, or the resolution or edit of an ask it
 // follows but did not open, a hand-back, a claim, an issue event or a delivery receipt); a message
 // of a source no agent answers; a question whose reply the loop does not post; and the loop's own
-// answer to it as an asker. Role is the
-// agent's role on the row's issue, and Session the session the message was handed off for. Text
-// is the whole of what the agent is told: the message as it would have read it, and, when the
-// loop already answered a question in that message, the sentence that says where. Decision is the
-// person's decision on the agent's ask the message carries, as the loop's wake of the agent
+// answer to it as an asker. Role is the agent's role on the row's issue, Claim its own claim token,
+// including a numbered agent's, and Session the session the message was handed off for. An older
+// row with no Claim means the role's own token: read it with ClaimOrOwn(project, issue, row.Role,
+// row.Claim). Text is the whole of what the agent is told: the message as it would have read it,
+// and, when the loop already answered a question in that message, the sentence that says where.
+// Decision is the person's decision on the agent's ask the message carries, as the loop's wake of the agent
 // carries it, absent for a message that carries none and for every row a daemon before the field
 // queued, which decodes as before.
 //
@@ -2360,6 +2361,7 @@ func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 // it reaches someone.
 type AgentMessage struct {
 	Role     claim.Role            `json:"role"`
+	Claim    claim.Token           `json:"claim,omitempty"`
 	Session  string                `json:"session"`
 	Text     string                `json:"text"`
 	Decision *AgentMessageDecision `json:"decision,omitempty"`

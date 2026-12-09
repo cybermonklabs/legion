@@ -7,7 +7,10 @@ body: |-
   Each provider's key reaches Oh My Pi as a command, `api_key_command` or a `cat` of `api_key_file`, run in an empty directory of the engine's own: Oh My Pi reads the key when it first needs it and again after a 401, and no key is in the process's environment or in a file of the engine's.
   The model is offered the tool `reply` and the loop's `gh`, `dispatch` and `web_search`, and no other: the engine reads the tool list before the question and sends no question when Oh My Pi offers another.
   Answer-owned routes set `compat.supportsMidConversationToolChanges: false` on every provider, listed model and model override, including generated overrides for priced built-ins, while preserving all other compatibility fields.
-  The engine refuses a routes file whose `compat` on a provider, a listed model or a model override is present and is not an object, `null` included, with an error naming the file, the provider and the model (when applicable).
+  The engine refuses a routes file whose `compat` on a provider, a listed model or a model override is present and is not an object with string keys, `null` included.
+  It also refuses a listed model or model override whose mapping has a key that is not a string.
+  A present, non-null `modelOverrides` must be an object with string keys.
+  Each refusal names the file, the provider and the model (when applicable).
   Requests declare only currently offered tools, not inactive declarations restored from the session, including on otherwise-unlisted built-ins and unpriced fallbacks; the engine still refuses unpriced model calls.
   The narrow override leaves thinking-binding controls unchanged.
   Changed declarations can invalidate earlier signed thinking or lose declaration-prefix cache reuse.

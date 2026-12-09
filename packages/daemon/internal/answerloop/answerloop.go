@@ -251,11 +251,11 @@ type Decisions interface {
 }
 
 // Wakes gives an agent whose claim the daemon released what reaches it that the loop does not
-// answer for it (the daemon's releasedWakes): one outbox row per message, which wakes the claim
-// and gives the message to the woken session once it holds its role, written once by the
-// message's Key however often the loop asks, so an implementation writes nothing for a key it
-// wrote before. The loop asks for a decision on the agent's ask in place of passing it to
-// Decisions, for every other hand-off that asks the agent nothing and is its own (Verdict's
+// answer for it (the daemon's releasedWakes): one outbox row per message, addressed to Wake.Token,
+// which wakes that claim and gives the message to the woken session once it holds its role. Each
+// message is written once by its Key however often the loop asks, so an implementation writes
+// nothing for a key it wrote before. The loop asks for a decision on the agent's ask in place of
+// passing it to Decisions, for every other hand-off that asks the agent nothing and is its own (Verdict's
 // wake), for a question whose reply it does not post in place of posting it and passing it on
 // (PassOn), and for its own answer to the agent as an asker in place of the send that keeps it
 // for a stopped asker (keepForAsker). A question that also carries a decision is asked for once
@@ -270,16 +270,18 @@ type Wakes interface {
 }
 
 // Wake is one message for a released agent: Key its own id (QuestionID of the message's identity
-// and the agent's role token, which for a question is the question's id), Issue, Role and Session
-// the agent's conversation's, Text what the woken agent is told (wakeMessage), and Decision the
-// person's decision on the agent's ask the message carries, nil for none: one that asks nothing
-// besides (Receive), and one a question holds (store.AnswerQuestion.HoldsDecision, wakeFor). The
-// decision is the agent's on Issue, Role and Session, so it carries no conversation of its own,
-// and its Relayed is the relay's answer Receive read where it gave the decision to the wake.
+// and the agent's claim token, which for a question is the question's id), Issue, Role, Token and
+// Session the agent's conversation's, Text what the woken agent is told (wakeMessage), and Decision
+// the person's decision on the agent's ask the message carries, nil for none: one that asks nothing
+// besides (Receive), and one a question holds (store.AnswerQuestion.HoldsDecision, wakeFor). Token
+// identifies the agent's own claim, including a numbered agent of Role. The decision is that
+// agent's on Issue and Session, so it carries no conversation of its own, and its Relayed is the
+// relay's answer Receive read where it gave the decision to the wake.
 type Wake struct {
 	Key      string
 	Issue    string
 	Role     claim.Role
+	Token    claim.Token
 	Session  string
 	Text     string
 	Decision *record.AgentMessageDecision
@@ -632,12 +634,12 @@ func (l *Loop) Receive(ctx context.Context, h intake.Handoff, raw []byte) (dropp
 }
 
 // wakeAgent gives text to conv's agent, whose claim the daemon released, through Wakes, keyed by
-// the message's identity and the agent's role token (QuestionID), so the message is given once
+// the message's identity and the agent's own claim token (QuestionID), so the message is given once
 // however often it is handed off; decision is the person's decision the message carries, nil for
 // none. because says what the message is, for the log.
 func (l *Loop) wakeAgent(ctx context.Context, conv store.AgentConversation, identity, text string, decision *record.AgentMessageDecision, because string) error {
 	key := QuestionID(l.cfg.Project, identity, string(conv.Token))
-	if err := l.cfg.Wakes.Wake(ctx, Wake{Key: key, Issue: conv.Issue, Role: conv.Role, Session: conv.Session, Text: text, Decision: decision}); err != nil {
+	if err := l.cfg.Wakes.Wake(ctx, Wake{Key: key, Issue: conv.Issue, Role: conv.Role, Token: conv.Token, Session: conv.Session, Text: text, Decision: decision}); err != nil {
 		return fmt.Errorf("give %s to the released %s: %w", identity, conv.Session, err)
 	}
 	l.cfg.Log.Info("answers: the message goes to the released agent through its wake", "message", identity, "key", key,

@@ -234,6 +234,68 @@ func TestBackfillRecordsTitledOMPSessionFilesAndSkipsTheRest(t *testing.T) {
 	}
 }
 
+func TestBackfillRecordsNumberedAgentTokenAndSkipsMismatchedClaims(t *testing.T) {
+	t.Parallel()
+	st, _ := migratedStore(t)
+	dir := t.TempDir()
+	cases := []struct {
+		id    string
+		token claim.Token
+		valid bool
+	}{
+		{"ses-implementer", "legion-sjawharlegion-legion-7-implementer", true},
+		{"ses-implementer-2", "legion-sjawharlegion-legion-7-implementer-2", true},
+		{"ses-other-role", "legion-sjawharlegion-legion-7-reviewer-2", false},
+		{"ses-other-issue", "legion-sjawharlegion-legion-8-implementer-2", false},
+		{"ses-other-project", "legion-otherproject-legion-7-implementer-2", false},
+		{"ses-malformed", "implementer-2", false},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(dir, tc.id+".jsonl")
+		if err := os.WriteFile(path, []byte(ompSession(tc.id, Title(claim.RoleImplementer, "LEGION-7"), "", string(tc.token))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := &logs{}
+	b := Backfill{Project: legionProject, Store: st, Now: func() time.Time { return backfillNow }, Log: log.logger()}
+	ctx := context.Background()
+	if err := b.Files(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		got, found, err := st.AgentConversation(ctx, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, tc.id+".jsonl")
+		if !tc.valid {
+			if found {
+				t.Errorf("%s: recorded %+v; want the mismatched claim skipped", tc.id, got)
+			}
+			if lines := log.lines("path="+path, "its envoy-role-claim names "+string(tc.token)); len(lines) != 1 {
+				t.Errorf("%s: skip lines = %q; want one naming the mismatched claim and path", tc.id, lines)
+			}
+			continue
+		}
+		want := store.AgentConversation{
+			Session: tc.id, Project: legionProject, Issue: "LEGION-7", Role: claim.RoleImplementer, Token: tc.token,
+			Harness: runtime.BackendOmp, Location: path, Source: store.ConversationScanned,
+		}
+		gotTimes := got
+		got.StartedAt, got.RecordedAt = time.Time{}, time.Time{}
+		if !found || got != want || !gotTimes.StartedAt.Equal(headerTime) || !gotTimes.RecordedAt.Equal(backfillNow) {
+			t.Errorf("%s: recorded %+v, found %t; want %+v under its actual claim token with the header and backfill times", tc.id, gotTimes, found, want)
+		}
+		conversations, err := st.RoleConversations(ctx, tc.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(conversations) != 1 || conversations[0].Session != tc.id {
+			t.Errorf("%s: conversations of %s = %+v; want only its own session", tc.id, tc.token, conversations)
+		}
+	}
+}
+
 // Under a database store, the same holds of Oh My Pi's session table, the tester's forked and moved
 // sessions recorded and the subagent's, whose row lies in the tester's row's directory, skipped: a
 // row's title is its title column's where Oh My Pi set one, else its content's, and its role claim

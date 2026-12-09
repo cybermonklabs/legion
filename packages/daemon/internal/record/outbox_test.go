@@ -24,6 +24,63 @@ type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
 
+func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
+	t.Parallel()
+	const numbered claim.Token = "legion-legion-legion-208-implementer-2"
+	want := AgentMessage{Role: claim.RoleImplementer, Claim: numbered, Session: "ses_implementer_2", Text: "Thanks, that settles it."}
+	row, err := NewOutboxRow("LEGION-208", want, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(row.Payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["claim"]) != `"`+string(numbered)+`"` {
+		t.Fatalf("payload = %s; want the numbered token serialized as claim", row.Payload)
+	}
+	got, err := DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("decoded payload = %+v; want %+v", got, want)
+	}
+	message := got.(AgentMessage)
+	if token, err := ClaimOrOwn("legion", row.Issue, message.Role, message.Claim); err != nil || token != numbered {
+		t.Fatalf("claim = %s, error %v; want %s", token, err, numbered)
+	}
+	old := OutboxRow{Kind: OutboxKindAgentMessage, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"role":"implementer","session":"ses_implementer","text":"Thanks, that settles it."}`)}
+	decoded, err := DecodeOutboxPayload(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, ok := decoded.(AgentMessage)
+	if !ok || legacy.Claim != "" || legacy.Role != claim.RoleImplementer || legacy.Session != "ses_implementer" || legacy.Text != "Thanks, that settles it." {
+		t.Fatalf("old payload decoded as %+v; want the original message with no claim", decoded)
+	}
+	const first claim.Token = "legion-legion-legion-208-implementer"
+	if token, err := ClaimOrOwn("legion", old.Issue, legacy.Role, legacy.Claim); err != nil || token != first {
+		t.Fatalf("old row's claim = %s, error %v; want the first agent's %s", token, err, first)
+	}
+	written, err := NewOutboxRow(old.Issue, legacy, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyFields map[string]json.RawMessage
+	if err := json.Unmarshal(written.Payload, &legacyFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := legacyFields["claim"]; present {
+		t.Fatalf("rewritten old payload = %s; want claim omitted", written.Payload)
+	}
+	again, err := DecodeOutboxPayload(written)
+	if err != nil || !reflect.DeepEqual(again, legacy) {
+		t.Fatalf("rewritten old payload decoded as %+v, error %v; want %+v", again, err, legacy)
+	}
+}
+
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	payloads := []OutboxPayload{

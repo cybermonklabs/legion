@@ -25,10 +25,10 @@ import (
 // recorded, each found by the title its session gave itself (Title). A conversation is
 // recorded, as a scanned one, only when neither of two marks tells its session a subagent's (where
 // it lies: inside a session's directory; or a header that names a seanceSource), its title names
-// an issue role and issue (never the controller's), and its last envoy-role-claim entry names that
-// role's token for this project. Every other conversation is skipped with one log line naming its
-// path and why, a subagent's that either mark tells whatever its title and role claim say. A
-// conversation already recorded is never rewritten
+// an issue role and issue (never the controller's), and its last envoy-role-claim entry names an
+// agent of that role on that issue and project. Every other conversation is skipped with one log
+// line naming its path and why, including a subagent identified by either mark regardless of its
+// title and role claim. A conversation already recorded is never rewritten
 // (store.Store.ScanConversation). Both marks are read under session files (Files) and in Oh My
 // Pi's session table (Table) alike.
 //
@@ -281,14 +281,14 @@ func (b Backfill) qualify(d ompsessions.Description) (role claim.Role, issue, wh
 }
 
 // recordOMP records the qualified Oh My Pi session at path, whose whole content d describes, once
-// its role claim names the token its title does.
+// its role claim names an agent of the role and issue its title names, on this project.
 func (b Backfill) recordOMP(ctx context.Context, path string, d ompsessions.Description, role claim.Role, issue string) error {
-	token, err := claim.NewToken(b.Project, issue, role)
-	if err != nil {
-		b.skip(path, fmt.Sprintf("its title names no role token of project %s: %v", b.Project, err))
-		return nil
-	}
-	if d.RoleClaim != string(token) {
+	if !agentTokenOfRole(claim.Token(d.RoleClaim), b.Project, issue, role) {
+		token, err := claim.NewToken(b.Project, issue, role)
+		if err != nil {
+			b.skip(path, fmt.Sprintf("its title names no role token of project %s: %v", b.Project, err))
+			return nil
+		}
 		claimed := "no role"
 		if d.RoleClaim != "" {
 			claimed = d.RoleClaim
@@ -302,7 +302,7 @@ func (b Backfill) recordOMP(ctx context.Context, path string, d ompsessions.Desc
 		return nil
 	}
 	return b.record(ctx, store.AgentConversation{
-		Session: d.ID, Project: b.Project, Issue: issue, Role: role, Token: token,
+		Session: d.ID, Project: b.Project, Issue: issue, Role: role, Token: claim.Token(d.RoleClaim),
 		Harness: runtime.BackendOmp, Location: path, StartedAt: started,
 	})
 }

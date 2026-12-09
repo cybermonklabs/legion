@@ -153,7 +153,7 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // request carries the limit. So does each model of the provider that answers.prices prices (a key's
 // provider is the name before the first "/" and its model the rest, as config's readAnswerPrices
 // reads it) and that the provider neither lists nor overrides, through an override of its own
-// (modelOverrides, made where the route holds no map of them) that holds the bound and the tool
+// (modelOverrides, made where the route has none or null) that holds the bound and the tool
 // declaration policy below: where Oh My Pi serves such a model, as one of its built-in models,
 // a route of baseUrl, apiKey and api
 // alone serves it at the provider's endpoint and key but at Oh My Pi's own output limit, which the
@@ -170,8 +170,10 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // otherwise-unlisted built-ins, including an unpriced fallback whose request can precede the
 // engine's refusal; the model values override any explicit true. Thinking-binding controls stay
 // unchanged. Changed declarations can invalidate earlier signed thinking or lose declaration-prefix
-// cache reuse. The engine refuses a present non-object compat, including null, on any provider,
-// listed model or model override rather than leaving the declaration policy unset.
+// cache reuse. The engine refuses a present compat that is not an object with string keys, null
+// included, on any provider, listed model or model override. It refuses a listed model or model
+// override whose mapping has a key that is not a string. A present, non-null modelOverrides must
+// also be an object with string keys.
 func (e *Engine) routes() ([]byte, error) {
 	raw, err := os.ReadFile(e.answers.RoutesFile)
 	if err != nil {
@@ -204,6 +206,9 @@ func (e *Engine) routes() ([]byte, error) {
 		for _, model := range listOf(route["models"]) {
 			fields, _ := model.(map[string]any)
 			id, named := fields["id"].(string)
+			if fields, ok := model.(map[any]any); ok {
+				id, named = fields["id"].(string)
+			}
 			if err := e.bound(model, original, command); err != nil {
 				return nil, fmt.Errorf("answer: answers.routes_file %s: provider %s: model %s: %w", e.answers.RoutesFile, provider, id, err)
 			}
@@ -211,7 +216,11 @@ func (e *Engine) routes() ([]byte, error) {
 				listed[id] = true
 			}
 		}
-		overrides, _ := route["modelOverrides"].(map[string]any)
+		overrideValues := route["modelOverrides"]
+		overrides, ok := overrideValues.(map[string]any)
+		if overrideValues != nil && !ok {
+			return nil, fmt.Errorf("answer: answers.routes_file %s: provider %s: modelOverrides is not an object with string keys", e.answers.RoutesFile, provider)
+		}
 		for priced := range e.answers.Prices {
 			name, id, _ := strings.Cut(priced, "/")
 			if _, overridden := overrides[id]; name != string(provider) || listed[id] || overridden {
@@ -279,10 +288,16 @@ func (e *Engine) keyCommand(credential config.AnswerCredential) (string, error) 
 	return "!cd -- " + shellprefix.Literal(e.keyDir) + " || exit 1; " + command, nil
 }
 
-// bound sets model's output limit to the output_tokens bound, hands its key headers the
-// provider's key command and applies the current-tool declaration policy (routes). It refuses
-// non-object compat values and leaves non-object models unchanged.
+// bound sets model's output limit to the output_tokens bound.
+// It hands model's key headers the provider's key command.
+// It applies the current-tool declaration policy (routes).
+// It refuses a model mapping with a key that is not a string.
+// It refuses present compat values that are not objects with string keys, null included.
+// It leaves values that are not mappings unchanged.
 func (e *Engine) bound(model any, original, command string) error {
+	if _, ok := model.(map[any]any); ok {
+		return errors.New("model mapping has a key that is not a string")
+	}
 	fields, ok := model.(map[string]any)
 	if !ok {
 		return nil
@@ -294,7 +309,7 @@ func (e *Engine) bound(model any, original, command string) error {
 }
 
 // currentToolDeclarations changes only the declaration policy, creating compat when absent.
-// It refuses present non-object compat values so the policy cannot be silently skipped.
+// It refuses present compat values that are not objects with string keys, null included.
 func currentToolDeclarations(fields map[string]any) error {
 	compat, present := fields["compat"]
 	if !present {
