@@ -103,9 +103,12 @@ The `files.includes` exclusion in `biome.json` keeps its bytes unchanged.
 
 ## What the recount of these files shows
 
-Verdict `pass`: the two cancel steps ended `success` and each job's permissions block lists
-`Actions: write`; no eligible older attempt outlived either step, so the window holds no
-opportunity and proves no cancellation's effect; the two runs at `dd99f581…` are one same-head
-event that met a live earlier attempt, and no duplicate work, since the first started no work job;
-and run 47592403213's cancel, which no recorded request names (the router before #7520 cancelled it
-by its group), is listed as unattributed. The harness holds each of these.
+Verdict `unresolved`: these legacy captures have no `population.json`, so the recount cannot establish population completeness.
+They remain readable for partial findings, but cannot pass without source-supplied inventory.
+The recount does not manufacture that inventory from the captured files.
+
+The two recorded cancel steps ended `success`, and each job's permissions block lists `Actions: write`.
+No eligible older attempt among the recorded runs outlived either step, so those comparisons hold no opportunity and prove no cancellation's effect.
+The two runs at `dd99f581…` are one same-head event that met a live earlier attempt, with no duplicate work, since the first started no work job.
+Run 47592403213's cancel, which no recorded request names (the router before #7520 cancelled it by its group), is listed as unattributed.
+The harness holds the unresolved completeness verdict and each of these partial findings.

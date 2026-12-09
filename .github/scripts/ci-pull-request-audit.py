@@ -7,26 +7,30 @@ INFRA-7843's check c-7844-production (plan task dispatch://INFRA-7843/artifact/p
 
 Modes, one a run:
   --repo OWNER/REPO --start TIME --end TIME --out DIR
-      reads GitHub through `gh api`, GET alone, every list 100 a page and every page; keeps each
-      answer under DIR/raw in the layout below, with the route of each read GitHub refused in
-      DIR/raw/refused.json; then judges DIR/raw as --recount does.
+      reads GitHub through `gh api`, GET alone; counts each filtered run window before listing
+      every page, subdividing windows with 1,000 or more runs; keeps the answers and population
+      inventory under DIR/raw, including refused routes in refused.json; then recounts DIR/raw.
   --recount RAW --out DIR
       judges the answers kept under RAW and writes DIR/report.json and DIR/report.md. No API call.
   --self-test
       judges the built-in cases (CASES below), one or more for each production negative that plan
       task lists, each against its expected outcome. No API call.
-Exit status: 0 when every comparison passed; 1 when one failed or is unresolved (or, for
---self-test, when a case did not get its expected outcome); 2 on a usage error or, in the live
-mode, a read GitHub refused that leaves the window's own list unknown.
+Exit status: 0 when acquisition is complete and every comparison passed; 1 when a comparison or
+acquisition is failed or unresolved (or, for --self-test, a case missed its expected outcome);
+2 on a usage error.
 
 The raw layout (testdata/ci-pull-request-audit/README.md holds the capture commands):
   meta.json                {repo, start, end}: the window, RFC 3339 UTC
+  population.json          {v: 1, captured_until, runs, pulls_by_run, windows}: unique initial
+                           runs, run-ID keys mapped to PR-number lists (null when resolution was
+                           refused), and the acquisition windows described below
   pulls/<n>.json           the pull request: number, state, created_at, closed_at, merged_at, head
                            (ref, sha, repo.full_name); head.sha is its head when it merged or
                            closed, or its current head when it is open
-  runs/<n>.json            every pull_request run of ci.yaml of its head branch: id, event,
-                           head_sha, head_branch, head_repository.full_name, run_attempt, status,
-                           conclusion, created_at, run_started_at, updated_at, pull_requests
+  runs/<n>.json            every pull_request run of ci.yaml of its head branch, from the PR's
+                           created_at to population.json's captured_until: id, event, head_sha,
+                           head_branch, head_repository.full_name, run_attempt, status, conclusion,
+                           created_at, run_started_at, updated_at, pull_requests
   attempts/<run>-<k>.json  GET .../actions/runs/<run>/attempts/<k>
   jobs/<run>-<k>.json      every page of .../attempts/<k>/jobs, as one list, each job's steps
                            kept where the job is changes or changelog-fragments
@@ -36,6 +40,17 @@ The raw layout (testdata/ci-pull-request-audit/README.md holds the capture comma
   activity/<n>.json        every page of the head repository's .../activity?ref=refs/heads/<branch>:
                            id, ref, before, after, timestamp, activity_type
 A file that is not there is a read not made or refused: what needs it is unresolved, never passed.
+Each inventory window records start and end (half-open UTC bounds), parent (the split parent's
+zero-based windows index, or null), total_count, listed_count (distinct IDs), run_ids and complete.
+Branch windows also record branch and pull. The API's inclusive upper bound is end minus one
+second. Split parents are not complete leaves. Recount checks contiguous root and child coverage,
+every leaf's distinct IDs against its total_count below 1,000, and the saved runs against those IDs.
+The inventory is saved before PR reads, including known runs and incomplete windows, and updated
+after PR resolution and branch acquisition. Each known initial run must belong to its mapped PR
+by the same event, repository, branch and lifetime rule used to select runs for judging.
+Missing PRs, run files, required reads, ownership and refused routes remain unresolved.
+Legacy captures without source-supplied population.json still yield partial findings, but cannot
+claim completeness or pass; recount never invents their inventory.
 
 What it judges, each comparison on its own, so no later success or cancel erases a failure:
   - each cancel step S (run, attempt, job, step number) of a run created in the window: success,
@@ -71,7 +86,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -102,6 +117,10 @@ def parse_time(text):
 
 def second(moment):
     return int(moment.timestamp()) if moment else None
+
+
+def utc(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def top(name):
@@ -138,6 +157,60 @@ class Raw:
         return sorted(
             (value for key, value in self.files.items() if key.startswith("pulls/")), key=lambda pull: pull["number"]
         )
+
+    def coverage(self, start, end, runs, branch=None, pull=None):
+        """Verify the recorded query tree against its saved rows, not just its complete flags."""
+        windows = self.get("population.json")["windows"]
+        selected = {i: window for i, window in enumerate(windows)
+                    if window.get("branch") == branch and window.get("pull") == pull}
+        label = f"branch {branch!r} of pull request {pull}" if branch is not None else "initial population"
+        errors, bounds, children = [], {}, {}
+        if start is None or end is None or start >= end:
+            return [f"{label}: the required acquisition bounds are absent or empty"]
+        for i, window in selected.items():
+            try:
+                lower, upper = parse_time(window.get("start")), parse_time(window.get("end"))
+                if lower is None or upper is None or lower >= upper or lower.microsecond or upper.microsecond:
+                    raise ValueError("bounds must be nonempty whole-second UTC intervals")
+                bounds[i] = lower, upper
+            except (TypeError, ValueError) as error:
+                errors.append(f"{label}, window {i}: invalid bounds: {error}")
+            parent = window.get("parent")
+            if parent is not None and (type(parent) is not int or parent not in selected or parent >= i):
+                errors.append(f"{label}, window {i}: its split parent is missing or not earlier in the inventory")
+                continue
+            children.setdefault(parent, []).append(i)
+
+        def contiguous(indices, lower, upper):
+            cursor = lower
+            for i in sorted(indices, key=lambda index: bounds[index]):
+                left, right = bounds[i]
+                if left != cursor or right > upper:
+                    return False
+                cursor = right
+            return cursor == upper
+
+        if len(bounds) != len(selected):
+            return errors
+        if not contiguous(children.get(None, []), start, end):
+            errors.append(f"{label}: root windows do not cover the required bounds contiguously")
+        for i, window in selected.items():
+            lower, upper = bounds[i]
+            total, listed = window.get("total_count"), window.get("listed_count")
+            ids = window.get("run_ids")
+            if children.get(i):
+                if (type(total) is not int or total < 1000 or window.get("complete") is not False
+                        or not contiguous(children[i], lower, upper)):
+                    errors.append(f"{label}, window {i}: a split parent lacks its capped count, is marked complete, or has a gap or overlap")
+                continue
+            expected = {run["id"] for run in runs
+                        if run.get("event") == "pull_request" and lower <= parse_time(run["created_at"]) < upper
+                        and (branch is None or run.get("head_branch") == branch)}
+            if (window.get("complete") is not True or type(total) is not int or not 0 <= total < 1000
+                    or type(listed) is not int or not isinstance(ids, list)
+                    or listed != total or len(ids) != len(set(ids)) or set(ids) != expected or len(expected) != total):
+                errors.append(f"{label}, window {i}: its leaf is incomplete, capped, or disagrees with the distinct saved run count")
+        return errors
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -278,27 +351,120 @@ class Audit:
         return max(times) if times else None
 
     def run(self):
+        self.judge_population()
         for pull in self.raw.pulls():
             self.judge_pull(pull)
         self.judge_unattributed()
         return self.report()
 
+    def judge_population(self):
+        for refused in self.raw.get("refused.json") or []:
+            self.finding("acquisition", "unresolved", route=refused["route"],
+                         why=refused.get("stderr") or "GitHub refused this required read")
+        pulls = {pull["number"]: pull for pull in self.raw.pulls()}
+        listed_ids = {}
+        for number in pulls:
+            branch_runs = self.raw.get(f"runs/{number}.json")
+            listed_ids[number] = {run["id"] for run in branch_runs or []}
+            if branch_runs is None:
+                self.finding("population", "unresolved", pull=number, why="the pull request's runs file was not read")
+        population = self.raw.get("population.json")
+        if population is None:
+            self.finding("population", "unresolved",
+                         why="population.json is absent: legacy captures retain partial findings, but completeness needs source-supplied inventory")
+            return
+        if (population.get("v") != 1 or not isinstance(population.get("runs"), list)
+                or not isinstance(population.get("pulls_by_run"), dict) or not isinstance(population.get("windows"), list)):
+            self.finding("population", "unresolved", why="population.json does not contain the version-1 acquisition inventory")
+            return
+        runs, mapping = population["runs"], population["pulls_by_run"]
+        if len({run["id"] for run in runs}) != len(runs):
+            self.finding("population", "unresolved", why="the initial population repeats a run ID")
+        if set(mapping) != {str(run["id"]) for run in runs}:
+            self.finding("population", "unresolved", why="pulls_by_run does not account for exactly the known initial runs")
+        for why in self.raw.coverage(self.start, self.end, runs):
+            self.finding("population", "unresolved", why=why)
+        try:
+            captured = parse_time(population.get("captured_until"))
+        except (TypeError, ValueError):
+            captured = None
+        if captured is None or self.end is None or captured < self.end:
+            self.finding("population", "unresolved", why="the recorded capture upper bound does not reach the measurement window's end")
+        mapped = set()
+        for run in runs:
+            numbers = mapping.get(str(run["id"]))
+            if not numbers:
+                self.finding("population", "unresolved", run=run["id"],
+                             why="the known initial run has no resolved pull request")
+                continue
+            if not self.in_window(parse_time(run["created_at"])):
+                self.finding("population", "unresolved", run=run["id"], why="the initial run lies outside the measurement window")
+            mapped.update(numbers)
+            for number in numbers:
+                if number not in pulls:
+                    self.finding("population", "unresolved", pull=number, run=run["id"],
+                                 why="the mapped pull request was not read")
+                elif not self.owns_run(pulls[number], run):
+                    self.finding("population", "unresolved", pull=number, run=run["id"],
+                                 why="the known initial run does not belong to its mapped pull request by event, head repository, branch and lifetime")
+                elif run["id"] not in listed_ids[number]:
+                    self.finding("population", "unresolved", pull=number, run=run["id"],
+                                 why="the known initial run is absent from its pull request's branch listing")
+        for window in population["windows"]:
+            if window.get("branch") is not None and window.get("pull") not in mapped:
+                self.finding("population", "unresolved", why="a recorded branch window has no mapped pull request")
+        for number in sorted(mapped & pulls.keys()):
+            pull = pulls[number]
+            branch_runs = self.raw.get(f"runs/{number}.json")
+            if branch_runs is not None:
+                for why in self.raw.coverage(parse_time(pull["created_at"]), captured, branch_runs,
+                                             pull["head"]["ref"], number):
+                    self.finding("population", "unresolved", pull=number, why=why)
+            if self.raw.get(f"activity/{number}.json") is None:
+                self.finding("acquisition", "unresolved", pull=number, why="the branch's activity records were not read")
+            own_runs = self.pull_runs(pull)
+            window_heads = {run["head_sha"] for run in own_runs if self.in_window(parse_time(run["created_at"]))}
+            seen = set()
+            for run in own_runs:
+                later = run["head_sha"] in seen
+                seen.add(run["head_sha"])
+                if self.start and parse_time(run["updated_at"]) < self.start and run["head_sha"] not in window_heads:
+                    continue
+                for k, attempt, jobs in self.attempts(run):
+                    for key, value in ((f"attempts/{run['id']}-{k}.json", attempt), (f"jobs/{run['id']}-{k}.json", jobs)):
+                        if value is None:
+                            self.finding("acquisition", "unresolved", pull=number, run=run["id"], attempt=k,
+                                         why=f"the required {key} was not read")
+                    for job in jobs or []:
+                        cancel = any(step["name"] == CANCEL_STEP and step["conclusion"] != "skipped" for step in job.get("steps") or [])
+                        if ((top(job["name"]) == "changelog-fragments" and cancel) or (later and job["name"] == "changes")) and self.raw.get(f"job-logs/{job['id']}.txt") is None:
+                            self.finding("acquisition", "unresolved", pull=number, run=run["id"], attempt=k,
+                                         why=f"the required job-logs/{job['id']}.txt was not read")
+
+    @staticmethod
+    def owns_run(pull, run):
+        """The ownership rule shared by population accounting and attempt selection."""
+        created, closed = parse_time(pull["created_at"]), parse_time(pull.get("closed_at"))
+        moment = parse_time(run["created_at"])
+        return (
+            run.get("event") == "pull_request"
+            and moment >= created
+            and (closed is None or moment <= closed)
+            and run.get("head_branch") == pull["head"]["ref"]
+            and (run.get("head_repository") or {}).get("full_name") == pull["head"]["repo"]["full_name"]
+        )
+
     def pull_runs(self, pull):
         """The pull request's own pull_request runs of ci.yaml (ci-pull-request-runs.sh's rule):
         created at or after it, before it closed, of its head repository and branch."""
-        created, closed = parse_time(pull["created_at"]), parse_time(pull.get("closed_at"))
-        runs = []
-        for run in self.raw.get(f"runs/{pull['number']}.json") or []:
-            moment = parse_time(run["created_at"])
-            if (
-                run.get("event") == "pull_request"
-                and moment >= created
-                and (closed is None or moment <= closed)
-                and run.get("head_branch") == pull["head"]["ref"]
-                and (run.get("head_repository") or {}).get("full_name") == pull["head"]["repo"]["full_name"]
-            ):
-                runs.append(run)
-        return sorted(runs, key=lambda run: (run["created_at"], run["id"]))
+        population = self.raw.get("population.json") or {}
+        mapping = population.get("pulls_by_run") or {}
+        known = [run for run in population.get("runs") or [] if pull["number"] in (mapping.get(str(run["id"])) or [])]
+        runs = {}
+        for run in known + (self.raw.get(f"runs/{pull['number']}.json") or []):
+            if self.owns_run(pull, run):
+                runs[run["id"]] = run
+        return sorted(runs.values(), key=lambda run: (run["created_at"], run["id"]))
 
     def judge_pull(self, pull):
         number = pull["number"]
@@ -555,7 +721,7 @@ def markdown(report):
              "| Count | Value |", "| --- | --- |"]
     lines += [f"| {name} | {value} |" for name, value in report["counts"].items()]
     if report["no opportunity"]:
-        lines += ["", "No eligible older attempt outlived its cancel step: the window holds no opportunity, and proves no cancellation's effect."]
+        lines += ["", "No eligible older attempt among the recorded runs outlived its cancel step: these comparisons hold no opportunity, and prove no cancellation's effect."]
     for title, key in (("Failures", "failures"), ("Unresolved", "unresolved"), ("Unattributed cancelled attempts", "unattributed")):
         lines += ["", f"## {title}", ""] + ([f"- `{json.dumps(entry, sort_keys=True)}`" for entry in report[key]] or ["None."])
     lines += ["", "## Spared reasons", ""] + ([f"- {count}: {reason}" for reason, count in report["spared"].items()] or ["None."])
@@ -610,28 +776,62 @@ class Reader:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(value if isinstance(value, str) else json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
+    def runs(self, repo, start, end, windows, branch=None, pull=None):
+        """Read one half-open query tree, retaining known rows even when a leaf is incomplete."""
+        def window(lower, upper, parent=None):
+            index = len(windows)
+            entry = {"start": utc(lower), "end": utc(upper), "parent": parent, "total_count": None,
+                     "listed_count": 0, "run_ids": [], "complete": False}
+            if branch is not None:
+                entry.update(branch=branch, pull=pull)
+            windows.append(entry)
+
+            def route(size):
+                query = f"event=pull_request&created={utc(lower)}..{utc(upper - timedelta(seconds=1))}&per_page={size}"
+                if branch is not None:
+                    query += f"&branch={quote(branch, safe='')}"
+                return f"repos/{repo}/actions/workflows/ci.yaml/runs?{query}"
+
+            counted = self.api(route(1), jq=".total_count")
+            total = counted[0] if counted and len(counted) == 1 else None
+            entry["total_count"] = total
+            if type(total) is not int or total < 0:
+                return []
+            if total >= 1000 and upper - lower > timedelta(seconds=1):
+                middle = lower + timedelta(seconds=int((upper - lower).total_seconds()) // 2)
+                return window(lower, middle, index) + window(middle, upper, index)
+            listed = self.api(route(100), jq=f".workflow_runs[] | {RUN_FIELDS}", paginate=True) if total else []
+            if listed is None:
+                return []
+            unique = {run["id"]: run for run in listed}
+            entry.update(listed_count=len(unique), run_ids=list(unique),
+                         complete=total < 1000 and len(unique) == total)
+            return list(unique.values())
+
+        return list({run["id"]: run for run in window(start, end)}.values())
+
 
 def read_live(repo, start, end, out):
     reader = Reader(out)
     reader.keep("meta.json", {"repo": repo, "start": start, "end": end})
     begin, finish = parse_time(start), parse_time(end)
-    runs, day = [], begin
+    captured = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=1)
+    population = {"v": 1, "captured_until": utc(captured), "runs": [], "pulls_by_run": {}, "windows": []}
+    reader.keep("population.json", population)
+    runs, day = {}, begin
     while day < finish:
-        until = min(finish, datetime.fromtimestamp(second(day) + 86400, timezone.utc))
-        window = f"{day.strftime('%Y-%m-%dT%H:%M:%SZ')}..{until.strftime('%Y-%m-%dT%H:%M:%SZ')}"
-        found = reader.api(f"repos/{repo}/actions/workflows/ci.yaml/runs?event=pull_request&created={window}&per_page=100",
-                           jq=f".workflow_runs[] | {RUN_FIELDS}", paginate=True)
-        if found is None:
-            print(f"GitHub refused the list of the runs created in {window}: the window's runs are unknown", file=sys.stderr)
-            reader.keep("refused.json", reader.refused)
-            return 2
-        runs += found
+        until = min(finish, day + timedelta(days=1))
+        runs.update((run["id"], run) for run in reader.runs(repo, day, until, population["windows"]))
         day = until
+    population["runs"] = list(runs.values())
+    population["pulls_by_run"] = {str(run["id"]): [pull["number"] for pull in run["pull_requests"]] or None
+                                for run in runs.values()}
+    reader.keep("population.json", population)
     pulls = set()
     # The pull requests of each `owner:branch` whose runs name none (a fork's, or a closed one's),
     # listed once for all those runs; a list GitHub refused is asked again for the next run.
     branch_pulls = {}
-    for run in runs:
+    for run in runs.values():
         numbers = [pull["number"] for pull in run["pull_requests"]]
         if not numbers:
             owner = run["head_repository"]["full_name"].split("/")[0]
@@ -644,7 +844,10 @@ def read_live(repo, start, end, out):
                     branch_pulls[head] = listed
             numbers = [pull["number"] for pull in listed or [] if pull["created_at"] <= run["created_at"]
                        and (pull["closed_at"] is None or run["created_at"] <= pull["closed_at"])]
+            population["pulls_by_run"][str(run["id"])] = numbers if listed is not None else None
         pulls.update(numbers)
+    # Persist successful resolution before any direct PR or branch read can fail.
+    reader.keep("population.json", population)
     for number in sorted(pulls):
         pull = reader.api(f"repos/{repo}/pulls/{number}",
                           jq="{number, state, created_at, closed_at, merged_at, head: {ref: .head.ref, sha: .head.sha, "
@@ -654,9 +857,9 @@ def read_live(repo, start, end, out):
         pull = pull[0]
         reader.keep(f"pulls/{number}.json", pull)
         branch, head_repo = pull["head"]["ref"], pull["head"]["repo"]["full_name"]
-        pull_runs = reader.api(f"repos/{repo}/actions/workflows/ci.yaml/runs?event=pull_request&branch={quote(branch, safe='')}&per_page=100",
-                               jq=f".workflow_runs[] | {RUN_FIELDS}", paginate=True)
+        pull_runs = reader.runs(repo, parse_time(pull["created_at"]), captured, population["windows"], branch, number)
         reader.keep(f"runs/{number}.json", pull_runs)
+        reader.keep("population.json", population)
         reader.keep(f"activity/{number}.json", reader.api(
             f"repos/{head_repo}/activity?ref={quote('refs/heads/' + branch, safe='')}&per_page=100",
             jq=".[] | {id, ref, before, after, timestamp, activity_type}", paginate=True))
@@ -772,6 +975,25 @@ class Case:
             changes_log.append(f"2026-12-01T00:00:00.0000000Z {REFUSED_WARNING}GitHub refused the read of this pull request's runs at {run['head_sha']}, so this run does its work")
         self.files[f"job-logs/{changes['id']}.txt"] = "\n".join(changes_log) + "\n"
         return k
+
+    def raw(self):
+        """Supply complete synthetic acquisition evidence only for the built-in judge cases."""
+        meta, pull = self.files["meta.json"], self.files["pulls/1.json"]
+        initial = [run for run in self.runs if run["event"] == "pull_request"
+                   and meta["start"] <= run["created_at"] < meta["end"]]
+        branch = [run for run in self.runs if run["event"] == "pull_request"
+                  and pull["created_at"] <= run["created_at"] < meta["end"]]
+
+        def window(start, end, runs, **scope):
+            ids = [run["id"] for run in runs]
+            return {"start": start, "end": end, "parent": None, "total_count": len(ids),
+                    "listed_count": len(ids), "run_ids": ids, "complete": True, **scope}
+
+        population = {"v": 1, "captured_until": meta["end"], "runs": initial,
+                      "pulls_by_run": {str(run["id"]): [1] for run in initial},
+                      "windows": [window(meta["start"], meta["end"], initial),
+                                  window(pull["created_at"], meta["end"], branch, branch=pull["head"]["ref"], pull=1)]}
+        return Raw({**self.files, "population.json": population})
 
 
 def request(run_id, k, offset, code="202", outcome="cancelled"):
@@ -1011,7 +1233,7 @@ CASES = [
 def self_test():
     failed = 0
     for name, negative, build, holds in CASES:
-        report = Audit(Raw(build().files)).run()
+        report = Audit(build().raw()).run()
         try:
             ok = bool(holds(report))
         except (KeyError, IndexError, TypeError) as error:

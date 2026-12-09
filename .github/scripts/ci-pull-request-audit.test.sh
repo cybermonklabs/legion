@@ -5,8 +5,8 @@
 #   - its --self-test passes every case, each case one production negative of #same-head, and
 #     makes no API call;
 #   - its --recount of the captures of testdata/ci-pull-request-audit (README.md there says how
-#     each was read) makes no API call and gives what the README says they show, and a copy of the
-#     captures with one fact changed gives the failure or the unresolved comparison that fact makes;
+#     each was read) makes no API call and preserves their partial findings, but cannot pass
+#     completeness without source-supplied population.json; a changed fact still changes its comparison;
 #   - each case's negative control: a copy of the script with the one text the case guards replaced
 #     (mutant, below), on which the self-test fails that case.
 # Every run of the script has a stand-in `gh` first on PATH that records its call and exits 3, so a
@@ -51,21 +51,23 @@ check "exits 0" "$(is "$status" 0)"
 check "every case passes" "$(contains "$out" '^Results: [0-9][0-9]* passed, 0 failed$')"
 check "makes no gh call" "$(is "$calls" "")"
 
-echo "case: --recount of the captures makes no API call and gives what they show"
+echo "case: --recount of legacy captures preserves findings but leaves population completeness unresolved"
 rm -rf "$work/out"
 run_audit "$audit" --recount "$captures" --out "$work/out"
-check "exits 0, verdict pass" "$([ "$status" -eq 0 ] && [ "$(report .verdict)" = '"pass"' ] && echo true || echo false)"
+check "exits 1, verdict unresolved because the captured population inventory is absent" \
+  "$([ "$status" -eq 1 ] && [ "$(report .verdict)" = '"unresolved"' ] \
+    && [ "$(report '[.unresolved[].check]')" = '["population"]' ] && echo true || echo false)"
 check "makes no gh call" "$(is "$calls" "")"
 check "judges the two cancel steps of #7347, both success and neither exempt" \
   "$(is "$(report '[."cancel steps"[] | [.run, .conclusion, .exempt]]')" '[[47597819278,"success",false],[47607201023,"success",false]]')"
-check "finds no eligible older attempt, and says the window holds no opportunity" \
+check "finds no eligible older attempt among the recorded runs, with no opportunity in those partial findings" \
   "$(is "$(report '[.counts.pairs, .counts.opportunities, ."no opportunity"]')" '[0,0,true]')"
 check "counts the two runs at dd99f581 of #7357 as one same-head event that met a live earlier attempt" \
   "$(is "$(report '[."same-head events"[] | [.earlier, .later, .earlier_live]]')" '[[47592403213,47592439740,true]]')"
 check "judges no duplicate work there, as the earlier run started no work job" "$(is "$(report '."duplicate work"')" '[]')"
 check "lists run 47592403213's cancel, which no recorded request names, as unattributed" \
   "$(is "$(report '[.unattributed[] | .run]')" '[47592403213]')"
-check "writes report.md beside it" "$(contains "$(cat "$work/out/report.md" 2> /dev/null)" 'Verdict: \*\*pass\*\*')"
+check "writes report.md with the unresolved verdict beside it" "$(contains "$(cat "$work/out/report.md" 2> /dev/null)" 'Verdict: \*\*unresolved\*\*')"
 
 # captures_copy <name>: a copy of the captures under $work/<name>, echoed; -L, so a write to the copy
 # never reaches a runfile the copy would link to.
@@ -92,7 +94,7 @@ rm -rf "$work/out"
 run_audit "$audit" --recount "$copy" --out "$work/out"
 check "exits 1, verdict unresolved, naming run 47597819278's permissions" \
   "$([ "$status" -eq 1 ] && [ "$(report .verdict)" = '"unresolved"' ] \
-    && [ "$(report '[.unresolved[] | [.check, .run]]')" = '[["permissions",47597819278]]' ] && echo true || echo false)"
+    && [ "$(report '[.unresolved[] | [.check, .run]]')" = '[["population",null],["permissions",47597819278]]' ] && echo true || echo false)"
 
 echo "case: the recount of a copy whose earlier run at dd99f581 did work and succeeded fails the later run's work"
 # The earlier run's attempt read as success, with its lint job ended success: the later run's
@@ -111,6 +113,42 @@ run_audit "$audit" --recount "$copy" --out "$work/out"
 check "  and fails once its changes log, which holds no refused-read warning, is read" \
   "$([ "$status" -eq 1 ] && [ "$(report '[.failures[] | [.check, .earlier, .later]]')" = '[["duplicate work",47592403213,47592439740]]' ] \
     && echo true || echo false)"
+
+echo "case: a known initial run listed under a PR it does not belong to remains unresolved in --recount"
+# Complete synthetic acquisition evidence, not an inventory fabricated for the legacy captures.
+# The negative differs only in the known run's head repository; its ID is still in the branch list.
+PYTHONDONTWRITEBYTECODE=1 python3 - "$audit" "$work/owned-member" "$work/foreign-member" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("audit", sys.argv[1])
+audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(audit)
+case = audit.Case()
+case.run(91, audit.H0, 10)
+case.attempt(91, 10, 100, "success", cancel=("success", 20, 30), log=[])
+
+def save(out):
+    reader = audit.Reader(out)
+    for key, value in case.raw().files.items():
+        reader.keep(key, value)
+
+save(sys.argv[2])
+case.runs[0]["head_repository"]["full_name"] = "example/foreign"
+save(sys.argv[3])
+PY
+rm -rf "$work/out"
+run_audit "$audit" --recount "$work/owned-member/raw" --out "$work/out"
+check "the complete ownership control passes and judges its cancel step without an API call" \
+  "$([ "$status" -eq 0 ] && [ "$(report '[.verdict, [."cancel steps"[].run]]')" = '["pass",[91]]' ] \
+    && [ -z "$calls" ] && echo true || echo false)"
+rm -rf "$work/out"
+run_audit "$audit" --recount "$work/foreign-member/raw" --out "$work/out"
+check "exits 1 with an unresolved population finding naming PR 1 and run 91 instead of a passing empty judge" \
+  "$([ "$status" -eq 1 ] \
+    && [ "$(report '[.verdict, .counts."cancel steps", .counts.pairs, .counts."same-head events", [.unresolved[] | [.check, .pull, .run]], .failures]')" \
+      = '["unresolved",0,0,0,[["population",1,91]],[]]' ] && echo true || echo false)"
+check "the ownership-mismatch recount makes no API call" "$(is "$calls" "")"
 
 echo "case: a usage error makes no API call"
 run_audit "$audit" --recount "$captures"
@@ -157,8 +195,8 @@ controls=(
   "gaps-ignored@@a request the activity records do not reach is unresolved@@        if record[\"after\"] != current:
             return intervals, False
 @@"
-  "every-event@@a cancelled workflow_dispatch run is neither a safety failure nor an unattributed cancel@@                run.get(\"event\") == \"pull_request\"
-                and moment >= created@@                moment >= created"
+  "every-event@@a cancelled workflow_dispatch run is neither a safety failure nor an unattributed cancel@@            run.get(\"event\") == \"pull_request\"
+            and moment >= created@@            moment >= created"
   "cancelled-ignored@@a second run's work after a close cancelled the earlier attempt passes@@            if conclusion == \"cancelled\":
                 return \"pass\", f\"attempt {k} of the earlier run ended cancelled\"
 @@"

@@ -888,6 +888,23 @@ the head red. The step's 3 minutes hold its list and the jobs read of each run i
 through gh-read.sh's ladder, and the step is `continue-on-error`: a step that fails or runs out of
 time writes no output either, so the run does its work.
 
+The read-only `.github/scripts/ci-pull-request-audit.py` judges the recorded cancel steps, attempt pairs and same-head work decisions.
+Its live mode uses the existing `gh api` reader and records `raw/population.json` before reading individual pull requests.
+The version-1 inventory contains `v: 1`, `captured_until`, unique initial `runs`, `pulls_by_run` keyed by run ID, and `windows`.
+Each window records half-open UTC `start` and `end`, its `parent` window's zero-based index or null, `total_count`, distinct `listed_count`, `run_ids` and `complete`; a branch window also records `branch` and `pull`.
+The reader asks for `total_count` first and subdivides a window with 1,000 or more runs until each leaf is below that cap.
+API bounds include their last second, so the query ends at the half-open end minus one second; run IDs are deduplicated.
+A capped one-second leaf, a refused read or a distinct count that disagrees with `total_count` leaves acquisition unresolved.
+The same reader acquires branch history from the pull request's recorded creation time through the recorded capture upper bound, preserving an earlier run whose later attempt overlaps the measurement window.
+Successful PR resolution updates `pulls_by_run` before direct PR and branch reads, and unresolved members remain in the initial inventory.
+
+`--recount` makes no API call.
+It verifies contiguous root and split-child coverage, every leaf's count and saved IDs, each known initial run's membership, and the mapped PRs and required files.
+A known initial run must satisfy the same event, head-repository, branch and PR-lifetime ownership predicate used to select runs for judging; an ID present in the branch listing alone does not establish ownership.
+A split parent is not a complete leaf, a missing runs file is not a recorded empty list, and every route in `refused.json` is an unresolved acquisition finding.
+Legacy captures without source-supplied `population.json` remain readable for partial cancel, permission, duplicate-work and no-opportunity findings, but their population completeness is unresolved and they cannot pass.
+Recount does not manufacture captured inventory from those partial files; only the self-test's `Case` builder supplies synthetic complete inventory.
+
 ## Why the router's permissions block is empty
 
 Every job of this file declares a `permissions:` block of its own, so nothing runs under the workflow-level default.
