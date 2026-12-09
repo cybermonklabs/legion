@@ -198,11 +198,9 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 		t.Fatalf("the pasted item of %d bytes: %v", len(pastedItem), err)
 	}
 	waitForTheRoomAndItsPeersToAgree(t, service, artifactID, peers)
-	// The room has stored what its browsers wrote before the reader joins: an update still on
-	// its way to the room's persistence reaches a browser as a frame of its own.
-	waitFor(t, 30*time.Second, "the room to have stored what its browsers wrote", func() bool {
-		return !service.hasPendingUpdates(artifactID) && !service.hasDurableAppend(artifactID)
-	})
+	// Request the appends now and wait for durability before the reader joins: an update still
+	// on its way to the room's persistence reaches a browser as a frame of its own.
+	waitForLandedAppends(t, service, artifactID)
 
 	connection, response, err := documentDialer(t).Dial(socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
@@ -253,6 +251,10 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 		t.Errorf("the document rebuilt from the answer renders %d bytes, want the room's %d", len(got), len(want))
 	}
 	t.Logf("the answer is %d frames of %v bytes, the last a SyncStep2", len(answer), sizes)
+	// Close the room before peer cleanup can settle this frame-only fixture.
+	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
+		t.Fatalf("evict the room: %v", err)
+	}
 }
 
 // A test peer reads the whole of an answer, not its last frame. A room answers a SyncStep1 for a
@@ -295,6 +297,10 @@ func TestATestPeersAnswerDocHoldsTheRoomsWholeStateOfMoreThan64KiB(t *testing.T)
 		t.Errorf("the document AnswerDoc built from the answer's %d frames renders %d bytes, want the room's %d", len(answer), len(got), len(want))
 	}
 	t.Logf("the peer's answer is %d frames, and AnswerDoc built the room's whole state from them", len(answer))
+	// Close the room before peer cleanup can settle this frame-only fixture.
+	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
+		t.Fatalf("evict the room: %v", err)
+	}
 }
 
 // waitForTheRoomAndItsPeersToAgree waits for the room to hold what each peer has written and for
@@ -419,9 +425,7 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 			room := service.srv.GetDoc(rung.room)
 			return room != nil && len(room.StateVector()) > rung.clients
 		})
-		waitFor(t, 0, "the room to have stored what the chain wrote", func() bool {
-			return !service.hasPendingUpdates(rung.room) && !service.hasDurableAppend(rung.room)
-		})
+		waitForLandedAppends(t, service, rung.room)
 		connection, response, err := documentDialer(t).Dial(socketURL(server.URL, rung.room), http.Header{"X-Dispatch-User": []string{"alice"}})
 		if err != nil {
 			t.Fatalf("open a reader's socket on the room of %d chained clients: response=%v err=%v", rung.clients, response, err)
@@ -478,6 +482,12 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 		t.Fatalf("answering a SyncStep1 took %s at %d chained clients and %s at %d, %.1f times for %d times the clients: a cut whose walk is linear in them may grow %.0f times at most (chainedClientsSlack)",
 			smallTook.Round(100*time.Microsecond), chainedClientsSmall, largeTook.Round(100*time.Microsecond), chainedClientsLarge,
 			grew, chainedClientsLarge/chainedClientsSmall, bound)
+	}
+	// Both measurements are complete; close the rooms before peer cleanup can settle them.
+	for _, rung := range rungs {
+		if err := service.Evict(testwait.Context(t), rung.room); err != nil {
+			t.Fatalf("evict the room of %d chained clients: %v", rung.clients, err)
+		}
 	}
 }
 

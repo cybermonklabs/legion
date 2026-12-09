@@ -288,8 +288,8 @@ func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, wa
 // A browser that deletes the ask block settlement is repairing, between the reconciliation and its
 // write, keeps the deletion: the repair finds no block to write into, so the settlement wrote nothing
 // into the room and leaves the moved document, versions included, to the settlement the deletion
-// scheduled. The repair's transaction, which changed nothing, still reports an update; its slot is
-// finished with that update and the room's persistence worker consumes it (LEGION-479).
+// scheduled. The repair's transaction changes nothing, so it commits no update and its slot is
+// cancelled (applySuppressed): no slot is left to hold the room's persistence worker.
 func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -314,6 +314,8 @@ func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
 		t.Fatal("settlement never reached the window between its read and its repair")
 	}
 
+	// The deletion was made inside settlement, after its initial append drain.
+	waitForLandedAppends(t, service, artifactID)
 	waitForDocumentText(t, service, artifactID, "Context.\n")
 	requireNoSuppressedSlots(t, service, artifactID, "after the repair")
 	waitForPersistedProofText(t, service.store, artifactID, "Context.\n")

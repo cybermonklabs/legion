@@ -74,6 +74,9 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 	_, late := peerEdit(t, live, appendBlocks(t, "typed after the close\n"))
 	a := record(1, inTime, inTimeObserved)
 	b := record(2, late, time.Now())
+	// The whole batch is already recorded. Ask for its appends now rather than wait for
+	// roomAppendLinger on the wall clock.
+	asked := service.askRoomAppends(artifactID)
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 
 	// ygo hands B over first. Its call's batch runs through B and stores the updates the room
@@ -92,6 +95,7 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 	if err := adapter.StoreUpdateContext(ctx, artifactID, inTime); err != nil {
 		t.Fatalf("A's call = %v, want nil: B's call stored A", err)
 	}
+	asked()
 
 	if moved := storedHead(t, database, artifactID); moved != head+1 {
 		t.Fatalf("the document moved from update %d to %d, want one stored update: A, the keystroke the room took in time", head, moved)

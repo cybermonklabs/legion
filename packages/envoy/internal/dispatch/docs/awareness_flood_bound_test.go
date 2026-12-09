@@ -38,7 +38,9 @@ import (
 // wait and ping never end the connection a relayed frame crosses.
 func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
+	// Set ygo's wall-clock awareness expiry before either room loads, so it does not race
+	// the marker's delivery while the service and listener clocks are held.
+	pair := newProcessPairExpiringOnClock(t, nil, clocktest.New(time.Now()), stagedAhead)
 	hubClock := clocktest.Held()
 	runAwarenessOnClock(t, pair.taskA, hubClock)
 	mostOnB := runAwarenessRecordingHeldClients(t, pair.taskB, pair.artifactID, hubClock)

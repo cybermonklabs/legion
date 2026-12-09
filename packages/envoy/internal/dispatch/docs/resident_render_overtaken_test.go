@@ -25,6 +25,9 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	// The version the build reads: a browser edit, which offers a build no rendering with block
 	// offsets (the room's update observer splices it), so the build renders.
 	peer.editTree(replaceRun(residentTarget, read))
+	// Let the room's cursor catch up before the read: a newer stored head would bypass
+	// the resident build whose start the test waits for.
+	waitForLandedAppends(t, service, id)
 	readVersion := residentReadOracle(t, strings.Replace(prose, residentTarget, read, 1), blockID)
 	overtakingVersion := residentReadOracle(t, strings.Replace(prose, residentTarget, overtaking, 1), blockID)
 

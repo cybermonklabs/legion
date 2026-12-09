@@ -80,8 +80,11 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 
 	counting.Store(true)
 	appends.armed.Store(true)
+	// End append linger so setup reaches the store's gate without waiting on the wall clock.
+	asked := service.askRoomAppends(artifactID)
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	testwait.Receive(t, "the room's append to reach the store", appends.entered)
+	asked()
 	before := serviceClock.Armed()
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()
