@@ -26,11 +26,12 @@
 # and their --source lines). Then every blob report must be a packed one, whose invocation manifest
 # bazel-cache ran validates, and its origin must name the run its directory was downloaded as (one
 # run for all of <downloads>, which no --source names), with one head and repository across them
-# all, or the step fails: no artifact of one run is read as another's, whatever its name. Of each
-# target it takes the newest complete source: the highest run id that holds the target's blob
-# report, and that run's newest attempt. A target's blob report from another run that it passes
-# over is merged apart, and a failed row there fails the step too, so a later run never clears a
-# test failure.
+# all, or the step fails: no artifact of one run is read as another's, whatever its name. For each
+# target it retains the newest complete attempt within each run, then takes the highest run id
+# that holds the target's blob report for the selected output. Only the retained attempts from
+# other runs are merged apart from that output. Pinned Playwright keeps each blob's testcase
+# objects separate, so any older source's failed row fails the step too; a superseded attempt
+# within that source is not judged.
 #
 # Then it merges them into one report, prints its rows with the list reporter, reads the flake
 # rate (reading two) and the row durations (reading four) into $GITHUB_STEP_SUMMARY and the log,
@@ -76,13 +77,16 @@ shift
 root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
 scripts=$runfiles/_main/.github/scripts
 mkdir -p "$out/blob-report"
+declare -A source_attempt=() # run:target -> the newest complete attempt within that run
+declare -A source_dir=()     # run:target -> the blob-report directory of that attempt
+source_keys=()              # run:target, in first-seen order
 declare -A taken=()       # target -> the attempt selected, as a number
 declare -A taken_run=()   # target -> the run of that attempt: 0 outside a family
 declare -A taken_dir=()   # target -> the blob-report directory of that attempt
 declare -A passed_over=() # target -> the other attempts, in the order they were read
 declare -A validated=()   # invocation -> its manifest/report associations passed the native reader
 declare -A origin_of=()   # invocation -> its origin's run, head and repository, tab-separated
-older=()                  # the blob-report directories of other runs a target passed over
+older=()                  # only each other run's newest complete attempt of a passed-over target
 older_names=()            # the target and run of each
 self_run='' family_head='' family_repository=''
 inputs=()
@@ -165,28 +169,31 @@ for input in "${inputs[@]}"; do
     # Base 10 explicitly: an attempt written 08 is eight, and `$((08))` is a refusal.
     number=$((10#${attempt:-0}))
     label=$(attempt_label "$number" "$run")
+    key=$run:$target
+    if [ -n "${source_attempt[$key]:-}" ]; then
+      if [ "$number" -eq "${source_attempt[$key]}" ]; then
+        echo "::error::$target has two blob reports at attempt $label: ${source_dir[$key]} and $blobs" >&2
+        exit 1
+      elif [ "$number" -lt "${source_attempt[$key]}" ]; then
+        passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$label"
+        continue
+      fi
+    else
+      source_keys+=("$key")
+    fi
+    source_attempt[$key]=$number
+    source_dir[$key]=$blobs
     if [ -z "${taken[$target]:-}" ]; then
       taken[$target]=$number
       taken_run[$target]=$run
       taken_dir[$target]=$blobs
-    elif [ "$run" -eq "${taken_run[$target]}" ] && [ "$number" -eq "${taken[$target]}" ]; then
-      echo "::error::$target has two blob reports at attempt $label: ${taken_dir[$target]} and $blobs" >&2
-      exit 1
     elif [ "$run" -gt "${taken_run[$target]}" ] || { [ "$run" -eq "${taken_run[$target]}" ] && [ "$number" -gt "${taken[$target]}" ]; }; then
       previous=$(attempt_label "${taken[$target]}" "${taken_run[$target]}")
-      if [ "$run" -ne "${taken_run[$target]}" ]; then
-        older+=("${taken_dir[$target]}")
-        older_names+=("$target (run ${taken_run[$target]})")
-      fi
       passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$previous"
       taken[$target]=$number
       taken_run[$target]=$run
       taken_dir[$target]=$blobs
     else
-      if [ "$run" -ne "${taken_run[$target]}" ]; then
-        older+=("$blobs")
-        older_names+=("$target (run $run)")
-      fi
       passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$label"
     fi
   done < "$listing"
@@ -197,6 +204,16 @@ if [ "${#taken[@]}" -eq 0 ]; then
     "this run was served from the cache with no outputs, so there is no report to merge."
   exit 0
 fi
+# Only source winners enter the older report, after all attempts have been read. A later
+# attempt of an older source replaces its earlier directory instead of retaining both.
+for key in "${source_keys[@]}"; do
+  run=${key%%:*}
+  target=${key#*:}
+  if [ "$run" -ne "${taken_run[$target]}" ]; then
+    older+=("${source_dir[$key]}")
+    older_names+=("$target (run $run)")
+  fi
+done
 archive_index=0
 while IFS= read -r target; do
   copy_archives "$out/blob-report" "${taken_dir[$target]}"
@@ -208,8 +225,8 @@ while IFS= read -r target; do
   fi
 done <<< "$(printf '%s\n' "${!taken[@]}" | LC_ALL=C sort)"
 
-# The blob reports of other runs that a target passed over, merged apart: a failed row there fails
-# the step below, so no later run clears it.
+# The retained attempts from other runs, merged apart from the selected output. Playwright
+# counts each blob's testcase objects separately, so any source's failed row fails the step.
 older_unexpected=0
 if [ "${#older[@]}" -gt 0 ]; then
   mkdir -p "$out/older-blob-report"

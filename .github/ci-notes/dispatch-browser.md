@@ -230,7 +230,11 @@ With one artifact, one job entry at one attempt, there are no attempts to choose
 
 A re-run of a run's failed jobs uploads its results under the next attempt's number, and an entry the re-run did not run keeps the attempt that ran it, which is what `.github/scripts/ci-ok-report.sh` does with the jobs' ci-ok reports.
 Merged over each other, two attempts of one leg gave a report of whichever was copied last: driven with real Playwright 1.64.1 blobs, one copy order gave `{"expected":2,"unexpected":0,"flaky":0}` and the other `{"expected":0,"unexpected":1,"flaky":0}`, so a green re-run could be published red, or a red one green.
-So the report takes, for each target, the blob report of the highest attempt, prints the attempt it took and the ones it passed over, and fails on two directories of one target at one attempt rather than choosing.
+Two attempts of one target are alternatives, not separate results, so a superseded failed attempt is never retained beside the attempt that replaced it.
+So the report takes, for each target within each run, the blob report of the highest attempt, prints the attempt it took and the ones it passed over, and fails on two directories of one target at one attempt rather than choosing.
+For a replacement family, it then selects each target's newest complete source, the highest run id that holds its blob report, for the published report.
+Only the newest complete attempt of that target in each passed-over run joins the separate older report; that run's superseded attempts are not judged.
+Pinned Playwright 1.64.1 keeps each blob's testcase objects separate in that merge, so a failed row from any retained older source fails the step even beside another source's passing row.
 
 ## Why the merge job runs on arm64
 
