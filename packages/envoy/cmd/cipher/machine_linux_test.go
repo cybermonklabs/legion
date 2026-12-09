@@ -359,8 +359,6 @@ func stopOnInputClose(t *testing.T, what string, cmd *exec.Cmd, stdin io.Closer,
 	})
 }
 
-// run runs one CLI command inside the session and returns its outcome, waiting for the helper to
-// write the result line for it.
 func (s *grantSession) run(args ...string) grantSessionResult {
 	s.t.Helper()
 	line, err := json.Marshal(args)
@@ -399,8 +397,6 @@ func (s *grantSession) requestAutoSecret() string {
 	return *granted.GrantID
 }
 
-// TestGrantRevokeInsideASessionEndsItsOwnGrant: a session can revoke its own grant with
-// `grant revoke` from inside the session, and the grant then leaves the operator's list.
 func TestGrantRevokeInsideASessionEndsItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
