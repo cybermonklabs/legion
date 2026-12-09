@@ -195,12 +195,13 @@ func (kv sweepRoleWatchHandle) Watch(ctx context.Context, keys string, opts ...j
 // swapRoleBucketHandle installs the handle build returns over reg's role bucket handle for the
 // rest of the test, and puts the previous handle back when the test ends, so a case that shares
 // a registry with another leaves it as it found it. build is handed the bucket's own legacy
-// handle to wrap. Beside it goes the jetstream handle installed now, with the wrapper's jetstream
-// twin over it when the wrapper has one (watchHandleFor), and wrapWatch, when it is not nil, then
-// wraps that handle. Either way the reads still reach the handle installed now, which is what
-// leaves the case under test able to read the bucket at all: a scan of it is a watch of all its
-// keys (kvwatch.ScanExistingKeys), so a handle built without that half would give a scan that
-// silently delivers nothing, which is the very thing these cases measure.
+// handle to wrap. Beside it goes the jetstream handle installed now, less any twin an earlier swap
+// put over it, with the wrapper's jetstream twin over it when the wrapper has one (watchHandleFor),
+// and wrapWatch, when it is not nil, then wraps that handle. Either way the reads still reach the
+// handle installed now, which is what leaves the case under test able to read the bucket at all: a
+// scan of it is a watch of all its keys (kvwatch.ScanExistingKeys), so a handle built without that
+// half would give a scan that silently delivers nothing, which is the very thing these cases
+// measure.
 //
 // The swap is made under the mutex that guards that handle (Registry.kvMu), which every reader
 // of it takes (Registry.roles), so a call in flight - a watcher's, or another case's release -

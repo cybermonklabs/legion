@@ -192,14 +192,13 @@ the meta leader after a stream-not-found answer to `STREAM.INFO` on a bucket wri
 publish so a lagging assigned member is distinguished from a deleted stream). `SessionPermissions`
 holds neither, so a session holding that set alone reads no stored message itself and takes its
 own from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
-`legion state`'s read of each durable consumer's lag, and not `$JS.API.STREAM.NAMES`. The same
-sets (except `EdgePermissions`) hold, for each key-value bucket they open, the update of the
-bucket's stream,
-`$JS.API.STREAM.UPDATE.KV_<bucket>`, beside its info and create: a start, and the program's keeper
-every 30 seconds after, raises a bucket with fewer copies than `ENVOY_NATS_REPLICAS` with that
-update. This hub is one server, which refuses a replica count above 1, so the programs that use it
-run with `ENVOY_NATS_REPLICAS` unset or 1 (the hub's own listener sets none), and at 1 neither
-sends a raise.
+`legion state`'s read of each durable consumer's lag, and not `$JS.API.STREAM.NAMES`.
+`ListenerPermissions` and the sets built on it (except `EdgePermissions`) hold, for each key-value
+bucket they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside
+its info and create: a start, and the program's keeper every 30 seconds after, raises a bucket with
+fewer copies than `ENVOY_NATS_REPLICAS` with that update. This hub is one server, which refuses a
+replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1 (the
+hub's own listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and

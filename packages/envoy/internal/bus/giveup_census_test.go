@@ -48,8 +48,10 @@ var censusContextWrites = map[string]bool{
 // that gave the request's proof back.
 //
 // The census reads every non-test Go file under the module's root (testdata, vendor and
-// node_modules left out). Every function or method with a context.Context parameter is checked
-// for legacy bus.KeyValue writes, including writes through its fields and returned handles.
+// node_modules left out): under Bazel its runfiles hold go_tree, which leaves out a nested module
+// such as infra, and a plain go test run reads that module's files too. Every function or method
+// with a context.Context parameter is checked for legacy bus.KeyValue writes, including writes
+// through its fields and returned handles.
 // No such direct write is allowlisted. It also finds each function literal passed to a give-up
 // call (censusGiveUps), whose first argument is its caller's context. Inside the literal:
 //
@@ -100,9 +102,9 @@ var censusContextWrites = map[string]bool{
 // and line ("cannot follow"), and never counted as bound.
 //
 // It logs each bound write and each call it cannot follow, then reports each write given no
-// context, or another context than its caller's, by file and line, and only then its two guards:
-// it fails when it read no such literal or no bound write, since a census that enumerated nothing
-// has passed nothing.
+// context, or another context than its caller's, by file and line, and only then its three guards:
+// it fails when it read no such literal, no bound write or no function with a context.Context
+// parameter, since a census that enumerated nothing has passed nothing.
 //
 // Not proven:
 //
