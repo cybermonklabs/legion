@@ -15,16 +15,18 @@ name: CI job test
 # them, runs there only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# The two are the halves of what was one job, and no step of either reads the event or a label:
-# each step runs wherever its job runs.
+# Each caller owns the event and lane policy. Each Bazel unit step of tooling-checks runs where
+# its own unit is selected, so a run that reached one unit does not run the other whole, and
+# wherever changes did not succeed, as ci.yaml starts the job then and bazel-test runs it whole
+# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 # tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
-# script directories that are no workspace. Those are build, lint and typecheck checks, which run
-# on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
-# script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
-# the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
-# pull request without the label lane:test, so it runs in the merge queue
-# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+# script directories that are no workspace. Its cancellation unit runs the merge-group cancel
+# decision and cancel-act harnesses with their full commands and case tables.
+# The build, lint and typecheck checks run on a pull request whatever their time.
+# test runs the remaining native script harnesses, the Bun suites of scripts/ and the live proofs'
+# libraries. Its `test` output is held back on a pull request without the label lane:test, so it runs
+# in the merge queue (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # The daemon's Go tests, which the test job used to carry, are
 # .github/workflows/ci-job-daemon-go.yaml's; the session message-wait suite, the one step here
@@ -34,7 +36,7 @@ name: CI job test
 # .github/workflows/ci-job-private-names-port.yaml's.
 #
 # The test job runs its complete native post-cutover suite, with no path or graph gates.
-# tooling-checks remains modelled and runs the reached targets of its Bazel unit.
+# tooling-checks remains modelled and runs the reached targets of its Bazel units.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -186,10 +188,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/find-pr-payload.test.sh .github/scripts/find-pr-payload.test.sh
       - name: Test the priority pull request conflict check (a fixture git origin; a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/priority-conflicts.test.sh .github/scripts/priority-conflicts.test.sh
-      - name: Test the merge-group cancel decision
-        run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
-      - name: Test the merge queue's cancel acts and their report (a stand-in gh)
-        run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
       - name: Test the check and the masks of the CI results secret (placeholder values)
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-results-private-forms.test.sh .github/scripts/ci-results-private-forms.test.sh
       - name: Test the main bypass check's decision
@@ -341,6 +339,10 @@ jobs:
         //scripts/approval-eval:typecheck
         //scripts/e2e/lib:typecheck
         //.github/ci/jobs:tooling-checks_steps
+      BAZEL_UNIT_2: tooling-checks/cancellation
+      BAZEL_TARGETS_2: >-
+        //.github/scripts:merge_group_cancels_test
+        //.github/scripts:cancel_started_act_test
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -364,12 +366,22 @@ jobs:
       # typecheck of each script directory that is no workspace. The Bun targets run on Bazel's
       # own Bun and install.
       - name: Run the reached tooling checks with Bazel
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['tooling-checks']['tooling-checks'] != null
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: tooling-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: tooling-checks
+
+      - name: Test the merge queue's cancellation harnesses with Bazel
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['tooling-checks']['cancellation'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: tooling-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: cancellation
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

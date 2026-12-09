@@ -690,7 +690,7 @@ harness_test(
     ],
 )
 
-# Job test: the merge-group cancel decision.
+# Job tooling-checks/cancellation: the merge-group cancel decision.
 harness_test(
     name = "merge_group_cancels_test",
     src = "merge-group-cancels.test.sh",
@@ -701,7 +701,7 @@ harness_test(
     ],
 )
 
-# Job test: the merge queue's cancel acts and their report (a stand-in gh).
+# Job tooling-checks/cancellation: the merge queue's cancel acts and their report (a stand-in gh).
 # The harness does not read the shared table. The table is an input so that a change to the
 # shared decision contract also runs these act-level compatibility checks.
 harness_test(

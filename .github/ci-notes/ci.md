@@ -2231,7 +2231,7 @@ When `changes` fails, those callers still run. `lint` runs on every change anywa
 `ci-ok` still fails, so the extra runs tell us whether anything else is broken.
 An admitted Bazel unit runs whole then: `.github/actions/bazel-test` reads a `changes` result other than success as `whole`.
 This applies with or without a `bazel-reached` artifact (#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-Daemon-go and text-checks retain their fail-open conditions on unit gates.
+Daemon-go, text-checks and tooling-checks keep that fail-open condition on each of their unit gates.
 Daemon-go's legs matrices list every leg then.
 Envoy-go's plain legs and envoy-go-race-docs' legs also admit a failed `changes` and restore their full static matrices: `[1, 2, 3, 4, 5]` and `[1, 2, 3]`.
 Envoy-go's sibling units keep their existing unit-presence gates. This exception does not admit those units.
@@ -2247,7 +2247,7 @@ The complete native script harnesses and Bun suites of `scripts/` run on every a
 The caller retains the `lane:test` PR policy, but no path or graph result selects a subset.
 The two clock-sensitive harnesses and the pool's own harness run first on the step's shell.
 Every other native shell harness is queued through `harness-pool.sh`; the final wait judges all of them.
-The cancellation harnesses retain their full current commands and case tables.
+The cancellation harnesses run as the modelled `tooling-checks/cancellation` unit with their full current commands and case tables.
 The native Bun and Python commands, report uploads, toolchains and user-namespace setup remain.
 The replacement selector's own harnesses also run whole.
 Tests of the retired selector are removed only with their deleted implementation.
