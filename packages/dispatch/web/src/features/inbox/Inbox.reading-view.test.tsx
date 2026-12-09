@@ -29,6 +29,7 @@ import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";
+import * as browserTimings from "../../lib/browser-timings";
 import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
@@ -2760,6 +2761,10 @@ async function onFirstScreenOfLoad<T>(
 ): Promise<void> {
   // A static import would share the page-lifetime observer across rows.
   const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
+  // The Inbox imports the shared module: route its holds to this row's visit in `timings`.
+  const hold = spyOn(browserTimings, "holdFirstScreenWithoutContent").mockImplementation(
+    timings.holdFirstScreenWithoutContent
+  );
   const rum = spyOnRum("navigation");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
@@ -2785,6 +2790,7 @@ async function onFirstScreenOfLoad<T>(
     });
   } finally {
     unmount();
+    hold.mockRestore();
     elementTiming.restore();
     history.replaceState(null, "", originalURL);
     rum.mockRestore();

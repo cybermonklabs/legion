@@ -47,8 +47,7 @@ import {
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { holdFirstScreenWithoutContent } from "../../lib/browser-timing-draws";
-import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
+import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
   loadWholePage,
@@ -1123,10 +1122,7 @@ const PAGE_HEADER: InboxHeader = { kind: "page" };
 
 /** Inbox owns the settled state. A failure beside a pending read must not end that read's watch. */
 function InboxWithoutFirstScreenContent(): ReactNode {
-  useLayoutEffect(() => {
-    const main = document.getElementById("main-content");
-    if (main !== null) return holdFirstScreenWithoutContent(main, FIRST_SCREEN_TARGETS.inbox);
-  }, []);
+  useLayoutEffect(() => holdFirstScreenWithoutContent("inbox"), []);
   return null;
 }
 

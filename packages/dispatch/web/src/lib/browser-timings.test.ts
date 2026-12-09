@@ -11,7 +11,6 @@ import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing"
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { holdFirstScreenWithoutContent } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
@@ -965,29 +964,21 @@ test.each(["before the visit starts", "while the watch is running"] as const)(
     );
     const main = document.createElement("main");
     main.id = "main-content";
-    const otherMain = document.createElement("main");
     const content = document.createElement("p");
     content.setAttribute("elementtiming", "inbox-content");
     const screen = mockFirstScreen(main, content, 20);
-    const releaseOtherRoot = holdFirstScreenWithoutContent(
-      otherMain,
-      timings.FIRST_SCREEN_TARGETS.inbox
-    );
-    const releaseOtherScreen = holdFirstScreenWithoutContent(
-      main,
-      timings.FIRST_SCREEN_TARGETS.issue
-    );
+    const releaseOtherScreen = timings.holdFirstScreenWithoutContent("issue");
     let release: (() => void) | undefined;
     try {
       screen.observe("/", timings.observeBrowserTimings);
       if (settled === "before the visit starts") {
-        release = holdFirstScreenWithoutContent(main, timings.FIRST_SCREEN_TARGETS.inbox);
+        release = timings.holdFirstScreenWithoutContent("inbox");
       }
       timings.startBrowserVisit("/", "/", "inbox", undefined);
       if (settled === "while the watch is running") {
-        // Neither another root nor another screen can end this watch.
+        // A hold of another screen cannot end this watch.
         expect(screen.pendingFrame).toBeDefined();
-        release = holdFirstScreenWithoutContent(main, timings.FIRST_SCREEN_TARGETS.inbox);
+        release = timings.holdFirstScreenWithoutContent("inbox");
       }
       expect(screen.pendingFrame).toBeUndefined();
       main.append(content);
@@ -1014,7 +1005,6 @@ test.each(["before the visit starts", "while the watch is running"] as const)(
     } finally {
       release?.();
       releaseOtherScreen();
-      releaseOtherRoot();
       timings.identifyBrowserUser(undefined);
       screen.restore();
     }
