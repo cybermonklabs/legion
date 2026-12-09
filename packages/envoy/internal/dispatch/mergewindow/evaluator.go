@@ -1106,7 +1106,7 @@ func (e *Evaluator) conflictMergeAccounts(ctx context.Context, repo, token strin
 			fmt.Fprintf(&objects, "c%d:object(oid:$oid%d){... on Commit{author{user{login}} committer{user{login}}}}", i, i)
 			variables[fmt.Sprintf("oid%d", i)] = sha
 		}
-		query := "query($owner:String!,$name:String!" + declarations.String() + "){repository(owner:$owner,name:$name){" + objects.String() + "}}"
+		query := "query($owner:String!,$name:String!" + declarations.String() + "){repository(owner:$owner,name:$name){" + objects.String() + "}rateLimit{cost}}"
 		body, status, header, err := e.GitHub.GraphQL(ctx, token, query, variables)
 		type actor struct {
 			User *struct{ Login string }
