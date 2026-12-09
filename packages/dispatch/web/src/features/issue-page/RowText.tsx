@@ -48,12 +48,12 @@ import { titleReading } from "./statement-rules";
  * A text whose read sent the server's reading of it (`tree`) is drawn from that reading, with
  * the renderer every other surface draws a stored text with (`MarkdownBody`): a heading, bold
  * words, a list and a code span are drawn as what they are, never as the `#`, `**`, `-` and
- * backticks the author typed, and the browser parses nothing to draw them. A text whose read
- * sent none - a server of the build before, during a rolling deploy - is parsed on the page by
- * the shared engine and drawn the same way from that parse, as the renderer's other callers draw
- * a text a Dispatch from before trees sent bare, so a row reads the same whether or not its read
- * sent a reading. Both are drawn by one component (`DrawnText`), so a reading that comes after
- * the parse redraws the words in place rather than drawing the whole body anew.
+ * backticks the author typed, and the browser parses nothing to draw them. When no `tree` is
+ * supplied yet, the fallback `markdown` text is parsed on the page by the shared engine and drawn
+ * through the same `DrawnText` component. Once an authoritative `tree` arrives (which for block
+ * callers can hold the whole stored document with richer text, markup, and links than the
+ * fallback `markdown` excerpt), `RowText` draws that `tree` inside the same `DrawnText` container
+ * rather than unmounting and remounting it.
  *
  * Either way a reference in the words - a `dispatch://` reference, a dashboard address, the key
  * of an issue that exists - is a link to its target, and a person words with no link (R5), named
@@ -120,7 +120,8 @@ export function RowText({
   /** Whether the controls inside the text keep their place in the tab order: false in the
    *  outline, whose keys reach them, and true for a view that no tree's keys reach. */
   tabStops?: boolean;
-  /** The server's reading of `markdown`, where its read sent one. */
+  /** The authoritative whole-row reading, where available; for block callers this can hold more
+   *  text, markup, and links than the `markdown` fallback. */
   tree?: DisplayTree;
 }): ReactNode {
   // A text whose read sent no reading of it is parsed by the shared engine
