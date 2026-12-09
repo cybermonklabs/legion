@@ -875,7 +875,8 @@ test.skipIf(skip)(
         .map((request) => request.path)
         .filter(
           (path) =>
-            path.startsWith("/api/v1/issues/STALL-2/handoffs") || path.startsWith("/api/v1/handoffs/")
+            path.startsWith("/api/v1/issues/STALL-2/handoffs") ||
+            path.startsWith("/api/v1/handoffs/")
         )
     ).toEqual(["/api/v1/issues/STALL-2/handoffs", `/api/v1/handoffs/${STALL_RECORD.id}`]);
     expect(pane.completions()).toEqual([
@@ -2298,11 +2299,13 @@ test.skipIf(skip)(
     const pane = await stallPane(
       setup(),
       [
-        [call("legion", {
-          op: "declare_wait",
-          waiting_on: "the check result",
-          wake_at: "2030-01-01T13:00:00Z",
-        })],
+        [
+          call("legion", {
+            op: "declare_wait",
+            waiting_on: "the check result",
+            wake_at: "2030-01-01T13:00:00Z",
+          }),
+        ],
         [{ type: "text", text: "The check has not finished." }],
         [{ type: "text", text: "The daemon prompt changes no work." }],
         [{ type: "text", text: "The check result arrived." }],
@@ -2364,17 +2367,17 @@ test.skipIf(skip)(
         ],
       }
     );
-    const quietTurns = pane.turns().filter(
-      (turn) => !userText(turn).includes("The check result is ready.")
-    );
+    const quietTurns = pane
+      .turns()
+      .filter((turn) => !userText(turn).includes("The check result is ready."));
     // The real declaration's tool result and the daemon prompt cause three model requests.
     // An ordinary reminder during either quiet interval adds another and fails this assertion.
     expect(quietTurns).toHaveLength(3);
     expect(news).toHaveLength(1);
     expect(typeof news[0]?.deliveryKey).toBe("string");
-    expect(pane.turns().some(
-      (turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`)
-    )).toBe(true);
+    expect(
+      pane.turns().some((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
+    ).toBe(true);
     expect(pane.completions()).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS

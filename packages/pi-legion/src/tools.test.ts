@@ -77,7 +77,10 @@ const noControllerGrant = async (sessionId: string): Promise<never> => {
 };
 
 /** The handoff report of a tool that must never complete a phase. */
-const noHandoffReport = async (issue: HandoffRecordFields, role: LegionStepRole): Promise<never> => {
+const noHandoffReport = async (
+  issue: HandoffRecordFields,
+  role: LegionStepRole
+): Promise<never> => {
   throw new Error(`no handoff report expected for the ${role} at ${issue.phase}`);
 };
 
