@@ -986,6 +986,11 @@ func (r *admissionSignalsLive) forceIneligible() {
 	})
 	r.force(blocked, "refused", "FORCE_START_DISPATCH_BLOCKER")
 	r.force(child, "refused", "FORCE_START_DESIGN_GATE")
+	// The child served only that refusal, and a person ends it: the forced root's end in
+	// rank-current would otherwise close a tree that hands its unfinished child to Legion as a root
+	// of its own (workflow's linger, admit's readmit), a change of the ranked line's membership
+	// landing after that row's ends returned and before its first decision is read.
+	r.endByPerson(child)
 	r.unfinishedDependency = blocked
 }
 
