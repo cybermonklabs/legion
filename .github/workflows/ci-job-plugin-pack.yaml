@@ -432,6 +432,7 @@ jobs:
           DISPATCH_FLOOR_EVIDENCE_DIR: ${{ runner.temp }}/dispatch-floor-evidence/positive
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-floor
           unit: positive
           flags: --test_env=LEGION_TEST_PG_DSN --test_env=DELIVERY_RANK_BASE_DISPATCH_BUILD --test_env=DISPATCH_FLOOR_EVIDENCE_DIR
@@ -442,6 +443,7 @@ jobs:
           DISPATCH_FLOOR_EVIDENCE_DIR: ${{ runner.temp }}/dispatch-floor-evidence/negative
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-floor
           unit: negative
           flags: --test_env=LEGION_TEST_PG_DSN --test_env=DELIVERY_RANK_BASE_DISPATCH_BUILD --test_env=DISPATCH_FLOOR_EVIDENCE_DIR

@@ -859,7 +859,9 @@ runner of ci.yaml's changes job, the `changes-git` entry that job restores. Rule
 check-workflow-files.sh reads its save as it reads ci-caches.yaml's
 (`.github/scripts/ci_workflow_rules.py#CACHE_WORKFLOWS`), and holds each save's key and path to
 ci.yaml's restore. It saves no other entry: `bazel/affected.sh` runs bazel-diff over the base and
-head in the first job and stores no result between runs.
+head in the first job and stores no result between runs. The entry holds main's objects, one commit
+deep, as a push to main left them: the checkout then fetches only what this run's commit adds to
+them.
 
 It is a workflow of its own, one run per commit in a concurrency group of its own, because
 ci-caches.yaml runs one at a time and a newer push replaces its waiting run. There an entry keyed

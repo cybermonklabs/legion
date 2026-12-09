@@ -3285,6 +3285,7 @@ Those targets select `dispatch_floor` through Bazel; no path filter or gate file
 The output has no lane-label term, so a matching pull request, first merge-group attempt or daily full run runs it.
 Neither untagged tests nor other live proofs run in this job.
 The targets are uncached so every CI or release call runs its own proof.
+Both `bazel-test` calls pass `workflow` and no `changes`: `release.yaml`'s caller has no `changes` job, and with no `changes` the action takes the unit from the `bazel-reached` artifact where it downloads, and runs the unit whole where it does not.
 
 Both callers and the proof job declare only `contents: read`.
 The build and live-test steps hold no reporting credential.
