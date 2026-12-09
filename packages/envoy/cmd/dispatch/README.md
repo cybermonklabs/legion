@@ -11300,7 +11300,7 @@ Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where either library is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with both preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
 
-Four suites build only under a tag, and the commands above run none of them.
+The tagged suites build separately, and the commands above run none of them.
 A claim about two processes, or two builds, on one database needs evidence from them.
 Each needs `DISPATCH_TEST_DATABASE_URL`.
 
@@ -11315,7 +11315,7 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
 
-`TestNodeReadTree` (`node_read_tree_test.go`) and `TestNodeReadRollout` (`node_read_rollout_test.go`) build under `basebuild`.
+`TestNodeReadTree` (`node_read_tree_test.go`) and `TestNodeReadRollout` (`node_read_rollout_test.go`) join the existing `basebuild` suite.
 They send real HTTP requests to Dispatch processes backed by Postgres.
 The named-build fixture records each build's identity and binary digest in its evidence manifest.
 

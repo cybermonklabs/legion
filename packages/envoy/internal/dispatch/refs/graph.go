@@ -728,7 +728,7 @@ type ExcerptedNode struct {
 	Node    model.GraphNode
 	Excerpt *model.GraphExcerpt
 	// Whole is the complete text of a node whose own address returns it uncut, such as an
-	// interaction. Existing edge readers keep using Excerpt; a tree can retain the full text.
+	// interaction; a tree can retain the full text.
 	Whole string `json:"-"`
 }
 
