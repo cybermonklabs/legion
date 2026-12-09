@@ -24,8 +24,8 @@ import {
 // frame, which writes it stops; and which route a read is, against the route table. These rows
 // hold those decisions on frames and requests built the way the page builds them, and the controls
 // that a write passes for nothing: a read mark the seed never wrote, a sync reply that changes the
-// document, an edit beside a derived attribute, an edit of text under a mark, and a path a broader
-// route would match.
+// document, an edit beside a derived attribute, an edit of text under a mark, a delete of text the
+// server never got, and a path a broader route would match.
 
 /** A frame as the page's Hocuspocus provider and the server send it: the document's name, the
  *  message type, then a y-protocols sync message of `subtype` carrying `payload`. */
@@ -199,6 +199,33 @@ test("an edit of formatted text is a write, as an update and inside a sync reply
   });
   expect(documentWrite(frame("spec", 0, 1, typed), shadow)).toEqual({
     write: `a sync reply to document spec that changes it (${typed.length} bytes, structs of 1 client(s))`,
+  });
+});
+
+test("a delete of text the server never got is a write, as an update and inside a sync reply", () => {
+  const { page, shadow } = loaded(seeded());
+  // The page types, and the shadow never gets that update; then the page deletes some of what it
+  // typed. A delete whose items the shadow lacks stays pending, so the guard cannot say it changes
+  // nothing.
+  updateOf(page, (fragment) => {
+    ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "typed ");
+  });
+  const deleting = updateOf(page, (fragment) => {
+    ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 5);
+  });
+
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(shadow));
+  Y.applyUpdate(copy, deleting);
+  expect(copy.store.pendingDs).not.toBeNull();
+  expect(copy.store.pendingStructs).toBeNull();
+
+  expect(readClients(deleting)).toBe(0);
+  expect(documentWrite(frame("spec", 0, 2, deleting), shadow)).toEqual({
+    write: `a Yjs update to document spec (${deleting.length} bytes)`,
+  });
+  expect(documentWrite(frame("spec", 0, 1, deleting), shadow)).toEqual({
+    write: `a sync reply to document spec that changes it (${deleting.length} bytes, structs of 0 client(s))`,
   });
 });
 
