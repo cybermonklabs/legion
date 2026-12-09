@@ -4,19 +4,15 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import * as ts from "typescript";
 import {
-  ATTEMPT_CELLS,
   ATTEMPT_HOSTS,
   ATTEMPT_KINDS,
   type AttemptHandoffMode,
   type AttemptHost,
   type AttemptKind,
   type AttemptOrder,
-  type AttemptState,
   advanceOrderState,
-  beginOrderSettlement,
   cellBefore,
   expectedOutcome,
   formatOrderStep,
@@ -24,46 +20,24 @@ import {
   initialOrderState,
   modelAfter,
   modelExpectation,
-  modelStateName,
   nextOrderSteps,
-  ORDER_ATTEMPT_CELLS,
-  ORDER_COMMAND_OUTPUT,
-  ORDER_OUTCOMES,
   type OrderEvent,
-  type OrderModelState,
-  type OrderRequestID,
   type OrderStep,
   type OrderVariant,
-  observeRetryArrivals,
-  orderStateKey,
-  type RetryArrival,
-  type SessionAnswerCommand,
+  RECOVERY_ATTEMPT_CELLS,
+  SOURCE_ATTEMPT_CELLS,
   settleOrderState,
-  settleOrderStep,
 } from "../src/attempt-table";
 import {
   ATTEMPT_MESSAGE_ID,
-  ATTEMPT_SESSION_ID,
-  cellCover,
-  type DispatchRoute,
   FakeDispatch,
   formatOrder,
-  formatSelectedOrder,
-  type HostDriver,
   labelledOrder,
-  orderCoverage,
-  orderSummary,
-  ordersFor,
   randomOrder,
   randomOrders,
   runOrder,
-  selectionSummary,
-  transitionCover,
-  witnessOrder,
 } from "./attempt-orders";
-
-const actor = { kind: "session", id: ATTEMPT_SESSION_ID } as const;
-const root = `http://dispatch.test/api/v1/messages/${ATTEMPT_MESSAGE_ID}`;
+import { actor, fixtureToken, post, ReferenceDriver } from "./attempt-orders-reference";
 
 /** Build scenario witnesses by selecting real, individually identified model boundaries. */
 function scenario(
@@ -102,245 +76,7 @@ function referenceArrivals(order: AttemptOrder, variant: OrderVariant): string[]
   return [...arrived].sort();
 }
 
-/**
- * An independent walk of the reference machine, not of ordersFor's graph: its own
- * state identities from orderStateKey, each state's allowed steps by label, and the
- * `/order` cells those steps take.
- */
-interface ModelWalk {
-  readonly next: readonly ReadonlyMap<
-    string,
-    { readonly step: OrderStep; readonly target: number }
-  >[];
-  readonly names: readonly AttemptState[];
-  readonly transitions: number;
-  readonly cells: ReadonlySet<string>;
-}
-function walkModel(variant: OrderVariant): ModelWalk {
-  const ids = new Map<string, number>();
-  const pending: (OrderModelState | undefined)[] = [];
-  const names: AttemptState[] = [];
-  const intern = (state: OrderModelState): number => {
-    const key = orderStateKey(state);
-    const known = ids.get(key);
-    if (known !== undefined) return known;
-    ids.set(key, pending.length);
-    pending.push(state);
-    names.push(modelStateName(state));
-    return pending.length - 1;
-  };
-  intern(initialOrderState());
-  const next: Map<string, { step: OrderStep; target: number }>[] = [];
-  const cells = new Set<string>();
-  let transitions = 0;
-  for (let id = 0; id < pending.length; id++) {
-    const state = pending[id];
-    if (state === undefined) throw new Error(`State ${id} was walked twice`);
-    pending[id] = undefined;
-    const steps = new Map<string, { step: OrderStep; target: number }>();
-    for (const step of nextOrderSteps(state, variant).steps) {
-      const target = intern(advanceOrderState(state, step, variant));
-      steps.set(formatOrderStep(step), { step, target });
-      cells.add(`${names[id]}/${step.event}/order`);
-      transitions++;
-    }
-    next.push(steps);
-  }
-  return { next, names, transitions, cells };
-}
-interface Taken {
-  readonly transitions: Set<string>;
-  readonly states: Set<number>;
-  readonly cells: Set<string>;
-}
 const initialFrame: OrderStep = { event: "frame", generation: 0, occurrence: 1 };
-/** Take one order through the independent walk, refusing any step the walk does not allow. */
-function replay(walk: ModelWalk, order: AttemptOrder, taken: Taken): void {
-  if (!isDeepStrictEqual(order[0], initialFrame))
-    throw new Error(`An order must start with the initial frame: [${formatOrder(order)}]`);
-  let id = 0;
-  taken.states.add(id);
-  for (const [position, step] of order.entries()) {
-    const label = formatOrderStep(step);
-    const allowed = walk.next[id].get(label);
-    if (allowed === undefined || !isDeepStrictEqual(allowed.step, step))
-      throw new Error(
-        `${label} is no allowed step after [${formatOrder(order.slice(0, position))}]`
-      );
-    taken.transitions.add(`${id} ${label}`);
-    taken.cells.add(`${walk.names[id]}/${step.event}/order`);
-    id = allowed.target;
-    taken.states.add(id);
-  }
-}
-const orderCells = new Set(ORDER_ATTEMPT_CELLS.map((cell) => cell.key));
-const orderCellHosts = new Map(ORDER_ATTEMPT_CELLS.map((cell) => [cell.key, cell.hosts]));
-
-for (const host of ATTEMPT_HOSTS) {
-  for (const kind of ATTEMPT_KINDS) {
-    for (const mode of handoffModesFor(host)) {
-      test(`${host}/${kind}/${mode}: all bounded order paths are unique, covered and have one outcome`, () => {
-        const generated = ordersFor(host, kind, mode);
-        const variant = { host, kind, mode };
-        const rows = ORDER_OUTCOMES.filter(
-          (row) => row.hosts.includes(host) && row.kinds.includes(kind) && row.modes.includes(mode)
-        );
-        const reachedOutcomes = new Set<string>();
-        const reachedCells = new Set<string>();
-        // Induction over the DAG checks the complete path tree, not a sample of it:
-        // unique outgoing identities give unique orders; every allowed edge is present;
-        // each node's exact path count includes itself and every outgoing suffix.
-        for (const node of generated.graph) {
-          const choices = nextOrderSteps(node.state, variant);
-          const labels = node.edges.map((edge) => formatOrderStep(edge.step));
-          if (new Set(labels).size !== labels.length)
-            throw new Error(`Duplicate next boundary at ${orderStateKey(node.state)}`);
-          if (!isDeepStrictEqual(labels, choices.steps.map(formatOrderStep)))
-            throw new Error("A causal extension was dropped");
-          const count =
-            (node.state.framed ? 1n : 0n) +
-            node.edges.reduce((sum, edge) => sum + edge.target.paths, 0n);
-          if (count !== node.paths)
-            throw new Error(`Path count mismatch: ${count} != ${node.paths}`);
-          for (const edge of node.edges)
-            reachedCells.add(`${modelStateName(node.state)}/${edge.step.event}/order`);
-          if (!node.state.framed) continue;
-          const final = settleOrderState(node.state, variant);
-          const observed = modelExpectation(final, kind);
-          const matches = rows.filter((row) => isDeepStrictEqual(row.expect, observed));
-          if (matches.length !== 1)
-            throw new Error(
-              `${host}/${kind}/${mode}: ${matches.length} outcomes for ${JSON.stringify(observed)} after ${witnessOrder(node).map(formatOrderStep).join(" → ")}`
-            );
-          if (!reachedOutcomes.has(matches[0].key)) {
-            expect(rows.filter((row) => row.when(final)).map((row) => row.key)).toEqual([
-              matches[0].key,
-            ]);
-            reachedOutcomes.add(matches[0].key);
-          }
-        }
-        // Behavioral coverage obligations prevent loss of the live frame/pass races.
-        expect(reachedCells.has("accept-open/redeliver/order")).toBe(true);
-        expect(reachedCells.has("accept-open/pass/order")).toBe(true);
-        expect(reachedCells.has("restored-unwritten-no-live-hold/pass/order")).toBe(true);
-        if (host !== "codex")
-          expect(reachedCells.has("restored-unwritten-no-live-hold/stop/order")).toBe(true);
-        if (kind === "command" && host !== "codex") {
-          expect(reachedCells.has("command-started/restart/order")).toBe(true);
-          expect(reachedCells.has("command-interrupted/pass/order")).toBe(true);
-        }
-        // Each reached cell names this host among those it applies to.
-        expect(
-          [...reachedCells].filter((cell) => !orderCellHosts.get(cell)?.includes(host))
-        ).toEqual([]);
-        // Also exercise the iterator itself. The DAG proof above covers ALL paths;
-        // this finite window detects an iterator that repeats or mutates yielded arrays.
-        const seen = new Set<string>();
-        for (const order of generated.orders) {
-          const key = order.map(formatOrderStep).join(" → ");
-          if (seen.has(key)) throw new Error(`Iterator repeated ${key}`);
-          seen.add(key);
-          if (seen.size === 128) break;
-        }
-        expect(BigInt(seen.size) <= generated.count).toBe(true);
-        console.log(orderSummary(generated));
-        console.log(
-          `${host}/${kind}/${mode}: ${reachedCells.size} state/event cells reached; ${reachedOutcomes.size} disjoint outcome rows reached`
-        );
-      });
-    }
-  }
-}
-
-for (const host of ATTEMPT_HOSTS) {
-  for (const kind of ATTEMPT_KINDS) {
-    for (const mode of handoffModesFor(host)) {
-      test(`${host}/${kind}/${mode}: the covers take every edge and cell, seeded random orders replay, and every selected order is legal`, async () => {
-        const variant = { host, kind, mode };
-        const generated = ordersFor(host, kind, mode);
-        const walk = walkModel(variant);
-        const transitions = transitionCover(generated);
-        const cells = cellCover(generated);
-        for (const cover of [transitions, cells]) {
-          const taken: Taken = {
-            transitions: new Set(),
-            states: new Set(),
-            cells: new Set(),
-          };
-          const targets = cover.selection === "transition-cover" ? taken.transitions : taken.cells;
-          for (const [index, order] of cover.orders.entries()) {
-            const before = targets.size;
-            replay(walk, order, taken);
-            if (targets.size === before)
-              throw new Error(`${formatSelectedOrder(cover, index)}\ntakes nothing new`);
-          }
-          // Complete against the independent walk; the counts themselves are measurements.
-          if (cover.selection === "transition-cover") {
-            expect(taken.transitions.size).toBe(walk.transitions);
-            expect(taken.states.size).toBe(walk.names.length);
-          }
-          expect([...taken.cells].sort()).toEqual([...walk.cells].sort());
-          expect([...taken.cells].filter((cell) => !orderCells.has(cell))).toEqual([]);
-          expect(orderCoverage(generated, cover.orders)).toEqual({
-            orders: cover.orders.length,
-            steps: cover.orders.reduce((sum, order) => sum + order.length, 0),
-            longest: cover.orders.reduce((longest, order) => Math.max(longest, order.length), 0),
-            transitions: { covered: taken.transitions.size, total: walk.transitions },
-            states: { covered: taken.states.size, total: walk.names.length },
-            cells: { covered: taken.cells.size, total: walk.cells.size },
-          });
-          console.log(selectionSummary(generated, cover));
-        }
-        // runOrder's expectation lookup finds exactly one outcome row for each cell-cover order,
-        // and a stand-in host that does what the reference does passes each of them, its every
-        // request arriving at the step after which the reference makes it.
-        for (const order of cells.orders) {
-          expectedOutcome(order, host, kind, mode);
-          await runOrder(order, new ReferenceDriver(variant));
-        }
-        // A graph built afresh selects the same orders in the same sequence.
-        const rebuilt = ordersFor(host, kind, mode);
-        expect(isDeepStrictEqual(transitionCover(rebuilt).orders, transitions.orders)).toBe(true);
-        expect(isDeepStrictEqual(cellCover(rebuilt).orders, cells.orders)).toBe(true);
-
-        const seed = 0x5eed;
-        const count = 64;
-        const drawn = randomOrders(variant, { seed, count });
-        expect(drawn.orders).toHaveLength(count);
-        expect(isDeepStrictEqual(randomOrders(variant, { seed, count }).orders, drawn.orders)).toBe(
-          true
-        );
-        expect(
-          isDeepStrictEqual(randomOrders(variant, { seed: seed + 1, count }).orders, drawn.orders)
-        ).toBe(false);
-        for (const [index, order] of drawn.orders.entries()) {
-          expect(randomOrder(variant, seed, index)).toEqual(order);
-          expect(order[0]).toEqual(initialFrame);
-          let state = initialOrderState();
-          for (const [position, step] of order.entries()) {
-            if (
-              !nextOrderSteps(state, variant).steps.some((allowed) =>
-                isDeepStrictEqual(allowed, step)
-              )
-            )
-              throw new Error(
-                `${formatSelectedOrder(drawn, index)}\nstep ${position} is not allowed`
-              );
-            state = advanceOrderState(state, step, variant);
-          }
-          if (nextOrderSteps(state, variant).steps.length > 0)
-            throw new Error(`${formatSelectedOrder(drawn, index)}\nstops before the model's end`);
-          expectedOutcome(order, host, kind, mode);
-        }
-        const label = formatSelectedOrder(drawn, count - 1);
-        expect(label).toContain(`random seed ${seed} order ${count - 1} of ${count}`);
-        expect(label).toContain(`randomOrder(${JSON.stringify(variant)}, ${seed}, ${count - 1})`);
-        expect(label).toContain(formatOrder(drawn.orders[count - 1]));
-        console.log(selectionSummary(generated, drawn));
-      });
-    }
-  }
-}
 
 const repositoryRoot = join(import.meta.dir, "..", "..", "..");
 /** The modifiers of `test` and `it` that take arguments of their own before the test's. */
@@ -440,31 +176,10 @@ function testTitles(file: string): ReadonlySet<string> | undefined {
   return titles;
 }
 
-test("every cell of the attempt table has a witness: a cell-cover order of each host an /order cell lists, and each test a source or recovery cell names, which its file holds by that title", () => {
-  const covered = new Set<string>();
-  for (const host of ATTEMPT_HOSTS) {
-    for (const kind of ATTEMPT_KINDS) {
-      for (const mode of handoffModesFor(host)) {
-        const variant = { host, kind, mode };
-        for (const order of cellCover(ordersFor(host, kind, mode)).orders) {
-          let state = initialOrderState();
-          for (const step of order) {
-            covered.add(`${host} ${modelStateName(state)}/${step.event}/order`);
-            state = advanceOrderState(state, step, variant);
-          }
-        }
-      }
-    }
-  }
+test("every source or recovery cell of the attempt table names a witness test that its file holds by that title", () => {
   const files = new Map<string, ReadonlySet<string> | undefined>();
   const unresolved: string[] = [];
-  for (const cell of ATTEMPT_CELLS) {
-    if (orderCells.has(cell.key)) {
-      for (const host of cell.hosts)
-        if (!covered.has(`${host} ${cell.key}`))
-          unresolved.push(`${cell.key}: no cell-cover order of ${host} takes it`);
-      continue;
-    }
+  for (const cell of [...SOURCE_ATTEMPT_CELLS, ...RECOVERY_ATTEMPT_CELLS]) {
     if (cell.tests.length === 0) unresolved.push(`${cell.key}: names no witness`);
     for (const { file, title } of cell.tests) {
       if (!files.has(file)) files.set(file, testTitles(file));
@@ -1388,30 +1103,6 @@ test("an Oh My Pi frame of an attempt a Stop withdrew reads the saved withdrawal
   }
 });
 
-const fixtureToken = fixtureSecret("ord");
-/** Raw HTTP leaves dead-generation awaits inert, without a real client's deadline timer. */
-function post(
-  dispatch: FakeDispatch,
-  route: Exclude<DispatchRoute, "stop-answer" | "agent-reply">,
-  body: Record<string, unknown> = {},
-  fetcher = dispatch.fetch,
-  followUp = false,
-  attempt = 1
-): Promise<Response> {
-  const path =
-    route === "reply"
-      ? `reply${followUp ? "?follow_up=true" : ""}`
-      : `deliveries/${attempt}/${route}${route === "accept" ? "?write_receipt=required" : ""}`;
-  return fetcher(`${root}/${path}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${fixtureToken}`,
-      "Content-Type": "application/json",
-      "Idempotency-Key": `${route}-${dispatch.posts.length}`,
-    },
-    body: JSON.stringify({ actor, ...(route === "reply" ? { attempt } : {}), ...body }),
-  });
-}
 async function acceptedDispatch(body = "A person's Send"): Promise<FakeDispatch> {
   const dispatch = new FakeDispatch({ body });
   const accepting = post(dispatch, "accept");
@@ -1699,294 +1390,6 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
     });
   });
 });
-
-/** Dispatch that tells its stand-in host when `runOrder` starts to settle, which it does by
- *  losing the Stop answers not yet sent. */
-class SettlingDispatch extends FakeDispatch {
-  settling: () => void = () => undefined;
-  override loseStopAnswers(): void {
-    super.loseStopAnswers();
-    this.settling();
-  }
-}
-
-/** How a stand-in host departs from the reference: a write's receipt posted at the write
- *  while another request holds the attempt, or one `/recover` at the handoff's return. */
-type Misbehaviour =
-  | "early-written"
-  | "extra-recover"
-  | "no-ack"
-  | "wrong-body"
-  | "wrong-command"
-  | "corrupt-result";
-/** The body a stand-in host posts for a request the reference makes. */
-function requestBody(
-  route: OrderRequestID["route"],
-  purpose: OrderModelState["requests"][number]["purpose"]
-): Record<string, unknown> {
-  if (route !== "reply") return {};
-  switch (purpose) {
-    case "stop-error":
-      return { error: "The Stop withdrew this Send." };
-    case "ran":
-      return { body: ORDER_COMMAND_OUTPUT, command_outcome: "ran" };
-    case "not-sent":
-      return { body: "the command was not sent", command_outcome: "not_sent" };
-    case "refused":
-      return { body: "the command was refused", command_outcome: "refused" };
-    case "unknown":
-      return { body: "the command was interrupted" };
-    default:
-      throw new Error(`No reply posts the outcome ${purpose}`);
-  }
-}
-
-/**
- * A stand-in host that does what the reference does. It follows the model through each host
- * control and through each Dispatch boundary the runner releases, posts each request the model
- * makes at the flush after it makes it, and settles by the model's own settlement. A
- * misbehaviour adds one request the reference does not make at that point.
- */
-class ReferenceDriver implements HostDriver {
-  readonly host: AttemptHost;
-  readonly kind: AttemptKind;
-  readonly mode: AttemptHandoffMode;
-  readonly dispatch: SettlingDispatch;
-  get cards(): number {
-    return modelExpectation(this.#state, this.kind).cards;
-  }
-  #state = initialOrderState();
-  #fetch: typeof fetch;
-  /** The retry's requests the reference answered at arrival since the last flush. */
-  readonly #retryArrivals: RetryArrival[] = [];
-  /** The arrival sequence of each request the model made, by generation/route/ordinal. */
-  readonly #posted = new Map<string, number>();
-  /** A request posted before the model made it, by generation/route. */
-  readonly #early = new Map<string, number>();
-  #stopAnswer: number | undefined;
-
-  constructor(
-    readonly variant: OrderVariant,
-    readonly misbehaviour?: Misbehaviour
-  ) {
-    this.host = variant.host;
-    this.kind = variant.kind;
-    this.mode = variant.mode;
-    this.dispatch = new SettlingDispatch({
-      body: variant.kind === "command" ? "/example" : "A person's Send",
-    });
-    this.dispatch.settling = () => {
-      this.#state = beginOrderSettlement(this.#state);
-    };
-    this.#fetch = this.dispatch.fetch;
-  }
-
-  get relayAckCommitted(): boolean {
-    return this.misbehaviour !== "no-ack" && this.#state.relayAckCommitted;
-  }
-  get written(): number {
-    return this.#state.written || this.#state.retry?.written === true ? 1 : 0;
-  }
-  get commandRuns(): number {
-    return this.#state.commandRuns;
-  }
-  get withdrawnAttempts(): readonly number[] {
-    const retry = this.#state.retry;
-    return [
-      ...(this.#state.withdrawn ? [this.dispatch.attempt] : []),
-      ...(retry?.withdrawn === true ? [this.dispatch.attempt + 1] : []),
-    ];
-  }
-
-  get nativeInputs(): readonly string[] {
-    if (this.written === 0 && this.#state.commandRuns === 0) return [];
-    return [
-      this.misbehaviour === "wrong-body"
-        ? "the stale frame body"
-        : this.misbehaviour === "wrong-command"
-          ? "/wrong-frame-command"
-          : this.dispatch.body,
-    ];
-  }
-
-  #take(event: OrderEvent, occurrence = 1, request?: OrderRequestID): void {
-    const generation = request?.generation ?? this.#state.generation;
-    this.#state = observeRetryArrivals(
-      (arrival) => this.#retryArrivals.push(arrival),
-      () =>
-        advanceOrderState(
-          this.#state,
-          { event, generation, occurrence, ...(request === undefined ? {} : { request }) },
-          this.variant
-        )
-    );
-  }
-
-  /** Post one request and wait for it to arrive; its answer is the model's to read. */
-  async #send(
-    route: Exclude<DispatchRoute, "stop-answer" | "agent-reply">,
-    body: Record<string, unknown>,
-    attempt = this.dispatch.attempt
-  ) {
-    const count = this.dispatch.posts.filter((posted) => posted.route === route).length + 1;
-    void post(this.dispatch, route, body, this.#fetch, false, attempt).catch(() => undefined);
-    await this.dispatch.arrived(route, count);
-    const arrived = this.dispatch.posts.filter((posted) => posted.route === route).at(-1);
-    if (arrived === undefined) throw new Error(`No ${route} request arrived`);
-    return arrived.sequence;
-  }
-
-  /** Take the one Dispatch boundary the runner released since the last flush, if any. */
-  #sync(): boolean {
-    const held = new Map(
-      this.dispatch.pendingRequests().map((request) => [request.id, request.committed])
-    );
-    for (const request of this.#state.requests) {
-      const { id } = request;
-      const sequence = this.#posted.get(`${id.generation}/${id.route}/${id.ordinal}`);
-      if (sequence === undefined) continue;
-      const committed = held.get(sequence);
-      if (id.route !== "recover" && !request.committed && committed !== false) {
-        this.#take(id.route === "accept" ? "accept" : "reply", 1, id);
-        return true;
-      }
-      if (committed === undefined) {
-        const answer =
-          id.route === "accept" ? "answer" : id.route === "recover" ? "recover" : "reply-answer";
-        this.#take(answer, 1, id);
-        return true;
-      }
-    }
-    if (
-      this.#state.stopAnswerPending &&
-      this.#stopAnswer !== undefined &&
-      !held.has(this.#stopAnswer)
-    ) {
-      this.#take("stop-answer");
-      return true;
-    }
-    return false;
-  }
-
-  frame(): Promise<void> {
-    this.#take("frame");
-    return Promise.resolve();
-  }
-  redeliver(): Promise<void> {
-    this.#take("redeliver");
-    return Promise.resolve();
-  }
-  retry(): Promise<void> {
-    this.#take("retry");
-    return Promise.resolve();
-  }
-  /** The agent's reply names attempt 1, as the CLI's does where its thread read finds none. */
-  async agentReply(): Promise<void> {
-    this.#take("agent-reply");
-    const count = this.dispatch.posts.filter((posted) => posted.route === "agent-reply").length;
-    void post(
-      this.dispatch,
-      "reply",
-      { body: "The agent's answer." },
-      this.dispatch.agentFetch,
-      true
-    ).catch(() => undefined);
-    await this.dispatch.arrived("agent-reply", count + 1);
-  }
-  /** The answers list as the session reads it, through the read's route. */
-  async answers(): Promise<SessionAnswerCommand | undefined> {
-    const response = await this.dispatch.fetch(
-      `http://dispatch.test/api/v1/agents/${ATTEMPT_SESSION_ID}/answers?command_outcomes=true`
-    );
-    const read = (await response.json()) as {
-      items: { command_outcome?: SessionAnswerCommand }[];
-    };
-    return read.items[0]?.command_outcome;
-  }
-  stop(): Promise<void> {
-    this.#take("stop");
-    return Promise.resolve();
-  }
-  async write(): Promise<void> {
-    this.#take("write");
-    const generation = this.#state.generation;
-    if (this.misbehaviour === "early-written" && this.#state.queue.includes("written"))
-      this.#early.set(`${generation}/written`, await this.#send("written", {}));
-  }
-  async hostHandoffComplete(): Promise<void> {
-    this.#take("handoff-complete");
-    if (this.misbehaviour === "extra-recover") await this.#send("recover", {});
-  }
-  commandStart(): Promise<void> {
-    this.#take("command-start");
-    return Promise.resolve();
-  }
-  commandResult(): Promise<void> {
-    this.#take("command-result");
-    return Promise.resolve();
-  }
-  unsavedWrite(): Promise<void> {
-    this.#take("unsaved-write");
-    this.#fetch = this.dispatch.fetch;
-    return Promise.resolve();
-  }
-  restart(): Promise<void> {
-    this.#take("restart");
-    this.#fetch = this.dispatch.fetch;
-    return Promise.resolve();
-  }
-  recoverPass(occurrence: number): Promise<void> {
-    this.#take("pass", occurrence);
-    return Promise.resolve();
-  }
-  /** The settling hook has already moved the model past the Stop's answer window. */
-  expireStopAnswerWindow(): Promise<void> {
-    return Promise.resolve();
-  }
-  async flush(): Promise<void> {
-    while (this.#sync());
-    const state = this.#state;
-    if (state.stopAnswerPending && this.#stopAnswer === undefined) {
-      const withdrawn = this.withdrawnAttempts;
-      this.#stopAnswer = this.dispatch.holdStopAnswer({
-        v: 1,
-        outcome: "stopped",
-        withdrawn: withdrawn.map(() => this.dispatch.messageID),
-        withdrawn_attempts: withdrawn,
-      });
-    }
-    for (const request of state.requests) {
-      const { generation, route, ordinal } = request.id;
-      const key = `${generation}/${route}/${ordinal}`;
-      if (this.#posted.has(key)) continue;
-      const early = this.#early.get(`${generation}/${route}`);
-      this.#early.delete(`${generation}/${route}`);
-      const body = requestBody(route, request.purpose);
-      if (this.misbehaviour === "corrupt-result" && request.purpose === "ran")
-        body["body"] = "a corrupt saved command result";
-      this.#posted.set(key, early ?? (await this.#send(route, body)));
-    }
-    for (const arrival of this.#retryArrivals.splice(0))
-      await this.#send(
-        arrival.route,
-        requestBody(arrival.route, arrival.purpose),
-        this.dispatch.attempt + 1
-      );
-  }
-  /** Held HTTP settles at Dispatch, in arrival order (`releaseNext`); then the host steps. */
-  settle(): Promise<boolean> {
-    if (this.#state.requests.length > 0) return Promise.resolve(false);
-    const next = observeRetryArrivals(
-      (arrival) => this.#retryArrivals.push(arrival),
-      () => settleOrderStep(this.#state, this.variant)
-    );
-    this.#state = next.state;
-    return Promise.resolve(!next.settled);
-  }
-  close(): Promise<void> {
-    return Promise.resolve();
-  }
-}
 
 test("runOrder rejects an early or extra HTTP request at the step after which it arrives", async () => {
   const variant = { host: "claude", kind: "plain", mode: "mod-prompt" } as const;

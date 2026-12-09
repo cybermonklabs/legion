@@ -184,6 +184,13 @@
         "test/attempt-orders-pi-transitions.ts"
       ]
     },
+    "packages/pi-shared": {
+      "entry": [
+        // .github/workflows/ci-job-pi-shared.yaml's attempt-orders job runs it once per host,
+        // through package.json's test:models.
+        "test/attempt-orders-models.ts"
+      ]
+    },
     "packages/pi-legion": {
       "entry": [
         // scripts/skill-scenarios/rig.sh.

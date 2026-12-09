@@ -31,7 +31,7 @@ _TEST_DATA = _PACK_DATA + [
 
 # Job pi-envoy (unit pi-envoy/pi-envoy): the package's test script (`bun run test`), with
 # LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts under the runner's
-# Docker. The eight *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
+# Docker. The nine *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
 # passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
 # four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
 # NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
@@ -117,7 +117,9 @@ bun_test(
 # orders, one after another, each a `bun test` process of its own, and takes the JUnit reporter
 # flags the runner appends: the one report it writes there holds every batch's rows. Each order
 # remains a separate row under the script's 60000 ms guard; the workflow bounds the whole Bazel
-# execution to 480 s and its runner leg to 10 minutes.
+# execution to 480 s and its runner leg to 10 minutes. The count, 24, is the targets' denominator
+# (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each says what sets
+# it).
 [
     bun_test(
         name = "bun_test_orders_pi_%d" % shard,
@@ -125,10 +127,10 @@ bun_test(
         srcs = ["test/attempt-orders-pi-transitions.ts"],
         before = GEN_API,
         data = _TEST_DATA,
-        env = {"ATTEMPT_ORDERS_SHARD": "%d/3" % shard},
+        env = {"ATTEMPT_ORDERS_SHARD": "%d/24" % shard},
         script = "test:orders:pi",
     )
-    for shard in range(3)
+    for shard in range(24)
 ]
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): role topics across a

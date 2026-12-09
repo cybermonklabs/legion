@@ -56,6 +56,35 @@ bun_test(
     script = "test:jj",
 )
 
+# Job attempt-orders (unit attempt-orders/orders): each host's model rows and /order-cell
+# witnesses, outside normal Bun discovery. Each target runs the one `test:models` script, and its
+# ATTEMPT_ORDERS_MODEL_HOST alone selects the host. The script sets a 480000 ms row guard, but the
+# workflow's 480 s bound on each Bazel execution starts before Bun does, so it ends a hung row
+# first; the runner leg's bound is 10 minutes. :test_support leaves out the model file and its
+# reference driver, so each target names the file in srcs and test/attempt-orders-reference.ts
+# in data. The file's other imports, test/attempt-orders.ts, src/attempt-table.ts and their
+# envoy-client, cipher-client, contracts and test-fixtures modules, are in :test_support, and none
+# reads a witness's test file. They reach contracts' generated Dispatch API modules only through
+# `import type` and `export type`, which Bun erases, so the copy runs no gen-api.ts (GEN_API).
+[
+    bun_test(
+        name = "bun_test_models_%s" % host,
+        timeout = "long",
+        srcs = ["test/attempt-orders-models.ts"],
+        data = [
+            "test/attempt-orders-reference.ts",
+            ":test_support",
+        ],
+        env = {"ATTEMPT_ORDERS_MODEL_HOST": host},
+        script = "test:models",
+    )
+    for host in [
+        "claude",
+        "codex",
+        "pi",
+    ]
+]
+
 # Job pi-shared (unit pi-shared/pi-shared): the typecheck (`bun run typecheck`: contracts'
 # gen-api.ts, then tsc).
 bun_script_test(
@@ -84,12 +113,18 @@ filegroup(
 )
 
 # The test helpers the exports map names (@legion/pi-shared/test/*), which the suites and
-# typechecks of the plugins import, beside what they import in turn.
+# typechecks of the plugins import, beside what they import in turn. It leaves out the model rows
+# and their reference driver, which no plugin imports, so an edit to either reaches no plugin's
+# target through this filegroup.
 filegroup(
     name = "test_support",
     srcs = glob(
         ["test/**"],
-        exclude = ["**/*.test.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "test/attempt-orders-models.ts",
+            "test/attempt-orders-reference.ts",
+        ],
     ) + [
         ":srcs",
         "//packages/envoy-client:test_support",

@@ -9,7 +9,8 @@
  * it has no API that unloads one, so one process of a whole shard grows with each order it runs.
  * So the launcher runs the shard's orders in batches of at most BATCH_ORDERS, one after another,
  * each a `bun test` of the command it is given that registers only its own batch's orders
- * (`orderBatch`), and a run's peak is one batch's, however many orders its shard holds.
+ * (`orderBatch`). A batch process holds at most one batch, while the launcher retains the shard's
+ * plan beside it.
  *
  * The launcher picks the seed once, drawing one where ATTEMPT_ORDERS_SEED is unset, builds the
  * shard's plan once and prints each kind's plan. It writes each batch's own orders, with their row
@@ -20,7 +21,8 @@
  * `--reporter=junit --reporter-outfile=<path>`, as Bazel's runner appends them, it writes one report
  * there: each batch's testsuites as Bun wrote them, and a failed entry of the launcher's own for
  * each batch whose report is missing or does not hold its orders. After the batches it prints, for
- * each kind, its passed orders of the whole shard and the seconds Bun's reports give their rows.
+ * each kind, its passed orders of the whole shard and the seconds Bun's reports give their rows,
+ * and one `pi-shard-memory` line: the memory of the launcher and its batches (ShardMemory).
  */
 import {
   appendFileSync,
@@ -28,7 +30,9 @@ import {
   createWriteStream,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -53,11 +57,12 @@ import {
 } from "@legion/pi-shared/test/attempt-orders";
 
 /**
- * Each kind's count of seeded random orders: 8% of its transition cover's orders, rounded down to
- * hundreds. The seeded orders may add a tenth of the cover's time, so after the batches the
- * launcher prints, for each kind, the milliseconds its passed cover orders and seeded orders took
- * (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each gives the counts
- * and readings).
+ * Each kind's fixed count of seeded random orders. The seeded orders may add a tenth of the
+ * cover's time. After the batches the launcher prints, for each kind, the milliseconds its passed
+ * cover orders and seeded orders took, so a reader can compare them with that tenth; nothing
+ * enforces the bound
+ * (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each gives the
+ * readings).
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 900, command: 500 };
 
@@ -309,6 +314,211 @@ interface Tally {
   readonly seeded: { orders: number; ms: number };
 }
 
+/** How often, in ms, the launcher samples its process tree's memory while a batch runs. */
+const MEMORY_SAMPLE_MS = 50;
+
+/** The errno code of a failed read, or else its message. */
+function failure(error: unknown): string {
+  if (error instanceof Error && "code" in error && typeof error.code === "string")
+    return error.code;
+  return String(error);
+}
+
+// The fields of /proc/<pid>/status the samples read.
+const PPID = /^PPid:\s*(\d+)$/m;
+const VM_RSS = /^VmRSS:\s*(\d+) kB$/m;
+const VM_HWM = /^VmHWM:\s*(\d+) kB$/m;
+const ZOMBIE = /^State:\s*Z\b/m;
+
+/** The kB value `field` matches in a /proc status file, in bytes, or undefined if none. */
+function statusBytes(status: string, field: RegExp): number | undefined {
+  const value = field.exec(status);
+  return value === null ? undefined : Number(value[1]) * 1024;
+}
+
+/**
+ * The memory of one shard's run, which the line `pi-shard-memory {…}` reports after the batches.
+ *
+ * Its measure, sampled_peak_tree_rss_bytes, is the largest of its samples. A sample, taken every
+ * MEMORY_SAMPLE_MS while the launcher awaits a batch, sums VmRSS over the launcher, which holds
+ * the whole shard's plan, and every live process below it, each found through the PPid its
+ * /proc/<pid>/status gives; a page two of those processes share counts once for each. The sum
+ * holds the launcher and its descendants only: the processes above the launcher, `bun run` and
+ * Bazel's runner.sh among them, and the leg's other processes are not in it. A process whose
+ * status shows State Z counts no bytes, and a sample in which any other process of the tree shows
+ * no VmRSS, or the launcher's status cannot be read, is dropped (dropped_samples). The timer fires
+ * only while the launcher's event loop is idle, so no sample falls while the launcher builds the
+ * plan or reads a batch's report. So launcher_vmhwm_after_plan_bytes, the kernel's high-water mark
+ * of the launcher's own RSS once the plan is built, holds the planning peak, and
+ * launcher_vmhwm_bytes the launcher's own peak over the run. child_max_rss_bytes is the largest
+ * maxRSS that Bun reports in the resource usage of a batch process once it has exited. It is the
+ * runtime's figure, not one the launcher measures for a batch alone, and it shows nothing of the
+ * tree's sum. A value no read gave is null, and `unavailable` says why the measure has none;
+ * nothing here changes a batch's verdict.
+ */
+class ShardMemory {
+  /** This process's number in /proc, or undefined where /proc names none. */
+  readonly #root: number | undefined;
+  readonly #errors = new Map<string, string>();
+  readonly #unavailable: string | undefined;
+  readonly #highWaterAfterPlan: number | undefined;
+  #highWater: number | undefined;
+  #peak: number | undefined;
+  #samples = 0;
+  /** Samples dropped because a read left the tree's sum unknown. */
+  #dropped = 0;
+  #largestFamily = 0;
+  #childMaxRss: number | undefined;
+  /** The sample timer while it runs. */
+  #timer: ReturnType<typeof setInterval> | undefined;
+  #started = 0;
+  #windowMs = 0;
+
+  /** Made once the plan is built, before the first batch. */
+  constructor() {
+    if (process.platform !== "linux") {
+      this.#unavailable = `the samples read /proc/<pid>/status, which is Linux's, and this host is ${process.platform}`;
+      return;
+    }
+    let root: number;
+    try {
+      root = Number(readlinkSync("/proc/self"));
+    } catch (error) {
+      this.#unavailable = `/proc/self names no process: ${failure(error)}`;
+      return;
+    }
+    if (!Number.isInteger(root) || root <= 0) {
+      this.#unavailable = "/proc/self names no process number";
+      return;
+    }
+    this.#root = root;
+    this.#highWaterAfterPlan = this.#ownHighWater();
+  }
+
+  /** Starts the samples, before the first batch. */
+  start(): void {
+    if (this.#root === undefined || this.#timer !== undefined) return;
+    this.#started = performance.now();
+    this.#timer = setInterval(() => this.#sample(), MEMORY_SAMPLE_MS);
+  }
+
+  /** Ends the samples, after the last batch; a later call does nothing. */
+  stop(): void {
+    if (this.#timer === undefined) return;
+    clearInterval(this.#timer);
+    this.#timer = undefined;
+    this.#windowMs = performance.now() - this.#started;
+    this.#highWater = this.#ownHighWater();
+  }
+
+  /** Takes the maxRSS that Bun reports for a batch process that has exited. */
+  batchEnded(batch: string, child: { resourceUsage(): { maxRSS: number } | undefined }): void {
+    try {
+      const usage = child.resourceUsage();
+      if (usage === undefined) this.#error("resource usage", `${batch} gave no resource usage`);
+      else this.#childMaxRss = Math.max(this.#childMaxRss ?? 0, usage.maxRSS);
+    } catch (error) {
+      this.#error("resource usage", `${batch}: ${failure(error)}`);
+    }
+  }
+
+  /** The line that reports the run's memory. */
+  line(shard: PiShard): string {
+    const unavailable =
+      this.#unavailable ??
+      (this.#peak === undefined ? "no sample read the launcher's tree while a batch ran" : null);
+    return `pi-shard-memory ${JSON.stringify({
+      shard: `${shard.shard.index}/${shard.shard.count}`,
+      seed: shard.seed,
+      sampled_peak_tree_rss_bytes: this.#peak ?? null,
+      sample_interval_ms: MEMORY_SAMPLE_MS,
+      samples: this.#samples,
+      dropped_samples: this.#dropped,
+      sampling_window_ms: Math.round(this.#windowMs),
+      largest_live_processes: this.#largestFamily,
+      child_max_rss_bytes: this.#childMaxRss ?? null,
+      launcher_vmhwm_after_plan_bytes: this.#highWaterAfterPlan ?? null,
+      launcher_vmhwm_bytes: this.#highWater ?? null,
+      unavailable,
+      metric_errors: [...this.#errors.values()],
+    })}`;
+  }
+
+  /** Keeps the first error of each kind, so a read that fails in every sample is printed once. */
+  #error(kind: string, detail: string): void {
+    if (!this.#errors.has(kind)) this.#errors.set(kind, detail);
+  }
+
+  #ownHighWater(): number | undefined {
+    try {
+      const bytes = statusBytes(readFileSync("/proc/self/status", "utf8"), VM_HWM);
+      if (bytes === undefined) this.#error("VmHWM", "/proc/self/status holds no VmHWM");
+      return bytes;
+    } catch (error) {
+      this.#error("VmHWM", `/proc/self/status: ${failure(error)}`);
+      return undefined;
+    }
+  }
+
+  #sample(): void {
+    const root = this.#root;
+    if (root === undefined) return;
+    try {
+      const children = new Map<number, number[]>();
+      // Each process's VmRSS in bytes, undefined where its status holds none.
+      const resident = new Map<number, number | undefined>();
+      // The processes whose status shows State Z: a zombie holds no resident memory.
+      const zombies = new Set<number>();
+      for (const name of readdirSync("/proc")) {
+        if (!/^\d+$/.test(name)) continue;
+        let status: string;
+        try {
+          status = readFileSync(`/proc/${name}/status`, "utf8");
+        } catch (error) {
+          const code = failure(error);
+          // A process can exit between the read of /proc and the read of its status.
+          if (code !== "ENOENT" && code !== "ESRCH")
+            this.#error(`status ${code}`, `/proc/${name}/status: ${code}`);
+          continue;
+        }
+        const parent = PPID.exec(status);
+        if (parent === null) continue;
+        const pid = Number(name);
+        resident.set(pid, statusBytes(status, VM_RSS));
+        if (ZOMBIE.test(status)) zombies.add(pid);
+        const siblings = children.get(Number(parent[1]));
+        if (siblings === undefined) children.set(Number(parent[1]), [pid]);
+        else siblings.push(pid);
+      }
+      if (!resident.has(root)) {
+        this.#error("launcher", `/proc/${root}/status could not be read`);
+        this.#dropped++;
+        return;
+      }
+      let bytes = 0;
+      const family = [root];
+      for (let at = 0; at < family.length; at++) {
+        const pid = family[at];
+        const rss = resident.get(pid);
+        if (rss !== undefined) bytes += rss;
+        else if (!zombies.has(pid)) {
+          // A live process of the tree with no VmRSS leaves the sum unknown: drop the sample.
+          this.#error("VmRSS", `/proc/${pid}/status, a live process of the tree, holds no VmRSS`);
+          this.#dropped++;
+          return;
+        }
+        family.push(...(children.get(pid) ?? []));
+      }
+      this.#peak = Math.max(this.#peak ?? 0, bytes);
+      this.#samples++;
+      this.#largestFamily = Math.max(this.#largestFamily, family.length);
+    } catch (error) {
+      this.#error("sample", failure(error));
+      this.#dropped++;
+    }
+  }
+}
+
 /**
  * Runs the shard ATTEMPT_ORDERS_SHARD names in batches, each a run of `argv`, a `bun test`
  * command, and answers the exit status: 0 when every batch passed whole.
@@ -326,6 +536,7 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
   console.log(
     `${named} holds ${total} orders of seed ${shard.seed}, run in ${shard.batches} batches of at most ${BATCH_ORDERS}, each a bun test process of its own`
   );
+  const memory = new ShardMemory();
   const spent: Record<AttemptKind, Tally> = {
     plain: { cover: { orders: 0, ms: 0 }, seeded: { orders: 0, ms: 0 } },
     command: { cover: { orders: 0, ms: 0 }, seeded: { orders: 0, ms: 0 } },
@@ -338,6 +549,7 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
   let rowSeconds = 0;
   try {
     writeFileSync(suites, "");
+    memory.start();
     for (let index = 0; index < shard.batches; index++) {
       const orders = batchOrders(shard, index);
       const first = index * BATCH_ORDERS;
@@ -357,6 +569,7 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
         }
       );
       const status = await child.exited;
+      memory.batchEnded(batch, child);
       const ended =
         child.signalCode === null ? `exit status ${status}` : `signal ${child.signalCode}`;
       const report = readBatchReport(reportPath, file.orders);
@@ -395,6 +608,7 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
         `${named} ${batch}: ${ended}, ${passed} of ${orders.length} orders passed; its rows took ${seconds.toFixed(1)} s of its ${((performance.now() - batchStarted) / 1000).toFixed(1)} s${verdict.length > 0 ? `; ${verdict.join("; ")}` : ""}`
       );
     }
+    memory.stop();
     for (const { kind, plan } of shard.plans) {
       const { cover, seeded } = spent[kind];
       console.log(
@@ -407,6 +621,8 @@ async function runOrderBatches(argv: readonly string[]): Promise<number> {
     if (failed > 0) console.error(`${named}: ${failed} of ${shard.batches} batches failed`);
     if (outfile !== undefined) await writeReport(outfile, totals, suites);
   } finally {
+    memory.stop();
+    console.log(memory.line(shard));
     rmSync(scratch, { recursive: true, force: true });
   }
   return failed === 0 ? 0 : 1;

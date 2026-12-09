@@ -24,11 +24,11 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { CODEX_ORDER_VARIANTS, CodexOrderDriver } from "./attempt-orders-codex-driver"
 
 /**
- * Each variant's count of seeded random orders: 8% of its transition cover's orders, rounded down
- * to tens. The seeded orders may add a tenth of the cover's time, so each variant's last line
- * prints the milliseconds its cover orders and its seeded orders took
- * (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each gives the counts
- * and readings).
+ * Each variant's fixed count of seeded random orders. The seeded orders may add a tenth of the
+ * cover's time. Each variant's last line prints the milliseconds its cover orders and its seeded
+ * orders took, so a reader can compare them with that tenth; nothing enforces the bound
+ * (.github/ci-notes/ci.md#the-attempt-order-covers-each-hosts-shards-one-leg-each gives the
+ * readings).
  */
 const RANDOM_ORDERS: Readonly<Record<AttemptKind, number>> = { plain: 450, command: 60 }
 

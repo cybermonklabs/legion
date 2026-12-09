@@ -1250,7 +1250,8 @@ What that gives, with each job's 90th percentile in minutes:
   it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
   envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes), and attempt-orders (`attempt_orders`; legs 1.4 to 2.0 at 16 shares, resized to 6);
+  40 minutes), and attempt-orders (`attempt_orders`; legs 1.4 to 2.0 at 16 shares of the earlier,
+  smaller covers; 47 shares now, not yet measured);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
@@ -2260,7 +2261,7 @@ pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and env
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
 ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
-pi-shared and attempt-orders, which runs the transition covers of the model that
+pi-shared and attempt-orders, which runs the model rows and transition covers of the model that
 packages/pi-shared/test/attempt-orders.ts holds, call ci-job-pi-shared.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
@@ -2471,12 +2472,30 @@ packages/pi-envoy/test/attempt-orders-pi-transitions.ts, which their packages' s
 file's, so neither a package's `bun run test` nor the claude-envoy and pi-envoy jobs run them:
 those jobs keep the cell cover, the fast test, on every change they select.
 
+The model's own per-variant checks run in
+`packages/pi-shared/test/attempt-orders-models.ts`, also outside Bun's discovery.
+The required `ATTEMPT_ORDERS_MODEL_HOST` selects `claude`, `codex` or `pi`; a missing or invalid
+value refuses to load the file and names that variable.
+Each host's `//packages/pi-shared:bun_test_models_<host>` target sets it and runs pi-shared's one
+`test:models` script.
+The targets belong to `attempt-orders/orders`, the fixed pass, and check every variant's bounded
+paths, disjoint outcomes, transition and cell covers, seeded orders and selected-order legality.
+One more row per host checks that its cell covers witness every `/order` cell that lists it.
+The source and recovery cells' witness-title check and the other light rows stay in
+`packages/pi-shared/test/attempt-orders.test.ts`, in pi-shared's `test:main` lane.
+`test:models` sets a 480000 ms row guard and loads the row-deadline preload; the guard ends a hung
+row when the script runs on its own.
+In CI the workflow's 480 s bound on each target starts before Bun does, so it ends a hung row
+first; the leg's bound is 10 minutes.
+The daily `orders-new-seed` pass runs only the host drivers, since its new seed changes no model
+row.
+
 Oh My Pi's script runs `packages/pi-envoy/test/attempt-orders-pi-batches.ts`, which runs the shard's
 orders in batches of at most 300, one after another, each a `bun test` process of its own.
 Each simulated process of an order loads the extension afresh, and Bun keeps every module a
 process loads until that process ends, so one process of a whole shard grew about 3 MiB an order
-(1,448 MiB at 304 orders in a pod); a run's peak is one batch's, however many orders its shard
-holds.
+(1,448 MiB at 304 orders in a pod); a batch process's peak is one batch's, however many orders its
+shard holds.
 Each batch registers only its own orders, each a row of its own under the same 60 s guard and
 row-deadline preload.
 The launcher picks the seed once, also for the daily random-only pass, and hands it to every
@@ -2484,6 +2503,32 @@ batch.
 It writes the one JUnit report Bazel asks for, holding every batch's rows, and the run fails when
 a batch fails, ends without a report, or reports other rows than its orders or a skipped row; the
 later batches still run.
+
+The launcher holds the whole shard's plan while each batch runs, so a shard's peak is that plan
+beside one batch.
+After its batches it prints one `pi-shard-memory` line, a JSON object
+(`packages/pi-envoy/test/attempt-orders-pi-batches.ts#ShardMemory`).
+On Linux its `sampled_peak_tree_rss_bytes` is that peak as sampled: the largest sum of VmRSS over
+the launcher and every live process below it, each found by the PPid of its `/proc/<pid>/status`,
+in samples the launcher takes every 50 ms (`sample_interval_ms`) while it awaits a batch;
+`samples` counts them and `sampling_window_ms` is the time they span.
+A page two of those processes share counts once for each.
+The sum holds the launcher and its descendants only: the processes above the launcher, `bun run`
+and `bazel/bun/runner.sh` among them, and the leg's other processes are not in it.
+No sample falls while the launcher builds the plan or reads a batch's report, since its timer fires
+only while its event loop is idle: `launcher_vmhwm_after_plan_bytes`, the kernel's high-water mark
+of the launcher's own RSS once the plan is built, holds the planning peak, and
+`launcher_vmhwm_bytes` the launcher's own peak over the run.
+`child_max_rss_bytes` is the largest maxRSS that Bun reports in the resource usage of a batch
+process once it has exited.
+It is the runtime's figure, not one the launcher measures for a batch alone, and it shows nothing
+of the tree's sum.
+A value no read gave is null, `unavailable` says why the peak has none (a host without `/proc`, or
+no sample that could read the launcher), `metric_errors` holds the first failed read of each kind,
+and none of it changes a batch's verdict.
+The first CI run of this launcher gives a full CI shard's figure: that line in the test.log of a
+`bun_test_orders_pi_<index>` target of the fixed pass, in the `bazel-bep-attempt-orders-orders-<n>`
+artifact of the leg that ran the target.
 
 Each Bazel order target runs one shard of one host. The partition is fixed and part of the tests
 (`packages/pi-shared/test/attempt-order-shards.ts#shardPlan`): the target's `ATTEMPT_ORDERS_SHARD`,
@@ -2516,48 +2561,75 @@ the daily run runs it whole with every other job
 The job shares ci-job-pi-shared.yaml (#two-jobs-that-call-one-file) and runs on ubuntu-24.04-arm.
 No leg installs Oh My Pi or Claude Code, since the drivers stand in for each host process.
 
-The packages' `bun_test_orders_<host>_<index>` targets hold the immutable 2/1/3 host shards.
-The workflow declares two Bazel units over the same targets, `attempt-orders/orders[6]` for
-the fixed seed and `attempt-orders/orders-new-seed[6]` for the daily second pass.
-Their 6 physical shares each run one order target; the first also checks the `_steps` target,
-which sorts before the host targets. Display names say `share`, since the selector assigns the
-reached target labels, while each target fixes its host and `ATTEMPT_ORDERS_SHARD`.
+The packages' `bun_test_orders_<host>_<index>` targets hold the immutable 17/3/24 host shards.
+The workflow declares two Bazel units of 47 physical shares each.
+`attempt-orders/orders[47]`, the fixed pass, holds those 44 targets, the three
+`bun_test_models_<host>` targets and the `_steps` target: 48 labels.
+`attempt-orders/orders-new-seed[47]`, the daily second pass, holds the 44 order targets and
+`_steps`: 45 labels.
+The job's matrix is the fixed pass's list of shares that have targets, and each share runs the
+fixed pass's step and, on the daily run, the new-seed pass's step.
+The selector sorts a unit's reached labels as strings and splits them into contiguous runs of
+equal count, the first ones one longer, over the unit's shares, or over as many shares as it has
+labels when it has fewer (`bazel/bazel-select.sh#share`).
+On a whole run the fixed pass's first share takes two labels, `_steps`, which sorts first, and the
+label after it, and each other share takes one; a run that reaches fewer labels gives each share
+one at most, so no share runs two heavy targets.
+The daily pass's 45 labels give its first 45 shares one each, `_steps` alone on the first, and its
+other two shares take none, so they run the fixed pass alone.
+The labels sort as strings (`bun_test_orders_claude_10` before `bun_test_orders_claude_2`), a run
+that reaches fewer labels splits only those, and the two passes split different lists, so the
+target a share runs is not fixed.
+Display names say `share`, since the selector assigns the reached target labels, while each
+order target fixes its host and `ATTEMPT_ORDERS_SHARD` and each model target fixes its host.
 The units have separate BEP artifacts, test logs and JUnit reports, so the new-seed pass cannot
-replace the fixed seed's evidence. Both execute through `.github/actions/bazel-test`.
+replace the fixed seed's evidence.
+Both execute through `.github/actions/bazel-test`.
 The fixed pass supplies `--test_env=ATTEMPT_ORDERS_SEED=2471`.
 The daily pass runs even after the fixed pass failed, supplies
 `--test_env=ATTEMPT_ORDERS_SELECTION=random`, and leaves the seed unset so the test draws and
-prints one. It explicitly passes `--nocache_test_results`, as the base `ci` configuration also
-does, so it tests a fresh seed rather than reading an earlier result.
+prints one. It explicitly passes `--nocache_test_results`, so it tests a fresh seed rather than
+reading an earlier result; the fixed pass keeps Bazel's input-keyed test-result reuse.
 
-A leg's `timeout-minutes` is 10, the most any leg may take, and each Bazel shard execution is
-bounded at 480 s (`--test_timeout=480`). The shard counts, 2 for Claude Code, 1 for Codex and 3
-for Oh My Pi, are the targets' denominators, and CI run 48235630830 at 1aa3c1a3 sets them: a
+A leg's `timeout-minutes` is 10, the most any leg may take, and each Bazel target execution is
+bounded at 480 s (`--test_timeout=480`).
+The shard counts, 17 for Claude Code, 3 for Codex and 24 for Oh My Pi, are the order targets'
+denominators.
+They are provisional: no CI run has yet finished every target at these counts, and the leg times
+of the first that does set the final counts, the fewest shards that keep every target under
+480 s and every leg under 10 minutes.
+They rest on runs outside CI, in Jobs of the cluster's builds namespace at seed 2471, on covers of
+303,921 Claude Code, 23,245 Codex and 72,261 Oh My Pi orders: each of 24 Claude Code, 8 Codex and
+64 Oh My Pi shards passed, in 139 to 290 s, 129 to 197 s and 63 to 168 s a shard (4,827 s, 1,278 s
+and 5,905 s in all), and the three model targets passed in 283.8 s (Claude Code), 23.8 s (Codex)
+and 70.2 s (Oh My Pi).
+No margin under CI's 480 s bound follows from those Job times.
+CI run 48348607109 at f53c2ad6 ran the same covers at 2, 1 and 3 shards: five of its six targets
+reached the 480 s bound, and the sixth its leg's 10 minutes.
+
+Those earlier counts, 2, 1 and 3, were set on smaller covers by CI run 48235630830 at 1aa3c1a3: a
 pull request's run on ubuntu-24.04-arm of six Claude Code, one Codex and nine Oh My Pi targets,
-one a leg. Bazel's `PASSED in` time of a target there was 52.4 to 74.3 s for Claude Code's six
-(413.5 s in all), 82.3 s for Codex's one and 55.0 to 71.4 s for Oh My Pi's nine (566.3 s in
-all), and a leg, from its job's start to its end, took 81 to 107 s, 122 s and 82 to 109 s;
-setup and reporting take about 30 to 40 s of each leg.
-Each count keeps a target's time under half of the 480 s bound, so a runner up to twice as slow as
-that run's still finishes: Claude Code's 413.5 s on 2 targets is about 207 s a target, and Codex's
-82.3 s stays on 1.
-Oh My Pi's 566.3 s on 3 is about 189 s a target, and its batches add a Bun start each: in a pod a
-batch of 300 spent about 2 s outside its rows (shard 0/8 of seed 2471: 9 batches, 117.5 s, of
-which the rows took 98.8 s), and a target of about 6,540 orders is 22 batches.
-At CI's row speed, 28.9 ms an order against the pod's 40.3, that is about 30 s more, about 220 s
-a target.
-The first CI run of the batched launcher measures it.
-The 6 targets run on 6 legs.
+one a leg.
+Bazel's `PASSED in` time of a target there was 52.4 to 74.3 s for Claude Code's six (413.5 s in
+all), 82.3 s for Codex's one and 55.0 to 71.4 s for Oh My Pi's nine (566.3 s in all), and a leg,
+from its job's start to its end, took 81 to 107 s, 122 s and 82 to 109 s; setup and reporting
+took about 30 to 40 s of each leg.
+Oh My Pi's rows there took 28.9 ms an order, against 40.3 in a pod.
+Each batch of Oh My Pi's launcher adds a Bun start: in a pod a batch of 300 spent about 2 s
+outside its rows (shard 0/8 of seed 2471: 9 batches, 117.5 s, of which the rows took 98.8 s).
 
-At cb323824 the transition covers hold 66,727 orders for Claude Code (13,923, 24,858, 13,973
-and 13,973 for plain/bridge, plain/mod-prompt, command/bridge and command/mod-prompt), 6,535 for
-Codex (5,684 plain and 851 command) and 18,218 for Oh My Pi (11,965 plain and 6,253 command).
-Each variant's seeded orders are 8% of its cover's, rounded down to hundreds for Claude Code and
-Oh My Pi and to tens for Codex (each test file's `RANDOM_ORDERS`): 5,200, 510 and 1,400 for the
-three hosts. A seeded order is a full one, on average 1.00 to 1.13 times as long as its variant's
-cover orders, so the seeded orders add 7.6% to 8.6% of each variant's cover steps (a count, in an
-agent pod on 2026-12-08, of each variant's cover and seed 2471's orders and their mean lengths at
-cb323824). Those are the model's steps, not time, and they show nothing of the bound, which is on
+Each variant's count of seeded orders is fixed (each test file's `RANDOM_ORDERS`), 5,200, 510 and
+1,400 in all for the three hosts.
+The counts were 8% of each variant's cover at cb323824, rounded down to hundreds for Claude Code
+and Oh My Pi and to tens for Codex, when the covers held 66,727 orders for Claude Code (13,923,
+24,858, 13,973 and 13,973 for plain/bridge, plain/mod-prompt, command/bridge and
+command/mod-prompt), 6,535 for Codex (5,684 plain and 851 command) and 18,218 for Oh My Pi
+(11,965 plain and 6,253 command).
+A seeded order is a full one; there it was on average 1.00 to 1.13 times as long as its variant's
+cover orders, so the seeded orders added 7.6% to 8.6% of each variant's cover steps (a count, in
+an agent pod on 2026-12-08, of each variant's cover and seed 2471's orders and their mean lengths
+at cb323824).
+Those are the model's steps, not time, and they show nothing of the bound, which is on
 time: the seeded orders may add a tenth of the cover's time. So each leg prints, for each variant,
 how many of its transition-cover orders and of its seeded orders passed and the milliseconds each
 took (`Completed ... orders for <host>/<kind>/<mode>: <n> transition-cover orders in <ms> ms, <n>
@@ -2566,6 +2638,7 @@ bazel-bep-attempt-orders-orders-<n> artifact) the seeded orders took, as a share
 time, 5.5%, 6.1%, 6.0% and 7.7% for Claude Code's plain/bridge, plain/mod-prompt,
 command/bridge and command/mod-prompt, 8.2% and 5.4% for Codex's plain and command, and 7.2%
 and 7.6% for Oh My Pi's plain and command: every variant is under the tenth.
+In the Jobs above, on covers of 303,921, 23,245 and 72,261 orders, they took 1.44% to 2.18%.
 Oh My Pi's launcher prints those lines for the whole shard, from the times its batches' reports
 give their rows, and then the batches' total time beside their rows' time.
 Claude Code's and Codex's scripts retain their 8-minute single named-test guard; Oh My Pi's

@@ -1,0 +1,305 @@
+/**
+ * CI's attempt-orders job runs this file once per host through package.json's test:models, with
+ * ATTEMPT_ORDERS_MODEL_HOST naming the host. Its name keeps it out of normal Bun discovery, so
+ * pi-shared's own test lanes do not run these rows.
+ */
+import { expect, test } from "bun:test";
+import { isDeepStrictEqual } from "node:util";
+import {
+  ATTEMPT_HOSTS,
+  ATTEMPT_KINDS,
+  type AttemptOrder,
+  type AttemptState,
+  advanceOrderState,
+  expectedOutcome,
+  formatOrderStep,
+  handoffModesFor,
+  initialOrderState,
+  modelExpectation,
+  modelStateName,
+  nextOrderSteps,
+  ORDER_ATTEMPT_CELLS,
+  ORDER_OUTCOMES,
+  type OrderModelState,
+  type OrderStep,
+  type OrderVariant,
+  orderStateKey,
+  settleOrderState,
+} from "../src/attempt-table";
+import {
+  cellCover,
+  formatOrder,
+  formatSelectedOrder,
+  orderCoverage,
+  orderSummary,
+  ordersFor,
+  randomOrder,
+  randomOrders,
+  runOrder,
+  selectionSummary,
+  transitionCover,
+  witnessOrder,
+} from "./attempt-orders";
+import { ReferenceDriver } from "./attempt-orders-reference";
+
+const host = ATTEMPT_HOSTS.find((name) => name === process.env.ATTEMPT_ORDERS_MODEL_HOST);
+if (host === undefined)
+  throw new Error("Set ATTEMPT_ORDERS_MODEL_HOST to claude, codex or pi to run the model rows");
+
+/**
+ * An independent walk of the reference machine, not of ordersFor's graph: its own
+ * state identities from orderStateKey, each state's allowed steps by label, and the
+ * `/order` cells those steps take.
+ */
+interface ModelWalk {
+  readonly next: readonly ReadonlyMap<
+    string,
+    { readonly step: OrderStep; readonly target: number }
+  >[];
+  readonly names: readonly AttemptState[];
+  readonly transitions: number;
+  readonly cells: ReadonlySet<string>;
+}
+function walkModel(variant: OrderVariant): ModelWalk {
+  const ids = new Map<string, number>();
+  const pending: (OrderModelState | undefined)[] = [];
+  const names: AttemptState[] = [];
+  const intern = (state: OrderModelState): number => {
+    const key = orderStateKey(state);
+    const known = ids.get(key);
+    if (known !== undefined) return known;
+    ids.set(key, pending.length);
+    pending.push(state);
+    names.push(modelStateName(state));
+    return pending.length - 1;
+  };
+  intern(initialOrderState());
+  const next: Map<string, { step: OrderStep; target: number }>[] = [];
+  const cells = new Set<string>();
+  let transitions = 0;
+  for (let id = 0; id < pending.length; id++) {
+    const state = pending[id];
+    if (state === undefined) throw new Error(`State ${id} was walked twice`);
+    pending[id] = undefined;
+    const steps = new Map<string, { step: OrderStep; target: number }>();
+    for (const step of nextOrderSteps(state, variant).steps) {
+      const target = intern(advanceOrderState(state, step, variant));
+      steps.set(formatOrderStep(step), { step, target });
+      cells.add(`${names[id]}/${step.event}/order`);
+      transitions++;
+    }
+    next.push(steps);
+  }
+  return { next, names, transitions, cells };
+}
+interface Taken {
+  readonly transitions: Set<string>;
+  readonly states: Set<number>;
+  readonly cells: Set<string>;
+}
+const initialFrame: OrderStep = { event: "frame", generation: 0, occurrence: 1 };
+/** Take one order through the independent walk, refusing any step the walk does not allow. */
+function replay(walk: ModelWalk, order: AttemptOrder, taken: Taken): void {
+  if (!isDeepStrictEqual(order[0], initialFrame))
+    throw new Error(`An order must start with the initial frame: [${formatOrder(order)}]`);
+  let id = 0;
+  taken.states.add(id);
+  for (const [position, step] of order.entries()) {
+    const label = formatOrderStep(step);
+    const allowed = walk.next[id].get(label);
+    if (allowed === undefined || !isDeepStrictEqual(allowed.step, step))
+      throw new Error(
+        `${label} is no allowed step after [${formatOrder(order.slice(0, position))}]`
+      );
+    taken.transitions.add(`${id} ${label}`);
+    taken.cells.add(`${walk.names[id]}/${step.event}/order`);
+    id = allowed.target;
+    taken.states.add(id);
+  }
+}
+const orderCells = new Set(ORDER_ATTEMPT_CELLS.map((cell) => cell.key));
+const orderCellHosts = new Map(ORDER_ATTEMPT_CELLS.map((cell) => [cell.key, cell.hosts]));
+
+for (const kind of ATTEMPT_KINDS) {
+  for (const mode of handoffModesFor(host)) {
+    test(`${host}/${kind}/${mode}: all bounded order paths are unique, covered and have one outcome`, () => {
+      const generated = ordersFor(host, kind, mode);
+      const variant = { host, kind, mode };
+      const rows = ORDER_OUTCOMES.filter(
+        (row) => row.hosts.includes(host) && row.kinds.includes(kind) && row.modes.includes(mode)
+      );
+      const reachedOutcomes = new Set<string>();
+      const reachedCells = new Set<string>();
+      // Induction over the DAG checks the complete path tree, not a sample of it:
+      // unique outgoing identities give unique orders; every allowed edge is present;
+      // each node's exact path count includes itself and every outgoing suffix.
+      for (const node of generated.graph) {
+        const choices = nextOrderSteps(node.state, variant);
+        const labels = node.edges.map((edge) => formatOrderStep(edge.step));
+        if (new Set(labels).size !== labels.length)
+          throw new Error(`Duplicate next boundary at ${orderStateKey(node.state)}`);
+        if (!isDeepStrictEqual(labels, choices.steps.map(formatOrderStep)))
+          throw new Error("A causal extension was dropped");
+        const count =
+          (node.state.framed ? 1n : 0n) +
+          node.edges.reduce((sum, edge) => sum + edge.target.paths, 0n);
+        if (count !== node.paths) throw new Error(`Path count mismatch: ${count} != ${node.paths}`);
+        for (const edge of node.edges)
+          reachedCells.add(`${modelStateName(node.state)}/${edge.step.event}/order`);
+        if (!node.state.framed) continue;
+        const final = settleOrderState(node.state, variant);
+        const observed = modelExpectation(final, kind);
+        const matches = rows.filter((row) => isDeepStrictEqual(row.expect, observed));
+        if (matches.length !== 1)
+          throw new Error(
+            `${host}/${kind}/${mode}: ${matches.length} outcomes for ${JSON.stringify(observed)} after ${witnessOrder(node).map(formatOrderStep).join(" → ")}`
+          );
+        if (!reachedOutcomes.has(matches[0].key)) {
+          expect(rows.filter((row) => row.when(final)).map((row) => row.key)).toEqual([
+            matches[0].key,
+          ]);
+          reachedOutcomes.add(matches[0].key);
+        }
+      }
+      // Behavioral coverage obligations prevent loss of the live frame/pass races.
+      expect(reachedCells.has("accept-open/redeliver/order")).toBe(true);
+      expect(reachedCells.has("accept-open/pass/order")).toBe(true);
+      expect(reachedCells.has("restored-unwritten-no-live-hold/pass/order")).toBe(true);
+      if (host !== "codex")
+        expect(reachedCells.has("restored-unwritten-no-live-hold/stop/order")).toBe(true);
+      if (kind === "command" && host !== "codex") {
+        expect(reachedCells.has("command-started/restart/order")).toBe(true);
+        expect(reachedCells.has("command-interrupted/pass/order")).toBe(true);
+      }
+      // Each reached cell names this host among those it applies to.
+      expect([...reachedCells].filter((cell) => !orderCellHosts.get(cell)?.includes(host))).toEqual(
+        []
+      );
+      // Also exercise the iterator itself. The DAG proof above covers ALL paths;
+      // this finite window detects an iterator that repeats or mutates yielded arrays.
+      const seen = new Set<string>();
+      for (const order of generated.orders) {
+        const key = order.map(formatOrderStep).join(" → ");
+        if (seen.has(key)) throw new Error(`Iterator repeated ${key}`);
+        seen.add(key);
+        if (seen.size === 128) break;
+      }
+      expect(BigInt(seen.size) <= generated.count).toBe(true);
+      console.log(orderSummary(generated));
+      console.log(
+        `${host}/${kind}/${mode}: ${reachedCells.size} state/event cells reached; ${reachedOutcomes.size} disjoint outcome rows reached`
+      );
+    });
+  }
+}
+
+for (const kind of ATTEMPT_KINDS) {
+  for (const mode of handoffModesFor(host)) {
+    test(`${host}/${kind}/${mode}: the covers take every edge and cell, seeded random orders replay, and every selected order is legal`, async () => {
+      const variant = { host, kind, mode };
+      const generated = ordersFor(host, kind, mode);
+      const walk = walkModel(variant);
+      const transitions = transitionCover(generated);
+      const cells = cellCover(generated);
+      for (const cover of [transitions, cells]) {
+        const taken: Taken = {
+          transitions: new Set(),
+          states: new Set(),
+          cells: new Set(),
+        };
+        const targets = cover.selection === "transition-cover" ? taken.transitions : taken.cells;
+        for (const [index, order] of cover.orders.entries()) {
+          const before = targets.size;
+          replay(walk, order, taken);
+          if (targets.size === before)
+            throw new Error(`${formatSelectedOrder(cover, index)}\ntakes nothing new`);
+        }
+        // Complete against the independent walk; the counts themselves are measurements.
+        if (cover.selection === "transition-cover") {
+          expect(taken.transitions.size).toBe(walk.transitions);
+          expect(taken.states.size).toBe(walk.names.length);
+        }
+        expect([...taken.cells].sort()).toEqual([...walk.cells].sort());
+        expect([...taken.cells].filter((cell) => !orderCells.has(cell))).toEqual([]);
+        expect(orderCoverage(generated, cover.orders)).toEqual({
+          orders: cover.orders.length,
+          steps: cover.orders.reduce((sum, order) => sum + order.length, 0),
+          longest: cover.orders.reduce((longest, order) => Math.max(longest, order.length), 0),
+          transitions: { covered: taken.transitions.size, total: walk.transitions },
+          states: { covered: taken.states.size, total: walk.names.length },
+          cells: { covered: taken.cells.size, total: walk.cells.size },
+        });
+        console.log(selectionSummary(generated, cover));
+      }
+      // runOrder's expectation lookup finds exactly one outcome row for each cell-cover order,
+      // and a stand-in host that does what the reference does passes each of them, its every
+      // request arriving at the step after which the reference makes it.
+      for (const order of cells.orders) {
+        expectedOutcome(order, host, kind, mode);
+        await runOrder(order, new ReferenceDriver(variant));
+      }
+      // A graph built afresh selects the same orders in the same sequence.
+      const rebuilt = ordersFor(host, kind, mode);
+      expect(isDeepStrictEqual(transitionCover(rebuilt).orders, transitions.orders)).toBe(true);
+      expect(isDeepStrictEqual(cellCover(rebuilt).orders, cells.orders)).toBe(true);
+
+      const seed = 0x5eed;
+      const count = 64;
+      const drawn = randomOrders(variant, { seed, count });
+      expect(drawn.orders).toHaveLength(count);
+      expect(isDeepStrictEqual(randomOrders(variant, { seed, count }).orders, drawn.orders)).toBe(
+        true
+      );
+      expect(
+        isDeepStrictEqual(randomOrders(variant, { seed: seed + 1, count }).orders, drawn.orders)
+      ).toBe(false);
+      for (const [index, order] of drawn.orders.entries()) {
+        expect(randomOrder(variant, seed, index)).toEqual(order);
+        expect(order[0]).toEqual(initialFrame);
+        let state = initialOrderState();
+        for (const [position, step] of order.entries()) {
+          if (
+            !nextOrderSteps(state, variant).steps.some((allowed) =>
+              isDeepStrictEqual(allowed, step)
+            )
+          )
+            throw new Error(
+              `${formatSelectedOrder(drawn, index)}\nstep ${position} is not allowed`
+            );
+          state = advanceOrderState(state, step, variant);
+        }
+        if (nextOrderSteps(state, variant).steps.length > 0)
+          throw new Error(`${formatSelectedOrder(drawn, index)}\nstops before the model's end`);
+        expectedOutcome(order, host, kind, mode);
+      }
+      const label = formatSelectedOrder(drawn, count - 1);
+      expect(label).toContain(`random seed ${seed} order ${count - 1} of ${count}`);
+      expect(label).toContain(`randomOrder(${JSON.stringify(variant)}, ${seed}, ${count - 1})`);
+      expect(label).toContain(formatOrder(drawn.orders[count - 1]));
+      console.log(selectionSummary(generated, drawn));
+    });
+  }
+}
+
+test(`${host}: every /order cell of the attempt table has a cell-cover order`, () => {
+  const covered = new Set<string>();
+  for (const kind of ATTEMPT_KINDS) {
+    for (const mode of handoffModesFor(host)) {
+      const variant = { host, kind, mode };
+      for (const order of cellCover(ordersFor(host, kind, mode)).orders) {
+        let state = initialOrderState();
+        for (const step of order) {
+          covered.add(`${modelStateName(state)}/${step.event}/order`);
+          state = advanceOrderState(state, step, variant);
+        }
+      }
+    }
+  }
+  const unresolved: string[] = [];
+  for (const cell of ORDER_ATTEMPT_CELLS) {
+    if (!cell.hosts.includes(host)) continue;
+    if (!covered.has(cell.key))
+      unresolved.push(`${cell.key}: no cell-cover order of ${host} takes it`);
+  }
+  expect(unresolved).toEqual([]);
+});
