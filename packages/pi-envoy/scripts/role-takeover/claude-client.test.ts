@@ -204,7 +204,10 @@ for (const row of [
   },
 ]) {
   test(`${row.name} fails startup without a retry or ready:true`, async () => {
-    const client = start(row.replies, { startupStage: row.startupStage });
+    const client = start(
+      row.replies,
+      row.startupStage === undefined ? {} : { startupStage: row.startupStage }
+    );
     const response = await client.next();
     const reply = row.replies.at(-1);
     expect(response).toMatchObject({
