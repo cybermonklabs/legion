@@ -19,7 +19,7 @@ import {
 } from "./model-requests";
 
 /** The contract this build states on every request (`Legion-Plugin-Contract`). */
-export const CONTRACT = 60;
+const CONTRACT = 60;
 
 export const ROLE_SESSION = "ses_implementer_208";
 export const SUBAGENT_SESSION = "ses_subagent_of_208";
@@ -253,12 +253,12 @@ export function reporterOn(
 /** More warnings than any row writes (the rig's `log`). */
 const WARNINGS_OF_A_LOOP = 1_000;
 
-export interface Posted {
+interface Posted {
   readonly route: string;
   readonly body: Record<string, unknown>;
 }
 
-export interface LoggedWarning {
+interface LoggedWarning {
   readonly message: string;
   readonly context: Record<string, unknown> | undefined;
 }

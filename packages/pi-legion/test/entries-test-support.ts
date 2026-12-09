@@ -170,7 +170,7 @@ export function createPi(
 }
 
 /** The two entries a file's `beforeAll` loads. */
-export interface LoadedEntries {
+interface LoadedEntries {
   readonly envoyExtension: typeof EnvoyEntry.default;
   readonly legionExtension: typeof LegionEntry.default;
 }
