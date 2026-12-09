@@ -876,26 +876,9 @@ jobs:
     strategy:
       # One part's failure leaves the others running, so each gives its own result.
       fail-fast: false
+      # Throwaway measurement matrix: run only the single 1,024-plan shard part.
       matrix:
-        part: [fixture-simulate, fixture-tlc, airlock-fuzz]
-        # The `models` input names the models whose parts run; empty, it names every model.
-        exclude:
-          - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-simulate' || '' }}
-          - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-tlc' || '' }}
-          - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' airlock ') && 'airlock-fuzz' || '' }}
-        # plan-workflow's 21 approved-only parts: tests/models/plan-workflow/README.md, "The deep run's parts".
-        include: ${{ fromJSON(inputs.models != '' && !contains(format(' {0} ', inputs.models), ' plan-workflow ') && '[]' || '[
-          {"part":"plan-workflow-setups-approved"},
-          {"part":"plan-workflow-shard-approved-0"},{"part":"plan-workflow-shard-approved-1"},{"part":"plan-workflow-shard-approved-2"},
-          {"part":"plan-workflow-shard-approved-3"},{"part":"plan-workflow-shard-approved-4"},{"part":"plan-workflow-shard-approved-5"},
-          {"part":"plan-workflow-shard-approved-6"},{"part":"plan-workflow-shard-approved-7"},{"part":"plan-workflow-shard-approved-8"},
-          {"part":"plan-workflow-shard-approved-9"},{"part":"plan-workflow-shard-approved-10"},{"part":"plan-workflow-shard-approved-11"},
-          {"part":"plan-workflow-shard-approved-12"},{"part":"plan-workflow-shard-approved-13"},{"part":"plan-workflow-shard-approved-14"},
-          {"part":"plan-workflow-shard-approved-15"},
-          {"part":"plan-workflow-corpus-INFRA-4681-normal-approved"},
-          {"part":"plan-workflow-corpus-INFRA-3193-normal-approved"},
-          {"part":"plan-workflow-corpus-INFRA-3585-normal-approved"},
-          {"part":"plan-workflow-simulator-approved"}]') }}
+        part: [plan-workflow-shard-approved-0]
     # Each part's own limit, read off its leg: the simulator's 200000 samples took 40 s in a pod; TLC's
     # search of the fixture is seconds after the JRE's and Apalache's installs and the server's
     # start; the fuzz part fuzzes for 30 minutes after the build of the model and of the comparison.
@@ -907,6 +890,8 @@ jobs:
       BAZEL_UNIT: formal-models-deep/formal-models-deep
       BAZEL_TARGETS: //.github/ci/jobs:formal-models-deep_steps
     steps:
+      - name: Record measurement job start time
+        run: echo "MEASURE_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1074,7 +1059,8 @@ jobs:
         run: |
           module=shards/${TEXT}_$SHARD.qnt
           mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module")
-          ../../../.github/scripts/quint-check.sh tlc hold "$module" "$RUNNER_TEMP/traces/shard-$TEXT-$SHARD.json" "${properties[@]}"
+          set -o pipefail
+          ../../../.github/scripts/quint-check.sh tlc hold "$module" "$RUNNER_TEMP/traces/shard-$TEXT-$SHARD.json" "${properties[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-measurement.log"
       - id: check-plan-workflow-corpus
         name: Hold HOLDS and CORPUS_KEEPS on ${{ env.PLAN }} in the text ${{ env.TEXT }}
         if: ${{ !cancelled() && env.KIND == 'corpus' }}
@@ -1113,3 +1099,19 @@ jobs:
         with:
           config: ${{ secrets.dispatch_results }}
           outcomes: ${{ steps.outcomes.outputs.outcomes }}
+      - name: Print shard measurement summary
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/shard-measurement.log"
+          compile_s=$(sed -n 's/.*transpiled in \([0-9]*\) s.*/\1/p' "$log" 2>/dev/null | tail -n 1 || true)
+          tlc_line=$(grep -E 'TLC ended in [0-9]+ s' "$log" 2>/dev/null | tail -n 1 || true)
+          tlc_s=$(printf '%s\n' "$tlc_line" | sed -n 's/.*TLC ended in \([0-9]*\) s.*/\1/p' || true)
+          distinct=$(printf '%s\n' "$tlc_line" | sed -n 's/.*; \([0-9,]*\) distinct states.*/\1/p' || true)
+          total_s=$(( $(date +%s) - ${MEASURE_JOB_STARTED:-$(date +%s)} ))
+          echo "=== deep shard measurement summary ($MATRIX_PART) ==="
+          echo "patched_compile_wall_seconds=${compile_s:-missing}"
+          echo "tlc_wall_seconds=${tlc_s:-missing}"
+          echo "distinct_states=${distinct:-missing}"
+          echo "job_total_wall_seconds=${total_s}"
+        env:
+          MATRIX_PART: ${{ matrix.part }}
