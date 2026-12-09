@@ -86,7 +86,9 @@ type Keys struct {
 	// (DefaultKeysMinRefresh).
 	MinRefresh time.Duration
 	// FetchTimeout bounds one key-set read, which runs detached from the caller that started it:
-	// a caller that hangs up ends only its own wait (DefaultKeysFetchTimeout).
+	// a caller that hangs up ends only its own wait (DefaultKeysFetchTimeout). A test's arm
+	// (WithWaitArm) replaces this bound: a Keys built with one bounds each read by what the arm
+	// gives in its place, and hands the arm FetchTimeout as the production bound.
 	FetchTimeout time.Duration
 	// FailureSpacing is how long a failed read answers for, with no new read, until a read
 	// succeeds; and how soon after it a key id the failed read was looking for may prompt another
@@ -98,8 +100,9 @@ type Keys struct {
 	// Now is the clock a set's age and the spacing of its reads are read on (Lifetime,
 	// MinRefresh, FailureSpacing): nil, as NewKeysAt leaves it, reads time.Now. A test that ages
 	// a set hands it a clocktest.Fake's Now and moves the fake past Lifetime + MinRefresh, rather
-	// than waiting that age out on the machine's own clock. FetchTimeout is not read on it: it
-	// bounds a real network read.
+	// than waiting that age out on the machine's own clock. A read's bound, FetchTimeout or what
+	// a test's arm (WithWaitArm) gives in its place, is not read on it: it bounds a real network
+	// read.
 	Now func() time.Time
 
 	jwksURI string
