@@ -224,6 +224,9 @@ func TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry(t *testing.T) {
 func TestALoginWakesTheEnrollmentOfASessionRegisteredWithoutACredential(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
+	// Pin the caller by pid: this tests the login's wake, not socket peer discovery,
+	// which needs SO_PEERPIDFD and is unavailable on gVisor.
+	r.callerPID.Store(int64(os.Getpid()))
 	if reg := r.call(t, Request{Op: "register"}); !reg.OK || reg.Code != CodeNoCredential {
 		t.Fatalf("register with no credential: %+v", reg)
 	}
