@@ -9,7 +9,8 @@
 #          when GitHub refuses the label a large pull request needs.
 #   lead   runs the suites unless an older run of the workflow at the same head has a ci-ok
 #          still open or passed, which it follows; a run of another workflow, a newer run and a
-#          failed one are no reason to follow, and a refused read runs the suites.
+#          failed one are no reason to follow. A refused read runs the suites.
+#          Incomplete history makes lead fail without a decision.
 #   hold   the job named ci-ok of large-pr-lanes.yaml concludes exactly as `approval / ci-ok`
 #          does, waits while that job is absent, and while it is queued or running through any
 #          number of reads with every other job ended, reads an earlier attempt's verdict only
@@ -17,16 +18,20 @@
 #          skipped it concludes as the ci-ok of the run it follows, or fails when no run is left
 #          to follow; and it fails when the caller never starts.
 #
-# Each case runs the real script with a stand-in `gh` first on PATH, which answers each read of
-# the jobs and runs routes from a JSON answer through the script's own `--jq`, as gh does, the
-# jobs a page at a time, and records each write it is sent.
+# Each case runs the script with a stand-in `gh` first on PATH.
+# The run-list read passes no --jq. The stand-in returns raw pages under --paginate and page one without it.
+# It applies --jq to other reads, pages the jobs, and records each write.
 #
 # Run from anywhere: .github/scripts/large-pr-lanes.test.sh
+# Set LARGE_PR_LANES_SCRIPT to test a copy instead of the script beside this file.
+# The copy must sit beside gh-read.sh and workflow-run-pages.jq.
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# LARGE_PR_LANES_SCRIPT names the script under test instead of the one beside this file.
+lanes_script=${LARGE_PR_LANES_SCRIPT:-"$script_dir/large-pr-lanes.sh"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -41,9 +46,12 @@ cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "\$*" >> "$work/calls"
-filter=.
+filter=. paginate=false
 args=("\$@")
-for ((i = 0; i < \${#args[@]}; i++)); do [ "\${args[i]}" = --jq ] && filter=\${args[i + 1]}; done
+for ((i = 0; i < \${#args[@]}; i++)); do
+  [ "\${args[i]}" != --jq ] || filter=\${args[i + 1]}
+  [ "\${args[i]}" != --paginate ] || paginate=true
+done
 case "\$*" in
   *"--method POST repos/o/r/issues/7/labels -f labels[]=large-pr"*)
     if [ -e "$work/write-fails" ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi
@@ -55,7 +63,8 @@ case "\$*" in
     cat "$work/pull-size" ;;
   *"repos/o/r/actions/runs?event=pull_request_review&head_sha=abc&per_page=100"*)
     if [ -e "$work/runs-fail" ]; then echo "HTTP 502" >&2; exit 1; fi
-    jq -r "\$filter" "$work/head-runs.json" ;;
+    jq -cs --argjson all "\$paginate" 'if \$all then .[] else .[0] end' "$work/head-runs.json" |
+      jq -r "\$filter" ;;
   *"repos/o/r/actions/runs/"*"/jobs?filter=latest&per_page="*)
     # One answer per read of each run, reads-<run>/1, /2, ...; past the last, the last again.
     # Each answer is paged as GitHub pages it, per_page jobs to a page, and the script's --jq
@@ -79,8 +88,6 @@ case "\$*" in
       echo "gh: Server Error (HTTP 502)" >&2
       exit 1
     fi
-    paginate=false
-    case " \$* " in *" --paginate "*) paginate=true ;; esac
     jq -c --argjson per "\$per_page" --argjson all "\$paginate" \
       '[.jobs as \$j | range(0; [\$j | length, 1] | max; \$per) as \$at | {jobs: \$j[\$at:\$at + \$per]}]
        | if \$all then . else .[:1] end | .[]' "$work/reads-\$run/\$n" |
@@ -95,7 +102,7 @@ chmod +x "$work/bin/gh"
 reset() {
   rm -rf "$work/calls" "$work/writes" "$work/write-fails" "$work/pull-size" "$work"/reads-* \
     "$work"/read-count-* "$work/runs-fail" "$work/output"
-  printf '{"workflow_runs": []}\n' > "$work/head-runs.json"
+  printf '{"total_count": 0, "workflow_runs": []}\n' > "$work/head-runs.json"
 }
 writes() { [ -e "$work/writes" ] && tr '\n' ' ' < "$work/writes" || echo ""; }
 call_count() { [ -e "$work/calls" ] && wc -l < "$work/calls" | tr -d ' ' || echo 0; }
@@ -117,7 +124,7 @@ event() {
 run_label() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_EVENT_PATH="$work/event.json" \
-    GH_RETRY_SECONDS=0 "$script_dir/large-pr-lanes.sh" label 2>&1)
+    GH_RETRY_SECONDS=0 "$lanes_script" label 2>&1)
   status=$?
   set -e
 }
@@ -221,14 +228,39 @@ head_runs() {
   for spec in "$@"; do
     if [ "$spec" = "${spec%%=*}" ]; then spec="$spec=.github/workflows/large-pr-lanes.yaml"; fi
     jq -n --arg id "${spec%%=*}" --arg path "${spec#*=}" '{id: ($id | tonumber), path: $path}'
-  done | jq -s '{workflow_runs: .}' > "$work/head-runs.json"
+  done | jq -s '{total_count: length, workflow_runs: .}' > "$work/head-runs.json"
+}
+
+# Synthetic pages use GitHub's list envelope with the count or ID defect each case specifies.
+head_run_pages() {
+  jq -nc --arg shape "$1" '
+    def page($total; $runs): {total_count: $total, workflow_runs: $runs};
+    def run($id): {id: $id, path: ".github/workflows/ci.yaml"};
+    if $shape == "short" then page(2; [run(42)])
+    elif $shape == "duplicates" then page(2; [run(42), run(42)])
+    elif $shape == "duplicates-complete" then page(1; [run(42), run(42)])
+    elif $shape == "duplicates-complete-pages" then page(1; [run(42)]), page(1; [run(42)])
+    elif $shape == "disagreeing" then page(2; [run(42)]), page(1; [run(43)])
+    elif $shape == "missing" then page(2; [run(42)]), (page(2; [run(43)]) | del(.total_count))
+    elif $shape == "negative" then page(-1; [])
+    elif $shape == "fractional" then page(0.5; [])
+    elif $shape == "string" then page("0"; [])
+    elif $shape == "null" then page(null; [])
+    elif $shape == "complete" then
+      page(101; [range(100; 200) | run(.)]),
+      page(101; [{id: 40, path: ".github/workflows/large-pr-lanes.yaml"}])
+    else
+      (if $shape == "exactly-1000" then 1000 else 1001 end) as $total
+      | range(0; 1000; 100) as $at
+      | page($total; [range($at; $at + 100) | run(. + 100)])
+    end' > "$work/head-runs.json"
 }
 
 run_hold() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
     GITHUB_RUN_ATTEMPT=${1:-1} CALLER=approval LARGE_PR_HOLD_POLL_SECONDS=0 GH_RETRY_SECONDS=0 \
-    LARGE_PR_HOLD_START_SECONDS=${START:-3600} timeout 30 "$script_dir/large-pr-lanes.sh" hold 2>&1)
+    LARGE_PR_HOLD_START_SECONDS=${START:-3600} timeout 30 "$lanes_script" hold 2>&1)
   status=$?
   set -e
 }
@@ -236,7 +268,7 @@ run_lead() {
   set +e
   : > "$work/output"
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 HEAD_SHA=abc \
-    GITHUB_OUTPUT="$work/output" GH_RETRY_SECONDS=0 "$script_dir/large-pr-lanes.sh" lead 2>&1)
+    GITHUB_OUTPUT="$work/output" GH_RETRY_SECONDS=0 "$lanes_script" lead 2>&1)
   status=$?
   set -e
 }
@@ -319,7 +351,42 @@ run_lead
 check "runs the suites rather than follow nothing" "$(is "$(output)" "run=true ")"
 check "and warns" "$(contains "$out" '::warning::GitHub refused the approval-time runs at abc')"
 check "with the remedy, naming this run and that the earlier ones it could not read come first" \
-  "$(contains "$out" 'first each earlier one whose ci-ok failed (the runs at this head could not be read or sorted, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
+  "$(contains "$out" 'first each earlier one whose ci-ok failed (the runs at this head could not be read, sorted or listed whole, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
+
+for shape in short duplicates duplicates-complete duplicates-complete-pages disagreeing missing negative fractional string null exactly-1000 capped; do
+  echo "case: lead and follower refuse a $shape run history without treating omission as failure"
+  case $shape in
+    missing|negative|fractional|string|null) cause='nonnegative integer total_count' ;;
+    disagreeing) cause='disagree on total_count' ;;
+    short) cause='incomplete workflow-run list' ;;
+    exactly-1000|capped) cause="reaches GitHub's filtered" ;;
+    duplicates*) cause='duplicate workflow-run IDs' ;;
+  esac
+  reset
+  head_run_pages "$shape"
+  run_lead
+  check "lead refuses without a decision (got $status|$(output))" "$(is "$status|$(output)" '3|')"
+  check "lead gives the completeness cause" "$(contains "$out" "$cause")"
+  check "lead gives the rerun remedy" "$(contains "$out" 'gh run rerun 41 --failed')"
+  reads "approval|completed|skipped|1"
+  run_hold
+  check "follower refuses instead of retrying permanently incomplete history (got $status)" "$(is "$status" 3)"
+  check "follower gives the completeness cause" "$(contains "$out" "$cause")"
+  check "follower does not conclude the omitted run failed" "$(is "$(contains "$out" 'the one it followed failed or was cancelled')" false)"
+  check "one history read per consumer, with no retry loop" \
+    "$(is "$(grep -c 'actions/runs?event=pull_request_review' "$work/calls")" 2)"
+done
+
+echo "case: lead and follower use a complete history whose reusable run is on page two"
+reset
+head_run_pages complete
+reads_of 40 "ci-ok|completed|success|1"
+run_lead
+check "lead follows the run on page two" "$(is "$status|$(output)" '0|run=false ')"
+reads "approval|completed|skipped|1"
+run_hold
+check "follower concludes success from that run" "$(is "$status" 0)"
+check "follower names that run" "$(contains "$out" '^the ci-ok of run 40 concluded success:')"
 
 self='ci-ok|in_progress|-|1'
 lead_done='lead|completed|success|1'
@@ -523,7 +590,7 @@ echo "case: an input the step did not set"
 reset
 set +e
 out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 HEAD_SHA=abc \
-  "$script_dir/large-pr-lanes.sh" hold 2>&1)
+  "$lanes_script" hold 2>&1)
 status=$?
 set -e
 check "fails" "$(is "$status" 1)"
@@ -531,7 +598,7 @@ check "names the input" "$(contains "$out" 'large-pr-lanes.sh hold needs CALLER 
 
 echo "case: no mode"
 set +e
-out=$("$script_dir/large-pr-lanes.sh" 2>&1)
+out=$("$lanes_script" 2>&1)
 status=$?
 set -e
 check "exits 2" "$(is "$status" 2)"

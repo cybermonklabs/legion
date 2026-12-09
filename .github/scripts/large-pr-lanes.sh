@@ -34,7 +34,9 @@
 #          key on image and commit, and GitHub keeps one pending run per group, cancelling it when a
 #          third arrives, which would fail a ci-ok with nothing failed. A refused read runs the
 #          suites, with a warning that says what a second run then does (the third case below).
-#          If the run list cannot be sorted, `lead` fails without writing a decision.
+#          If the run list is incomplete, capped or cannot be sorted, `lead` fails without
+#          writing a decision; a skipped caller's `hold` fails with that reason, not a verdict
+#          about an omitted run, and does not retry a permanently incomplete list.
 #
 #   hold   large-pr-lanes.yaml's job named ci-ok. It has no needs, so GitHub creates its check run,
 #          queued, the moment it creates the run, and that pending ci-ok holds the pull request out
@@ -165,12 +167,17 @@ label() {
 # earlier_runs: one line `<run id> <status> <conclusion>` for each run of large-pr-lanes.yaml at
 # HEAD_SHA older than this one, oldest first, read off its job named ci-ok (a review that ran no
 # ci-ok, its job skipped under another name, has neither field). Returns 1 when GitHub refused a
-# read at every attempt and 2 when the run IDs could not be sorted.
+# read at every attempt, 2 when the run IDs could not be sorted, and 3 for an incomplete run list.
 earlier_runs() {
-  local runs ordered id state
-  runs=$(gh_read gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100" \
-    --jq ".workflow_runs[] | select(.path == \"$WORKFLOW_PATH\" and .id < $GITHUB_RUN_ID) | .id") || return 1
+  local pages runs ordered id state
+  pages=$(gh_read gh api --paginate \
+    "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100") || return 1
+  if ! runs=$(jq -sr -L "$script_dir" --arg path "$WORKFLOW_PATH" --argjson current "$GITHUB_RUN_ID" '
+    include "workflow-run-pages";
+    complete_workflow_runs | select(.path == $path and .id < $current) | .id' <<<"$pages"); then
+    echo "::error::cannot use the approval-time runs at $HEAD_SHA: the workflow-run list is incomplete or invalid (see the completeness error above)" >&2
+    return 3
+  fi
   ordered=$(sort -n <<<"$runs") || {
     echo "::error::large-pr-lanes.sh: could not sort the approval-time runs at $HEAD_SHA" >&2
     return 2
@@ -212,7 +219,7 @@ remedy() {
     rows=-
   fi
   if [ "$rows" = - ]; then
-    earlier="first each earlier one whose ci-ok failed (the runs at this head could not be read or sorted, so they are not named here), then "
+    earlier="first each earlier one whose ci-ok failed (the runs at this head could not be read, sorted or listed whole, so they are not named here), then "
   else
     earlier=$(rerun_lines "$rows")
   fi

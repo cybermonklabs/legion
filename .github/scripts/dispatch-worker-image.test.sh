@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-worker-image.sh`, the step of e2e.yaml's head-worker-image job that builds
-# the worker image of the branch's head before a kind proof reads it: it reads worker-image.yaml's
-# dispatched runs of SHA and waits on one that is queued, in progress or a success, and otherwise
-# dispatches worker-image.yaml on REF; it refuses a run of a commit other than SHA, waits for the
-# run's build job to complete, and passes only on a build job that succeeded.
+# Tests for `dispatch-worker-image.sh`, the head-worker-image step of e2e.yaml.
+# It builds the branch head's worker image before a kind proof reads it.
+# The script validates worker-image.yaml's dispatched runs of SHA before it selects a reusable build.
+# It refuses incomplete history before it can dispatch a moved REF.
+# It reuses a queued, in-progress or successful run, including one on a later page.
+# Otherwise, it dispatches worker-image.yaml on REF. It refuses a run at another commit.
+# It waits for the run's build job and passes only on success.
 #
-# Each case runs the real script with a stand-in `gh` first on PATH, which answers from GitHub's
-# own answers kept in testdata/dispatch-worker-image (its README gives the command that captured
-# each one and the fields kept). The stand-in answers the dispatch of worker-image.yaml as GitHub
+# Each case runs the script with a stand-in `gh` first on PATH.
+# The stand-in uses captured answers from testdata/dispatch-worker-image or synthetic run-list envelopes.
+# The fixture README gives each capture command and the fields kept.
+# The stand-in answers the dispatch of worker-image.yaml as GitHub
 # does, by the fields the call carries (gh's `-f` or `-F`, then key=value as one word): a dispatch
 # of the case's ref with return_run_details=true gets the case's answer, one of that ref without
 # return_run_details=true gets GitHub's 204 (exit 0 and no output), and one of any other ref is
@@ -24,12 +27,13 @@
 # jobs, `repos/cybermonklabs/legion/actions/runs/47550988866/jobs`, the same way from the jobs
 # answers the case gives, and refuses and records such a read in a case that gives none.
 # A read of any other run is GitHub's 404, and any other call is refused and recorded, so a case
-# can say the script made none. A call's --jq filter is applied to the answer with jq, as gh
-# applies it, and a refused dispatch prints what gh printed: the error body on stdout, gh's words
-# on stderr, and gh's exit status. `gh api rate_limit`, which gh-read.sh asks after a call gh
-# refused, is answered apart (no budget at 0) and recorded under its own file, so a refused
-# dispatch that went through gh_wait_reset shows one such question, and one that went through
-# gh_read's ladder would show three dispatches.
+# can say the script made none. The run-list read passes no --jq.
+# Under --paginate, the stand-in returns every raw run-list page. Without it, it returns only page one.
+# Other reads apply --jq through jq, as gh does.
+# A refused dispatch prints gh's captured error body on stdout, words on stderr, and exit status.
+# `gh api rate_limit`, which gh-read.sh asks after a refusal, gets a separate answer with no budget at 0.
+# The stand-in records that route in its own file.
+# A refused dispatch through gh_wait_reset shows one such read. One through gh_read's ladder would show three dispatches.
 #
 # The cases:
 #   1. no run of SHA listed, and a dispatched run whose jobs list no build job while the run is
@@ -55,18 +59,23 @@
 #      naming the run and its conclusion;
 #  10. a dispatch GitHub refuses with HTTP 422: exit 1 naming it, one attempt, and no run read;
 #  11. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1.
+#  12. an incomplete or invalid history: exit 1 with its cause, without a dispatch or a head-mismatch error.
+#  13. a complete two-page history: reuse the successful run on page two, without a dispatch.
 # WAIT_SECONDS is 0 and GH_RETRY_SECONDS is 0 in every case, and every case runs under
 # `timeout`, so a script that waits for ever fails its case rather than hanging the job.
 #
-# NO CASE REACHES THE NETWORK: every case is the captured files, the stand-in gh and the script.
+# NO CASE REACHES THE NETWORK: each uses captured or synthetic answers, the stand-in gh and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-worker-image.test.sh
+# Set DISPATCH_WORKER_IMAGE_SCRIPT to test a copy instead of the script beside this file.
+# The copy must sit beside gh-read.sh and workflow-run-pages.jq.
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-dispatch_script="$script_dir/dispatch-worker-image.sh"
+# DISPATCH_WORKER_IMAGE_SCRIPT names the script under test instead of the one beside this file.
+dispatch_script=${DISPATCH_WORKER_IMAGE_SCRIPT:-"$script_dir/dispatch-worker-image.sh"}
 fixtures="$script_dir/testdata/dispatch-worker-image"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -176,7 +185,13 @@ case \$route in
       exit 1
     fi
     printf '%s\n' "\$*" >> "$work/list-calls"
-    answer "$fixtures/\$(cat "$work/stage/list")"
+    paginate=false
+    case " \$* " in *" --paginate "*) paginate=true ;; esac
+    if \$paginate; then
+      answer "\$(cat "$work/stage/list")"
+    else
+      jq -cs '.[0]' "\$(cat "$work/stage/list")" | jq -r "\${filter:-.}"
+    fi
     ;;
   repos/$repo/actions/runs/$run_id)
     refused=\$(wc -l < "$work/refused-run-calls")
@@ -217,16 +232,14 @@ esac
 GH
 chmod +x "$work/bin/gh"
 
-# drive <ref> <sha> <dispatch answer> <run answer>...: stages the ref, the SHA and the stand-in's
-# answers, and runs the real script with the stand-in first on PATH, in the environment e2e.yaml's
-# head-worker-image step gives it (its job's and its step's limits for gh-read.sh). RUNS_LIST,
-# runs-list-none.json unless the case sets it, is the list of the SHA's runs GitHub answers; JOBS,
-# fixtures separated by spaces, none unless the case sets it, are the answers to the reads of the
-# run's jobs, in order; REFUSE_LIST_READS, REFUSE_READS and REFUSE_JOBS_READS, 0 unless the case
-# sets them, are how many of the first reads of that list, of the run and of its jobs GitHub
-# refuses. Sets out and status.
+# drive <ref> <sha> <dispatch answer> <run answer>...: stages the answers and runs the script with the stand-in first on PATH.
+# It supplies the environment and gh-read.sh limits of e2e.yaml's head-worker-image step.
+# RUNS_LIST names a run-list fixture or an absolute path. It defaults to runs-list-none.json.
+# JOBS lists job fixtures in read order, separated by spaces. It defaults to no answers.
+# REFUSE_LIST_READS, REFUSE_READS and REFUSE_JOBS_READS count the first reads of each route that GitHub refuses.
+# These counts default to 0. Sets out and status.
 drive() {
-  local ref=$1 sha=$2
+  local ref=$1 sha=$2 list=${RUNS_LIST:-runs-list-none.json}
   local -a jobs
   printf '%s\n' "$ref" > "$work/stage/ref"
   printf '%s\n' "$sha" > "$work/stage/sha"
@@ -236,7 +249,8 @@ drive() {
   read -ra jobs <<<"${JOBS:-}"
   : > "$work/stage/jobs"
   [ "${#jobs[@]}" -eq 0 ] || printf '%s\n' "${jobs[@]}" > "$work/stage/jobs"
-  echo "${RUNS_LIST:-runs-list-none.json}" > "$work/stage/list"
+  case $list in /*) ;; *) list="$fixtures/$list" ;; esac
+  printf '%s\n' "$list" > "$work/stage/list"
   echo "${REFUSE_LIST_READS:-0}" > "$work/stage/refuse-list"
   echo "${REFUSE_READS:-0}" > "$work/stage/refuse"
   echo "${REFUSE_JOBS_READS:-0}" > "$work/stage/refuse-jobs"
@@ -309,6 +323,60 @@ check "exits 1" "$(is "$status" 1)"
 check "names the list of SHA's runs it could not read" "$(error_names worker-image.yaml "$head_sha")"
 check "dispatches nothing, since a build of SHA may already run" "$(is "$(count dispatch-calls)" 0)"
 check "reads no run" "$(is "$(count run-calls)" 0)"
+
+# The synthetic history omits a reusable build, while the staged dispatch builds a moved REF.
+# A count-blind reader dispatches that REF and blames its SHA instead of the incomplete history.
+for shape in short duplicates duplicates-complete duplicates-complete-pages disagreeing missing negative fractional string null exactly-1000 capped; do
+  echo "case: a $shape history refuses before dispatching a moved REF"
+  case $shape in
+    missing|negative|fractional|string|null) cause='nonnegative integer total_count' ;;
+    disagreeing) cause='disagree on total_count' ;;
+    short) cause='incomplete workflow-run list' ;;
+    exactly-1000|capped) cause="reaches GitHub's filtered" ;;
+    duplicates*) cause='duplicate workflow-run IDs' ;;
+  esac
+  jq -nc --arg shape "$shape" --arg sha "$head_sha" '
+    def run($id): {id: $id, head_sha: $sha, status: "completed", conclusion: "failure",
+      html_url: ("https://github.com/example/repo/actions/runs/" + ($id | tostring))};
+    def page($total; $runs): {total_count: $total, workflow_runs: $runs};
+    if $shape == "short" then page(2; [run(1)])
+    elif $shape == "duplicates" then page(2; [run(1), run(1)])
+    elif $shape == "duplicates-complete" then page(1; [run(1), run(1)])
+    elif $shape == "duplicates-complete-pages" then page(1; [run(1)]), page(1; [run(1)])
+    elif $shape == "disagreeing" then page(2; [run(1)]), page(1; [run(2)])
+    elif $shape == "missing" then page(2; [run(1)]), (page(2; [run(2)]) | del(.total_count))
+    elif $shape == "negative" then page(-1; [])
+    elif $shape == "fractional" then page(0.5; [])
+    elif $shape == "string" then page("0"; [])
+    elif $shape == "null" then page(null; [])
+    else
+      (if $shape == "exactly-1000" then 1000 else 1001 end) as $total
+      | range(0; 1000; 100) as $at
+      | page($total; [range($at; $at + 100) | run(. + 1)])
+    end' > "$work/history.json"
+  RUNS_LIST="$work/history.json" drive feature/moved "$head_sha" accepted run-success-other-sha.json
+  check "refuses the history" "$(is "$status" 1)"
+  check "prints one error" "$(is "$(error_count)" 1)"
+  check "names worker-image.yaml and SHA" "$(error_names worker-image.yaml "$head_sha")"
+  check "gives the completeness cause" "$(contains "$out" "$cause")"
+  check "dispatches no replacement" "$(is "$(count dispatch-calls)" 0)"
+  check "does not reach the moved head check" "$(is "$(count run-calls)|$(count jobs-calls)" '0|0')"
+  check "does not blame a head mismatch" "$(is "$(contains "$out" 'moved after this e2e run started')" false)"
+  check "reads the incomplete history once" "$(is "$(count list-calls)" 1)"
+  check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+done
+
+echo "case: a complete history reuses the successful run on page two"
+jq -nc --slurpfile captured "$fixtures/runs-list-success.json" --arg sha "$head_sha" '
+  {total_count: 101, workflow_runs: [range(1; 101) | {id: ., head_sha: $sha,
+    status: "completed", conclusion: "failure", html_url: "https://github.com/example/repo/actions/runs/1"}]},
+  {total_count: 101, workflow_runs: $captured[0].workflow_runs}' > "$work/history.json"
+RUNS_LIST="$work/history.json" JOBS="jobs-47589722506.json" \
+  drive feature/complete "$head_sha" accepted run-success.json
+check "uses the complete second page" "$(is "$status" 0)"
+check "reuses its successful build" "$(contains "$out" "^reusing worker-image.yaml run $run_id")"
+check "dispatches nothing" "$(is "$(count dispatch-calls)" 0)"
+check "reads the reused build's jobs once" "$(is "$(count jobs-calls)" 1)"
 
 echo "case: a run's jobs GitHub refuses at every read"
 REFUSE_JOBS_READS=3 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json

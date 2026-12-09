@@ -11,3 +11,22 @@ The tests read the graph from `../bazel/query/deps.streamed_jsonproto`, build ev
 | `runs-pull_request.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&created=2026-12-04T14:00:00Z..2026-12-04T14:03:00Z&per_page=100' > runs-pull_request.json` | Five pull-request runs, three of them cancelled; GitHub gives no `pull_requests` for two. |
 
 The commands ran on 2026-12-05 from this directory, read-only, with the pod's `gh` (an App installation token of cybermonklabs).
+
+## Complete run histories
+
+`ReadRunPages` reads one query's raw pages.
+Each page must give the same nonnegative integer `total_count`, below 1,000, and the query must contain exactly that many distinct run IDs.
+A duplicate ID makes the query invalid, even when its distinct IDs account for `total_count`.
+A query at GitHub's filtered-list cap, including exactly 1,000 runs, is refused rather than treated as a complete replay window.
+`FetchRuns` still halves a capped creation-time window and refuses one it cannot split further.
+
+`--save-runs` writes a JSON metadata envelope, `{"bazel_replay_query":"<query URL>","total_count":0,"workflow_runs":[]}`, before the unchanged GitHub pages of each independent day, event or split window.
+The named `bazel_replay_query` field distinguishes this metadata from a captured GitHub page.
+The zero count and empty run array let earlier readers read past the metadata without adding a run.
+It saves complete empty queries too, so a quiet window can be read back.
+Where a marker is present, `--runs` requires that metadata shape.
+It validates each following query separately, including its last page before the next marker.
+The raw captures above need no marker because each file contains just one query.
+An older saved file that concatenated independent queries without markers cannot establish their boundaries; capture those queries again or supply each query as its own `--runs` file.
+
+`runs_test.go` constructs synthetic completeness envelopes without changing the captured JSON files.

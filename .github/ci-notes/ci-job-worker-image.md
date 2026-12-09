@@ -329,10 +329,15 @@ Only a row that is `dispatch_only` may carry the key, and the selector refuses i
 A label run checks out a pull request's merge commit and the nightly main's head, and neither is a branch to dispatch the build on.
 
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
-It waits on the first of them that is queued, in progress or completed with success, and dispatches nothing.
+Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.
+It refuses a count of 1,000 or more, GitHub's cap for a filtered workflow-run list, even when every returned row has a different ID.
+The approval-time run reader in `.github/scripts/large-pr-lanes.sh` uses the same validator.
+The worker-image script waits on the first run that is queued, in progress or completed with success, and dispatches nothing.
 A run of `$SHA` that ended any other way is not reused, since the run whose `build` job the proof waits for must also end in success, and the script dispatches a new build once, as below.
 It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.
 When GitHub refuses every read of that list, the script cannot tell whether a build of `$SHA` already runs, and exits 1 without dispatching.
+An incomplete list also fails with its cause, without a retry or a dispatch.
+In particular, an omitted build of `$SHA` is not evidence that the build must be dispatched again on a branch whose head may have moved.
 
 Only a run of `$SHA` itself can stand in for the build.
 A build pushes the `sha-` tag of the commit it checked out, and the proof reads the tag of its own commit, so a run of any other commit, an older head of the branch or main's, builds an image the proof never reads.

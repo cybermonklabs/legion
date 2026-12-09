@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -63,10 +68,335 @@ func TestRunsReadTheCapturedPages(t *testing.T) {
 		t.Error("the kept runs are not in start order")
 	}
 
-	for _, bad := range []string{`{"workflow_runs": []}`, `{"total_count": 1, "workflow_runs": [{"id": 1, "event": "merge_group", "head_branch": "main"}]}`} {
+	for _, bad := range []string{`{"total_count": 1, "workflow_runs": [{"id": 1, "event": "merge_group", "head_branch": "main"}]}`} {
 		if _, err := ReadRunPages(strings.NewReader(bad)); err == nil {
 			t.Errorf("%s is read", bad)
 		}
+	}
+}
+
+// These are synthetic envelopes, not edits of the captured GitHub pages.
+func runHistoryPage(t *testing.T, event string, total any, ids ...int64) string {
+	t.Helper()
+	rows := make([]githubRun, 0, len(ids))
+	success := "success"
+	for _, id := range ids {
+		rows = append(rows, githubRun{
+			ID: id, Event: event, RunAttempt: 1, Status: "completed", Conclusion: &success,
+			HeadSHA: strings.Repeat("b", 40), HeadBranch: "gh-readonly-queue/main/pr-7-" + strings.Repeat("a", 40),
+			CreatedAt:    time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC),
+			RunStartedAt: time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC),
+			UpdatedAt:    time.Date(2026, 12, 1, 1, 5, 0, 0, time.UTC),
+		})
+	}
+	data, err := json.Marshal(struct {
+		Total any         `json:"total_count"`
+		Runs  []githubRun `json:"workflow_runs"`
+	}{total, rows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+type runHistoryCase struct {
+	name, pages, reason string
+	want                []int64
+}
+
+func runHistoryCases(t *testing.T) []runHistoryCase {
+	t.Helper()
+	capped := func(total int) string {
+		var pages strings.Builder
+		for first := int64(1); first <= 1000; first += 100 {
+			var ids []int64
+			for id := first; id < first+100; id++ {
+				ids = append(ids, id)
+			}
+			pages.WriteString(runHistoryPage(t, eventPullRequest, total, ids...))
+		}
+		return pages.String()
+	}
+	return []runHistoryCase{
+		{name: "complete", pages: runHistoryPage(t, eventPullRequest, 2, 1, 2), want: []int64{1, 2}},
+		{name: "complete pages", pages: runHistoryPage(t, eventPullRequest, 3, 1, 2) + runHistoryPage(t, eventPullRequest, 3, 3), want: []int64{1, 2, 3}},
+		{name: "empty", pages: runHistoryPage(t, eventPullRequest, 0), want: []int64{}},
+		{name: "repeated complete page", pages: runHistoryPage(t, eventPullRequest, 1, 1) + runHistoryPage(t, eventPullRequest, 1, 1), reason: "duplicate workflow-run ID 1"},
+		{name: "duplicates with complete count", pages: runHistoryPage(t, eventPullRequest, 1, 1, 1), reason: "duplicate workflow-run ID 1"},
+		{name: "short", pages: runHistoryPage(t, eventPullRequest, 2, 1), reason: "1 distinct runs"},
+		{name: "duplicates hide a short list", pages: runHistoryPage(t, eventPullRequest, 2, 1, 1), reason: "duplicate workflow-run ID 1"},
+		{name: "duplicates across pages", pages: runHistoryPage(t, eventPullRequest, 2, 1) + runHistoryPage(t, eventPullRequest, 2, 1), reason: "duplicate workflow-run ID 1"},
+		{name: "disagreeing", pages: runHistoryPage(t, eventPullRequest, 2, 1) + runHistoryPage(t, eventPullRequest, 1, 2), reason: "an earlier page gives 2"},
+		{name: "missing", pages: `{"workflow_runs":[]}`, reason: "no total_count"},
+		{name: "missing on later page", pages: runHistoryPage(t, eventPullRequest, 1, 1) + `{"workflow_runs":[]}`, reason: "no total_count"},
+		{name: "negative", pages: runHistoryPage(t, eventPullRequest, -1), reason: "nonnegative integer"},
+		{name: "fractional", pages: runHistoryPage(t, eventPullRequest, 0.5), reason: "cannot unmarshal"},
+		{name: "string", pages: runHistoryPage(t, eventPullRequest, "0"), reason: "cannot unmarshal"},
+		{name: "null", pages: runHistoryPage(t, eventPullRequest, nil), reason: "no total_count"},
+		{name: "no pages", reason: "no page"},
+		{name: "exactly 1000", pages: capped(1000), reason: "limit of 1000"},
+		{name: "capped", pages: capped(1001), reason: "limit of 1000"},
+		{name: "more than counted", pages: runHistoryPage(t, eventPullRequest, 1, 1, 2), reason: "2 distinct runs"},
+	}
+}
+
+func refusedRunHistoryCases(t *testing.T) []runHistoryCase {
+	t.Helper()
+	return slices.DeleteFunc(runHistoryCases(t), func(tc runHistoryCase) bool { return tc.reason == "" })
+}
+
+func TestRunPagesRequireCompleteHistory(t *testing.T) {
+	for _, tc := range runHistoryCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ReadRunPages(strings.NewReader(tc.pages))
+			if tc.reason != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.reason) || got != nil {
+					t.Fatalf("read %d runs, error %v; want no runs and %q", len(got), err, tc.reason)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := make([]int64, 0, len(got))
+			for _, run := range got {
+				ids = append(ids, run.ID)
+			}
+			if !slices.Equal(ids, tc.want) {
+				t.Fatalf("read IDs %v, want %v", ids, tc.want)
+			}
+		})
+	}
+}
+
+func TestReplayCLIRejectsIncompleteRunHistory(t *testing.T) {
+	// The git stub fails the test if a refused history reaches git.
+	stubOnPath(t, "git", "#!/bin/sh\necho 'unexpected git after incomplete history' >&2\nexit 99\n")
+	for _, tc := range refusedRunHistoryCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "runs.json")
+			writeFile(t, path, tc.pages)
+			var stdout, stderr bytes.Buffer
+			status := execute(t.Context(), []string{"bazel-replay", "--dry-run", "--repo=o/r",
+				"--since=2026-12-01T00:00:00Z", "--until=2026-12-02T00:00:00Z",
+				"--runs=" + path, "--git-dir=" + filepath.Join(t.TempDir(), "repo.git")}, &stdout, &stderr)
+			if status != 1 || !strings.Contains(stderr.String(), tc.reason) ||
+				strings.Contains(stdout.String(), "read ") || strings.Contains(stderr.String(), "unexpected git") {
+				t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", status, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+func TestReplayCLIPreservesSavedRunsAfterFetchFailure(t *testing.T) {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+	stubOnPath(t, "git", "#!/bin/sh\necho 'unexpected git after failed fetch' >&2\nexit 99\n")
+	fakeRunHistoryGH(t, map[string]string{
+		"api " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 1):              runHistoryPage(t, eventPullRequest, 1, 1),
+		"api --paginate " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 100): runHistoryPage(t, eventPullRequest, 1, 1),
+		"api " + runsURL("o/r", "ci.yaml", eventMergeGroup, from, to, 1):               `{"workflow_runs":[]}`,
+	})
+	previous := runHistoryPage(t, eventPullRequest, 1, 42) + "\n"
+	for _, tc := range []struct {
+		name     string
+		existing bool
+	}{
+		{name: "absent destination"},
+		{name: "existing destination", existing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "runs.json")
+			if tc.existing {
+				writeFile(t, path, previous)
+			}
+			var stdout, stderr bytes.Buffer
+			status := execute(t.Context(), []string{"bazel-replay", "--dry-run", "--repo=o/r",
+				"--since=" + from.Format(time.RFC3339), "--until=" + to.Format(time.RFC3339),
+				"--save-runs=" + path, "--git-dir=" + filepath.Join(dir, "repo.git")}, &stdout, &stderr)
+			if status != 1 || !strings.Contains(stderr.String(), "no nonnegative integer total_count") ||
+				strings.Contains(stdout.String(), "read ") || strings.Contains(stderr.String(), "unexpected git") {
+				t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", status, &stdout, &stderr)
+			}
+			got, err := os.ReadFile(path)
+			if !tc.existing {
+				if !os.IsNotExist(err) {
+					t.Fatalf("failed fetch published %q with error %v; want no destination", got, err)
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(got, []byte(previous)) {
+				t.Fatalf("saved file after failed fetch: %q, error %v; want unchanged %q", got, err, previous)
+			}
+		})
+	}
+}
+
+func TestRunFilesKeepSavedQueriesSeparate(t *testing.T) {
+	first := "{\"bazel_replay_query\":\"first\",\"total_count\":0,\"workflow_runs\":[]}\n"
+	second := "{\"bazel_replay_query\":\"second\",\"total_count\":0,\"workflow_runs\":[]}\n"
+	cases := []struct {
+		name, pages, reason string
+		count               int
+	}{
+		{name: "equal counts", pages: first + runHistoryPage(t, eventPullRequest, 2, 1, 2) + second + runHistoryPage(t, eventPullRequest, 2, 3, 4), count: 4},
+		{name: "different counts", pages: first + runHistoryPage(t, eventPullRequest, 2, 1, 2) + second + runHistoryPage(t, eventPullRequest, 1, 3), count: 3},
+		{name: "short before boundary", pages: first + runHistoryPage(t, eventPullRequest, 2, 1) + second + runHistoryPage(t, eventPullRequest, 1, 2), reason: "1 distinct runs"},
+		{name: "short at end", pages: first + runHistoryPage(t, eventPullRequest, 1, 1) + second + runHistoryPage(t, eventPullRequest, 2, 2), reason: "1 distinct runs"},
+		{name: "missing query pages", pages: first + second + runHistoryPage(t, eventPullRequest, 1, 1), reason: "no page"},
+		{name: "no inferred boundary", pages: runHistoryPage(t, eventPullRequest, 2, 1, 2) + runHistoryPage(t, eventPullRequest, 1, 3), reason: "an earlier page gives 2"},
+		{name: "metadata missing count", pages: `{"bazel_replay_query":"first","workflow_runs":[]}` + runHistoryPage(t, eventPullRequest, 1, 1), reason: "invalid saved query metadata"},
+		{name: "metadata nonzero count", pages: `{"bazel_replay_query":"first","total_count":1,"workflow_runs":[]}` + runHistoryPage(t, eventPullRequest, 1, 1), reason: "invalid saved query metadata"},
+		{name: "metadata contains runs", pages: `{"bazel_replay_query":"first","total_count":0,"workflow_runs":[{"id":1}]}` + runHistoryPage(t, eventPullRequest, 1, 2), reason: "invalid saved query metadata"},
+		{name: "metadata null runs", pages: `{"bazel_replay_query":"first","total_count":0,"workflow_runs":null}` + runHistoryPage(t, eventPullRequest, 1, 1), reason: "invalid saved query metadata"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "saved.json")
+			writeFile(t, path, tc.pages)
+			got, err := ReadRunFiles([]string{path})
+			if tc.reason != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.reason) || got != nil {
+					t.Fatalf("read %d runs, error %v; want %q", len(got), err, tc.reason)
+				}
+			} else if err != nil || len(got) != tc.count {
+				t.Fatalf("read %d runs, error %v; want %d", len(got), err, tc.count)
+			}
+		})
+	}
+}
+
+func stubOnPath(t *testing.T, name, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, name)
+	writeFile(t, path, script)
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// fakeRunHistoryGH answers only the exact commands the case stages, with no network route.
+func fakeRunHistoryGH(t *testing.T, replies map[string]string) {
+	t.Helper()
+	dir := t.TempDir()
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\ncase \"$*\" in\n")
+	i := 0
+	for args, body := range replies {
+		path := filepath.Join(dir, fmt.Sprintf("reply-%d.json", i))
+		writeFile(t, path, body)
+		fmt.Fprintf(&script, "  %q) cat %q ;;\n", args, path)
+		i++
+	}
+	script.WriteString("  *) echo \"unexpected gh $*\" >&2; exit 2 ;;\nesac\n")
+	stubOnPath(t, "gh", script.String())
+}
+
+func TestFetchRunsRejectsIncompleteHistory(t *testing.T) {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+	for _, tc := range refusedRunHistoryCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRunHistoryGH(t, map[string]string{
+				"api " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 1):              runHistoryPage(t, eventPullRequest, 1, 1),
+				"api --paginate " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 100): tc.pages,
+			})
+			var saved bytes.Buffer
+			got, err := FetchRuns(t.Context(), "o/r", "ci.yaml", from, to, &saved, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) || got != nil || saved.Len() != 0 {
+				t.Fatalf("read %d runs, saved %d bytes, error %v; want no runs or saved pages and %q", len(got), saved.Len(), err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestFetchRunsRejectsInvalidCountProbe(t *testing.T) {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(2 * time.Second)
+	for _, total := range []any{nil, -1, 0.5, "0", 1000, 1001} {
+		t.Run(fmt.Sprint(total), func(t *testing.T) {
+			fakeRunHistoryGH(t, map[string]string{
+				"api " + runsURL("o/r", "ci.yaml", eventPullRequest, from, to, 1): runHistoryPage(t, eventPullRequest, total),
+			})
+			var saved bytes.Buffer
+			got, err := FetchRuns(t.Context(), "o/r", "ci.yaml", from, to, &saved, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "total_count") || got != nil || saved.Len() != 0 {
+				t.Fatalf("read %d runs, saved %d bytes, error %v; want a count refusal", len(got), saved.Len(), err)
+			}
+		})
+	}
+}
+
+func TestFetchRunsSplitsAndRoundTrips(t *testing.T) {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	mid, day, until := from.Add(12*time.Hour), from.Add(24*time.Hour), from.Add(48*time.Hour)
+	replies := map[string]string{}
+	stage := func(event string, start, end time.Time, total int, ids ...int64) {
+		replies["api "+runsURL("o/r", "ci.yaml", event, start, end, 1)] = runHistoryPage(t, event, total, ids[:min(1, len(ids))]...)
+		if total > 0 && total < listLimit {
+			var pages strings.Builder
+			for at := 0; at < len(ids); at += 100 {
+				pages.WriteString(runHistoryPage(t, event, total, ids[at:min(at+100, len(ids))]...))
+			}
+			replies["api --paginate "+runsURL("o/r", "ci.yaml", event, start, end, 100)] = pages.String()
+		}
+	}
+	var first []int64
+	for id := int64(1); id <= 101; id++ {
+		first = append(first, id)
+	}
+	stage(eventPullRequest, from, day, 1000, 1)
+	stage(eventPullRequest, from, mid, 101, first...)
+	stage(eventPullRequest, mid, day, 1, 102)
+	stage(eventPullRequest, day, until, 2, 103, 104)
+	stage(eventMergeGroup, from, day, 1, 105)
+	stage(eventMergeGroup, day, until, 0)
+	fakeRunHistoryGH(t, replies)
+	var saved bytes.Buffer
+	got, err := FetchRuns(t.Context(), "o/r", "ci.yaml", from, until, &saved, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 105 {
+		t.Fatalf("read %d runs; saved:\n%s", len(got), &saved)
+	}
+	url := runsURL("o/r", "ci.yaml", eventPullRequest, from, mid, 100)
+	if !strings.Contains(saved.String(), `"bazel_replay_query":"`+url+`"`) {
+		t.Fatal("saved query URL is missing or escaped")
+	}
+	pages := replies["api --paginate "+url]
+	if !strings.Contains(saved.String(), pages) {
+		t.Fatal("saved query does not retain its unchanged GitHub pages")
+	}
+	path := filepath.Join(t.TempDir(), "saved.json")
+	writeFile(t, path, saved.String())
+	back, err := ReadRunFiles([]string{path})
+	if err != nil || !reflect.DeepEqual(got, back) {
+		t.Fatalf("saved pages read as %+v, error %v; fetched %+v", back, err, got)
+	}
+}
+
+func TestFetchRunsSavesEmptyHistory(t *testing.T) {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+	replies := map[string]string{}
+	for _, event := range []string{eventPullRequest, eventMergeGroup} {
+		replies["api "+runsURL("o/r", "ci.yaml", event, from, to, 1)] = runHistoryPage(t, event, 0)
+	}
+	fakeRunHistoryGH(t, replies)
+	var saved bytes.Buffer
+	got, err := FetchRuns(t.Context(), "o/r", "ci.yaml", from, to, &saved, io.Discard)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("empty history: %v, error %v", got, err)
+	}
+	path := filepath.Join(t.TempDir(), "empty.json")
+	writeFile(t, path, saved.String())
+	back, err := ReadRunFiles([]string{path})
+	if err != nil || len(back) != 0 {
+		t.Fatalf("empty saved history: %v, error %v; saved:\n%s", back, err, &saved)
 	}
 }
 

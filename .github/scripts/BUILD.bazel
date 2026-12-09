@@ -663,6 +663,7 @@ harness_test(
         "gh-read.sh",
         "large-pr-lanes.sh",
         "test-lib.sh",
+        "workflow-run-pages.jq",
         "//:.github/workflows/large-pr-label.yaml",
         "//:.github/workflows/large-pr-lanes.yaml",
     ],
@@ -907,7 +908,8 @@ harness_test(
 
 # Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
 # run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
-# captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
+# captured answers under testdata/dispatch-worker-image.
+# The script sources gh-read.sh and includes workflow-run-pages.jq.
 harness_test(
     name = "dispatch_worker_image_test",
     src = "dispatch-worker-image.test.sh",
@@ -915,6 +917,7 @@ harness_test(
         "dispatch-worker-image.sh",
         "gh-read.sh",
         "test-lib.sh",
+        "workflow-run-pages.jq",
     ],
 )
 

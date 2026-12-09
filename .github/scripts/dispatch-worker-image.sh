@@ -23,7 +23,8 @@
 #   GH_RETRY_SECONDS   optional: gh-read.sh's pause before a refused read is made again.
 #
 # It prints one ::error:: line and exits 1 when:
-#   * every read of worker-image.yaml's runs of SHA is refused (it then dispatches nothing),
+#   * every read of worker-image.yaml's runs of SHA is refused, or their list is incomplete
+#     (it then dispatches nothing),
 #   * the dispatch call fails,
 #   * GitHub's answer to the dispatch names no run (no workflow_run_id),
 #   * the run builds a commit other than SHA, at its first read,
@@ -56,10 +57,17 @@ done
 WAIT_SECONDS=${WAIT_SECONDS:-30}
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
-if ! runs=$(gh_read gh api --paginate \
-  "repos/$GITHUB_REPOSITORY/actions/workflows/worker-image.yaml/runs?event=workflow_dispatch&head_sha=$SHA&per_page=100" \
-  --jq '.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or (.status == "completed" and .conclusion == "success")) | "\(.id) \(.html_url)"'); then
+if ! pages=$(gh_read gh api --paginate \
+  "repos/$GITHUB_REPOSITORY/actions/workflows/worker-image.yaml/runs?event=workflow_dispatch&head_sha=$SHA&per_page=100"); then
   echo "::error::GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above). This job cannot tell whether a build of $SHA already runs, so it dispatches none."
+  exit 1
+fi
+if ! runs=$(jq -sr -L "$script_dir" '
+  include "workflow-run-pages";
+  complete_workflow_runs
+  | select(.status == "queued" or .status == "in_progress" or (.status == "completed" and .conclusion == "success"))
+  | "\(.id) \(.html_url)"' <<<"$pages"); then
+  echo "::error::Cannot use worker-image.yaml's dispatched runs of $SHA: the workflow-run list is incomplete or invalid (see the completeness error above). This job dispatches none."
   exit 1
 fi
 if [ -n "$runs" ]; then

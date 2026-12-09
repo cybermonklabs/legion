@@ -1514,6 +1514,10 @@ Two workflows make it:
     weighed and not taken: ci-image-build.yaml is part of every built image's build recipe
     (ci_images.py's recipe_sha256), so any edit of it rebuilds those images and moves their rows, and
     following does the same work with no second run of the suites at all.
+    Both `lead` and a following `ci-ok` validate the entire filtered run list before selecting earlier runs of this workflow.
+    Every page must give the same nonnegative integer `total_count`, below GitHub's filtered-list cap of 1,000, and the distinct run IDs must account for that count without any duplicate IDs.
+    A missing or disagreeing count, a duplicate ID, a short list, or a count at the cap fails with its cause: `lead` writes no decision, and the follower neither retries that list nor concludes that an omitted run failed.
+    A transport refusal keeps the existing behavior: `lead` warns and runs the suites, while a follower waits for a readable list.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its

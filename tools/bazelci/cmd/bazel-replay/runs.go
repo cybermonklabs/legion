@@ -71,6 +71,7 @@ const (
 func (r *Run) Cancelled() bool { return r.Conclusion == "cancelled" }
 
 type runsPage struct {
+	Query        string      `json:"bazel_replay_query,omitempty"`
 	TotalCount   *int        `json:"total_count"`
 	WorkflowRuns []githubRun `json:"workflow_runs"`
 }
@@ -99,25 +100,76 @@ type githubRun struct {
 
 // ReadRunPages reads what `gh api --paginate` prints for a workflow's runs: one or more pages
 // of GitHub's list-runs answer ({"total_count": n, "workflow_runs": [...]}), one after another.
+// Each query must list exactly total_count runs with no duplicate IDs, below GitHub's filtered-list cap.
 func ReadRunPages(r io.Reader) ([]Run, error) {
+	return readRunPages(r, false)
+}
+
+// Saved files mark each independent query before its unchanged GitHub pages. The metadata has
+// total_count 0 and an empty workflow_runs array so earlier readers can read past it. Raw captures
+// have no marker and contain one query; a count change alone never establishes a new query.
+func readRunPages(r io.Reader, saved bool) ([]Run, error) {
 	dec := json.NewDecoder(r)
+	total := -1
+	query := ""
+	seen := map[int64]struct{}{}
+	complete := func() error {
+		var err error
+		if total < 0 {
+			err = errors.New("no page of GitHub's list of workflow runs")
+		} else if len(seen) != total {
+			err = fmt.Errorf("incomplete workflow-run list: %d distinct runs, and GitHub's total_count is %d", len(seen), total)
+		}
+		if err != nil && query != "" {
+			return fmt.Errorf("query %q: %w", query, err)
+		}
+		return err
+	}
 	var runs []Run
 	for page := 0; ; page++ {
 		var p runsPage
 		if err := dec.Decode(&p); err != nil {
 			if errors.Is(err, io.EOF) {
+				if err := complete(); err != nil {
+					return nil, err
+				}
 				return runs, nil
 			}
 			return nil, fmt.Errorf("page %d: %w", page, err)
 		}
-		if p.TotalCount == nil {
-			return nil, fmt.Errorf("page %d: no total_count, so it is no page of GitHub's list of workflow runs", page)
+		if saved && p.Query != "" {
+			if p.TotalCount == nil || *p.TotalCount != 0 || p.WorkflowRuns == nil || len(p.WorkflowRuns) != 0 {
+				return nil, fmt.Errorf("page %d: invalid saved query metadata: need total_count 0 and an empty workflow_runs array", page)
+			}
+			if total >= 0 || query != "" {
+				if err := complete(); err != nil {
+					return nil, err
+				}
+			}
+			total, query = -1, p.Query
+			clear(seen)
+			continue
 		}
+		switch {
+		case p.TotalCount == nil:
+			return nil, fmt.Errorf("page %d: no total_count, so it is no page of GitHub's list of workflow runs", page)
+		case *p.TotalCount < 0:
+			return nil, fmt.Errorf("page %d: total_count %d is not a nonnegative integer", page, *p.TotalCount)
+		case total >= 0 && *p.TotalCount != total:
+			return nil, fmt.Errorf("page %d: total_count %d, and an earlier page gives %d", page, *p.TotalCount, total)
+		case *p.TotalCount >= listLimit:
+			return nil, fmt.Errorf("page %d: total_count %d reaches GitHub's filtered workflow-run limit of %d: some runs may be missing", page, *p.TotalCount, listLimit)
+		}
+		total = *p.TotalCount
 		for _, g := range p.WorkflowRuns {
+			if _, ok := seen[g.ID]; ok {
+				return nil, fmt.Errorf("page %d: duplicate workflow-run ID %d in list with total_count %d", page, g.ID, total)
+			}
 			run, err := g.run()
 			if err != nil {
 				return nil, fmt.Errorf("page %d: run %d: %w", page, g.ID, err)
 			}
+			seen[g.ID] = struct{}{}
 			runs = append(runs, run)
 		}
 	}
@@ -163,7 +215,7 @@ func queueBranch(b string) (pr int, base string, err error) {
 	return n, sha, nil
 }
 
-// ReadRunFiles reads saved pages from each file.
+// ReadRunFiles reads raw single-query captures or FetchRuns' query-marked pages from each file.
 func ReadRunFiles(paths []string) ([]Run, error) {
 	var runs []Run
 	for _, p := range paths {
@@ -171,7 +223,7 @@ func ReadRunFiles(paths []string) ([]Run, error) {
 		if err != nil {
 			return nil, err
 		}
-		rs, err := ReadRunPages(f)
+		rs, err := readRunPages(f, true)
 		f.Close()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
@@ -209,42 +261,57 @@ func gh(ctx context.Context, stderr io.Writer, args ...string) ([]byte, error) {
 // 1,000 runs for a filter by created, and a day can hold more pull-request runs, so it first
 // reads a window's total_count (one run a page, one call) and halves a window that holds 1,000
 // or more; a window under that it reads whole, 100 a page, with --paginate. Where save is not
-// nil, it writes there each page as GitHub gave it, which --runs reads back.
+// nil, it writes a query marker before each query's unchanged pages, which --runs reads back.
 func FetchRuns(ctx context.Context, repo, workflow string, since, until time.Time, save, stderr io.Writer) ([]Run, error) {
 	var runs []Run
 	var window func(event string, from, to time.Time) error
 	window = func(event string, from, to time.Time) error {
-		out, err := gh(ctx, stderr, "api", runsURL(repo, workflow, event, from, to, 1), "--jq", ".total_count")
+		countURL := runsURL(repo, workflow, event, from, to, 1)
+		out, err := gh(ctx, stderr, "api", countURL)
 		if err != nil {
 			return err
 		}
-		total, err := strconv.Atoi(strings.TrimSpace(string(out)))
-		if err != nil {
-			return fmt.Errorf("total_count %q: %w", out, err)
+		var count struct {
+			TotalCount *int `json:"total_count"`
 		}
-		if total >= listLimit && to.Sub(from) > 2*time.Second {
-			mid := from.Add(to.Sub(from) / 2).Truncate(time.Second)
-			if err := window(event, from, mid); err != nil {
+		if err := json.Unmarshal(out, &count); err != nil {
+			return fmt.Errorf("gh api %s: %w", countURL, err)
+		}
+		if count.TotalCount == nil || *count.TotalCount < 0 {
+			return fmt.Errorf("gh api %s: no nonnegative integer total_count", countURL)
+		}
+		total := *count.TotalCount
+		if total >= listLimit {
+			if to.Sub(from) > 2*time.Second {
+				mid := from.Add(to.Sub(from) / 2).Truncate(time.Second)
+				if err := window(event, from, mid); err != nil {
+					return err
+				}
+				return window(event, mid, to)
+			}
+			return fmt.Errorf("gh api %s: total_count %d reaches GitHub's filtered workflow-run limit of %d in an unsplittable created window: some runs may be missing", countURL, total, listLimit)
+		}
+		url := countURL
+		if total != 0 {
+			url = runsURL(repo, workflow, event, from, to, 100)
+			if out, err = gh(ctx, stderr, "api", "--paginate", url); err != nil {
 				return err
 			}
-			return window(event, mid, to)
-		}
-		if total == 0 {
-			return nil
-		}
-		url := runsURL(repo, workflow, event, from, to, 100)
-		if out, err = gh(ctx, stderr, "api", "--paginate", url); err != nil {
-			return err
 		}
 		rs, err := ReadRunPages(bytes.NewReader(out))
 		if err != nil {
 			return fmt.Errorf("gh api %s: %w", url, err)
 		}
-		if len(rs) >= listLimit {
-			return fmt.Errorf("gh api %s: %d runs, and GitHub lists at most %d for a filter by created: some are missing", url, len(rs), listLimit)
-		}
 		if save != nil {
-			if _, err := save.Write(out); err != nil {
+			var data bytes.Buffer
+			enc := json.NewEncoder(&data)
+			enc.SetEscapeHTML(false)
+			if err := enc.Encode(runsPage{Query: url, TotalCount: new(int), WorkflowRuns: []githubRun{}}); err != nil {
+				return err
+			}
+			data.Write(out)
+			data.WriteByte('\n')
+			if _, err := save.Write(data.Bytes()); err != nil {
 				return err
 			}
 		}
