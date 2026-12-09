@@ -8743,6 +8743,14 @@ Each item below names a path with its method and identity, then its purpose.
   A reload keeps kept writes and the composers' drafts, which the tab's storage holds across it.
   While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
+- `/api/v2/server-processes?limit=&offset=` and `/api/v1/server-processes?limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  The live server processes, oldest first, each with only its `id` (the registry's instance id) and `commit` (the commit its binary was stamped with, `""` for an unstamped build).
+  A process is live while its last heartbeat is within the registry's live window on the database's clock (`internal/dispatch/processes.Live`); an expired row is left out even before pruning.
+  The answer is `{items, total, limit, offset}`, every live process on one page by default, with `items: []` when none is live.
+  An explicit `limit` (any integer of 1 or more) and `offset` (an integer of 0 or more) select a page in the same order; an offset alone reads the rest.
+  The route writes nothing and exposes no signing key fingerprint or other process metadata.
+
 - `/api/v2/source-maps/{file}` (GET; cookie, trusted header, or bearer)
 
   The hidden source map of one chunk of a dashboard build, to any signed-in caller: `{file}` is the chunk's file name with `.map` added (`index-<hash>.js.map` for `/assets/index-<hash>.js`), and the answer is the map a build stored under `source-maps/{file}` when its process published it (Running more than one process, above), read from the database, so every process answers one name with the same bytes whichever build it serves.
