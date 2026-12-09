@@ -137,6 +137,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: core
@@ -260,6 +261,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: backfill
@@ -381,6 +383,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: export
@@ -502,6 +505,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: export-large
@@ -623,6 +627,7 @@ jobs:
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: reader-resources
