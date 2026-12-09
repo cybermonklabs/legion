@@ -9,9 +9,11 @@ package main
 //
 // Whatever binary that names, the test asserts all three defects, so a run with the variable set
 // passes only for a binary in which all three are gone. It passes only for a build of the commit
-// this checkout stands on, too, which reports that commit on /healthz:
+// this checkout stands on, too, which reports that commit on /healthz. Build it with the testhooks
+// tag, since startDispatchProcessWith gives the process DISPATCH_TEST_* settings, which the
+// production build refuses:
 //
-//	go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o $TMPDIR/head-dispatch ./cmd/dispatch
+//	go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o $TMPDIR/head-dispatch ./cmd/dispatch
 //
 // A binary whose /healthz names another commit, the base release among them, still has all three
 // defects checked, and then fails the run.
@@ -394,7 +396,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 			// this line rather than the runtime's frame that runs the deferred call after a Fatalf.
 			defer func() {
 				t.Errorf("the commit rule: the run checked the build %s, a build of the commit %q, and not of %s, the commit this checkout's HEAD stands on: "+
-					"it records no pass. Build this checkout with -ldflags \"-X main.buildCommit=%s\" and name that build in %s",
+					"it records no pass. Build this checkout with -tags testhooks -ldflags \"-X main.buildCommit=%s\" and name that build in %s",
 					base, built, checkout, checkout, defectsServerBinaryEnv)
 			}()
 		}

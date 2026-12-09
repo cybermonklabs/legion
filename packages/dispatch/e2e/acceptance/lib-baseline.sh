@@ -81,9 +81,14 @@
 #       takes a fleet as agreeing on a commit only when every live process serves the same
 #       non-empty one (servedByEvery, packages/envoy/internal/dispatch/startup/started.go), so
 #       while an unstamped build is live no build announcement is written, and a reader that
-#       groups live processes by commit cannot tell two unstamped builds apart. It boots that
-#       binary, or BASELINE_BINARY's, on the database. It returns once the server has reported
-#       that it is listening, and leaves the caller
+#       groups live processes by commit cannot tell two unstamped builds apart. It builds with
+#       `-tags testhooks` when the tree holds that tag, and with no tag when the tree is from
+#       before the tag (baseline_dispatch_tags reads the tree). The production build of a tree
+#       that holds the tag refuses the DISPATCH_TEST_* settings. BASELINE_EXTRA_ENV can carry
+#       them, and run-server.sh gives them to the baseline binary when a driver boots it again
+#       through lib-processes.sh's boot_server. baseline_start boots the binary it built, or
+#       BASELINE_BINARY's, on the database. It returns once the server has reported that it is
+#       listening, and leaves the caller
 #           baseline_database_url   the database the servers serve, which this branch's server then
 #                                   takes as its own DATABASE_URL
 #           baseline_url            the baseline server's address, http://127.0.0.1:<port>
@@ -153,11 +158,12 @@
 #   This branch's server is built whatever the baseline was, from the checkout's working copy, and
 #   stamped as the baseline build is, with the commit `git rev-parse HEAD` names there, so that
 #   each server registers the commit it came from; a HEAD that names no commit fails the run, and
-#   the stamp names that commit even when the working copy holds edits it does not. Building and
-#   stamping this server needs go and git even with BASELINE_BINARY set, and it gets
-#   BASELINE_EXTRA_ENV's pairs as the baseline did. It prints one `PASS:` or `FAIL:` line per
-#   assertion, exits 2 on a missing or bad input, and exits 1 on the first failure, as the drivers
-#   in this directory do.
+#   the stamp names that commit even when the working copy holds edits it does not. Its tags come
+#   from the working copy by the baseline build's rule: `-tags testhooks` when the working copy
+#   holds that tag, and no tag when it does not. Building and stamping this server needs go and
+#   git even with BASELINE_BINARY set, and it gets BASELINE_EXTRA_ENV's pairs as the baseline did.
+#   It prints one `PASS:` or `FAIL:` line per assertion, exits 2 on a missing or bad input, and
+#   exits 1 on the first failure, as the drivers in this directory do.
 
 set -euo pipefail
 
@@ -505,6 +511,19 @@ baseline_stop() {
   baseline_signin_key=""
 }
 
+# baseline_dispatch_tags TREE: the go build flags TREE's ./cmd/dispatch builds with, by the rule
+# every launcher that may build an older commit applies
+# (packages/envoy/scripts/build-dispatch-build.sh), as dispatch_tags applies it in
+# packages/envoy/scripts/excerpt-writes.sh and scripts/e2e/dispatch-served-addresses.sh: a tree
+# holds the testhooks tag when its packages/envoy/cmd/dispatch holds a .go file whose //go:build
+# line names testhooks, and it then builds dispatchd-test, with -tags testhooks; a tree from
+# before the tag builds with no tag. It prints the flags, one a line, or nothing.
+baseline_dispatch_tags() {
+  if grep -qE '^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)' "$1"/packages/envoy/cmd/dispatch/*.go; then
+    printf '%s\n' -tags testhooks
+  fi
+}
+
 # baseline_start: the baseline server of BASELINE_SHA or of BASELINE_BINARY, serving the run's
 # database or one of its own. The head comment above is its contract.
 baseline_start() {
@@ -570,7 +589,11 @@ baseline_start() {
       baseline_fail "could not take the tree of $baseline_commit out of $baseline_workspace"
     # Stamped with its own commit, as the image build stamps it: unstamped, the server registers an
     # empty commit, which no fleet agrees on and no reader can tell from another unstamped build's.
-    go -C "$baseline_work/tree/packages/envoy" build -ldflags "-X main.buildCommit=$baseline_commit" \
+    # Its tags are the tree's own (baseline_dispatch_tags).
+    local -a tags
+    mapfile -t tags < <(baseline_dispatch_tags "$baseline_work/tree")
+    go -C "$baseline_work/tree/packages/envoy" build "${tags[@]}" \
+      -ldflags "-X main.buildCommit=$baseline_commit" \
       -o "$baseline_work/bin/dispatch-baseline" ./cmd/dispatch ||
       baseline_fail "the ./cmd/dispatch of $baseline_commit did not build"
     baseline_binary="$baseline_work/bin/dispatch-baseline"
@@ -692,7 +715,10 @@ baseline_stop_server
 branch_commit="$(git -C "$baseline_workspace" rev-parse HEAD)" ||
   fail upgrade "read the commit this branch's server is stamped with" \
     "git rev-parse HEAD failed in $baseline_workspace"
-go -C "$baseline_workspace/packages/envoy" build -ldflags "-X main.buildCommit=$branch_commit" \
+# Its tags are the working copy's own, by the baseline build's rule (baseline_dispatch_tags).
+mapfile -t branch_tags < <(baseline_dispatch_tags "$baseline_workspace")
+go -C "$baseline_workspace/packages/envoy" build "${branch_tags[@]}" \
+  -ldflags "-X main.buildCommit=$branch_commit" \
   -o "$baseline_work/bin/dispatch-branch" ./cmd/dispatch ||
   fail upgrade "build this branch's ./cmd/dispatch" "go build exited non-zero"
 baseline_boot branch-server "$baseline_work/bin/dispatch-branch" "$baseline_database_url"

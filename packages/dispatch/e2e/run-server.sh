@@ -286,11 +286,12 @@ fi
 
 # The server binary, read before the sweep below: DISPATCH_E2E_SERVER_BIN names a prebuilt
 # Dispatch server this run executes instead of building dispatchd-test from this checkout
-# (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent), which
-# scripts/e2e/dispatch-two-builds.sh gives the build of an older commit so a base build and this
-# one run against one database, and which the browser harness gives B from DISPATCH_E2E_BINARY_B,
-# a previous release's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
-# two builds at once. That build gets the same environment. No removed setting is set here,
+# (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent). The browser harness
+# sets it for Dispatch B to DISPATCH_E2E_BINARY_B, a previous release's build
+# (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives two builds at once, and
+# boot_server in packages/dispatch/e2e/acceptance/lib-processes.sh sets it to the binary an
+# acceptance driver boots, this head's build or a base build. The build it names gets the same
+# environment. No removed setting is set here,
 # but the production build also refuses every named DISPATCH_TEST_* setting with a nonempty
 # value. A build from before the testhooks tag mounts its hooks and takes the DISPATCH_TEST_*
 # settings below only with the setting test_hooks_env gives it. A build the harness
