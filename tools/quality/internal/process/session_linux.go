@@ -21,6 +21,9 @@ type member struct {
 	start string
 }
 
+// errScanBound marks a scan the cleanup bound cut short, before it read every entry.
+var errScanBound = errors.New("session scan exceeded its cleanup bound")
+
 // liveSession reads every visible process, not just the original process group: a child may
 // change its group without leaving the session. Zombies and dead tasks have already exited;
 // their parents own reaping them. Quality waits only for the command it started.
@@ -33,7 +36,7 @@ func liveSession(proc string, sid int, deadline time.Time) ([]member, error) {
 	var readErr error
 	for _, entry := range entries {
 		if !time.Now().Before(deadline) {
-			return members, errors.Join(readErr, errors.New("session scan exceeded its cleanup bound"))
+			return members, errors.Join(readErr, errScanBound)
 		}
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 0 {
@@ -96,10 +99,18 @@ func stopSession(sid int) error {
 
 func stopSessionAt(proc string, sid int) error {
 	deadline := time.Now().Add(CleanupWait)
+	// A scan the bound cuts short ends the loop with only the entries it read before the bound,
+	// so the final error also carries the error of the newest scan that read every entry.
+	var completeErr error
 	for {
 		members, scanErr := liveSession(proc, sid, deadline)
 		if len(members) == 0 && scanErr == nil {
 			return nil
+		}
+		if !errors.Is(scanErr, errScanBound) {
+			completeErr = scanErr
+		} else if completeErr != nil {
+			scanErr = errors.Join(fmt.Errorf("last complete scan: %w", completeErr), scanErr)
 		}
 		var killErr error
 		for _, m := range members {
