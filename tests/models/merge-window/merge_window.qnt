@@ -264,11 +264,11 @@ module merge_window {
   // since ACME-2 was created first (CREATED), where the window's code ranks the two equal. Every required check has
   // passed at each head, and no issue blocks another.
   pure def initialPR(n: int): PullRequest = {
-    number: n, head: n, factsHead: n, headRef: Map(1 -> "p1", 2 -> "p2", 3 -> "p3", 4 -> "p4").get(n), baseRef: "main", draft: false,
+    number: n, head: n, factsHead: n, headRef: Map(1 -> "p1", 2 -> "p2", 3 -> "p3", 4 -> "p4", 5 -> "p5").get(n), baseRef: "main", draft: false,
     queued: false, status: "open", baseConflict: false, approvals: if (n == 2 or n == 3) Set(n) else Set(5),
     carriedFrom: Set(), resolvedFrom: Set(), checkResults: results("passed"), checksHead: n, stack: 0, stackKnown: true,
     rank: { ...rank(if (n == 1) 0 else 1, if (n == 3) "B" else "A", if (n == 1) "B" else if (n == 4) "a" else "U"),
-      issueKey: Map(1 -> "ACME-1", 2 -> "ACME-2", 3 -> "EXAMPLE-1", 4 -> "ACME-3").get(n) },
+      issueKey: Map(1 -> "ACME-1", 2 -> "ACME-2", 3 -> "EXAMPLE-1", 4 -> "ACME-3", 5 -> "EXAMPLE-1").get(n) },
     unread: Set(),
   }
   // No queue cap at the start, and the repository read completely just now.

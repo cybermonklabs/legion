@@ -1944,3 +1944,52 @@ module merge_window_test {
     .then(enter(2, true))
     .then(inspect(and { entryRespectsCurrent, state.queue == List(2) }))
 }
+
+module merge_window_five_test {
+  import merge_window(PRS = Set(1, 2, 3, 4, 5), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)).* from "./merge_window"
+
+  // The old form differs from holderHigherIn only in the outer forall in place of exists.
+  pure def holderHigherOldIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool = or {
+    inQueue(f, q),
+    judgedFor(f, cx, h, n).forall(m => judgedRankSets(f, cx, m).exists(rs => rankedAboveAll(cx, q, rs))),
+  }
+
+  // Constructed by a directed run, not found by search.
+  // Tied tops 3 and 5 have different run ranks: 3 lands ready layer 4 too, while 5 lands only itself.
+  // Each top is held by a different holder, so the shared head posts both holders on both members.
+  run tiedTopsWithDifferentRunRanksTest = init
+    .then(changeRank(4, 1, "B"))
+    .then(evaluate)
+    .then(enter(4, true))
+    .then(approve(1, true))
+    .then(restack(3, "p4", 1, true))
+    .then(push(5, true, false, 3, true))
+    .then(checks(5, false, true))
+    .then(evaluate)
+    .then(inspect({
+      val f = state.facts
+      val cx = ctxOf(f)
+      val v = state.posted.get(3).verdict
+      and {
+        holdChecked(state, 3),
+        topsAt(f, 3) == Set(3, 5),
+        not(ranksAbove(cx.rule, cx.er.get(3), cx.er.get(5))),
+        not(ranksAbove(cx.rule, cx.er.get(5), cx.er.get(3))),
+        cx.er.get(3) == Set(f.prs.get(3).rank), cx.er.get(5) == Set(f.prs.get(5).rank),
+        compareRank(f.prs.get(3).rank, f.prs.get(5).rank) == 0,
+        chainOf(f, 3).layers == List(4, 3), chainOf(f, 5).layers == List(5),
+        judgedRankSets(f, cx, 3) == Set(Set(f.prs.get(4).rank)),
+        judgedRankSets(f, cx, 5) == Set(Set(f.prs.get(5).rank)),
+        judgeIn(f, cx, 3, SOUND) == verdict(3, "held", Set(1), Set()),
+        judgeIn(f, cx, 5, SOUND) == verdict(5, "held", Set(2), Set()),
+        v.members.keys() == Set(3, 5),
+        v.members.get(3) == verdict(3, "held", Set(1, 2), Set()),
+        v.members.get(5) == verdict(5, "held", Set(1, 2), Set()),
+        not(inQueue(f, 1)), not(inQueue(f, 2)),
+        not(holderHigherOldIn(f, cx, 3, 3, 2)), not(holderHigherOldIn(f, cx, 3, 5, 2)),
+        holderHigherOldIn(f, cx, 3, 3, 1), holderHigherOldIn(f, cx, 3, 5, 1),
+        Set(3, 5).forall(n => Set(1, 2).forall(q => holderHigherIn(f, cx, 3, n, q))),
+        holdersHigher, safety,
+      }
+    }))
+}

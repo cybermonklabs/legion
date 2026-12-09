@@ -4,6 +4,7 @@ The source inventory is the merge-window entry at first parent `7a5900ba2aaa9948
 The native contract is second parent `de2d84054ad16773eff1d16566fd12b01e85d0df`.
 Property and fault array indexes below refer to that immutable inventory, not a new runtime manifest.
 The added `code-carry-needs-no-independent-read` binding has no array index in that inventory.
+The added `merge_window_five_test` regression also has no array index in that inventory.
 The literal executable steps and build-row resources are in `.github/ci/model-checks.yaml`.
 `ci-job-models.yaml` runs each hosted matrix part through the shared native step executor.
 The scheduled build Jobs execute the same native step format.
@@ -219,6 +220,7 @@ A completed sample that finds no trace shows nothing about whether one exists, a
 | `typecheck stage, merge_window_checks.qnt` | ci/typecheck | `merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef` | `check-merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef-typechecks` | `main=merge_window_checks.qnt` | heap=-, workers=1, 600s; whole leg 5m |  |
 | `typecheck stage, merge_window_fast.qnt` | ci/typecheck | `merge-window-ci-typecheck-merge-window-fast-qnt-id05caee46` | `check-merge-window-ci-typecheck-merge-window-fast-qnt-id05caee46-typechecks` | `main=merge_window_fast.qnt` | heap=-, workers=1, 600s; whole leg 5m |  |
 | `quint.tests[0] merge_window_test.qnt` | ci/test | `merge-window-ci-test-merge-window-test-qnt-id4116665f` | `check-merge-window-ci-test-merge-window-test-qnt-id4116665f-tests` | `main=merge_window_test.qnt, module=merge_window_test, backend=rust, samples=2000, seed=6540` | heap=-, workers=1, 600s; whole leg 5m |  |
+| Added regression: `merge_window_five_test` | ci/test | `merge-window-ci-test-merge-window-test-qnt-id4116665f` | `check-merge-window-ci-test-merge-window-test-qnt-id4116665f-five-request-tests` | `main=merge_window_test.qnt, module=merge_window_five_test, backend=rust, samples=2000, seed=6540` | heap=-, workers=1, 600s; whole leg 5m |  |
 | `quint.tests[1] merge_window_fast_test.qnt` | ci/test | `merge-window-ci-test-merge-window-fast-test-qnt-id066e7cdb` | `check-merge-window-ci-test-merge-window-fast-test-qnt-id066e7cdb-tests` | `main=merge_window_fast_test.qnt, module=merge_window_fast_test, backend=rust, samples=2000, seed=6540` | heap=-, workers=1, 600s; whole leg 5m |  |
 | `quint.tests[2] merge_window_deep_test.qnt` | ci/test | `merge-window-ci-test-merge-window-deep-test-qnt-id0c06a66e` | `check-merge-window-ci-test-merge-window-deep-test-qnt-id0c06a66e-tests` | `main=merge_window_deep_test.qnt, module=merge_window_deep_test, backend=rust, samples=2000, seed=6540` | heap=-, workers=1, 600s; whole leg 5m |  |
 | Added control: placement of the merge-window model | ci/placement | `merge-window-ci-placement-id50352d01` | `check-merge-window-ci-placement-id50352d01-placement` | `model=merge-window, native step file, caller workflow, spec declarations` | no checker; whole leg 5m |  |
@@ -288,6 +290,7 @@ A completed sample that finds no trace shows nothing about whether one exists, a
 | `typecheck stage, race_bounds.qnt` | deep/typecheck | `merge-window-deep-typecheck-race-bounds-qnt-id12c7c82f` | `check-merge-window-deep-typecheck-race-bounds-qnt-id12c7c82f-typechecks` | `main=race_bounds.qnt` | heap=-, workers=1, 600s; whole leg 15m |  |
 | `typecheck stage, temporal_scenarios.qnt` | deep/typecheck | `merge-window-deep-typecheck-temporal-scenarios-qnt-idd0506e80` | `check-merge-window-deep-typecheck-temporal-scenarios-qnt-idd0506e80-typechecks` | `main=temporal_scenarios.qnt` | heap=-, workers=1, 600s; whole leg 15m |  |
 | `quint.tests[0] merge_window_test.qnt` | deep/test | `merge-window-deep-test-merge-window-test-qnt-id397e5db6` | `check-merge-window-deep-test-merge-window-test-qnt-id397e5db6-tests` | `main=merge_window_test.qnt, module=merge_window_test, backend=rust, samples=50000, seed=new, printed` | heap=-, workers=1, 600s; whole leg 15m |  |
+| Added regression: `merge_window_five_test` | deep/test | `merge-window-deep-test-merge-window-test-qnt-id397e5db6` | `check-merge-window-deep-test-merge-window-test-qnt-id397e5db6-five-request-tests` | `main=merge_window_test.qnt, module=merge_window_five_test, backend=rust, samples=50000, seed=new, printed` | heap=-, workers=1, 600s; whole leg 15m |  |
 | `quint.tests[1] merge_window_fast_test.qnt` | deep/test | `merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb` | `check-merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb-tests` | `main=merge_window_fast_test.qnt, module=merge_window_fast_test, backend=rust, samples=50000, seed=new, printed` | heap=-, workers=1, 600s; whole leg 15m |  |
 | `quint.tests[2] merge_window_deep_test.qnt` | deep/test | `merge-window-deep-test-merge-window-deep-test-qnt-id69cb7406` | `check-merge-window-deep-test-merge-window-deep-test-qnt-id69cb7406-tests` | `main=merge_window_deep_test.qnt, module=merge_window_deep_test, backend=rust, samples=50000, seed=new, printed` | heap=-, workers=1, 600s; whole leg 15m |  |
 | `properties[92] inductiveInvariantAtInit` | deep/exhaustive | `holds:merge_window_deep.qnt:merge_window_deep` | `check-merge-window-row-holds-merge-window-deep-qnt-merge-window-d-ideba997f9-inductive-invariant-at-init` | `main=merge_window_deep.qnt, module=merge_window_deep, init=init, step=step, backend=apalache, steps=0` | heap=40G, workers=8, 410s |  |
@@ -1179,6 +1182,12 @@ bash .github/scripts/quint-check.sh typecheck tests/models/merge-window/merge_wi
 bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_test.qnt --main merge_window_test --seed 6540 --samples 2000 --timeout 600
 ```
 
+### check-merge-window-ci-test-merge-window-test-qnt-id4116665f-five-request-tests
+
+```bash
+bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_test.qnt --main merge_window_five_test --seed 6540 --samples 2000 --timeout 600
+```
+
 ### check-merge-window-ci-test-merge-window-fast-test-qnt-id066e7cdb-tests
 
 ```bash
@@ -1593,6 +1602,12 @@ bash .github/scripts/quint-check.sh typecheck tests/models/merge-window/temporal
 
 ```bash
 bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_test.qnt --main merge_window_test --samples 50000 --timeout 600
+```
+
+### check-merge-window-deep-test-merge-window-test-qnt-id397e5db6-five-request-tests
+
+```bash
+bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_test.qnt --main merge_window_five_test --samples 50000 --timeout 600
 ```
 
 ### check-merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb-tests

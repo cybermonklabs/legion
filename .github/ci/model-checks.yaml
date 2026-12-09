@@ -1020,6 +1020,15 @@ jobs:
         MODEL_ROW: merge-window-ci-test-merge-window-test-qnt-id4116665f
       run: bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_test.qnt --main merge_window_test --seed 6540 --samples 2000 --timeout
         600
+    - id: check-merge-window-ci-test-merge-window-test-qnt-id4116665f-five-request-tests
+      if: ${{ !cancelled() && matrix.part == 'merge-window-ci-test-merge-window-test-qnt-id4116665f' }}
+      name: five-request-tests
+      env:
+        MODEL_STEP_ID: check-merge-window-ci-test-merge-window-test-qnt-id4116665f-five-request-tests
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-test-merge-window-test-qnt-id4116665f-five-request-tests.json
+        MODEL_ROW: merge-window-ci-test-merge-window-test-qnt-id4116665f
+      run: bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_test.qnt --main merge_window_five_test --seed 6540 --samples 2000 --timeout
+        600
     - id: check-merge-window-ci-test-merge-window-fast-test-qnt-id066e7cdb-tests
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-test-merge-window-fast-test-qnt-id066e7cdb' }}
       name: tests
@@ -2706,6 +2715,14 @@ jobs:
         MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-test-merge-window-test-qnt-id397e5db6-tests.json
         MODEL_ROW: merge-window-deep-test-merge-window-test-qnt-id397e5db6
       run: bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_test.qnt --main merge_window_test --samples 50000 --timeout 600
+    - id: check-merge-window-deep-test-merge-window-test-qnt-id397e5db6-five-request-tests
+      if: ${{ !cancelled() && matrix.part == 'merge-window-deep-test-merge-window-test-qnt-id397e5db6' }}
+      name: five-request-tests
+      env:
+        MODEL_STEP_ID: check-merge-window-deep-test-merge-window-test-qnt-id397e5db6-five-request-tests
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-test-merge-window-test-qnt-id397e5db6-five-request-tests.json
+        MODEL_ROW: merge-window-deep-test-merge-window-test-qnt-id397e5db6
+      run: bash .github/scripts/quint-check.sh test tests/models/merge-window/merge_window_test.qnt --main merge_window_five_test --samples 50000 --timeout 600
     - id: check-merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb-tests
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb' }}
       name: tests

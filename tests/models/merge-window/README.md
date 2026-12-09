@@ -48,12 +48,14 @@ That inventory is historical source evidence, not a retained runtime manifest.
 - `merge_window_deep_test.qnt`: `quint test` cases for the two candidate inductive invariants of `merge_window_deep`, on concrete states of the deep instance: reachable states each candidate must keep and unreachable states that broke a proof, which it must refuse ("Induction predicate and finite carriers"). They prove nothing about induction.
 - `generate_fast_starts.py`: writes `merge_window_fast_starts.qnt` from `merge_window.qnt` and `merge_window_fast.qnt` with the pinned Quint ("Literal starts").
 - `merge_window_test.qnt`: `quint test` cases covering rank (board rank, then creation time, then key; priority ignored; the `blocked_by` rule) and the Go replays' rank control, readiness (a required check running or missing, checks read only at an older head, base conflicts and conflict-resolving merges included), unread and stale facts, shared heads, native stacks, entries already in the queue, queue reads, the queue cap (its order of entry by effective rank, then own rank, included) and its tail removal, and the read gap. A case count is not a result: each revision needs its own run.
+  Its separate `merge_window_five_test` module contains `tiedTopsWithDifferentRunRanksTest`, the five-request regression for the reconstructed tied-top finding.
+  The native `five-request-tests` steps run it in the existing `ci` and `deep` parts for `merge_window_test.qnt`, after the original module.
 - `race_bounds.qnt`: bounds **all** transitions of the full model, for the race's minimality and a bounded exhaustive check of the safety properties. Its terminal state stutters.
   The manifest checks it from `boundedInit` with `depthOne`, `depthTwo` and `depthThree`, through the aliases it declares ("Every original check and where it runs").
 - `temporal_scenarios.qnt`: two four-request fixtures for the temporal co-violations of the approval-only and window-dequeues faults.
   The manifest checks the temporal properties on each fixture, from its own init and step, through the aliases it declares.
 - `faults/`: 22 physical model patches and 12 `code-*.patch` files of the window's production code. The archived inventory has 86 fault registrations: 75 on model properties and 11 on the Go replays. The native schedule adds `code-carry-needs-no-independent-read` on the carry comparison at both depths, so every code patch is registered. The root R4 list names eleven semantic faults; the other registrations keep their existing scopes.
-- `controls/`: the seventeen definition controls, each a patch of one definition of `merge_window.qnt`, and one control of the Go replays' allowance of known rank failures, a patch of the window's production code ("Definition controls").
+- `controls/`: the eighteen definition controls, each a patch of one definition of `merge_window.qnt`, and one control of the Go replays' allowance of known rank failures, a patch of the window's production code ("Definition controls").
 - `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical JSON values, source metadata, `enterAny` actions and choices as an archival control; only its whitespace follows the repository formatter. It is not a replay input of the current schema.
 - The replay-only `rankControl` metadata records the model's own verdicts under the window's code's rank (`CODE_RANK`) and the three rules between it and the model's (`rankControlAt`). `model_rank_replay_test.go` checks the real comparator against actual model and `Needed`/`Evaluate` results, including unrelated member, head, queue and Dispatch-record errors beside a known rank failure, and holds the allowance of known rank failures to the base (`TestKnownRankFailuresCloseOnTheOneRank`).
 
@@ -91,7 +93,11 @@ The [shared guide](../README.md#reporting-checked-commits) gives its provenance 
 
 ## State and definitions
 
-`Facts.prs` has the instance's numbered pull requests: 1 to 4, or 1, 2 and 4 in the deep module. `DeliveryRank` keeps known/unread, issue presence, issue key, project, resolved priority, the issue's own board rank, the issues whose `blocked_by` names it (`blocks`) and whether it is finished (`finished`): the record shape of the window's code, with the facts of R19's `blocked_by` rule.
+`Facts.prs` has the instance's numbered pull requests: 1 to 4, or 1, 2 and 4 in the deep module.
+Only the dedicated `merge_window_five_test` instance uses requests 1 to 5.
+The fifth entries in `initialPR`'s tables give that test branch `p5` and issue `EXAMPLE-1`.
+Every search instance retains its existing `PRS` and `HEADS`, with at most four requests.
+`DeliveryRank` keeps known/unread, issue presence, issue key, project, resolved priority, the issue's own board rank, the issues whose `blocked_by` names it (`blocks`) and whether it is finished (`finished`): the record shape of the window's code, with the facts of R19's `blocked_by` rule.
 
 **Delivery rank.** A pull request takes its issue's own rank in one board order across all projects (R1).
 An issue's own rank is its board rank in byte order, then its creation time, then its key.
@@ -230,6 +236,7 @@ What the model leaves out here, each a named gap: the code's recorded queue (`Sn
 ## Bounds and fairness
 
 The unrestricted initial state has four open subjects, two of them initially ready, two projects, distinct heads and a directional conflict relation, with every required check passed and no `blocked_by` link. This is one explicitly chosen finite initial configuration, not an enumeration of every possible initial configuration. The deep module starts from the same state without request 3.
+The separate five-request directed regression does not widen these search instances or their bounds.
 
 | State | Bound |
 | --- | --- |
@@ -1784,6 +1791,7 @@ Most rows below measured all 80 cases at 10,000 samples and seed 6540 on 2026-12
 | `MERGE_LIMIT = 3` (`merge-limit-three`) | `MERGE_LIMIT` | `mergeLimitTest` | `test` FAIL: `mergeLimitTest` fails, and no other case; 163.0 s. At the revision before the review's fixes (2,000 samples, 106 cases): the same, 89.9 s |
 | The catalog lets a commit conflict with itself (`catalog-self-conflict`) | `CATALOG` | `catalogHasNoSelfConflictTest` | `test` FAIL: `catalogHasNoSelfConflictTest` fails, and no other case; 192.4 s |
 | The shared-head rule before the decision (`shared-head-per-member-rule`) | `evaluateHeadFrom` (`evaluateHeadIn` before the evaluator judged each request once), the verdict a shared head gives | `sharedHeadTopEntersTest`, `sharedHeadTest` | `test` FAIL: both fail, with 6 of 80 cases; 156.9 s. At the revision before the review's fixes (2,000 samples, 106 cases): both fail, with `sharedHeadLayerTest`, `sharedHeadLayerOldRuleDeadlocksTest`, `sharedHeadLayerAliasReadsOnlyCurrentStacksTest` and `queuedAliasAtAConflictingHeadTest`, 6 of 106 cases; 97.0 s |
+| A holder must outrank every tied top (`holders-higher-forall`) | `holderHigherIn`: changes only the outer `exists` over `judgedFor` to `forall` | `merge_window_five_test::tiedTopsWithDifferentRunRanksTest` | `quint test` FAIL with `QNT508` on a patched copy (2026-12-09, `merge_window_five_test`, 2,000 samples, seed 6540, 18 s); the unpatched run passes all 2,000 samples (35 s) |
 | An unfinished prerequisite lends no rank (`no-direct-blocking`) | `blockedByLendersOf`: names no request whose issue the prerequisite blocks | `blockedByRaisesThePrerequisiteTest` | `quint test` FAIL on a patched copy at `2a7dfcc3` (2026-12-08, the named case by `--match`, 10 samples, seed 6540): fails at its first assertion, that 4 takes 1's rank (`merge_window_test.qnt` line 149); the unpatched case passes |
 | A prerequisite takes only the ranks of the issues it blocks directly (`one-hop-blocking`) | `effectiveRanksWith`: one step of lending, not its closure | `blockedByTransitiveTest` | `quint test` FAIL on a patched copy at `2a7dfcc3` (as above): fails at its first assertion, that 3 takes 1's rank through 4 (line 169); the unpatched case passes |
 | A finished prerequisite still takes ranks (`finished-blocking`) | `blockedByLendersOf`: no longer checks `finished` | `blockedByRaisesThePrerequisiteTest` | `quint test` FAIL on a patched copy at `2a7dfcc3` (as above): fails at the assertion that a finished 4 keeps its own rank (line 152); the unpatched case passes |
@@ -1803,6 +1811,10 @@ The `ci` depth now runs the `test` stage at 2,000 samples. Each test a control m
 For the queue cap and the read gap, the context lines of `merge-limit-three` (the comment after `MERGE_LIMIT`) and `shared-head-per-member-rule` (the line after `val shared`, which now chooses the members of a repository that cannot be judged as a whole) changed; each patch still changes the one definition it changed. Both ran again on 2026-12-06, each on a patched copy of the revision before the fixes of the review of `dd481897` through `run merge-window --depth ci --stage test --jobs 1`, and each run exited 1 with the named tests failing; those fixes touch neither definition, and no control ran again after them.
 The value-binding rewrites moved the context of `one-hop-blocking` (the line after the `sources` fold now binds the ranks to a `val`) and of `shared-head-per-member-rule` (the `tops` test now compares with `Set()`, and `headHolders` reads `PRS` by membership). Each patch still replaces the same lines of the one definition it changed with the same new text: the `sources` fold with one step of lending, and the `shared` choice with `own`.
 At version 37 two controls ran again on 2026-12-06 through `quint test` (all cases, 10 samples, seed 6540) on a copied model directory. `cross-project-rank` was inverted to make two projects' issues of one priority equal, matching c-rule's negative control: "The quint tests of the model fail when rank compares two projects' issues of one priority as equal". Version 41 keeps that mutation in the single board-order comparator. `failed-conflict-never-asked-again` still changes the expression moved from `evaluateWith` to `evaluationFacts`. Those historical runs do not measure the version 41 controls.
+
+The `holders-higher-forall` control belongs to this definition-control table, not the planted-fault schedule.
+It changes no evaluator call or test.
+Run `merge_window_five_test` explicitly on a patched copy with the `ci` command in [native-checks.md](native-checks.md#check-merge-window-ci-test-merge-window-test-qnt-id4116665f-five-request-tests).
 
 ## Results at this revision
 
@@ -2084,6 +2096,17 @@ The negative-witness censuses ran with no invariant enabled and are sampled obse
 The `topReachesQueue` co-violation that these faults are expected to cause is [INFERENCE], not measured, and is not registered.
 
 `holdersHigher` first required a holder to outrank every top request at a head. With two tied top requests each held by a different holder, that form fails without any fault, and the `ignore-conflicts` sweep found such a state (13.550 s). The property now asks that a holder outrank one of the top requests, and the same run then holds (32.983 s). The simulator's "no violation" rows are sampled evidence, not a proof that a fault has no other effect in the full model.
+
+The original tied-top run's trace and exact source remain unavailable.
+Its historical timings above do not measure the reconstruction.
+`merge_window_five_test::tiedTopsWithDifferentRunRanksTest` is the regression for that reconstructed finding: constructed by a directed run, not found by search.
+It uses eight model actions from `init`, with no directly assigned state.
+Requests 3 and 5 tie at head 3 but land different runs, `[4, 3]` and `[5]`.
+Holder 1 holds request 3 through layer 4, while holder 2 holds request 5.
+The head names both holders on both members.
+The test asserts `holdersHigher` and `safety`, and rejects the old outer-`forall` predicate for holder 2 on members 3 and 5.
+The `holders-higher-forall` definition control restores only that quantifier, which the search instances with at most four requests cannot distinguish.
+
 The deep proof Job at `71f4370f` found `holdersHigher` violated under `ignore-conflicts`. The sound model also breaks that form of the property: a member that keeps its own verdict at a shared head, because its own reviews are unread, is held by a request that ranks above it but not above the head's top (`unreadMemberJudgedAtOwnRankTest`). The property judges such a member at its own ranks, as `evaluateHeadIn` does (`judgedFor`), so `holdersHigher` stays a must-hold observation of `ignore-conflicts`.
 
 Each row is carried by its fault's `<fault>-on-fixtures` fault at `deep`, and each observation is registered in the scope it was measured in:
