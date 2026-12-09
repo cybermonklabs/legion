@@ -386,7 +386,7 @@ same_tree src long || fail "the tree extracted with the long forms differs from 
 [ "$(t -tvf long.tar)" = "$(t -tvf t.tar)" ] || fail "long.tar lists other members than t.tar, which -cf made"
 pass "the long forms work as the short ones do"
 
-# -r: packages/pi-legion/scripts/skill-scenarios/rig.test.ts (`tar -cf … && tar -rf …`).
+# -r appends a member to an existing archive.
 option '-r'
 t -cf appended.tar -C src a.txt || fail "tar -cf appended.tar exited $?"
 t -rf appended.tar -C src bin/run || fail "tar -rf exited $?"

@@ -171,7 +171,6 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
-        # A row of scripts/skill-scenarios/rig.test.ts copies the Oh My Pi pin.
         ".omp-pin",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],

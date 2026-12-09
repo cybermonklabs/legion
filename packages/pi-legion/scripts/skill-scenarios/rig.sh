@@ -12,9 +12,7 @@
 #                                                  launch publishes none; built-from records
 #                                                  `launch-notices none`. The rig is test
 #                                                  infrastructure, and production never builds
-#                                                  such a label: rig.test.ts's notice row builds
-#                                                  one for its control, which publishes a notice of
-#                                                  its own to another role
+#                                                  such a label
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -356,17 +354,12 @@
 #                                 the role and the listener hands over what it kept for it; unset,
 #                                 the pane names none and the plugin waits its default, 30 s
 #                                 (packages/pi-shared/src/claim-first-turn-bound.ts). Production
-#                                 never sets this: rig.test.ts's notice row sets 1000, so its child
-#                                 owners, whose turn only a notice starts, claim 1 s after
-#                                 claims/ready rather than 30 s
+#                                 never sets this.
 #   SKILL_SCENARIOS_TURN_TIMEOUT  `batch-scored`: seconds each turn of an owner's run may take, a
 #                                 whole number from 1 to 999999999, in place of
 #                                 SKILL_SCENARIOS_TIMEOUT (launch_rpc's BOUND, scored_session); the
 #                                 run's services still wait SKILL_SCENARIOS_TIMEOUT for their
-#                                 readiness. Production never sets this: rig.test.ts's notice row
-#                                 sets 10, its control's wait for a notice turn that must not come,
-#                                 while a Dispatch server's build and start in the same batch can
-#                                 take longer
+#                                 readiness. Production never sets this.
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
 # For all scored scenarios:
@@ -374,9 +367,7 @@
 #                                 from 1 to 999999999, in place of three times its count
 #                                 (batch_scored_cell). A run that ends at its bound with no turn is
 #                                 a rig error, so a cell whose every run ends so launches until this
-#                                 cap. Production never sets this: rig.test.ts's notice row sets 1,
-#                                 since its control's one run ending at its bound is the result the
-#                                 control needs, and its positive cell reads its first run alone
+#                                 cap. Production never sets this.
 # For separate-pod:
 #   SKILL_SCENARIOS_SEPARATE_POD_KIND  the run's kind, root, child, implementer or tester (required)
 # For spec-writing and spec-rewrite:
@@ -548,7 +539,7 @@ judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78
 superpowers_skills=(writing-plans brainstorming)
 # The model stand-in's provider block and model, which install_standin_route writes into a
 # profile; model-standin.ts answers any model a request names, and the transcript of a run on it
-# names this one (rig.test.ts, "the model stand-in mode routes the provider to model-standin.ts").
+# names this one.
 # The base its block names until a run routes it to the run's own stand-in (route_model_standin) is
 # a name that resolves nowhere, so a run that was not routed reaches no model at all.
 model_standin=standin/standin-model
@@ -2282,9 +2273,8 @@ judge_keys() {
 # cmd_judge_image pulls judge_image unless Docker already holds it, quietly. cmd_judge_omp runs the
 # same pull (judge_image_present) before its container, so a first judge's pull progress never
 # lands in its out.txt and a failed pull names itself; a caller that starts many judges can run it
-# first, so that no judge's own time holds the pull, as rig.test.ts's judge-omp tests do in a
-# beforeAll. Each of its Docker calls has the bound SKILL_SCENARIOS_DOCKER_TIMEOUT, as a judge's
-# inspect and pulls do (judge_docker).
+# first, so that no judge's own time holds the pull. Each of its Docker calls has the bound
+# SKILL_SCENARIOS_DOCKER_TIMEOUT, as a judge's inspect and pulls do (judge_docker).
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} docker_late=''
