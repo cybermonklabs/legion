@@ -14,9 +14,9 @@ name: CI job text-checks
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # This job runs static source and credential checks: a file copied from one tree to another,
-# the imports a package may have, the Dispatch
-# API's static source checks - its source guards and one_expression_guard_test.go -
-# which read the module's own source, and the two pure pins of the daemon's supervise table,
+# the imports a package may have, the Dispatch API's static source checks - its source guards
+# and one_expression_guard_test.go - which read the module's own source, and the two pure pins
+# of the daemon's supervise table,
 # which read that package's own source and, with it, the source of every package it imports,
 # since their type-check resolves imports from source (`packages/daemon/internal/supervise/table_test.go#readSealedSet`). None of them starts a
 # server, a container or a database, so none of them belongs in a Postgres-backed product
