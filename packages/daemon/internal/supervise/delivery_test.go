@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -356,6 +357,150 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A retro's task that no turn has taken holds the claim's place only while its retro is open.
+// Once the retro has ended (Deps.RetroAfterCloseHolds), a newer task takes that place (queue):
+// the retro's task is retired, in memory and in the store, and the newer task is sent at once,
+// rather than refused to wait out its start's backoff behind a task its issue no longer takes.
+// While a send of the retro's task is still in flight, the newer task is refused as behind any
+// untaken task, and its retry takes the place once that send is answered. While the retro is
+// open, the newer task is refused and the retro's task is sent first, so whether the retro is
+// open is what decides.
+func TestAnEndedRetrosUntakenTaskGivesWayToTheNextTask(t *testing.T) {
+	t.Parallel()
+	const (
+		retroTask, retroID = "Continue Closed. Issue: LEGION-209. Phase: retro.", "outbox:31"
+		nextTask, nextID   = "Continue Workflow. Issue: LEGION-209. Phase: implementing.", "outbox:32"
+	)
+	retro := RequestDeliver{Claim: testToken, ID: retroID, Task: retroTask, Generation: 7, RetroRun: 7}
+	next := RequestDeliver{Claim: testToken, ID: nextID, Task: nextTask, Phase: phase.Implementing, Generation: 8}
+
+	// ready builds the machine over a ready claim whose retro of run 7 is open while open holds
+	// true. The machine asks from its own goroutines as well as the test's, so open is atomic.
+	ready := func(t *testing.T) (*harness, *atomic.Bool) {
+		t.Helper()
+		h, open := newBareHarness(t), &atomic.Bool{}
+		open.Store(true)
+		h.deps.RetroAfterCloseHolds = func(_ context.Context, issue string, run RetroRun) (bool, error) {
+			if issue != "LEGION-209" || run != 7 {
+				t.Errorf("asked whether retro run %d of %s is open, want run 7 of the claim's issue LEGION-209", run, issue)
+			}
+			return open.Load(), nil
+		}
+		c := queuedClaim()
+		if err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(c)
+		h.reach(StateReady)
+		return h, open
+	}
+	// untaken is ready with the retro's task queued while its retro is open and the claim has no
+	// connection, so the task waits unsent; the connection is back when it returns.
+	untaken := func(t *testing.T) (*harness, *atomic.Bool) {
+		t.Helper()
+		h, open := ready(t)
+		h.conns.Remove(testToken)
+		h.must(retro)
+		h.wantPrompts(0)
+		if p := h.pending(); p.ID != retroID || !p.DeliveredAt.IsZero() {
+			t.Fatalf("the claim holds %+v, want the retro's task %s, unsent", p, retroID)
+		}
+		h.conns.Register(testToken, h.conn)
+		return h, open
+	}
+	// tookThePlace checks that the newer task took the retro's task's place: the claim holds it
+	// and it was sent, the store holds it and retired the retro's task, and the log says so once.
+	tookThePlace := func(t *testing.T, h *harness) {
+		t.Helper()
+		if p := h.pending(); p.ID != nextID || p.RetroRun != 0 {
+			t.Fatalf("the claim holds %+v, want the newer task %s in the retro's task's place", p, nextID)
+		}
+		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != nextID || sent.Message != nextTask {
+			t.Fatalf("sent %+v, want the newer task under %s", sent, nextID)
+		}
+		if stored, ok := h.store.delivery(testToken); !ok || stored.ID != nextID {
+			t.Fatalf("the store holds the delivery %+v (held %t), want the newer task %s", stored, ok, nextID)
+		}
+		if writes := h.store.deliveryLog(); !slices.Contains(writes, "retire "+retroID) {
+			t.Fatalf("the store's delivery writes are %q, want the retro's task %s retired", writes, retroID)
+		}
+		if lines := h.logs.lines("the pending retro task no longer holds; the newer task takes its place",
+			"replaced="+retroID, "retroRun=7", "delivery="+nextID); len(lines) != 1 {
+			t.Fatalf("the log says of the replacement %q, want one line naming the retro's task, its run and the newer task", lines)
+		}
+	}
+
+	rows := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "the retro is open: the newer task is refused and the retro's task is sent first",
+			run: func(t *testing.T) {
+				h, _ := untaken(t)
+				if err := h.handle(next); !errors.Is(err, ErrDeliveryPending) {
+					t.Fatalf("the newer task behind the open retro's task = %v, want ErrDeliveryPending", err)
+				}
+				if p := h.pending(); p.ID != retroID {
+					t.Fatalf("the claim holds %+v, want the retro's task %s kept", p, retroID)
+				}
+				if sent := h.wantPrompts(1)[0]; sent.DeliveryID != retroID || sent.Message != retroTask {
+					t.Fatalf("sent %+v, want the retro's task under %s", sent, retroID)
+				}
+				if lines := h.logs.lines("the pending retro task no longer holds"); len(lines) != 0 {
+					t.Fatalf("the log says %q, want no replacement while the retro is open", lines)
+				}
+			},
+		},
+		{
+			name: "the retro ended with no send of its task in flight: the newer task takes its place",
+			run: func(t *testing.T) {
+				h, open := untaken(t)
+				open.Store(false)
+				if err := h.handle(next); err != nil {
+					t.Fatalf("the newer task behind the ended retro's task = %v, want it to take that task's place", err)
+				}
+				tookThePlace(t, h)
+			},
+		},
+		{
+			name: "the retro ended while a send of its task is in flight: the newer task is refused until that send is answered, then takes its place",
+			run: func(t *testing.T) {
+				h, open := ready(t)
+				gated := newGatedConn()
+				h.conns.Register(testToken, gated)
+				if err := h.m.Handle(h.ctx, retro); err != nil {
+					t.Fatalf("queue the retro's task: %v", err)
+				}
+				if sent := testwait.Receive(t, "the send of the retro's task", gated.entered); sent != retroID {
+					t.Fatalf("the send in flight is of %s, want the retro's task %s", sent, retroID)
+				}
+				open.Store(false)
+				if err := h.m.Handle(h.ctx, next); !errors.Is(err, ErrDeliveryPending) {
+					t.Fatalf("the newer task while the retro's task's send is in flight = %v, want ErrDeliveryPending", err)
+				}
+				if p := h.pending(); p.ID != retroID {
+					t.Fatalf("the claim holds %+v while the send is in flight, want the retro's task %s kept", p, retroID)
+				}
+
+				gated.release <- struct{}{}
+				h.m.Wait()
+				h.conns.Register(testToken, h.conn)
+				if err := h.handle(next); err != nil {
+					t.Fatalf("the newer task's retry once the send was answered = %v, want it to take the retro's task's place", err)
+				}
+				tookThePlace(t, h)
+			},
+		},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
 	}
 }
 
