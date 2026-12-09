@@ -49,15 +49,9 @@ func RecordPassReceipt(ctx context.Context, pool *store.Pool, pass, build string
 	return nil
 }
 
-// Queryer is the read surface shared by a pool and a transaction.
-type Queryer interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}
-
 // CheckAssets reports whether the dashboard build and all the requested links are stored.
 // An empty build has no index.html and needs nothing stored.
-func CheckAssets(ctx context.Context, q Queryer, dashboardBuild string, assets []string) (bool, error) {
+func CheckAssets(ctx context.Context, q store.Queryer, dashboardBuild string, assets []string) (bool, error) {
 	if dashboardBuild == "" {
 		return true, nil
 	}
@@ -167,7 +161,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	return report, nil
 }
 
-func recordedVersions(ctx context.Context, q Queryer) (map[int]struct{}, error) {
+func recordedVersions(ctx context.Context, q store.Queryer) (map[int]struct{}, error) {
 	if exists, err := tableExists(ctx, q, "schema_migrations"); err != nil || !exists {
 		return nil, err
 	}
@@ -186,7 +180,7 @@ func recordedVersions(ctx context.Context, q Queryer) (map[int]struct{}, error) 
 	return recorded, nil
 }
 
-func checkProjectOwners(ctx context.Context, q Queryer) (bool, error) {
+func checkProjectOwners(ctx context.Context, q store.Queryer) (bool, error) {
 	// The projects table predates its owner column. If either is absent, the pass is not ready.
 	found, err := readBool(ctx, q, `select exists (
 		select 1 from pg_catalog.pg_attribute where attrelid = to_regclass('public.projects')
@@ -199,7 +193,7 @@ func checkProjectOwners(ctx context.Context, q Queryer) (bool, error) {
 
 // A check for a missing table must run as a separate statement: Postgres resolves names before
 // evaluating a query's conditions, and a reference to a missing table would abort the snapshot.
-func tableExists(ctx context.Context, q Queryer, table string) (bool, error) {
+func tableExists(ctx context.Context, q store.Queryer, table string) (bool, error) {
 	found, err := readBool(ctx, q, `select to_regclass($1) is not null`, "public."+table)
 	if err != nil {
 		return false, fmt.Errorf("check whether %s exists: %w", table, err)
@@ -207,7 +201,7 @@ func tableExists(ctx context.Context, q Queryer, table string) (bool, error) {
 	return found, nil
 }
 
-func readBool(ctx context.Context, q Queryer, query string, args ...any) (bool, error) {
+func readBool(ctx context.Context, q store.Queryer, query string, args ...any) (bool, error) {
 	var value bool
 	err := q.QueryRow(ctx, query, args...).Scan(&value)
 	return value, err
