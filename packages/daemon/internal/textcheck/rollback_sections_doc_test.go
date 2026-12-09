@@ -1,10 +1,5 @@
 package textcheck
 
-// This file reads the migration pages recorded above the phase entry and each rollback section an
-// entry names. The guide and rollback files are this file's rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestEveryRollbackSectionTheMigrationListNamesIsOnItsPage (through phaseEntryList)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestEveryRollbackSectionTheMigrationListNamesIsOnItsPage
-
 import (
 	"fmt"
 	"regexp"

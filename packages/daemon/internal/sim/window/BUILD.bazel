@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "window",
+    srcs = [
+        "decode.go",
+        "doc.go",
+        "io.go",
+        "reading.go",
+        "types.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/sim/window",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["@com_github_klauspost_compress//gzip"],
+)
+
+go_test(
+    name = "window_test",
+    srcs = [
+        "decode_test.go",
+        "reading_test.go",
+        "window_test.go",
+    ],
+    embed = [":window"],
+)

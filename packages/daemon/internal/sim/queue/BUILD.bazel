@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "queue",
+    srcs = [
+        "doc.go",
+        "github.go",
+        "window.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/sim/queue",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/raw",
+        "//packages/daemon/internal/sim/window",
+    ],
+)
+
+go_test(
+    name = "queue_test",
+    srcs = [
+        "factwake_test.go",
+        "github_test.go",
+        "otherbuild_test.go",
+        "run_test.go",
+        "window_test.go",
+        "workwake_test.go",
+    ],
+    embed = [":queue"],
+    deps = [
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/raw",
+        "//packages/daemon/internal/sim/window",
+    ],
+)

@@ -1,0 +1,68 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "legion-sim_lib",
+    srcs = [
+        "collect.go",
+        "expect.go",
+        "fit.go",
+        "main.go",
+        "run.go",
+        "score.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/legion-sim",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/collect",
+        "//packages/daemon/internal/sim/fit",
+        "//packages/daemon/internal/sim/queue",
+        "//packages/daemon/internal/sim/raw",
+        "//packages/daemon/internal/sim/window",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_binary(
+    name = "legion-sim",
+    embed = [":legion-sim_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "legion-sim_test",
+    srcs = [
+        "collect_test.go",
+        "collectlegacy_test.go",
+        "fit_test.go",
+        "load_test.go",
+        "main_test.go",
+        "measures_test.go",
+        "run_test.go",
+        "slotdemand_test.go",
+        "slowdown_test.go",
+    ],
+    # main_test.go builds legion-sim with the host go, which reads both workspace modules.
+    data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/envoy:tree",  # keep
+    ],
+    embed = [":legion-sim_lib"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/signals",
+        "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/fit",
+        "//packages/daemon/internal/sim/raw",
+        "//packages/daemon/internal/sim/window",
+        "//packages/daemon/internal/testtmp",
+        "//packages/envoy/clitest",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
