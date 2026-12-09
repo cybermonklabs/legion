@@ -358,8 +358,6 @@ export function mutableDaemonStub(initial: string): {
   };
 }
 
-// dispatchStub serves Dispatch's own GET /api/v1/issues/:key, as issues maps key -> response body
-// (a JSON string). A key with no entry answers 404.
 export function dispatchStub(issues: Record<string, string>): Server<undefined> {
   return servers.track(
     Bun.serve({

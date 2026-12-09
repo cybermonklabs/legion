@@ -70,12 +70,6 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
   reads PID's command line whole into ARRAY, in the calling shell, with no pipe between the read and the check.
   It fails when the command line cannot be read or holds no argument
 
-- `environ_laid_out PID`
-
-  succeeds once PID's environment holds a variable.
-  Linux names the program an exec starts in `/proc/<pid>/exe` before it lays out that program's arguments and environment: the command line reads empty until the environment's bounds are first set, and the environment until its end is, so `names_dir` answers 2 there for a process that will run with a full environment.
-  It fails, too, for a process that has gone and for one started with an empty environment
-
 - `names_dir DIR NAME… PID`, `procs_naming DIR NAME…`
 
   are whether PID's environment gives one of the NAMEs the value DIR or a path under it, and `PID START` for every process whose environment does, read from every process of the machine (one `grep` per `xargs` batch, then each match read whole), failing with 2 when the walk could not read the machine.

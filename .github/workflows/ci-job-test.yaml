@@ -287,7 +287,7 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
 
       - id: e2e-lib-tests
-        name: Test the live proofs' libraries (the proof human's check)
+        name: Test the live proofs' libraries (the proof human's check, the held-port helper)
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
           --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
