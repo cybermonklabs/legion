@@ -24,8 +24,10 @@ export function itemWords(item: MarkdownNode): string {
 
 /** The list items CommonMark reads in `markdown`, in document order: each item's own words and
  *  its parent item's, or null for an item in no other item. It reads no item numbers. */
-export function markdownItems(markdown: string): [words: string, parent: string | null][] {
-  const items: [string, string | null][] = [];
+export function markdownItems(
+  markdown: string
+): readonly (readonly [words: string, parent: string | null])[] {
+  const items: (readonly [string, string | null])[] = [];
   const walk = (node: MarkdownNode, parent: string | null) => {
     const words = node.type === "listItem" ? itemWords(node) : undefined;
     if (words !== undefined) items.push([words, parent]);
