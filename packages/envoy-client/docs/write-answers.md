@@ -228,7 +228,11 @@ The published destinations and recorded mention deliveries remain the delivery r
 A keyed replay reads the stored event identities against the present routing state without recording the write again or replacing its original advice.
 A replay of a stored answer changes only its `write_recipients` value, so it is the first answer byte for byte while the audience has not moved.
 A status change answered from its recovery point names the audience from the event identities of its stored first answer, and calls the audience unknown when the key kept no answer.
+An audience that a write's first answer called unknown stays unknown in every replay of that answer, whatever the present routing state reads.
 A status change that finishes the steps of an earlier attempt calls its audience unknown, since that attempt's events are not its own.
+A new deploy calls its audience unknown, since the `deploy.recorded` events it owes are appended after the answer.
+A Rewrite that starts a run calls its audience unknown, since the run sends the asking session its side question after the answer.
+A definition that sends the asking session a side question calls its audience unknown, since that question reaches the session with no event.
 
 For an array or bodiless success, the client requests `Prefer: return=representation; include="dispatch-recipients"`.
 The answer is then an object with the original answer under `value` and optional `write_recipients` beside it.

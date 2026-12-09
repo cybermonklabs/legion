@@ -89,10 +89,12 @@ func (capture *writeEventCapture) finish() []int64 {
 // so the write it wraps can say the capture misses events (partialWriteRecipients).
 type writeCaptureKey struct{}
 
-// partialWriteRecipients marks the audience the write of ctx's request names as unknown: the write
-// finishes work an earlier attempt committed, whose events this request never observed, so the
-// events it did observe name only some of the people and sessions the write reaches. A context
-// that carries no capture (nameWriteRecipients) is left as it is.
+// partialWriteRecipients marks the audience the write of ctx's request names as unknown: the events
+// this request observes name only some of the people and sessions the write reaches, since an
+// earlier attempt committed some of them (a resumed status change), a step that runs after the
+// answer appends them (a new deploy's fan-out, a Rewrite's run), or the write reaches a session
+// with no event at all (a Define's side question). A context that carries no capture
+// (nameWriteRecipients) is left as it is.
 func partialWriteRecipients(ctx context.Context) {
 	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
 		capture.mu.Lock()
@@ -113,7 +115,10 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 	return func(w http.ResponseWriter, r *http.Request) {
 		capture := &writeEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
-			capture.ids, capture.complete = previous[0].EventIDs, true
+			// A replay names the audience from the events its first answer named, and an audience
+			// that answer called unknown stays unknown: those events are not all the write reached
+			// its audience through (partialWriteRecipients).
+			capture.ids, capture.complete = previous[0].EventIDs, previous[0].Known
 		}
 		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
 		defer capture.finish()
@@ -455,8 +460,10 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 // refreshWriteRecipients is body, a kept answer, with the value of its write_recipients member read
 // again from the event ids it names against the routing as it stands now (writeRecipients), and
 // every other byte as the key kept it, its members' order and its last newline among them: a
-// replay whose audience has not moved since is its first answer byte for byte. A body whose top
-// level holds no such member, or holds null there, is answered as it is.
+// replay whose audience has not moved since is its first answer byte for byte. An audience the
+// kept answer called unknown stays unknown, since those ids need not name every event the write
+// reaches its audience through (partialWriteRecipients). A body whose top level holds no such
+// member, or holds null there, is answered as it is.
 func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := topLevelMember(body, "write_recipients")
 	if !found {
@@ -466,7 +473,11 @@ func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte
 	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
 		return body
 	}
-	fresh, err := json.Marshal(s.writeRecipients(ctx, stored.EventIDs))
+	recipients := s.writeRecipients(ctx, stored.EventIDs)
+	if !stored.Known {
+		recipients.Known = false
+	}
+	fresh, err := json.Marshal(recipients)
 	if err != nil {
 		return body
 	}

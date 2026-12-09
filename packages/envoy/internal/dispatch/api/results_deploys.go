@@ -179,6 +179,13 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return model.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
+	if created {
+		// A new deploy owes its deploy.recorded events, which the fan-out worker appends on the
+		// issues that hold a live check of the program after this answer (delivery.RunDeployFanOut),
+		// so the answer cannot name who the write reaches. A build named again records nothing
+		// and owes no event.
+		partialWriteRecipients(ctx)
+	}
 	return deploy, created, err
 }
 

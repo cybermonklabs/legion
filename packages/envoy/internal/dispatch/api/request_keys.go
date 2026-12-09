@@ -1242,7 +1242,8 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 // the first request never answered. The status change's replay, on the one route that resumes,
 // answers what its steps stored instead, each issue as its step's write answered it
 // (replayStatusChange), and takes from the stored answer only the event ids its recipients were
-// named from (replayRecovered), so it names the first answer's audience.
+// named from and whether it called that audience known (replayRecovered), so it names the first
+// answer's audience.
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
@@ -1255,7 +1256,8 @@ func (s *server) answerHeldKey(
 	case keyRecovered:
 		// A route that resumes answers from its point (replayStatusChange), whose answer holds no
 		// post, so no delete is read for its stored answer: the replay takes from that answer
-		// only the event ids its recipients were named from (replayRecovered).
+		// only the event ids its recipients were named from and whether it called that audience
+		// known (replayRecovered).
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
 			ended, err := s.answerEndedByDelete(r.Context(), held)
