@@ -76,7 +76,7 @@ import { parseArgs } from "node:util";
 /** packages/dispatch, where jscpd and git run; its real path, as git and jscpd print paths. */
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
 
-const BASELINE = "web/scripts/jscpd-baseline.json";
+const BASELINE = relative(PACKAGE_DIR, join(import.meta.dir, "jscpd-baseline.json"));
 
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 

@@ -81,6 +81,9 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+The clone gate (`bun run check:clones`, run by `.github/workflows/ci-job-dispatch-ui.yaml`) reads `web/scripts/jscpd-baseline.json`,
+which holds the copies that were there before the gate.
+
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
