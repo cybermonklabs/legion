@@ -27,7 +27,12 @@ import {
 
 /** The node view of a host-owned typed block other than `ask`: `renderTypedBlock`'s drawing,
  * under the block's id. It stamps `data-block-id` the way `AskBlockView` does, from the node's
- * attribute. */
+ * attribute. The attributes of its chrome, each element under the root that neither holds the
+ * content hole nor sits inside it (the header and everything in it), are the host's, so
+ * `ignoreMutation` ignores a change to them, as `SlottedBlockView`'s does. Every other change
+ * takes ProseMirror's own rule: a change to the attributes of the root, of the content hole or of
+ * an element that holds the hole or sits inside it, and every change of children, text or
+ * selection anywhere in the block. */
 function typedBlockView(
   node: ProseMirrorNode,
   document: Document,
@@ -38,7 +43,23 @@ function typedBlockView(
   if (typeof blockId === "string" && blockId !== "") {
     (dom as HTMLElement).dataset.blockId = blockId;
   }
-  return { contentDOM, dom };
+  return {
+    contentDOM,
+    dom,
+    ignoreMutation(mutation) {
+      if (
+        mutation.type === "attributes" &&
+        mutation.target !== dom &&
+        dom.contains(mutation.target) &&
+        !contentDOM?.contains(mutation.target) &&
+        !mutation.target.contains(contentDOM ?? null)
+      ) {
+        return true;
+      }
+      // ProseMirror's own rule for everything else (`NodeViewDesc.ignoreMutation`).
+      return contentDOM === undefined && mutation.type !== "selection";
+    },
+  };
 }
 
 /** The next key a mounted node view's host is published under, for React keys. */
