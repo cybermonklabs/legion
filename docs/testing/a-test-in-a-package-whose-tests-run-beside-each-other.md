@@ -35,9 +35,7 @@ Three top-level tests run alone:
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.
 It reserves the most processes its schedule runs at once before its first start that runs beside another of its own.
 
-`cmd/dispatch`'s `TestEveryTwoBuildTestCallsParallelOrSaysWhyNot` (`twobuild_parallel_rule_test.go`) calls `RequireTag` with the tag `twobuild`.
-That test is one of those files, so `.github/scripts/go-tagged-tests.sh` puts it in the twobuild Go step of both `dispatch-two-builds` and `dispatch-two-builds-same`, beside the rows it checks.
-A parallel two-build row that starts Dispatch processes calls `dispatchSlots.reserve(t, n)` as its second statement, right after `t.Parallel()` and before any helper, where `n` is the most processes it runs at once; a row that starts none reserves none.
+In `cmd/dispatch`'s `//go:build twobuild` files, a parallel two-build row that starts Dispatch processes calls `dispatchSlots.reserve(t, n)` as its second statement, right after `t.Parallel()` and before any helper, where `n` is the most processes it runs at once; a row that starts none reserves none.
 The lane's database template is made inside a `sync.Once` by whichever row asks for it first (`laneDatabase`), and making it boots two processes on that row's `t`.
 The owner lock probe boots one process under a package mutex (`previousBuildOwnerLockProtocol`).
 The slot pool ends every wait because no test waits for a slot while it holds one (`process_slots_test.go`), and it cannot see a wait on the `sync.Once` or on the mutex.

@@ -1,20 +1,24 @@
 name: CI job dispatch-two-builds
 
 # The steps of `.github/workflows/ci.yaml#dispatch-two-builds` job, in a file of its own.
-# ci.yaml's job of the same id calls this file and keeps `needs: changes` and the filter/rerun gate.
-# The release-pairing job runs whenever the caller does. The same-build job also has its own
-# event and Go-filter condition below.
+# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
+# `if:` that decides whether this file runs at all. Inside it, the same-build job below and each
+# step that runs a unit read that unit's presence in the `changes` job's `bazel_units`, except the
+# Go step, which reads the input below; the same-build job also reads the caller's event.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The Go step runs behind an input of its own, which ci.yaml's calling job fills from the
-# `changes` output of the same name (dispatch_two_builds_go), whose filter is that step's reads.
-# The step runs only the tests the twobuild tag adds, since envoy-go runs ./cmd/dispatch's
-# untagged ones, and its gate of its own holds envoy-go's filter to what this step reads rather
-# than to what the browser half reads. A step of a called workflow cannot read
-# `needs.changes.outputs.<name>`, so it is an input here. The job runs only when `changes`
-# succeeded, so the step needs no `changes-result` term.
+# `changes` output of the same name (dispatch_two_builds_go), selected by Bazel from that unit's
+# targets. The step runs only the tests the twobuild tag adds, since envoy-go runs ./cmd/dispatch's
+# untagged ones. A step of a called workflow cannot read `needs.changes.outputs.<name>`, so it is
+# an input here. The job runs only when `changes` succeeded, so the step needs no `changes-result`
+# term.
 #
 # `previous` is ci.yaml's workflow_dispatch input two-builds-previous, empty on every other run:
 # a commit or tag the dispatch names as the previous build, which the job then builds and runs
@@ -38,16 +42,9 @@ on:
       dispatch_two_builds_go:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.dispatch_two_builds_go`: the Go step below runs when
-          that filter matched.
+          Bazel reached its targets.
         type: string
         required: true
-      ref_is_main:
-        description: >-
-          `.github/workflows/ci.yaml#needs.changes.outputs.ref_is_main`: 'true' only for exactly
-          refs/heads/main, from the changes job's case-sensitive ref step. Defaults to 'false' if omitted.
-        type: string
-        required: false
-        default: 'false'
       previous:
         description: >-
           `.github/workflows/ci.yaml#inputs.two-builds-previous`: the commit or tag the dispatch
@@ -55,6 +52,14 @@ on:
           history.
         type: string
         required: true
+      ref_is_main:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.ref_is_main`: exact refs/heads/main
+          workflow_dispatch runs admit dispatch-two-builds-same when its Bazel unit is reached.
+          Defaults to 'false' so omission never admits a dispatch.
+        type: string
+        required: false
+        default: 'false'
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -67,6 +72,7 @@ env:
 
 jobs:
   dispatch-two-builds:
+    name: dispatch-two-builds-share
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -97,6 +103,19 @@ jobs:
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same
       # commit.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
+      BAZEL_UNIT: dispatch-two-builds/dispatch-two-builds
+      BAZEL_TARGETS: >-
+        //packages/envoy/scripts:dispatch_previous_build
+        //packages/envoy/scripts:dispatch_first_rollout_build
+        //.github/ci/jobs:dispatch-two-builds_steps
+      BAZEL_UNIT_2: dispatch-two-builds/dispatch-two-builds-go
+      BAZEL_TARGETS_2: >-
+        //packages/envoy/cmd/dispatch:dispatch_test
+        //.github/ci/jobs:dispatch_two_builds_go_steps
+      BAZEL_UNIT_3: dispatch-two-builds/browser
+      BAZEL_TARGETS_3: >-
+        //packages/dispatch:e2e_cross_build_previous
+        //packages/dispatch:e2e_cross_build_first_rollout
     steps:
       # THIS COMMIT ALONE, THEN THE HISTORY THE BUILD SCRIPT READS, here and in
       # dispatch-two-builds-same below. With fetch-depth 0, actions/checkout fetched every branch
@@ -160,24 +179,7 @@ jobs:
           persist-credentials: false
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
-        run: |
-          for attempt in 1 2 3; do
-            args=(--no-tags --filter=blob:none)
-            [[ -f .git/shallow ]] && args+=(--unshallow)
-            if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
-              '+refs/heads/main:refs/remotes/origin/main' \
-              '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
-              echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
-              exit 0
-            fi
-            echo "attempt $attempt did not complete within 30 s"
-            pkill -KILL -x git || true
-            pkill -KILL -f git-remote-http || true
-            while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
-            find .git -name '*.lock' -delete
-          done
-          echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
-          exit 1
+        run: .github/scripts/fetch-main-history.sh
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -185,9 +187,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        if: inputs.dispatch_two_builds_go == 'true'
-        uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -228,6 +227,11 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-two-builds
+          export-go-env: 'true'
       # The first-rollout build: the newest release before the first that registers its schema
       # numbers (FIRST_ROLLOUT_COMMIT above, and firstRolloutRelease in
       # packages/envoy/cmd/dispatch/twobuild_harness_test.go, which holds the same commit). The
@@ -252,60 +256,28 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.first-rollout.outputs.commit }}
-      # The dashboard of the browser steps below is read by those two steps alone, after the Go
-      # step, so this step starts its build first, detached and at the lowest CPU priority, and goes
-      # on without it: "Wait for the dashboard build", after the Go step, waits for it. The step
-      # then builds the previous build and the first-rollout build, compiles the Go step's test
-      # binary into the restored build cache, so that step's go test finds its packages compiled,
-      # and installs Chromium. None of the four needs another (with no --checkout, the script builds
-      # each earlier build in a directory of its own, even at HEAD), so they run at once, each into
-      # a log of its own. The step waits for them in the order it started them, and prints each
-      # lane's log in a group once it has waited for that lane, so a group prints only after its
-      # lane and every lane started before it have ended. The compile runs only where the Go step
-      # runs. A restored directory holds the complete build of that commit, which the script
-      # leaves as it is. The runner context is not available in a job's env, so each step that reads
-      # a build's directory names it in its own. The dashboard is A's web/dist, built once for both
-      # browser steps: they run `e2e:multiprocess:run` and not `e2e:multiprocess`, which would
-      # build the contracts and A's dashboard again (packages/dispatch/package.json); no step sets
-      # DISPATCH_BUILD, so its build id is GITHUB_SHA
-      # (`packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`). B's dashboard is no build of
-      # this tree: both steps name the earlier build's own web/ on DISPATCH_E2E_WEB_DIST_B.
-      #
-      # No apt for Chromium: Playwright's `chromium` entry in its ubuntu24.04-x64 table adds no
-      # package this image lacks, and this job's one spec runs headless Chromium and compares no
-      # screenshot, so the font packages `--with-deps` brought are not needed either. The
-      # dispatch-browser-multiprocess job's step "Install Playwright Chromium" measured both and
-      # says so, and with the apt work gone the removal of the runner image's chrome-stable apt
-      # source goes with it. The lane's `timeout 240` is that step's 4-minute budget, for the same
-      # download.
-      #
-      # The run text is pinned whole (TWO_BUILDS_BUILDS_SCRIPT in .github/scripts/ci_job_reads.py,
-      # .github/ci-gates/dispatch-two-builds.py), since the compile's -c and -o are outside the
-      # form check-ci-filters.sh reduces; the pin declares that one go command.
-      # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-earlier-builds-the-test-compile-and-chromium-at-once-and-the-dashboard-beside-the-go-step
-      - name: Start the dashboard build, then build the earlier builds, compile the two-build tests and install Chromium at once
+      # Build the earlier builds before the Go and browser tests that read them. When the
+      # dispatch-two-builds unit itself was reached (or the job runs whole), run it through
+      # bazel-test; otherwise build both directly so reached Go/browser tests find them.
+      - name: Build the earlier releases with Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] != null
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: |
-          dashboard=$RUNNER_TEMP/dashboard
-          mkdir "$dashboard"
-          exec 9> "$dashboard/lock"
-          flock 9
-          setsid nice -n 19 bash -c 'start=$SECONDS status=0; env -C packages/dispatch bun run build:web 9>&- || status=$?; echo "dashboard: exit $status after $((SECONDS - start)) s"; echo "$status" > "$1/status"' dashboard "$dashboard" < /dev/null > "$dashboard/log" 2>&1 &
-          exec 9>&-
-          logs=$(mktemp -d "$RUNNER_TEMP/earlier-builds.XXXXXX")
-          build() { local start=$SECONDS status=0; "${@:2}" > "$logs/$1.log" 2>&1 || status=$?; echo "$1: exit $status after $((SECONDS - start)) s" >> "$logs/$1.log"; return "$status"; }
-          build previous packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD" & lanes=("previous:$!")
-          build first-rollout packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD" & lanes+=("first-rollout:$!")
-          build chromium timeout 240 env -C packages/dispatch bunx playwright install chromium & lanes+=("chromium:$!")
-          go_step="${{ inputs.dispatch_two_builds_go }}"
-          if [[ "$go_step" == true ]]; then build tests env -C packages/envoy go test -tags twobuild -c -o "$logs/dispatch-twobuild.test" ./cmd/dispatch & lanes+=("tests:$!"); fi
-          failed=()
-          for lane in "${lanes[@]}"; do wait "${lane#*:}" || failed+=("${lane%%:*}"); echo "::group::${lane%%:*}"; cat "$logs/${lane%%:*}.log"; echo "::endgroup::"; done
-          rm -f "$logs/dispatch-twobuild.test"
-          ((${#failed[@]} == 0)) || { echo "::error::These lanes failed, each with its log in its group above: ${failed[*]}"; exit 1; }
+        uses: ./.github/actions/bazel-test
+        with:
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-two-builds
+          flags: --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD --test_env=GITHUB_REPOSITORY
+      - name: Build the earlier releases for reached two-build tests
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] == null
+        env:
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
+          DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD --test_env=GITHUB_REPOSITORY //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -321,104 +293,81 @@ jobs:
       # source at run time. The assignment is a line of its own: under bash -e it carries the
       # script's exit status, so an empty or refused list fails the step instead of running
       # -run "", which matches every test.
+      - name: List the twobuild-tagged tests to run
+        id: tagged-tests
+        if: inputs.dispatch_two_builds_go == 'true'
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-build tests of the Dispatch server
         if: inputs.dispatch_two_builds_go == 'true'
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: |
-          pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-two-builds.jsonl" --format standard-quiet --raw-command -- go test -json -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch
-        working-directory: packages/envoy
-      # The browser steps below read the dashboard whose build the earlier builds' step started.
-      # This step waits for that build to end, on the lock its wrapper holds until it exits, and
-      # its 10 minutes bound a build that took 60 s at full priority.
-      # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-earlier-builds-the-test-compile-and-chromium-at-once-and-the-dashboard-beside-the-go-step
-      - name: Wait for the dashboard build
-        timeout-minutes: 10
-        run: |
-          dashboard=$RUNNER_TEMP/dashboard
-          flock "$dashboard/lock" true
-          echo "::group::dashboard"; cat "$dashboard/log"; echo "::endgroup::"
-          [[ -f "$dashboard/status" ]] || { echo "::error::The dashboard build (bun run build:web in packages/dispatch) left no status file: its wrapper did not run to its end. Its log is in the group above."; exit 1; }
-          status=$(< "$dashboard/status")
-          [[ "$status" == 0 ]] || { echo "::error::The dashboard build (bun run build:web in packages/dispatch) exited with status $status. Its log is in the group above."; exit 1; }
+        uses: ./.github/actions/bazel-test
+        with:
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-two-builds-go
+          flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
       # dispatch-browser.yaml's shard job's step of this name, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       # gives: Playwright's
       # Node runner reads `@legion/contracts` out of a build this checkout has to make before the
       # config loads, and the entries Dispatch imports are all it needs. `build:dispatch` bundles
-      # those and so compiles no module outside the set this job's filter lists. It is the
+      # those and so compiles no module outside what the browser suite needs. It is the
       # job's one contracts build: the browser steps below run `e2e:multiprocess:run`, not
       # `e2e:multiprocess`, whose build:contracts would make it again
       # (packages/dispatch/package.json).
       - name: Build contracts for dispatch e2e
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         run: bun run build:dispatch
         working-directory: packages/contracts
+      - name: Build the dashboard
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
+        run: bun run build:web
+        working-directory: packages/dispatch
       - name: Build the Dispatch server
-        # Dispatch A's; run-server.sh builds it too, inside the harness's boot wait for each server
-        # (e2e/harness-start.ts, bounded by the listener's bootMs); built here, A finds it current
-        # and starts in seconds.
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
-      # The stack's connection limit, read outside the browser steps, where
-      # e2e/harness-postgres.ts would otherwise compile it (DISPATCH_E2E_PG_CONNECTIONS), as
-      # dispatch-browser.yaml's multiprocess job reads it, for the reason that job's head gives:
-      # each browser step below runs on the harness's own Postgres (e2e/harness-postgres.ts),
-      # which every stack starts for itself, rather than on the service.
+      - name: Install Playwright Chromium
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
+        timeout-minutes: 4
+        run: bunx playwright install chromium
+        working-directory: packages/dispatch
       - name: Read the connections the two-build stack's Postgres must allow
         id: connections
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         timeout-minutes: 2
         run: |
           connections=$(go run ./internal/dispatch/store/cmd/connections)
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
-      - name: Browser-test each build's page against the other build's server
-        # B is the previous build, which serves on the socket the harness holds for it, as A does,
-        # so this step names no port for it.
+      # The Chromium the install step above put under the runner's HOME, which the test reads with
+      # --test_env=HOME, as dispatch-browser.yaml's multiprocess and embedder steps do.
+      # --local_test_jobs=1 runs the two browser targets one after the other: one target's
+      # Postgres container teardown changes the runner's network while the other's Chromium loads
+      # its chunks, and the page then reloads a second time on its own.
+      - name: Browser-test each build's page against the other and first-rollout builds' servers
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          DISPATCH_E2E_BINARY_B="$DISPATCH_PREVIOUS_BUILD/envoy-dispatch" \
-            DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
-            bun run e2e:multiprocess:run -- cross-build.multiprocess
-        working-directory: packages/dispatch
-      # The same rows with B the first-rollout build, a release before the fleet columns, which
-      # registers no schema numbers: B's page is read-only on A's server while B is live, which the
-      # previous release, registering its numbers, no longer shows, and A's page is held to B's own
-      # exact version rule on B's server, which admits it writable while the two builds' schema
-      # versions are equal. The step tells the spec this is the first-rollout run with
-      # DISPATCH_E2E_FIRST_ROLLOUT_COMMIT: the spec fails unless B is that commit and the registry
-      # reads version 0 while B is live, and pageWritable then reads each direction's rule from the
-      # registry. Its Postgres is a new one the harness starts, so this run starts from what the
-      # step above started from.
-      - name: Browser-test each build's page against the first-rollout build's server
-        env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
-          DISPATCH_E2E_BINARY_B="$DISPATCH_FIRST_ROLLOUT_BUILD/envoy-dispatch" \
-            DISPATCH_E2E_WEB_DIST_B="$DISPATCH_FIRST_ROLLOUT_BUILD/web" \
-            DISPATCH_E2E_FIRST_ROLLOUT_COMMIT="$FIRST_ROLLOUT_COMMIT" \
-            bun run e2e:multiprocess:run -- cross-build.multiprocess
-        working-directory: packages/dispatch
+        uses: ./.github/actions/bazel-test
+        with:
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: browser
+          flags: --test_timeout=1800 --local_test_jobs=1 --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD --test_env=FIRST_ROLLOUT_COMMIT
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: dispatch-two-builds-browser-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always() && (inputs.dispatch_two_builds_go == 'true')
-        uses: ./.github/actions/go-test-events-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -451,14 +400,18 @@ jobs:
   # the merge and its wall time does not grow; so do the approval-time run of a large pull request
   # (`pull_request_review`, .github/workflows/large-pr-lanes.yaml), which runs what the queue
   # would, and the daily scheduled run, which audits the queue's selection. A workflow_dispatch
-  # on exactly refs/heads/main also runs it. Other dispatched refs and pull-request runs skip it.
-  # Every admitted event also requires dispatch_two_builds_go == 'true'.
-  # The event is the caller's. Its changes job's case-sensitive ref step supplies ref_is_main.
-  # The input defaults to 'false' when omitted, so omission never admits a dispatch.
-  # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-same-build-job-admits-dispatches-only-on-main
+  # run also admits it when inputs.ref_is_main is 'true', the caller's case-sensitive check for
+  # exactly refs/heads/main; the input defaults to 'false'. Pull-request runs and dispatches on
+  # any other ref skip it. Every admitted event requires this job's own unit, `same`, whose
+  # targets include //packages/envoy/scripts:dispatch_same_build, the Go suite and
+  # //.github/ci/jobs:dispatch-two-builds-same_steps. The last holds the HEAD source/input closure
+  # (the install, contracts, web app, dispatch command and server's Go sources), so a change to one
+  # runs the unit whole. The job runs only where that unit has a leg file to run, not where the
+  # tool reached only the Go step's own step files.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+  # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-same-build-job-admits-dispatches-only-on-main
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.ref_is_main == 'true')) && inputs.dispatch_two_builds_go == 'true'
+    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.ref_is_main == 'true')) && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -481,6 +434,11 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: dispatch-two-builds/same
+      BAZEL_TARGETS: >-
+        //packages/envoy/scripts:dispatch_same_build
+        //packages/envoy/cmd/dispatch:dispatch_test
+        //.github/ci/jobs:dispatch-two-builds-same_steps
     steps:
       # This commit alone, then main's history and the release tags, as the job above takes them:
       # build-dispatch-build.sh refuses a commit older than its floor release, which it reads by
@@ -510,24 +468,7 @@ jobs:
           persist-credentials: false
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
-        run: |
-          for attempt in 1 2 3; do
-            args=(--no-tags --filter=blob:none)
-            [[ -f .git/shallow ]] && args+=(--unshallow)
-            if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
-              '+refs/heads/main:refs/remotes/origin/main' \
-              '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
-              echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
-              exit 0
-            fi
-            echo "attempt $attempt did not complete within 30 s"
-            pkill -KILL -x git || true
-            pkill -KILL -f git-remote-http || true
-            while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
-            find .git -name '*.lock' -delete
-          done
-          echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
-          exit 1
+        run: .github/scripts/fetch-main-history.sh
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -535,8 +476,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -549,15 +488,19 @@ jobs:
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - run: bun install --frozen-lockfile
-      # No cache: the head is a new commit in every run. After the `bun install` above, --checkout
-      # has the script build this tree in the checkout itself (checkout mode), so the Go step below
-      # reuses the compile of the server's packages; the header of build-dispatch-build.sh says
-      # why only this step passes it, and when the script falls back to the archive.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-two-builds
+          export-go-env: 'true'
+      # No cache: the head is a new commit in every run. //packages/envoy/scripts:dispatch_same_build
+      # runs build-dispatch-build.sh --checkout --commit HEAD in the checkout after bun install.
+      # //.github/ci/jobs:dispatch-two-builds-same_steps holds the HEAD source/input closure.
       # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-same-build-job-builds-in-its-checkout
       - name: Build this tree as the previous build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit HEAD --checkout --out "$DISPATCH_PREVIOUS_BUILD"
+        run: bazel test --config=ci --test_timeout=1200 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=GITHUB_REPOSITORY //packages/envoy/scripts:dispatch_same_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -569,22 +512,20 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The job above's Go step, its -run read the same way, against this tree's own build.
+      - name: List the twobuild-tagged tests to run
+        id: tagged-tests
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-build tests of the Dispatch server against its own build
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
-        run: |
-          pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-two-builds.jsonl" --format standard-quiet --raw-command -- go test -json -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
-
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: same
+          flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=GITHUB_REPOSITORY
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
