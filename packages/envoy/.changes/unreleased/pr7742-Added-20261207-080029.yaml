@@ -57,10 +57,12 @@ body: |-
   the event's payload names on `pull_request` and `pull_request_review`. On
   `pull_request_review` it picks the config's `tailnet.pull_request_review` and hands
   `large-pr-lanes.yaml`, read at the token's `workflow_sha`, to `spec-check` and `ci-report`;
-  once it has read its token, it prints one notice that names the run the token names. Every Go
-  test job of `.github/workflows/ci.yaml` now runs it after the upload of its go test events, as
-  the step just before its ci-ok report, and `large-pr-lanes.yaml`'s job `approval` passes
-  `ci.yaml` the secret `DISPATCH_RESULTS`, which `ci.yaml` declares for `workflow_call`.
+  once it has read its token, it prints one notice that names the run the token names. Each Go
+  test job of `.github/workflows/ci.yaml` but `formal-models-legs`, `envoy-go-race-forced-order`
+  and `step-models-chain` now runs it after its test steps, after the upload of its go test events
+  where the job uploads them, as the step just before its ci-ok report, and `large-pr-lanes.yaml`'s
+  job `approval` passes `ci.yaml` the secret `DISPATCH_RESULTS`, which `ci.yaml` declares for
+  `workflow_call`.
 time: 2026-12-07T08:00:29Z
 custom:
     Issue: pr7742

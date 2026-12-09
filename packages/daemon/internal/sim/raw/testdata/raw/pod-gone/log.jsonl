@@ -1,0 +1,8 @@
+{"time":"2001-03-05T09:00:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}
+{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}
+{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}
+{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"supervise: launched","claim":"legion-acme-acme-1-planner","generation":1,"incarnation":"00000000-0000-4000-8000-000000000011/1","resumed":false}
+{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-planner","generation":1}
+{"time":"2001-03-05T10:00:00Z","level":"INFO","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-planner","generation":1}
+{"time":"2001-03-05T10:00:00Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}
+{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"sandbox runtime: the pod of a finished update round is replaced","sandbox":"legion-acme-acme-1","pod":"00000000-0000-4000-8000-000000000011","claim":"legion-acme-acme-1-planner"}

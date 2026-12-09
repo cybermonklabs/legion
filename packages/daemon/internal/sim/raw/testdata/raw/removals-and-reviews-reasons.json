@@ -1,0 +1,9 @@
+[
+  {
+    "repo": "acme/repo-1",
+    "pr": 10,
+    "eventId": 9002,
+    "at": "2001-03-05T10:45:00Z",
+    "reason": "failed_checks"
+  }
+]

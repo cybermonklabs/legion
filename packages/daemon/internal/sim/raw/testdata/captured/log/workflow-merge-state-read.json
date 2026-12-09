@@ -1,0 +1,19 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2026-12-01T20:23:35.831475422Z",
+      "level": "INFO",
+      "msg": "workflow: GitHub's merge state of a pull request was read",
+      "issue": "LEGION-208",
+      "repo": "cybermonklabs/legion",
+      "pullRequest": 42,
+      "head": "3333333333333333333333333333333333333333",
+      "recordedHead": "1111111111111111111111111111111111111111",
+      "base": "main",
+      "baseSha": "4444444444444444444444444444444444444444",
+      "mergeable": "MERGEABLE",
+      "mergeState": "clean",
+      "readAt": "2026-11-19T01:02:00Z"
+    }
+  }
+]
