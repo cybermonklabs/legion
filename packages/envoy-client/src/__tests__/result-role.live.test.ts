@@ -64,6 +64,7 @@ const ROLES_NAMED = "envoy_dispatch_result_roles_named_total";
 
 /** A result as the server stores it, the fields a row reads. */
 interface StoredResult {
+  readonly id: string;
   readonly role: string;
   readonly session: string;
 }
@@ -180,13 +181,12 @@ describe.skipIf(!dispatchStackEnabled)(
       const run = await record(NO_ROLE, issue);
 
       expect(run).toMatchObject({ code: 0, stderr: "" });
+      const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}.\n\n${daemon(issue)}\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nPull request body line:\n`
       );
       expect(await rolesNamed()).toBe(named);
-      expect(await storedResults(issue)).toEqual([
-        expect.objectContaining({ role: "", session: NO_ROLE }),
-      ]);
+      expect(stored).toEqual([expect.objectContaining({ role: "", session: NO_ROLE })]);
     }, 120_000);
 
     test("the session the daemon published as tester records with no --role, and Dispatch records tester", async () => {
@@ -197,13 +197,12 @@ describe.skipIf(!dispatchStackEnabled)(
       const run = await record(TESTER, issue);
 
       expect(run).toMatchObject({ code: 0, stderr: "" });
+      const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
       );
       expect(await rolesNamed()).toBe(named);
-      expect(await storedResults(issue)).toEqual([
-        expect.objectContaining({ role: "tester", session: TESTER }),
-      ]);
+      expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
     }, 120_000);
 
     test("--role is taken for one release: the command does not send it, and warns", async () => {
@@ -214,13 +213,12 @@ describe.skipIf(!dispatchStackEnabled)(
       const run = await record(TESTER, issue, "--role", "tester");
 
       expect(run).toMatchObject({ code: 0, stderr: unsent(issue) });
+      const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
       );
       expect(await rolesNamed()).toBe(named);
-      expect(await storedResults(issue)).toEqual([
-        expect.objectContaining({ role: "tester", session: TESTER }),
-      ]);
+      expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
     }, 120_000);
 
     test("a role named on the route by a session that holds no role is not taken, and is counted", async () => {

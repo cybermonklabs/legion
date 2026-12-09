@@ -1289,7 +1289,7 @@ describe("the dispatch CLI", () => {
   // run tell them to pass it, and it warns on stderr that it did not send it.
   test("dispatch result records with no --role, and sends no role where the call names one", async () => {
     const recorded = [
-      "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer.",
+      "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result res-1.",
       "",
       "Pull request body line:",
       RESULT_DRY_RUN_LINE,
