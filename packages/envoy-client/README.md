@@ -23,6 +23,16 @@ An explicit omission at a cut has an empty snapshot that keeps that cut and show
 Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
 the shared answer cache.
 
+## Turn-end stale-ask reminder
+
+`src/stale-asks.ts` (`@legion/envoy-client/stale-asks`) decides the turn-end reminder of a session's old open asks for the three host adapters, the Envoy plugins of Oh My Pi, Claude Code and Codex CLI: each reads its session's open asks (`GET /api/v1/asks/open?author_session=<id>`) when a main agent's turn ends, and `evaluateStaleAsks` answers whether to continue that turn once, with what prompt, and what the session's ledger holds next.
+It makes no request and reads no clock: the host passes the snapshot, the ledger and its time.
+An open ask is old at 24 hours (`DEFAULT_STALE_ASK_SECONDS`); `ENVOY_STALE_ASK_HOURS` sets that age in hours, at least one second once floored, `0` turns the check off, and an unset, empty or unreadable value reads as the default (`staleAskThresholdSeconds`).
+An old ask is due unless a reminder named it less than that same span before the snapshot's `as_of` (the host's time where `as_of` is unreadable), so one left open because its facts still hold is named again one span later and not at every turn's end.
+The prompt lists the due asks and then the session's other open asks, each oldest first, with its age, kind, whom it waits on, owner, question head, id and link, and ends with the instructions for the cases its due asks are in: a question (check its facts, rewrite it with `dispatch edit-ask`, close it with `dispatch resolve-ask` or leave it open), an approval request (which Dispatch refuses to reword, so its instructions never name that command, and which `dispatch request-approval` hands back), a person's reply (answered in the ask's thread first), and an approval request a newer version moved (handed back by `dispatch request-approval`, never by a reply); a Codex prompt adds how to run those commands through the `envoy` MCP server's `dispatch` tool.
+It lists at most 20 asks in at most 8,000 characters, with the owner cut to 80 characters and the question to its first line of 120 (`sanitizeAskQuestionHead`, the rule of Oh My Pi's run-end self-check), and the header, the instructions and the overflow line are reserved first, so the line that does not fit ends the list and one `+N more` line counts the rest and names `dispatch open-asks`.
+Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the host passes for its session (`readStaleAskLedger` and `writeStaleAskLedger`, which makes that directory owner-only and writes through `writeAtomically`), while Oh My Pi keeps it in the session transcript (`STALE_ASKS_PROMPTED_ENTRY`, `packages/pi-envoy/src/stale-asks-stop.ts`): each ask id and the time a reminder last named it, stamped only for a due ask the prompt listed and pruned to the asks the snapshot holds, and a missing or malformed ledger reads as empty.
+
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload
