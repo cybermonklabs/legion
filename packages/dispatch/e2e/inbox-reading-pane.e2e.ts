@@ -1014,7 +1014,7 @@ function requestDocuments(card: Locator): Locator {
 /** The request's own state in the card, beside the documents it covers
  *  (`inbox/ApprovalRequestReview.tsx`'s `ApprovalState`): while a document of the request waits
  *  on the reader, which one, or how many (`RequestAwaits`). Each line of the list under it says
- *  its own document's state (INFRA-6757's rows). */
+ *  its own document's state. */
 function requestState(card: Locator): Locator {
   return card.locator("[data-approval-state] [data-request-state]");
 }
@@ -1064,9 +1064,8 @@ test("an approval whose Verification changed since its request is approved from 
     // Approve first: the head that read the spec alone drew none for this request.
     const approve = card.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
-    // The line names each document the request covers, its version and its own state (the
-    // design's Part 2, 9.6 row 2; INFRA-6757's rows), and the request's state names the
-    // Verification document that waits, never the spec's "Approved v1" alone.
+    // Each line names its document, version and own state (design Part 2, 9.6 row 2).
+    // The request's state names the waiting Verification document, not the spec's "Approved v1".
     await expect(requestDocuments(card)).toHaveText([
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",

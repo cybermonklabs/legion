@@ -38,12 +38,10 @@ import { asUser } from "./users";
  * its author wrote keeps those words; and an address whose target does not exist reads as the
  * address, since there is no name to read it as.
  *
- * The one-line preview is read on an answered ask's row in the Inbox's Done (`/?show=done`),
- * whose row is a record and so draws live links. The Replies page carried it until INFRA-450
- * deleted that page; the Inbox that took its rows draws a thread whole with live links, and its
- * rows' one line of the newest reply is a host of its own (`inbox-phone-reply`, which
- * `reading-inbox-threads.e2e.ts` reads), so the preview read here is an answered ask's question
- * (`answeredQuestionPreview`).
+ * The one-line preview is an answered ask's question in the Inbox's Done (`/?show=done`).
+ * That row is a record with live links (`answeredQuestionPreview`).
+ * A thread opens whole with live links, while its newest-reply preview has its own host,
+ * `inbox-phone-reply`, which `reading-inbox-threads.e2e.ts` reads.
  */
 
 // Each row seeds the shared world, writes a second version of the host's spec, an anchored

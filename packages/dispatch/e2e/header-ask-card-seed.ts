@@ -3090,8 +3090,7 @@ export async function seedGatedTree(): Promise<{ issueKey: string }> {
   return { issueKey: issue.key };
 }
 
-/** A gated issue that is not a root of its project, as INFRA-481 is: it sits under
- *  `seedGatedTree`'s root, in the same gated project, and carries its own two gates, with the
+/** A gated child under `seedGatedTree`'s root, in the same gated project, with two gates, the
  *  tree held on its Verification, and an open approval request of its spec. Root spec v200 R31
  *  gives one entry per gated step only to a root of a project that gates steps, and the one chip
  *  to every other issue (root Verification v136: "every child carries the one chip"), whatever

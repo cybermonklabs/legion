@@ -1410,10 +1410,8 @@ async function expectStacked(
     .toEqual([]);
 }
 
-/** What an open card draws for whose turn its question is, as the card the owner accepted at
- *  `d49eae81` draws it (`ask-body/AskTurnLine.tsx`; INFRA-1196's architect's ruling,
- *  dispatch://INFRA-6758/comment/d40047b3-24d3-481a-b1fe-976b0b618531; Verification v94's row
- *  12). */
+/** The open card's turn line, as the accepted card at `d49eae81` draws it
+ *  (`ask-body/AskTurnLine.tsx`; Verification v94, row 12). */
 interface TurnReading {
   /** The turn's label (`turn-‹ask›`): "Waiting on ‹who›" where the question waits on somebody
    *  who is not the reader, "Handing on…" while a hand-on is out whoever's turn it is, and null on
@@ -1685,6 +1683,8 @@ async function expectDisclosureBesideNewest(
     "aria-expanded",
     "true"
   );
+  // AskThreadDisclosure always links this button to its composer's stable useId.
+  // Expansion has settled, so a missing aria-controls is a structural fault, not loading.
   const composerId = await disclosure.getAttribute("aria-controls");
   if (composerId === null) throw new Error(`${named}: Write a reply names no composer it opens`);
   const composer = card.locator(`[id="${composerId}"]`);
@@ -1901,10 +1901,8 @@ test("row 12: the card draws the question, its options, the thread and then the 
    *  from that box. The reader's write removes its Reply row: register the page's Inbox-read
    *  observer before the press, await the successful write and its completed Inbox read, and a
    *  render turn, before checking removal or opening Threads (`inbox-answer-dismisses.e2e.ts`).
-   *  Threads then draws that same reply newest, beside the box, in both orders (Verification v96
-   *  row 12; the architect's ruling,
-   *  dispatch://INFRA-6758/comment/40b3564d-54fa-499a-aef2-3af2f996d842). Each layout takes its
-   *  own question, since the reader's own reply dismisses the thread. */
+   *  Threads then draws that same reply newest, beside the box, in both orders (Verification v96,
+   *  row 12). Each layout takes its own question, since the reader's own reply dismisses the thread. */
   const readSettledInInbox = async (where: string): Promise<void> => {
     const settled = await seedAnsweredThread();
     await openCard(page, "inbox", settled, replyRowId(settled.askId));
@@ -2065,11 +2063,9 @@ test("row 12: the card draws the question, its options, the thread and then the 
   await readApproval("the Inbox's reading view at 390 px");
   if (!desk) return;
   await at(page, 1440);
-  /** The issue page's places at 1440 px, each opened on the question `seed` of its own issue.
-   *  Dashboard lists a question only where it waits on the reader (`readersTurn` in
-   *  `dashboard/useWaitingItems.ts`; INFRA-6758's architect,
-   *  dispatch://INFRA-6758/comment/62bedd11-3b0c-48fd-8488-292b67a15c3a), so on the issue of the
-   *  question handed to bob its list holds no item for that question. */
+  /** The issue page's places at 1440 px, each opened on its own question.
+   *  Dashboard lists a question only while it waits on the reader (`readersTurn` in
+   *  `dashboard/useWaitingItems.ts`). A question handed to bob has no item in that list. */
   const issuePlaces: readonly {
     readonly address: (seed: OpenAskSeed) => string;
     readonly listsOthersTurn: boolean;
@@ -5116,10 +5112,9 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: SHAPES,
   },
   {
-    // Each open shape waits on the reader, and nobody handed it on: the card accepted at
-    // `d49eae81` draws no turn line for the reader's own turn and no "Asked of", and hands the
-    // question on from its menu (`AskTurnLine`, `useAskCardMenu`; INFRA-1196's architect's
-    // ruling, dispatch://INFRA-6758/comment/d40047b3-24d3-481a-b1fe-976b0b618531).
+    // Each open shape waits on the reader, and nobody handed it on. The accepted card at
+    // `d49eae81` draws no own-turn line or "Asked of", and hands the question on from its menu
+    // (`AskTurnLine`, `useAskCardMenu`).
     check: ({ named, page, scope, seed }) =>
       expectTurnLine(page, scope, seed.askId, OWN_TURN, named, soft),
     name: "no turn line on the reader's own turn, and Hand on in the card's menu",
@@ -5270,9 +5265,8 @@ function threadCase(count: number, drawn: number, fold: RegExp | null): StateCas
 
 const CARD_STATE_CASES: Record<CardCase, StateCase> = {
   "waiting on you": {
-    // The reader's own turn: no turn line, no "Asked of", and Hand on in the card's menu, as the
-    // card accepted at `d49eae81` draws it (INFRA-1196's architect's ruling,
-    // dispatch://INFRA-6758/comment/d40047b3-24d3-481a-b1fe-976b0b618531).
+    // The reader's own turn has no turn line or "Asked of", and Hand on stays in the menu
+    // (`AskTurnLine`, `useAskCardMenu`, as the accepted card at `d49eae81` draws them).
     words: ({ card, named, page, seed }) =>
       expectTurnLine(page, card, seed.askId, OWN_TURN, named, soft),
   },
@@ -12587,10 +12581,9 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
   const card = page.locator("[data-ask-body]").first();
   await openInboxAt(page, seed.askId, card);
   await expect(card, "the card").toBeVisible({ timeout: INBOX_READ_WAIT });
-  // The strip draws no approval mark: the card the owner accepted at `d49eae81` draws the
-  // approval's reading column with no head (`ReadingPane.tsx`, `head={null}`; INFRA-6758's
-  // architect, (i) of dispatch://INFRA-6758/comment/17c71889-5f7c-48ca-ba04-e9bf0b0fa89b), so
-  // the row waits for the open item's issue in the strip, which it reads.
+  // The accepted card at `d49eae81` draws the approval column with no head
+  // (`ReadingPane.tsx`, `head={null}`). The strip carries no approval mark, so the row waits
+  // for the open item's issue there.
   await expect(
     page.locator("[data-inbox-reading-bar] [data-issue-unit]").first(),
     "the open item's issue in the strip"
@@ -12661,14 +12654,11 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
   expect(read.head?.rows.length, `the card's head stands on one row; ${drawn}`).toBe(1);
 });
 
-// Row 70, an issue that is not its project's root and carries gates of its own, as INFRA-481
-// does. Root spec v200 R31 draws one entry per gated step only "on a root issue of a project that
-// gates steps", and the one chip "on every other issue"; root Verification v136: "every child
-// carries the one chip" (INFRA-6758's architect, (iii) of
-// dispatch://INFRA-6758/comment/17c71889-5f7c-48ca-ba04-e9bf0b0fa89b). So the child's Review
-// group draws its spec's one chip and no step for its own gates, while the root above it, in the
-// same gated project, reads its steps: the child's one chip is its place in the tree, not a gate
-// its project failed to publish (`issue/gated-steps.ts`).
+// Row 70: a child with gates of its own. Root spec v200 R31 draws gated steps only
+// "on a root issue of a project that gates steps", and one chip "on every other issue".
+// Root Verification v136 says "every child carries the one chip".
+// The child's Review group therefore draws its spec's chip and no step for its own gates.
+// Its root, in the same gated project, reads the steps (`issue/gated-steps.ts`).
 test("row 70: the Review group of an issue that is not its project's root draws the one chip and no gated step, whatever gates it carries", async ({
   page,
 }) => {
@@ -13354,6 +13344,8 @@ test("a gate chip's advertised press square opens Reviews at every sampled point
           square: `${left.toFixed(2)},${top.toFixed(2)} ${(right - left).toFixed(2)} by ${(bottom - top).toFixed(2)} px`,
         };
       });
+    // Every sample returns eight points, so late layout cannot make this loop skip presses.
+    // Each press samples its current point again before clicking it.
     const first = await sampled();
     expect
       .soft(
