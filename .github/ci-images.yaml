@@ -98,8 +98,9 @@ images:
     tag: pgbouncer-v1.25.2-p0-7d7a27d9
     digest: sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340
 
-  # PostgreSQL 16.16, the legacy server internal/ompsessions' left-setting matrix, physical-reopen
-  # and real-psql proofs start with docker, directly and behind the PgBouncer row above.
+  # PostgreSQL 16.16, the legacy server that internal/ompsessions' session-client container tests
+  # start with docker: the left-setting matrix reaches it directly and behind the PgBouncer row
+  # above, and the physical-reopen and real-psql proofs reach it directly.
   # 16.4 is the first 16 release with restrict_nonsystem_relation_kind, which every opening sets.
   # Docker Hub's 16.16 tag has moved since, so the row names the digest alone. No test reads it
   # through LEGION_TEST_PG_DSN; the daemon's tests use the pgvector-textsearch row above for that.

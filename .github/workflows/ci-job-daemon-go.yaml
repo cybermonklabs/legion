@@ -285,12 +285,13 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] }}
-    # A step's worst case is its largest measured green duration plus its own -timeout, as
-    # daemon-go's says: over the same 158 green daemon-go jobs, the setup's 1.7 min
-    # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
-    # and, before the service took its settings on its command line, the service's restart),
-    # then the race step's 36.3 and its 30 minutes, then the connections report's own minute.
-    # That is under 75 minutes, and 75 is the limit.
+    # A step's worst case is its largest measured green duration plus its own -timeout.
+    # Over the 158 green daemon-go jobs that
+    # .github/ci-notes/ci-job-daemon-go.md#why-the-race-step-is-a-job-of-its-own counts,
+    # the setup took 1.7 min at most, then the Postgres ceiling step 19 s (its cold build of the
+    # connections command and, before the service took its settings on its command line, the
+    # service's restart), then the race step 36.3 min and its 30 minutes, then the connections
+    # report's own minute. That is under 75 minutes, and 75 is the limit.
     timeout-minutes: 75
     services:
       postgres:

@@ -17,7 +17,9 @@ const clientName = "legion-session-client"
 
 // logRecord is what the log rule reads of one line of PostgreSQL 16's and 18's jsonlog: the backend's pid;
 // the application_name in effect when the line was written, a key the server leaves out where the
-// name is empty; the severity and the message; the text of the statement the line was written in,
+// name is empty; the severity and the message; the database the backend is connected to (dbname),
+// which a reader of a log that several databases share matches beside the pid; the text of the
+// statement the line was written in,
 // which an ERROR line carries under log_min_error_statement = error (write_jsonlog in
 // src/backend/utils/error/jsonlog.c at PostgreSQL's tags REL_16_16 and REL_18_6, and
 // https://www.postgresql.org/docs/16/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-JSONLOG

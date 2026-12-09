@@ -24,10 +24,10 @@ import (
 )
 
 // Owned-server tests skip without Docker outside CI and fail without it on GitHub Actions.
-const noDockerForLeftSettings = "no docker on PATH, so the test cannot start its owned PostgreSQL 16 and 18 servers and PgBouncer " +
-	"that it runs the session client against, under each setting another client can leave on a server connection. It reads no " +
-	"LEGION_TEST_* variable: CI's daemon-go job runs it in a step of its own, and elsewhere it runs where docker is on PATH, " +
-	"starting both servers itself."
+const noDockerForLeftSettings = "no docker on PATH, so the test cannot start its owned PostgreSQL servers and the PgBouncer in front of each. " +
+	"It reads no LEGION_TEST_* variable: CI's daemon-go job runs each as a Bazel test target of this package " +
+	"(the left-setting matrix as ompsessions_left_settings_test, the other four tests in ompsessions_test), " +
+	"and elsewhere it runs where docker is on PATH, starting the servers itself."
 
 // The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
 // client, whose own statements end before one would. The admin holds the row of the case's session

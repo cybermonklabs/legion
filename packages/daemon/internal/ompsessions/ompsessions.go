@@ -137,8 +137,10 @@ var ErrOpeningMetadata = errors.New("the session database startup metadata has n
 // in the opening, and no startup parameter of the connection, because pods reach the database
 // through a PgBouncer pool in transaction mode, which refuses search_path as a startup parameter
 // and gives a server connection, with the session settings another client left on it, to the next
-// client (TestNoStatementRunsAnObjectAnotherLoginPlanted holds each). PostgreSQL has
-// restrict_nonsystem_relation_kind from 16.4 on: an older server refuses every opening
+// client (TestNoStatementRunsAnObjectAnotherLoginPlanted holds each). PostgreSQL 16.4 is the first
+// 16 release with restrict_nonsystem_relation_kind, and the opening for a server below 17 also sets
+// debug_parallel_query and enable_presorted_aggregate, which PostgreSQL 16 added, so the client
+// supports 16.4 or later in 16, or any 17 or later: an older server refuses every opening
 // (`unrecognized configuration parameter`), so each call closes its 4 connections and fails, and no
 // session is read or written.
 //
@@ -179,6 +181,10 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 //     new connection in conn from the closed one's configuration (pgx's Config) and runs the whole
 //     transaction again from its start, and each function's fn keeps nothing from a failed try. The
 //     fourth such failure is closed and returned, naming the tries and the last SQLSTATE (bounded).
+//   - A connection whose startup server_version the client cannot read (parseOpeningVersion, once
+//     for each physical connection) makes the call return ErrOpeningMetadata before it sends any
+//     SQL; that connection is not closed and no try follows. A connection the call opens in place
+//     of one that ended starts with the version unread, so its own server chooses the opening.
 //   - Once COMMIT was sent, a connection lost then, or any error of COMMIT, closes the connection
 //     and is returned, and nothing runs again. Where the connection ended, or the server ended it
 //     with a FATAL or PANIC error, nobody knows whether the transaction committed, and a retry
@@ -574,6 +580,8 @@ func ReadDSN(file string) (string, error) {
 // holds the package to this). inTransaction puts a new connection, opened from the old one's
 // configuration, in place of one that ended or that it could not repair, so a caller keeps the
 // *Conn it holds across the close. closed is its holder's Close, which is final.
+// openingVersion is the opening this physical connection selects, read once from its startup
+// server_version (openingUnread until then) and cleared when inTransaction replaces the connection.
 type Conn struct {
 	c              *pgx.Conn
 	closed         bool

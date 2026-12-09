@@ -69,8 +69,9 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 			{at: atReopen, try: 2, err: server("FATAL", "28000", `role "legion" is not permitted to log in`)},
 			{at: atReopen, try: 4, err: lost},
 		}, refuse},
-		// No test server refuses an opening; Cloud SQL can, under its locked read-only session
-		// (cloudsql_session_read_only = locked).
+		// Cloud SQL can refuse an opening under its locked read-only session
+		// (cloudsql_session_read_only = locked), and the protocol backend of
+		// TestOpeningMetadataRefusalAfterAReplacementSendsNoSQL refuses one with XX000.
 		{5, "opening: the server refuses it, any SQLSTATE", []step{
 			{at: atOpening, try: 1, err: server("ERROR", "42704", `unrecognized configuration parameter "restrict_nonsystem_relation_kind"`)},
 			{at: atOpening, try: 2, err: readOnly},

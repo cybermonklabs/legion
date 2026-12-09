@@ -356,7 +356,7 @@ var LeftSettings = []LeftSetting{
 		"clause.", "0.001"),
 	setLocal("restrict_nonsystem_relation_kind", "= 'view, foreign-table'", "It refuses each statement that would "+
 		"read or write a view or a foreign table, so a view another login made at a store table's name runs none of "+
-		"its code; PostgreSQL has it from 16.4 on, the oldest server the client supports.", "''"),
+		"its code; 16.4 is the first 16 release with it, and the opening for a server below 17 sets two settings that 16 added, so the oldest server the client supports is 16.4.", "''"),
 	{
 		Name: "row_security", Kind: SetInOpening, Form: SetLocal, ReadValue: "= off", WriteValue: "TO DEFAULT",
 		Reason: "Off in a read, a statement on a table with a row-security policy fails rather than run the policy's " +

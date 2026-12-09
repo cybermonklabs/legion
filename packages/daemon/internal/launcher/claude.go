@@ -28,8 +28,9 @@ import (
 // resume the next pod would refuse.
 const SavedMarkerSuffix = ".legion-saved"
 
-// saveInterval is how often the keeper looks for what a Claude Code session's files gained: a file
-// is saved at most this often, and a hard kill loses at most what was written since.
+// saveInterval is the ticker interval for periodic saves of a Claude Code session's files.
+// It is not a maximum loss interval: saves run synchronously and can fail.
+// A hard kill can lose data written after the last committed save.
 const saveInterval = 2 * time.Second
 
 // saveTimeout bounds one periodic save, its reconnection included, so a session database that hangs
