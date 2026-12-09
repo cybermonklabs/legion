@@ -12,7 +12,7 @@ _DATA = glob(
     "//packages/test-fixtures:srcs",
 ]
 
-# Job test: the Dispatch census script's test (`bun test scripts/dispatch` from
+# Job test (unit test/test): the Dispatch census script's test (`bun test scripts/dispatch` from
 # the root).
 bun_test(
     name = "bun_test",
@@ -23,7 +23,7 @@ bun_test(
     script = None,
 )
 
-# Job tooling-checks: the Dispatch census script's lint
+# Job tooling-checks (unit tooling-checks/tooling-checks): the Dispatch census script's lint
 # (`bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none
 # scripts/dispatch` from the root).
 bun_script_test(
@@ -42,7 +42,7 @@ bun_script_test(
     directory = "",
 )
 
-# Job tooling-checks: the Dispatch census script's
+# Job tooling-checks (unit tooling-checks/tooling-checks): the Dispatch census script's
 # typecheck (`bunx tsc --noEmit -p scripts/dispatch` from the root), over the Dispatch API's
 # generated types (GEN_API).
 bun_script_test(

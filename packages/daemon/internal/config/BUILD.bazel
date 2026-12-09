@@ -82,6 +82,7 @@ go_test(
         "linger_hours_test.go",
         "memory_guard_test.go",
         "memory_test.go",
+        "plan_guidance_test.go",
         "pod_resources_test.go",
         "pod_update_grace_minutes_test.go",
         "pod_update_rounds_test.go",
