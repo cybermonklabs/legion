@@ -238,12 +238,17 @@ func TestNodeReadTree(t *testing.T) {
 		t.Run("comment-cursors", func(t *testing.T) {
 			created := small(http.MethodPost, "/api/v1/issues", map[string]any{"project": "WIDE", "title": "Comment pages", "spec": ":::requirement{#only}\nThe only requirement.\n:::\n", "force": true}, "")
 			key, document := apitest.TreeCreatedIssue(t, created)
-			// Older than any comment the route writes, so the route's comment is the newest.
-			at := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-			ids := apitest.SeedTreeComments(t, conn, key, "10000000-0000-4000-8000-", 450, at)
-			// A person's comment through the route, on the spec: its document is its parent, a
-			// context node, which the requirement's tuples name too.
-			ordered := append(slices.Clone(ids), treeAnchoredComment(t, small, key, document, "The only requirement."))
+			ids, made := apitest.SeedTreeComments(t, small, key, 450)
+			// A person's comment through the route, on the spec, written after the seed and so the
+			// newest: its document is its parent, a context node, which the requirement's tuples
+			// name too.
+			anchored := treeAnchoredComment(t, small, key, document, "The only requirement.")
+			var anchoredAt time.Time
+			if err := conn.QueryRow(context.Background(), `select created_at from comments where id = $1::uuid`, anchored).Scan(&anchoredAt); err != nil {
+				t.Fatal(err)
+			}
+			ordered := append(slices.Clone(ids), anchored)
+			made = append(made, anchoredAt)
 			keepTreeFixture(t, builds, "legacy-comments-fixture", ordered)
 			before := ""
 			for window := range 3 {
@@ -289,7 +294,7 @@ func TestNodeReadTree(t *testing.T) {
 					}
 					break
 				}
-				want := apitest.TreePagePosition(at.Add(time.Duration(low/2)*time.Second), ordered[low])
+				want := apitest.TreePagePosition(made[low], ordered[low])
 				if last == nil || *last != want {
 					t.Fatalf("comments_before names the oldest returned: got %v, want %s", last, want)
 				}

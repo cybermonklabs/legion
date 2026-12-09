@@ -372,12 +372,11 @@ func TestTreeHidesInvisibleParents(t *testing.T) {
 
 func TestTreeNodeAndCommentPagesAreComplete(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	served.deps.TreePageNodes = 7
 	send := treeTestSender(t, handler)
 	issue := createInteractionIssue(t, handler, "PAGING", "Two independent cursors", ":::requirement{#only}\nA requirement.\n:::\n")
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	ids := apitest.SeedTreeComments(t, database.Pool, issue.Key, "00000000-0000-4000-8000-", 450, at)
+	ids, made := apitest.SeedTreeComments(t, send, issue.Key, 450)
 	seen := map[string]bool{}
 	before := ""
 	for window := range 3 {
@@ -459,8 +458,8 @@ func TestTreeNodeAndCommentPagesAreComplete(t *testing.T) {
 		}
 		low, high := max(0, 450-(window+1)*200), 450-window*200
 		slices.Sort(pageIDs)
-		if !reflect.DeepEqual(pageIDs, ids[low:high]) {
-			t.Fatalf("newest 200 creation/id window %d: got %v, want %v", window, pageIDs, ids[low:high])
+		if members := slices.Sorted(slices.Values(ids[low:high])); !reflect.DeepEqual(pageIDs, members) {
+			t.Fatalf("newest 200 creation/id window %d: got %v, want %v", window, pageIDs, members)
 		}
 		if low == 0 {
 			if following != nil {
@@ -468,7 +467,7 @@ func TestTreeNodeAndCommentPagesAreComplete(t *testing.T) {
 			}
 			break
 		}
-		want := apitest.TreePagePosition(at.Add(time.Duration(low/2)*time.Second), ids[low])
+		want := apitest.TreePagePosition(made[low], ids[low])
 		if following == nil || *following != want {
 			t.Fatalf("comments_before oldest: got %v, want %s", following, want)
 		}
@@ -476,6 +475,142 @@ func TestTreeNodeAndCommentPagesAreComplete(t *testing.T) {
 	}
 	if len(seen) != len(ids) {
 		t.Errorf("complete comment census: got %d, want %d", len(seen), len(ids))
+	}
+}
+
+// TestTreeCommentWindowsBreakEqualTimesByID reads an issue's comments window after window as GET
+// /api/v1/issues/{key}/tree reads them: each read parses its query as the route does
+// (parseIssueTreeQuery), the first with no comments_before and each later one with the
+// comments_before the window before it answered, and takes its window (treeCommentWindowOf) of
+// the comments in the order readOwnerComments loads them, by created_at and then id. The comment
+// writer gives every comment a time of its own, so the comments that share a time are built here:
+// comment i, the ith oldest, is made at i/2 seconds, two to a time, the lower id first. With two
+// pages of contracts.TreeCommentPageSize, 200, and 51 comments more, 451, each cut between two
+// windows falls inside such a pair; with two pages and 50 more, 450, between two pairs.
+//
+// If treeCommentPosition.olderThan compared made_at alone, cut-inside-a-pair fails and
+// cut-between-pairs passes. Window 0 ends at comment 251, whose pair mate, comment 250, has the
+// same time and the lower id: by made_at alone it is not older than that comments_before, so
+// window 1 holds comments 50 to 249 and window 2 comments 0 to 49. Then "window 1 is not comments
+// 51 to 250" and "window 2 is not comments 0 to 50" fail, "comment 250 ... is in no window, want
+// window 1" and "comment 50 ... is in window 1, want window 2" fail, and the census fails with
+// comment 250 lost. No comment is returned twice, and each comments_before still names the oldest
+// comment its window returned. cut-between-pairs holds the opposite fault: a comparison that took
+// an equal made_at for older would return the cut comment and its larger-id mate again in the
+// window after theirs.
+func TestTreeCommentWindowsBreakEqualTimesByID(t *testing.T) {
+	t.Parallel()
+	size := contracts.TreeCommentPageSize
+	for _, fixture := range []struct {
+		name  string
+		count int
+		// inside is whether each cut falls inside a pair, the cut comment's mate the one before
+		// it, of the lower id; else the cut comment's mate is the one after it, of the larger id.
+		inside bool
+	}{
+		{"cut-inside-a-pair", 2*size + 51, true},
+		{"cut-between-pairs", 2*size + 50, false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			t.Parallel()
+			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			comments := make([]model.Comment, fixture.count)
+			indexOf := make(map[string]int, fixture.count)
+			for index := range comments {
+				comments[index] = model.Comment{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1), CreatedAt: base.Add(time.Duration(index/2) * time.Second)}
+				indexOf[comments[index].ID] = index
+			}
+			// windowOf is the window each comment was returned in, by its id.
+			windowOf := map[string]int{}
+			query := url.Values{}
+			for window := 0; ; window++ {
+				asked, err := parseIssueTreeQuery(query, model.Actor{Kind: "user", ID: "alice"})
+				if err != nil {
+					t.Fatalf("window %d: the route refuses the comments_before the window before it answered: %v", window, err)
+				}
+				read, err := treeCommentWindowOf("TIES-1", comments, asked)
+				if err != nil {
+					t.Fatalf("window %d: %v", window, err)
+				}
+				low, high := max(0, fixture.count-(window+1)*size), fixture.count-window*size
+				held := map[int]bool{}
+				for _, comment := range read.comments {
+					if earlier, returned := windowOf[comment.ID]; returned {
+						t.Errorf("comment %d returned twice: in window %d and in window %d", indexOf[comment.ID], earlier, window)
+						continue
+					}
+					windowOf[comment.ID] = window
+					held[indexOf[comment.ID]] = true
+				}
+				var missing, extra []int
+				for index := low; index < high; index++ {
+					if !held[index] {
+						missing = append(missing, index)
+					}
+				}
+				for index := range held {
+					if index < low || index >= high {
+						extra = append(extra, index)
+					}
+				}
+				if len(missing) > 0 || len(extra) > 0 {
+					slices.Sort(extra)
+					t.Errorf("window %d is not comments %d to %d: it misses %v and adds %v", window, low, high-1, missing, extra)
+				}
+				if low == 0 {
+					if read.next != nil {
+						t.Errorf("window %d holds the oldest comment and answers comments_before %s, want none", window, read.next)
+					}
+					break
+				}
+				if len(read.comments) == 0 {
+					t.Fatalf("window %d holds no comment", window)
+				}
+				// The oldest comment the window returned, by made_at and then id, found here rather
+				// than by olderThan, the order under test.
+				oldest := read.comments[0]
+				for _, comment := range read.comments[1:] {
+					if order := comment.CreatedAt.Compare(oldest.CreatedAt); order < 0 || (order == 0 && comment.ID < oldest.ID) {
+						oldest = comment
+					}
+				}
+				if read.next == nil {
+					t.Fatalf("window %d answers no comments_before, want %s: the oldest comment it returned, comment %d", window, commentPosition(oldest), indexOf[oldest.ID])
+				}
+				if !read.next.madeAt.Equal(oldest.CreatedAt) || read.next.id != oldest.ID {
+					t.Errorf("window %d answers comments_before %s, want %s: the oldest comment it returned, comment %d", window, read.next, commentPosition(oldest), indexOf[oldest.ID])
+				}
+				query = url.Values{"comments_before": {read.next.String()}}
+			}
+			if len(windowOf) != len(comments) {
+				var lost []int
+				for index, comment := range comments {
+					if _, returned := windowOf[comment.ID]; !returned {
+						lost = append(lost, index)
+					}
+				}
+				t.Errorf("the windows returned %d of the %d comments: lost %v", len(windowOf), len(comments), lost)
+			}
+			// At each cut, the comment that shares the cut comment's time stands where the id puts
+			// it: with the larger id in the cut comment's window, with the lower id in the next one.
+			for window := 0; fixture.count-(window+1)*size > 0; window++ {
+				low := fixture.count - (window+1)*size
+				mate, side, want := low+1, "larger", window
+				if fixture.inside {
+					mate, side, want = low-1, "lower", window+1
+				}
+				if !comments[mate].CreatedAt.Equal(comments[low].CreatedAt) {
+					t.Fatalf("the fixture's cut at comment %d no longer has its mate at comment %d: the page size moved the cut", low, mate)
+				}
+				got := "no window"
+				if in, returned := windowOf[comments[mate].ID]; returned {
+					got = fmt.Sprintf("window %d", in)
+				}
+				if got != fmt.Sprintf("window %d", want) {
+					t.Errorf("comment %d, made at the time of comment %d where window %d ends, with the %s id, is in %s, want window %d: the id breaks the tie", mate, low, window, side, got, want)
+				}
+			}
+		})
 	}
 }
 
