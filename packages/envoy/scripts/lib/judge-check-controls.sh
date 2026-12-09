@@ -102,8 +102,64 @@ run_control_test_and_assert() { # <label> <file-rel> <perl> <pkg> <regex> <patte
 	return 1
 }
 
+# write_next_gen_profiles copies <src json> to <dst file> with .generation set to
+# max(profile_generation)+1 from policy_revisions so Head.Admits accepts the new
+# profile file or policy configuration.
+write_next_gen_profiles() { # <src json> <dst file>
+	local src="$1" dst="$2" next_gen
+	next_gen="$(psql_stack -c "select coalesce(max(profile_generation), 0) + 1 from policy_revisions")"
+	jq --argjson g "$next_gen" '.generation = $g' "$src" >"$dst"
+}
+
+# _broker_gen_args inspects [NAME=value...] overrides and the database's current max
+# profile_generation. Whenever BROKER_PROFILES_FILE is passed, a policy-configuration
+# setting is overridden, or cur_gen > 0, it writes a disposable profiles copy at
+# cur_gen + 1 into $WORK_DIR and puts the rewritten argument list into GEN_BROKER_ARGS.
+_broker_gen_args() { # <label> [NAME=value...]
+	local label="$1"
+	shift
+	local cur_gen src_prof="$AIRLOCK_PROFILES_FILE" need_bump=0 arg
+	cur_gen="$(psql_stack -c "select coalesce(max(profile_generation), 0) from policy_revisions")"
+	if [ "${cur_gen:-0}" -gt 0 ]; then
+		need_bump=1
+	fi
+	GEN_BROKER_ARGS=()
+	for arg in "$@"; do
+		case "$arg" in
+		BROKER_PROFILES_FILE=*)
+			src_prof="${arg#BROKER_PROFILES_FILE=}"
+			need_bump=1
+			;;
+		BROKER_PROJECT_ACCESS_URL=* | BROKER_DIRECTORY_URL=* | BROKER_DIRECTORY_ACCOUNT=* | BROKER_SERVICE_ACCOUNT_SECRETS=* | BROKER_AZURE_LOGIN_SECRET=* | BROKER_SERVICES=* | BROKER_SIGNIN=* | BROKER_GITHUB_APP_FIELD* | BROKER_SECRETS_*=*)
+			need_bump=1
+			GEN_BROKER_ARGS+=("$arg")
+			;;
+		*)
+			GEN_BROKER_ARGS+=("$arg")
+			;;
+		esac
+	done
+	if [ "$need_bump" = 1 ]; then
+		local gen_file="$WORK_DIR/gen-profiles-$label.json"
+		write_next_gen_profiles "$src_prof" "$gen_file"
+		GEN_BROKER_ARGS+=("BROKER_PROFILES_FILE=$gen_file")
+	fi
+}
+
+# start_gen_broker starts an unmodified extra broker, bumping profile generation when
+# needed so policyrev.Head.Admits accepts profile or configuration changes, and routes
+# both stack fronts to it.
+start_gen_broker() { # <label> [NAME=value...]
+	local label="$1"
+	shift
+	_broker_gen_args "$label" "$@"
+	start_extra_broker "$label" "${GEN_BROKER_ARGS[@]+"${GEN_BROKER_ARGS[@]}"}"
+	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+}
+
 # start_control_broker builds and starts a broker from a mutated control tree,
-# routing both stack fronts to it. Returns 1 and logs UNKNOWN if build fails.
+# bumping profile generation when needed and routing both stack fronts to it.
+# Returns 1 and logs UNKNOWN if build fails.
 start_control_broker() { # <label> <tree> [NAME=value...]
 	local label="$1" tree="$2"
 	shift 2
@@ -112,12 +168,12 @@ start_control_broker() { # <label> <tree> [NAME=value...]
 		control "UNKNOWN ($label): control broker did not build: $(tail -n 3 "$log" | tr '\n' ' ')"
 		return 1
 	fi
+	_broker_gen_args "$label" "$@"
 	EXTRA_BROKER_BIN="$bin"
-	start_extra_broker "$label" "$@"
+	start_extra_broker "$label" "${GEN_BROKER_ARGS[@]+"${GEN_BROKER_ARGS[@]}"}"
 	EXTRA_BROKER_BIN=""
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 }
-
 # stop_control_brokers returns traffic to the stack's own brokers and stops all
 # extra brokers started for a case or control.
 stop_control_brokers() {
@@ -203,13 +259,122 @@ release_barrier() { # <base url> <name>
 	curl -fsS -o /dev/null -X POST "$1/$2/release"
 }
 
-# reread_addr asks one broker address to reread a secret with a signed proof.
+reset_barrier() { # <base url> <name>
+	curl -fsS -o /dev/null -X POST "$1/$2/reset"
+}
+
+barrier_waiting() { # <base url> <name>
+	curl -sS "$1/$2" 2>/dev/null | jq -r '.waiting // 0' 2>/dev/null || echo 0
+}
+
+await_barrier_drained() { # <base url> <name> <seconds>
+	local base="$1" name="$2" bound="$3" waited=0 waiting
+	while [ "$waited" -lt "$((bound * 5))" ]; do
+		waiting="$(barrier_waiting "$base" "$name")"
+		if [ "$waiting" = 0 ]; then
+			return 0
+		fi
+		sleep 0.2
+		waited=$((waited + 1))
+	done
+	return 1
+}
+
+# model_key_calls counts recorded model requests whose body names <key name>.
+model_key_calls() { # <key name>
+	records model | jq -r --arg k "$1" '[.[] | select((.body // "") | contains($k))] | length'
+}
+
+# await_judge_key_logged waits until any given broker JSON log records
+# "broker judge: wrote a verdict" for <request id> and <key name>.
+await_judge_key_logged() { # <request id> <key name> <seconds> <log file>...
+	local req="$1" key="$2" bound="$3"
+	shift 3
+	local waited=0 found=0
+	while [ "$waited" -lt "$((bound * 5))" ]; do
+		found="$(jq -Rnc --arg req "$req" --arg key "$key" \
+			'[inputs | fromjson? | select(.message == "broker judge: wrote a verdict" and .request == $req and .key == $key)] | length' \
+			"$@" 2>/dev/null || echo 0)"
+		if [ "${found:-0}" -ge 1 ]; then
+			return 0
+		fi
+		sleep 0.2
+		waited=$((waited + 1))
+	done
+	return 1
+}
+
+# judge_key_logged_applied reports the last logged "applied" boolean ("true"/"false"/"")
+# for "broker judge: wrote a verdict" on <request id> and <key name>.
+judge_key_logged_applied() { # <request id> <key name> <log file>...
+	local req="$1" key="$2"
+	shift 2
+	jq -Rnr --arg req "$req" --arg key "$key" \
+		'[inputs | fromjson? | select(.message == "broker judge: wrote a verdict" and .request == $req and .key == $key) | (.applied | tostring)] | last // ""' \
+		"$@" 2>/dev/null || true
+}
+
+# judge_key_logged_rejected reports "yes" when any given broker log recorded the
+# judge's late/not-applied line for <request id> and <key name>.
+judge_key_logged_rejected() { # <request id> <key name> <log file>...
+	local req="$1" key="$2"
+	shift 2
+	local count
+	count="$(jq -Rnc --arg req "$req" --arg key "$key" \
+		'[inputs | fromjson? | select(.message == "broker judge: the request was decided, expired, handed over or moved out of the judge\u0027s policy before the judge\u0027s grant landed" and .request == $req and .key == $key)] | length' \
+		"$@" 2>/dev/null || echo 0)"
+	if [ "${count:-0}" -ge 1 ]; then printf 'yes'; else printf 'no'; fi
+}
+
+# post_raw_decision POSTs approve or deny on /approve with explicit urlencoded token fields.
+post_raw_decision() { # <record id> <token fields> <approve|deny>
+	local code
+	code="$(curl -sS -o "$WORK_DIR/decide.out" -w '%{http_code}' -X POST -H "Cookie: $SIGNED_IN_COOKIE" \
+		-H "Origin: $AGENT_SECRETS_URL" -H 'Content-Type: application/x-www-form-urlencoded' \
+		--data "$2&record=$1&decision=$3" "$AGENT_SECRETS_URL/approve")"
+	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$WORK_DIR/decide.out"; then
+		printf '%s\n' "$1" >>"$WORK_DIR/policy-stale"
+		code="503 POLICY_STALE"
+	fi
+	printf '%s' "$code"
+}
+
+# _reread_retry_delay parses Retry-After (whole seconds, default 1, capped at 5)
+# from a curl -D header file so reread helpers back off on HTTP 429 without
+# weakening production rate limits.
+_reread_retry_delay() { # <header file>
+	local raw
+	raw="$(awk 'tolower($0) ~ /^retry-after:/ { gsub(/\r/, "", $2); print $2; exit }' "$1" 2>/dev/null || true)"
+	case "$raw" in
+	'' | *[!0-9]*) printf '1' ;;
+	*)
+		if [ "$raw" -lt 1 ]; then
+			printf '1'
+		elif [ "$raw" -gt 5 ]; then
+			printf '5'
+		else
+			printf '%s' "$raw"
+		fi
+		;;
+	esac
+}
+
+# reread_addr asks one broker address to reread a secret with a signed proof,
+# retrying up to 5 times on HTTP 429 while honoring Retry-After (capped at 5s).
 # Sets REREAD_CODE, REREAD_SERVED, REREAD_REASON, REREAD_BODY.
 reread_addr() { # <host:port> <secret name>
-	local addr="$1" name="$2" proof
+	local addr="$1" name="$2" proof attempt=0 hdr="$WORK_DIR/reread-one.hdr"
 	REREAD_CODE="" REREAD_SERVED="" REREAD_REASON="" REREAD_BODY=""
-	proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$name/reread")" || return 1
-	REREAD_CODE="$(curl -sS -o "$WORK_DIR/reread-one.json" -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$name/reread" 2>/dev/null)"
+	while :; do
+		proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$name/reread")" || return 1
+		REREAD_CODE="$(curl -sS -D "$hdr" -o "$WORK_DIR/reread-one.json" -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$name/reread" 2>/dev/null)"
+		if [ "$REREAD_CODE" = 429 ] && [ "$attempt" -lt 5 ]; then
+			sleep "$(_reread_retry_delay "$hdr")"
+			attempt=$((attempt + 1))
+			continue
+		fi
+		break
+	done
 	REREAD_BODY="$(cat "$WORK_DIR/reread-one.json" 2>/dev/null || true)"
 	REREAD_SERVED="$(jq -r '.served // ""' <<<"$REREAD_BODY" 2>/dev/null)"
 	REREAD_REASON="$(jq -r '.reason // ""' <<<"$REREAD_BODY" 2>/dev/null)"

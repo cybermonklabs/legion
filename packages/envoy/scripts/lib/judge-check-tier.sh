@@ -155,50 +155,8 @@ check_a1() {
 	observe "a1 judge-tier azure-login source: $K8J_ANSWERS"
 	assert "$az_src_ok" "judge-tier azure-login source is refused with azure-login-judge-tier alone" "$K8J_ANSWERS"
 
-	# 2. Judge-tier profile of an agent-tier azure-login source (otherwise valid, with guidance + 15m cap).
-	set_fake_tags "$az_src_store" "$(jq -c '. + {guidance:"grant azure profile","max-grant":"15m"}' <<<"$az_src_orig")"
-	reread_all "$AIRLOCK_AZURE_LOGIN_SOURCE" || return
-	local az_prof_file="$WORK_DIR/a1-azure-judge-profiles.json"
-	jq '.profiles += [{"name":"AIRLOCK_A1_AZURE_PROFILE","source":"AIRLOCK_AZURE_LOGIN_SOURCE","tier":"judge","maxGrant":"15m"}]' \
-		"$AIRLOCK_PROFILES_FILE" >"$az_prof_file"
-	start_extra_broker a1-azure-profile BROKER_PROFILES_FILE="$az_prof_file"
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
-	local az_prof_reason az_prof_entry az_prof_ok=0
-	az_prof_reason="$(jq -Rsc '[split("\n")[] | fromjson? | select(.message=="agent secret policy refused" and (.name=="profile:AIRLOCK_A1_AZURE_PROFILE" or .name=="AIRLOCK_A1_AZURE_PROFILE"))] | last | .reason // ""' "$EXTRA_LOG")"
-	az_prof_entry="$(k8j_judged AIRLOCK_A1_AZURE_PROFILE "http://$EXTRA_API_ADDR")"
-	[ "$az_prof_reason" = "azure-login-judge-tier" ] && [ "$az_prof_entry" = null ] || az_prof_ok=1
-	observe "a1 judge-tier azure-login profile: log reason='$az_prof_reason', judge_keys=$az_prof_entry"
-	assert "$az_prof_ok" "judge-tier profile of agent-tier azure-login source is refused with azure-login-judge-tier alone" "reason='$az_prof_reason', judge_keys=$az_prof_entry"
-	stop_control_brokers
-
-	# 3. Valid agent-tier azure-login source direct release refused by AzureLogin.Mint (not ErrServedOnlyAsProfiles).
-	local az_direct_file="$WORK_DIR/a1-azure-direct-profiles.json"
-	jq '.profiles = [.profiles[] | select(.source != "AIRLOCK_AZURE_LOGIN_SOURCE")]' "$AIRLOCK_PROFILES_FILE" >"$az_direct_file"
-	start_extra_broker a1-azure-direct BROKER_PROFILES_FILE="$az_direct_file"
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
-	ask 10m "a1 direct release of agent-tier azure source" "$AIRLOCK_AZURE_LOGIN_SOURCE"
-	local az_direct_grant az_direct_code az_direct_body az_direct_ok=0
-	az_direct_grant="$(printf '%s' "$ASK_JSON" | jq -r '.grant_id // ""')"
-	if [ "$ASK_STATE" = granted ] && [ -n "$az_direct_grant" ]; then
-		local az_url="$AGENT_SECRETS_URL/v1/grants/$az_direct_grant/values" az_proof
-		az_proof="$(agent-secrets sign --method POST --url "$az_url")"
-		az_direct_code="$(curl -sS -o "$WORK_DIR/az-direct.out" -w '%{http_code}' -X POST -H "Proof: $az_proof" "$az_url")"
-		az_direct_body="$(cat "$WORK_DIR/az-direct.out")"
-		[ "$az_direct_code" != 200 ] &&
-			contains "Azure login requires the configured human-tier secret" "$az_direct_body" &&
-			! contains "served only through its profiles" "$az_direct_body" || az_direct_ok=1
-		agent-secrets revoke "$az_direct_grant" >/dev/null 2>&1 || true
-	else
-		az_direct_ok=1
-		az_direct_body="ask state=$ASK_STATE err=$ASK_ERR"
-	fi
-	observe "a1 agent-tier azure-login direct release: state=$ASK_STATE grant=$az_direct_grant values_code=${az_direct_code:-none} body='$az_direct_body'"
-	assert "$az_direct_ok" "agent-tier azure-login source loads and direct release is refused by AzureLogin.Mint" "code=${az_direct_code:-none} body='$az_direct_body'"
-	stop_control_brokers
-
-	# 4. Valid human-tier profile AIRLOCK_AZURE_LOGIN approved by person and released through proxy to stand-in Microsoft.
-	set_fake_tags "$az_src_store" "$az_src_orig"
-	reread_all "$AIRLOCK_AZURE_LOGIN_SOURCE" || return
+	# 2. Valid human-tier profile AIRLOCK_AZURE_LOGIN approved by person and released through proxy to stand-in Microsoft
+	#    (run on the original generation=0 stack before any profile-generation bump).
 	ask 15m "a1 human-tier azure profile release" AIRLOCK_AZURE_LOGIN
 	local az_hum_id="$ASK_ID" az_hum_rec="$ASK_RECORD" az_hum_ok=0 az_hum_grant="" az_ms_code=""
 	if [ "$ASK_STATE" = pending ] && [ "$(deciding)" = false ] && [ -n "$az_hum_rec" ]; then
@@ -237,7 +195,7 @@ check_a1() {
 	observe "a1 human-tier azure profile AIRLOCK_AZURE_LOGIN: grant=$az_hum_grant microsoft_token_status=${az_ms_code:-none}"
 	assert "$az_hum_ok" "human-tier azure-login profile is approved by person and exchanges through proxy at stand-in Microsoft" "grant=$az_hum_grant status=${az_ms_code:-none}"
 
-	# --- Stale numeric tag on human-tier key loads as human and is not judge-selected ---
+	# --- Stale numeric tag on human-tier key loads as human and is not judge-selected (generation=0 stack) ---
 	local stale_name="AIRLOCK_A1_STALE_NUM" stale_suffix="airlock-a1-stale-num"
 	upsert_fake_secret "${STACK_SECRETS_PREFIX}${stale_suffix}" \
 		"$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"human",judge:"900",guidance:"guidance without judge tier",proxy:"judged"}')" \
@@ -253,6 +211,44 @@ check_a1() {
 	observe "a1 stale numeric tag on human key: state=$ASK_STATE deciding=$(deciding) asked=$stale_asked judge_keys=$stale_entry"
 	assert "$stale_ok" "human-tier source with stale numeric tag loads as human and is not judge-selected" "state=$ASK_STATE deciding=$(deciding) asked=$stale_asked"
 
+	# 3. Judge-tier profile of an agent-tier azure-login source (otherwise valid, with guidance + 15m cap).
+	set_fake_tags "$az_src_store" "$(jq -c '. + {guidance:"grant azure profile","max-grant":"15m"}' <<<"$az_src_orig")"
+	local az_prof_file="$WORK_DIR/a1-azure-judge-profiles.json"
+	jq '.profiles += [{"name":"AIRLOCK_A1_AZURE_PROFILE","source":"AIRLOCK_AZURE_LOGIN_SOURCE","tier":"judge","maxGrant":"15m"}]' \
+		"$AIRLOCK_PROFILES_FILE" >"$az_prof_file"
+	start_gen_broker a1-azure-profile BROKER_PROFILES_FILE="$az_prof_file"
+	local az_prof_reason az_prof_entry az_prof_ok=0
+	az_prof_reason="$(jq -Rsc '[split("\n")[] | fromjson? | select(.message=="agent secret policy refused" and (.name=="profile:AIRLOCK_A1_AZURE_PROFILE" or .name=="AIRLOCK_A1_AZURE_PROFILE"))] | last | .reason // ""' "$EXTRA_LOG")"
+	az_prof_entry="$(k8j_judged AIRLOCK_A1_AZURE_PROFILE "http://$EXTRA_API_ADDR")"
+	[ "$az_prof_reason" = "azure-login-judge-tier" ] && [ "$az_prof_entry" = null ] || az_prof_ok=1
+	observe "a1 judge-tier azure-login profile: log reason='$az_prof_reason', judge_keys=$az_prof_entry"
+	assert "$az_prof_ok" "judge-tier profile of agent-tier azure-login source is refused with azure-login-judge-tier alone" "reason='$az_prof_reason', judge_keys=$az_prof_entry"
+	stop_control_brokers
+
+	# 4. Valid agent-tier azure-login source direct release refused by AzureLogin.Mint (not ErrServedOnlyAsProfiles).
+	set_fake_tags "$az_src_store" "$az_src_orig"
+	local az_direct_file="$WORK_DIR/a1-azure-direct-profiles.json"
+	jq '.profiles = [.profiles[] | select(.source != "AIRLOCK_AZURE_LOGIN_SOURCE")]' "$AIRLOCK_PROFILES_FILE" >"$az_direct_file"
+	start_gen_broker a1-azure-direct BROKER_PROFILES_FILE="$az_direct_file"
+	ask 10m "a1 direct release of agent-tier azure source" "$AIRLOCK_AZURE_LOGIN_SOURCE"
+	local az_direct_grant az_direct_code az_direct_body az_direct_ok=0
+	az_direct_grant="$(printf '%s' "$ASK_JSON" | jq -r '.grant_id // ""')"
+	if [ "$ASK_STATE" = granted ] && [ -n "$az_direct_grant" ]; then
+		local az_url="$AGENT_SECRETS_URL/v1/grants/$az_direct_grant/values" az_proof
+		az_proof="$(agent-secrets sign --method POST --url "$az_url")"
+		az_direct_code="$(curl -sS -o "$WORK_DIR/az-direct.out" -w '%{http_code}' -X POST -H "Proof: $az_proof" "$az_url")"
+		az_direct_body="$(cat "$WORK_DIR/az-direct.out")"
+		[ "$az_direct_code" != 200 ] &&
+			contains "Azure login requires the configured human-tier secret" "$az_direct_body" &&
+			! contains "served only through its profiles" "$az_direct_body" || az_direct_ok=1
+		agent-secrets revoke "$az_direct_grant" >/dev/null 2>&1 || true
+	else
+		az_direct_ok=1
+		az_direct_body="ask state=$ASK_STATE err=$ASK_ERR"
+	fi
+	observe "a1 agent-tier azure-login direct release: state=$ASK_STATE grant=$az_direct_grant values_code=${az_direct_code:-none} body='$az_direct_body'"
+	assert "$az_direct_ok" "agent-tier azure-login source loads and direct release is refused by AzureLogin.Mint" "code=${az_direct_code:-none} body='$az_direct_body'"
+	stop_control_brokers
 	# --- Classified source audit ---
 	local audit_ok=0
 	if ! run_numeric_source_audit "$ENVOY_DIR" "$WORK_DIR/a1-audit"; then
@@ -524,8 +520,7 @@ check_a2() {
 			{"name":"AIRLOCK_A2_J2A","source":$j,"tier":"agent","proxy":"judged"},
 			{"name":"AIRLOCK_A2_SVC_J","source":$s,"tier":"judge","maxGrant":"10m","proxy":"judged"}
 		]' "$AIRLOCK_PROFILES_FILE" >"$prof_file"
-	start_extra_broker a2-profiles BROKER_PROFILES_FILE="$prof_file"
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+	start_gen_broker a2-profiles BROKER_PROFILES_FILE="$prof_file"
 
 	# 1. Inherited guidance and cap.
 	local inh_entry inh_ok=0
@@ -861,11 +856,21 @@ check_a3() {
 	fi
 
 	# 3. Show a held request in a person's pending list -> TestJudgeHoldSurvivesRestart fails AND live /v1/pending lists held request.
-	if run_control_test_and_assert a3-list-held internal/cipher/requests/machine_read.go \
-		'$n = s/and \(k\.key_controller=\x27person\x27 or r\.judge_until<=now\(\) or r\.pending_expires_at<=now\(\)\)\)/and (k.key_controller=\x27person\x27 or k.key_controller=\x27judge\x27 or r.judge_until<=now() or r.pending_expires_at<=now()))/g; die "pendingListFrom hold seam != 1\n" unless $n == 1;' \
-		internal/cipher/requests '^TestJudgeHoldSurvivesRestart$' '' \
-		"negative control (a3): listing a held request fails TestJudgeHoldSurvivesRestart"; then
-		if start_control_broker a3-list-held "$CONTROL_TREE"; then
+	local lh_ctrl="$WORK_DIR/ctrl-a3-list-held" lh_ctrl_ok=0
+	copy_envoy_tree "$lh_ctrl"
+	mutate_file "$lh_ctrl/internal/cipher/requests/machine_read.go" \
+		'$n1 = s/when req\.state = \x27pending\x27 and ` \+ requestBeforeDeadline \+ ` and req\.judge_until > now\(\)/when false and req.state = \x27pending\x27 and ` + requestBeforeDeadline + ` and req.judge_until > now()/g;
+		 $n2 = s/and \(k\.key_controller=\x27person\x27 or r\.judge_until<=now\(\) or r\.pending_expires_at<=now\(\)\)\)/and (k.key_controller=\x27person\x27 or k.key_controller=\x27judge\x27 or r.judge_until<=now() or r.pending_expires_at<=now()))/g;
+		 die "machine_read hold seams != 1/1 ($n1/$n2)\n" unless $n1 == 1 && $n2 == 1;' &&
+		mutate_file "$lh_ctrl/internal/cipher/requests/key_views.go" \
+			'$n = s/\|\| p\.State != "expired" && !s\.PersonControls\(k\.Name\)//g; die "scopedPendingSummary hold seam != 1\n" unless $n == 1;' || lh_ctrl_ok=1
+	if [ "$lh_ctrl_ok" = 0 ]; then
+		local lh_rc=0
+		run_named_go_test "$lh_ctrl" internal/cipher/requests '^TestJudgeHoldSurvivesRestart$' "$WORK_DIR/ctrl-a3-list-held.log" || lh_rc=$?
+		control "a3-list-held (TestJudgeHoldSurvivesRestart): exit=$lh_rc — $(grep -E '^--- (PASS|FAIL):|held list' "$WORK_DIR/ctrl-a3-list-held.log" | tail -n 3 | tr '\n' ' ')"
+		assert "$(go_test_failed_assertion "$lh_rc" "$WORK_DIR/ctrl-a3-list-held.log" 'held list' && echo 0 || echo 1)" \
+			"negative control (a3): listing a held request fails TestJudgeHoldSurvivesRestart" "exit=$lh_rc"
+		if start_control_broker a3-list-held "$lh_ctrl"; then
 			model_answers '{"verdict":"grant","purpose":"ordinary","reason":"list held control","barrier":"a3-lh"}'
 			ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 			local lh_rec="$ASK_RECORD" lh_listed
@@ -880,6 +885,8 @@ check_a3() {
 		else
 			fail "negative control (a3): list-held control broker failed to build"
 		fi
+	else
+		fail "negative control (a3): list-held seams did not match — UNKNOWN"
 	fi
 
 	stop_stack
@@ -944,14 +951,13 @@ check_a4() {
 	jq --arg w "$s_wsrc" '.profiles += [{"name":"AIRLOCK_A4_WPROF","source":$w,"tier":"judge","proxy":"judged"}]' \
 		"$AIRLOCK_PROFILES_FILE" >"$a4_profiles"
 
-	start_extra_broker a4-main \
+	start_gen_broker a4-main \
 		BROKER_PROFILES_FILE="$a4_profiles" \
 		BROKER_PROJECT_ACCESS_URL="$AIRLOCK_DISPATCH_URL" \
 		BROKER_PROJECT_ACCESS_TOKEN_FILE="$AIRLOCK_DISPATCH_TOKEN_FILE" \
 		BROKER_DIRECTORY_URL="$AIRLOCK_DIRECTORY_URL" \
 		BROKER_DIRECTORY_ACCOUNT="$dir_reader" \
 		BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE="$dir_clock"
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 
 	# 1. Excluded requester: before-create, before-result, before-use (including during Google mint barrier + guidance control).
 	local req_store="${STACK_SECRETS_PREFIX}airlock-a4-req"
@@ -1045,14 +1051,13 @@ check_a4() {
 	local pu_pw="$PROXY_PASSWORD" pu_ph="$PLACEHOLDER"
 	dispatch_answers "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{projects:{"A4PUB":{"visibility":"private","owner":"other@example.test","visible_by":{}}},people:{($o):{"member_kind":"full"}}}')"
 	stop_control_brokers
-	start_extra_broker a4-proj-use \
+	start_gen_broker a4-proj-use \
 		BROKER_PROFILES_FILE="$a4_profiles" \
 		BROKER_PROJECT_ACCESS_URL="$AIRLOCK_DISPATCH_URL" \
 		BROKER_PROJECT_ACCESS_TOKEN_FILE="$AIRLOCK_DISPATCH_TOKEN_FILE" \
 		BROKER_DIRECTORY_URL="$AIRLOCK_DIRECTORY_URL" \
 		BROKER_DIRECTORY_ACCOUNT="$dir_reader" \
 		BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE="$dir_clock"
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	call_s "$pu_pw" "$pu_ph"
 	local pu_status="$CALL_STATUS"
 	[ "$pu_status" = 403 ] || [ "$pu_status" = 407 ] || proj_ok=1
@@ -1303,8 +1308,7 @@ check_a5() {
 	local a5_prof="$WORK_DIR/a5-profiles.json"
 	jq --arg j "$AIRLOCK_JUDGED_SECRET" '.profiles += [{"name":"AIRLOCK_A5_CAP_PROF","source":$j,"maxGrant":"5m","proxy":"judged"}]' \
 		"$AIRLOCK_PROFILES_FILE" >"$a5_prof"
-	start_extra_broker a5-cap-prof BROKER_PROFILES_FILE="$a5_prof"
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+	start_gen_broker a5-cap-prof BROKER_PROFILES_FILE="$a5_prof"
 
 	local cap_ok=0
 	# Over source cap (20m > 15m) -> refused naming --ttl 15m
@@ -1335,9 +1339,8 @@ check_a5() {
 	stop_control_brokers
 
 	# No-judge route with 10m judge key and no --ttl: ordinary 15m default is NOT shortened -> refused naming --ttl 10m!
-	start_extra_broker a5-no-judge BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
+	start_gen_broker a5-no-judge BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
 		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	ask "" "a5 no-judge no shorten" "$AIRLOCK_SECOND_JUDGED_SECRET"
 	[ "$ASK_STATUS" != 0 ] && contains "--ttl 10m" "$ASK_ERR" || cap_ok=1
 	observe "a5 no-judge (10m cap, no --ttl): exit=$ASK_STATUS err='$ASK_ERR'"

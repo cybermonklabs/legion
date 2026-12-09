@@ -336,13 +336,22 @@ records_count() { records "$1" | jq 'length'; }
 # answer but 200, a signing failure, or no broker answering 200 at all is a failed check (fail),
 # and it returns 1 so the step stops rather than read a broker that did not reread.
 reread_all() { # <name>
-	local addr proof code reread=0
+	local addr proof code reread=0 attempt hdr="$WORK_DIR/reread-all.hdr"
 	for addr in "${BROKER_API_ADDRS[@]}"; do
-		if ! proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$1/reread")"; then
-			fail "the stack's session could not sign the reread of $1"
-			return 1
-		fi
-		code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$1/reread" 2>/dev/null)"
+		attempt=0
+		while :; do
+			if ! proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$1/reread")"; then
+				fail "the stack's session could not sign the reread of $1"
+				return 1
+			fi
+			code="$(curl -sS -D "$hdr" -o /dev/null -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$1/reread" 2>/dev/null)"
+			if [ "$code" = 429 ] && [ "$attempt" -lt 5 ]; then
+				sleep "$(_reread_retry_delay "$hdr")"
+				attempt=$((attempt + 1))
+				continue
+			fi
+			break
+		done
 		case "$code" in
 		200) reread=$((reread + 1)) ;;
 		000) ;;
@@ -1993,11 +2002,25 @@ check_k43() {
 # in K8J_ANSWERS what each said, "<code> served=<served> reason=<reason>" per broker joined by
 # "; ", so a refused name is read off the broker's own answer and not off a reread that ended.
 k8j_reread() { # <name>
-	local addr proof body code
+	local addr proof body code attempt hdr="$WORK_DIR/k8j-reread.hdr"
 	K8J_ANSWERS=""
 	for addr in "${BROKER_API_ADDRS[@]}"; do
-		proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$1/reread")" || { K8J_ANSWERS="$K8J_ANSWERS; unsigned"; continue; }
-		code="$(curl -sS -o "$WORK_DIR/k8j-reread.json" -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$1/reread" 2>/dev/null)"
+		attempt=0
+		while :; do
+			proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$1/reread")" || {
+				K8J_ANSWERS="$K8J_ANSWERS; unsigned"
+				code=""
+				break
+			}
+			code="$(curl -sS -D "$hdr" -o "$WORK_DIR/k8j-reread.json" -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$1/reread" 2>/dev/null)"
+			if [ "$code" = 429 ] && [ "$attempt" -lt 5 ]; then
+				sleep "$(_reread_retry_delay "$hdr")"
+				attempt=$((attempt + 1))
+				continue
+			fi
+			break
+		done
+		[ -n "$code" ] || continue
 		body="$(jq -r '"served=\(.served) reason=\(.reason // "")"' "$WORK_DIR/k8j-reread.json" 2>/dev/null)"
 		K8J_ANSWERS="${K8J_ANSWERS:+$K8J_ANSWERS; }$code $body"
 	done
