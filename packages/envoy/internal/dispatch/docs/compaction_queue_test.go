@@ -169,12 +169,13 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 // (PgVersioned.loadStored), whose compaction commits on a transaction of its own, which no rollback
 // of the dry run's reaches. A service built as the dry run builds it (Deps.NoCompactionQueue)
 // schedules none; a service whose queue runs is refused the dry run before it reads anything
-// (ErrDryRunSchedulesCompaction). In each row the fake clock the service runs on is moved past the
-// queue's first check of every document the row noted, the test waits until the queue has run each
-// one's steps to their end, and the service is then shut down. The last row is the control: a load
-// of the spec, as a dry run's cold fork makes it (coldFork), through a service whose queue runs,
-// folds the spec into its head once the fake reaches that check, so the first two rows' rows
-// standing as stored are their services scheduling nothing, not a drive that missed a compaction.
+// (ErrDryRunSchedulesCompaction). In each case the fake clock the service runs on is moved past
+// the queue's first check of every document the case noted, the test waits until the queue has
+// run each one's steps to their end, and the service is then shut down. The last case is the
+// control: a load of the spec, as a dry run's cold fork makes it (coldFork), through a service
+// whose queue runs, folds the spec into its head once the fake reaches that check, so the first
+// two cases' rows standing as stored are their services scheduling nothing, not a drive that
+// missed a compaction.
 func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 	t.Parallel()
 	dryRuns := func(t *testing.T, _ *restoreIssue, step *DecisionStep, _ *Service) {
@@ -186,12 +187,12 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 			}
 		}
 	}
-	for _, row := range []struct {
+	for _, test := range []struct {
 		name              string
 		noCompactionQueue bool
-		// run is what the row does through its service.
+		// run is what the case does through its service.
 		run func(t *testing.T, issue *restoreIssue, step *DecisionStep, service *Service)
-		// compacts is whether run leaves the service a compaction of the spec to make; the rows
+		// compacts is whether run leaves the service a compaction of the spec to make; the cases
 		// that leave none require every row of the storage as stored.
 		compacts bool
 	}{
@@ -209,7 +210,7 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 			loadStored(t, service, issue.spec)
 		}, compacts: true},
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			issue, _, _, _ := newConversionIssue(t)
@@ -235,14 +236,14 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 
 			start := time.Now()
 			fake := clocktest.New(start)
-			service := New(Deps{Store: issue.database, Events: events.NewBroker(), Origins: testOrigins, Clock: fake, NoCompactionQueue: row.noCompactionQueue})
+			service := New(Deps{Store: issue.database, Events: events.NewBroker(), Origins: testOrigins, Clock: fake, NoCompactionQueue: test.noCompactionQueue})
 			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			service.SetFormGate(formKept)
 			steps := recordCompactionSteps(service)
 			step.UseDocuments(service)
-			row.run(t, issue, step, service)
+			test.run(t, issue, step, service)
 
-			// What the row left its service to do on its own, its compaction queue holds: each
+			// What the case left its service to do on its own, its compaction queue holds: each
 			// document a load noted, due its first check firstCheck from the note on the fake. The
 			// fake is moved there once the queue's worker has armed that check, and on to the oldest
 			// row's compactMaxTailAge, and the test waits until the queue has run each noted
@@ -261,7 +262,7 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Fatalf("shut the row's document service down: %v", err)
 			}
-			if !row.compacts {
+			if !test.compacts {
 				storetest.RequireDocumentStorageAsStored(t, issue.database, before, "the dry runs, the fake clock's move past their documents' compaction and their service's Shutdown")
 				return
 			}

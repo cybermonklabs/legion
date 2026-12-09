@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,16 +31,8 @@ func DocumentStorage(t testing.TB, database *store.Store) []string {
 	if err != nil {
 		t.Fatalf("read the documents' storage: %v", err)
 	}
-	defer rows.Close()
-	var stored []string
-	for rows.Next() {
-		var row string
-		if err := rows.Scan(&row); err != nil {
-			t.Fatalf("read the documents' storage: %v", err)
-		}
-		stored = append(stored, row)
-	}
-	if err := rows.Err(); err != nil {
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		t.Fatalf("read the documents' storage: %v", err)
 	}
 	return stored
@@ -51,11 +45,13 @@ func DocumentStorage(t testing.TB, database *store.Store) []string {
 func RequireDocumentStorageAsStored(t testing.TB, database *store.Store, before []string, during string) {
 	t.Helper()
 	after := DocumentStorage(t, database)
-	gone := slices.DeleteFunc(slices.Clone(before), func(line string) bool { return slices.Contains(after, line) })
-	added := slices.DeleteFunc(slices.Clone(after), func(line string) bool { return slices.Contains(before, line) })
-	if len(gone) > 0 || len(added) > 0 {
-		t.Fatalf("the documents' storage changed during %s: of its %d rows, %d are gone or rewritten:\n  %s\nand %d stand that it did not hold:\n  %s",
-			during, len(before), len(gone), strings.Join(gone, "\n  "), len(added), strings.Join(added, "\n  "))
+	if !slices.Equal(before, after) {
+		gone := slices.DeleteFunc(slices.Clone(before), func(line string) bool { return slices.Contains(after, line) })
+		added := slices.DeleteFunc(slices.Clone(after), func(line string) bool { return slices.Contains(before, line) })
+		if len(gone) > 0 || len(added) > 0 {
+			t.Fatalf("the documents' storage changed during %s: of its %d rows, %d are gone or rewritten:\n  %s\nand %d stand that it did not hold:\n  %s",
+				during, len(before), len(gone), strings.Join(gone, "\n  "), len(added), strings.Join(added, "\n  "))
+		}
 	}
 	t.Logf("the documents' storage held the same %d rows, each under the transaction that wrote it, through %s", len(after), during)
 }

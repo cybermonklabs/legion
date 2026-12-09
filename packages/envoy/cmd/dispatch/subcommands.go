@@ -374,12 +374,17 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 	return database, true
 }
 
-// gatedDocumentService is the document service a backfill command writes through: a store and a
+// gatedDocumentService is the document service a maintenance command writes through: a store and a
 // broker, the server's origins (rebuildRefsOrigins), and the form gate of The Spec that specRoots
 // names (api.NewSpecForm), the same gate the server sets on its own. A settlement the command
 // runs, of a document a server left owing one, so carries a person's approval as the server's
 // settlement would, and carries none over a text that breaks the form. A value of specRoots that
 // is no list of issue keys is reported on out under label, and the service is shut down.
+//
+// dryRun builds the service with its compaction queue shut (docs.Deps.NoCompactionQueue): no load
+// or commit through it schedules a compaction, which would commit on a transaction of its own that
+// a dry run's rollback does not reach. runDecisionsStep passes its --dry-run flag as dryRun;
+// backfill-block-ids and backfill-anchor-blocks pass false.
 func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
 	// kept for one release: decisions-step
 	dryRun bool,
