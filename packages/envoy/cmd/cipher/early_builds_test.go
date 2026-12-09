@@ -90,25 +90,28 @@ func startCipherEarlyBuilds() func() {
 		"TestExecLearnsOfTheGrantWithinASecond",
 		"TestExecLearnsOfAGrantAfterAFullHold",
 	)
-	recordingFirst := recordingSerial && !plainAtChain
+	// The chain test needs plain before the exec tests need recording. Without the
+	// chain test, selected exec tests come before plain's register-wait consumer.
+	var serial []cmdtest.Command
+	if plainAtChain {
+		serial = append(serial, plain)
+	}
+	if recordingSerial {
+		serial = append(serial, recording)
+	}
+	if plainSerial && !plainAtChain {
+		serial = append(serial, plain)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// The chain test needs plain before the exec tests need recording. Without the
-		// chain test, selected exec tests come before plain's register-wait consumer.
 		// Only the first serial consumer's build runs without nice.
-		if plainSerial && !recordingFirst {
-			cmdtest.StartBuildAtOnce(plain)()
-		}
-		if recordingSerial {
-			if recordingFirst {
-				cmdtest.StartBuildAtOnce(recording)()
+		for i, cmd := range serial {
+			if i == 0 {
+				cmdtest.StartBuildAtOnce(cmd)()
 			} else {
-				cmdtest.StartBuild(recording)()
+				cmdtest.StartBuild(cmd)()
 			}
-		}
-		if plainSerial && recordingFirst {
-			cmdtest.StartBuild(plain)()
 		}
 
 		// Parallel consumers' builds must not compete with those serial builds, but

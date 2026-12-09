@@ -697,7 +697,6 @@ func (c *podRunClock) stop() {
 // podRun is one enrolPod run startEnrolPod started: done closes once it has returned, and code,
 // stdout and stderr are its exit code and output, each read only once done has closed.
 type podRun struct {
-	clock          *podRunClock
 	done           chan struct{}
 	code           int
 	stdout, stderr bytes.Buffer
@@ -711,14 +710,15 @@ type podRun struct {
 // its give-up would be, so none of them is undone while the run is live, on a failure as on a pass.
 func startEnrolPod(t *testing.T, fake *clocktest.Fake, service, tokenFile, out string) *podRun {
 	t.Helper()
-	r := &podRun{clock: &podRunClock{fake: fake}, done: make(chan struct{})}
+	clock := &podRunClock{fake: fake}
+	r := &podRun{done: make(chan struct{})}
 	base := brokerBaseURL()
 	go func() {
 		defer close(r.done)
-		r.code = enrolPod(r.clock, service, tokenFile, out, podProjects{}, base, "agent-secrets enroll", &r.stdout, &r.stderr)
+		r.code = enrolPod(clock, service, tokenFile, out, podProjects{}, base, "agent-secrets enroll", &r.stdout, &r.stderr)
 	}()
 	t.Cleanup(func() {
-		r.clock.stop()
+		clock.stop()
 		<-r.done
 	})
 	return r

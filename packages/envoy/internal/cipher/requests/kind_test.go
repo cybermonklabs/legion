@@ -654,7 +654,7 @@ func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
 	at := fake.Now().Add(500 * time.Millisecond)
 	// cancel is deferred after google.Close, so on an early failure it ends the mint's call, which
 	// the fake bound would never end, before the server's close waits for that call's handler.
-	ctx, cancel := fake.WithTimeout(t.Context(), 500*time.Millisecond)
+	ctx, cancel := fake.WithDeadline(t.Context(), at)
 	defer cancel()
 	answered := onItsOwn(func() (Release, error) {
 		return machine.Values(ctx, *request.GrantID, enrollmentID, ReleaseCall{})
