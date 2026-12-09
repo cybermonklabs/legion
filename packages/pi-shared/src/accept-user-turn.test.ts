@@ -1010,8 +1010,8 @@ function acceptedAnswer(message: string, outcome: Record<string, unknown> = {}) 
 }
 
 /** A host's reservations in memory: a key stays in `reserved` until a receipt confirms it
- *  (`confirmed`) or a final refusal retires it (`retired`). No row that uses it has native
- *  evidence. */
+ *  (`confirmed`), or a final refusal or a legacy answer retires it (`retired`). No row that uses
+ *  it has native evidence. */
 function memoryReservations(keys: readonly string[]) {
   const reserved = new Set(keys);
   const confirmed: string[] = [];
@@ -1500,6 +1500,86 @@ test("a final recovery refusal keeps the frame's card, and a pass reports it, wh
   });
   expect(warnings).toEqual([failure]);
   expect(calls).toEqual(["recover", "recover"]);
+});
+
+// A server without write receipts leaves no receipt to recover, so a pass retires the reservation
+// its legacy answer names, and that one alone, with no confirmation, handoff or reply for it. A
+// retirement the host cannot save leaves the reservation in place and is reported, so the next
+// pass asks again and retires it once the host can.
+test("a recovery pass retires only a legacy answer's own reservation, and keeps it while the host cannot save the retirement", async () => {
+  const legacy = crypto.randomUUID();
+  const written = crypto.randomUUID();
+  const legacyKey = `${legacy}#1`;
+  const writtenKey = `${written}#1`;
+  const reservations = memoryReservations([legacyKey, writtenKey]);
+  const failure = new Error("the reservation file could not be written");
+  let saving = false;
+  const retiring: string[] = [];
+  const calls: string[] = [];
+  const handoffs: string[] = [];
+  const warnings: unknown[] = [];
+  const client = {
+    recoverMessageDelivery: async (id: string) => {
+      calls.push(`recover ${id}`);
+      return id === legacy
+        ? { message_id: id, body: "stored", delivery: "steer" }
+        : acceptedAnswer(id, { write_receipt: "written" });
+    },
+    confirmMessageDeliveryWritten: async (id: string) => {
+      calls.push(`written ${id}`);
+    },
+  } as unknown as DispatchClient;
+  const pass = () =>
+    recoverReservations({
+      state: {
+        ...reservations.state,
+        retireReservation: (key) => {
+          retiring.push(key);
+          if (!saving) throw failure;
+          return reservations.state.retireReservation(key);
+        },
+      },
+      commandRunning: () => false,
+      actorId: SESSION,
+      dispatch: async () => client,
+      recovery: {
+        kind: "handoff",
+        handoff: async (accepted) => {
+          handoffs.push(accepted.turn.messageId);
+        },
+      },
+      // A host with a Stop that withdrew neither attempt: any reply here is one the pass made.
+      withdrawals: {
+        withdrawn: () => false,
+        now: () => 0,
+        stopAnswerDue: () => undefined,
+        answer: async (delivery) => {
+          calls.push(`reply ${delivery.id}`);
+        },
+        answered: async (key) => {
+          calls.push(`answered ${key}`);
+        },
+      },
+      warn: (id, error) => {
+        warnings.push([id, error]);
+      },
+    });
+  await pass();
+  expect(calls).toEqual([`recover ${legacy}`, `recover ${written}`]);
+  expect(retiring).toEqual([legacyKey]);
+  expect(warnings).toEqual([[legacy, failure]]);
+  expect([...reservations.reserved]).toEqual([legacyKey]);
+  expect(reservations.retired).toEqual([]);
+  expect(reservations.confirmed).toEqual([writtenKey]);
+  saving = true;
+  await pass();
+  expect(calls).toEqual([`recover ${legacy}`, `recover ${written}`, `recover ${legacy}`]);
+  expect(retiring).toEqual([legacyKey, legacyKey]);
+  expect(warnings).toEqual([[legacy, failure]]);
+  expect([...reservations.reserved]).toEqual([]);
+  expect(reservations.retired).toEqual([legacyKey]);
+  expect(reservations.confirmed).toEqual([writtenKey]);
+  expect(handoffs).toEqual([]);
 });
 
 test("once its unaccepted path is settled, neither heartbeat passes nor a frame ask Dispatch to recover the attempt again", async () => {
