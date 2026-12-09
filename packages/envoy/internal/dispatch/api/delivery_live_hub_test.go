@@ -1240,13 +1240,13 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 
 // The hub's cursor decides where the first subscribe's snapshot stands, and nothing of the hub
 // runs until that subscribe starts its generation (deliveryHub.Subscribe), so the cursor is read
-// after the prune below and stands on a kept change, with no catch-up racing it (INFRA-1077). A
+// after the prune below and stands on a kept change, with no catch-up racing it. A
 // catch-up that found its own cursor row gone would read the log as reset (catchUpChanges); a
 // recompute that read across a reset keeps no change position (recompute); and the snapshot would
 // then stand at 0, before the oldest kept change, so the second resume below would be answered
 // with a snapshot of its own rather than with the nothing this test is about. The listener here
 // reaches no connection, so every catch-up is this test's own, and one of them runs inside the
-// first recompute's read, which is the order CI took.
+// first recompute's read.
 func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	t.Parallel()
 	var drove sync.Once
@@ -1765,11 +1765,10 @@ func freshUnownedP0(t *testing.T, handler http.Handler, body json.RawMessage) ma
 
 // TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView: each write that moves the unowned P0
 // list reaches every timeline and measures view as one delta each, landing on GET /measures. The
-// list holds an issue with no priority of its own whose parent is P0
-// (dispatch://INFRA-5793/spec#b-j-inherit), so a child filed under the P0 joins it, the parent's
-// lowering to P1 takes the child off, and its raising to P0 again brings the child back. Each of
-// those steps reads a fresh GET first, so a build that reads the child's own priority alone fails
-// there by name rather than wait for a delta it never sends.
+// list holds an issue with no priority of its own whose parent is P0, so a child filed under the P0
+// joins it, the parent's lowering to P1 takes the child off, and its raising to P0 again brings the
+// child back. Each of those steps reads a fresh GET first, so a build that reads the child's own
+// priority alone fails there by name rather than wait for a delta it never sends.
 func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -2447,8 +2446,8 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 }
 
 // handOverRounds is how many generations TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber
-// ends during the hand-over. Against a g.feeds with one slot, ten runs of the test on 2026-11-16
-// all failed, leaking in 10 of the 18 rounds they made: about the half the intake's select gives.
+// ends during the hand-over. Against a g.feeds with one slot, the intake's select gives a leak
+// about half the time.
 // At a half, twenty rounds all miss a leak once in about a million runs.
 const handOverRounds = 20
 
