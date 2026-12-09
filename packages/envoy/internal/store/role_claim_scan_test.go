@@ -219,7 +219,10 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 
 	t.Run("every run spans a switch between two servers", func(t *testing.T) {
 		t.Parallel()
-		a, b := twoRoleScanServers(t)
+		// A second claim keeps non-nil data ahead of the completion marker after the gate's
+		// one-entry budget runs out.
+		a := startRoleScanServer(t, claimsOnly(2))
+		b := startRoleScanServer(t, claimsOnly(2))
 		forwarder := startScanForwarder(t, a.address)
 		conn := connectForScan(t, forwarder.url())
 		gate := &scanGate{held: 1, heldRuns: roleClaimScanRuns}
