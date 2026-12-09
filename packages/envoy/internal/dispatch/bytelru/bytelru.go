@@ -1,7 +1,9 @@
 // Package bytelru holds the byte-bounded least-recently-used cache Dispatch keeps immutable
-// encodings in: the display trees a read is shown as (pmdoc) and the dashboard assets another
-// build's tabs ask for (routes). Both key by content - a hash of the markdown, a hashed build
-// file name - so an entry never goes stale and only ever leaves to make room for another.
+// encodings in: the display trees a read is shown as (pmdoc), the dashboard assets another
+// build's tabs ask for (routes) and the GitHub snippet route's files (api). The first two key by
+// content - a hash of the markdown, a hashed build file name - so an entry never goes stale and
+// only ever leaves to make room for another. The snippet route also removes the entries of a
+// repository whose authority a GitHub event ended (DeleteFunc).
 //
 // The bound is on what each entry is charged, and the caller says what that is: Put charges a
 // value its own bytes, which leaves out the value's spare capacity, the key and the entry itself,
@@ -107,6 +109,30 @@ func (c *Cache[K, V]) PutSize(key K, value V, size int64) {
 	if c.evicted > 0 && 2*c.evicted >= len(c.items) {
 		c.renewItems()
 	}
+}
+
+// DeleteFunc removes every entry whose key drop reports true, gives back what each was charged,
+// and answers how many it removed. It reads every entry once under the cache's lock, so a caller
+// calls it for a rare event, never on each read. drop must not call the cache.
+func (c *Cache[K, V]) DeleteFunc(drop func(K) bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	removed := 0
+	for element := c.order.Front(); element != nil; {
+		next := element.Next()
+		if kept := element.Value.(*entry[K, V]); drop(kept.key) {
+			c.order.Remove(element)
+			delete(c.items, kept.key)
+			c.held -= kept.size
+			c.evicted++
+			removed++
+		}
+		element = next
+	}
+	if c.evicted > 0 && 2*c.evicted >= len(c.items) {
+		c.renewItems()
+	}
+	return removed
 }
 
 // renewItems makes items afresh, so the slots of the keys evicted since it was last made go with

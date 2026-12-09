@@ -2235,13 +2235,15 @@ func TestGithubPayloadAllEventTypes(t *testing.T) {
 
 // githubEventsNotNormalized are webhook events GitHub delivers that the two tables do not name, a
 // sample of GitHub's own list: a repository's or an App's webhook subscribed to them sends each.
+// The repository, installation and installation_repositories events are authority events, which
+// the listener publishes (github_authority_event.go), so they are not in the sample.
 var githubEventsNotNormalized = []string{
 	"branch_protection_rule", "code_scanning_alert", "commit_comment", "create", "delete",
 	"dependabot_alert", "deployment", "deployment_status", "discussion", "discussion_comment",
-	"fork", "gollum", "installation", "installation_repositories", "issue_dependencies", "label",
+	"fork", "gollum", "issue_dependencies", "label",
 	"member", "meta", "milestone", "package", "page_build", "ping", "project_card",
 	"projects_v2_item", "public", "pull_request_review_thread", "registry_package", "release",
-	"repository", "repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
+	"repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
 	"status", "team_add", "watch", "workflow_dispatch", "workflow_job",
 }
 
@@ -2382,6 +2384,25 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 			"action":      "checks_requested",
 			"merge_group": map[string]any{"head_sha": "2222222222222222222222222222222222222222", "head_ref": "refs/heads/gh-readonly-queue/main/pr-42-1111111111111111111111111111111111111111", "base_sha": "1111111111111111111111111111111111111111", "base_ref": "refs/heads/main"},
 			"repository":  map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+		}},
+		{name: "repository", event: "repository", body: map[string]any{
+			"action":     "privatized",
+			"repository": map[string]any{"id": float64(186853002), "name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+			"sender":     map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
+		}},
+		{name: "installation", event: "installation", body: map[string]any{
+			"action":       "deleted",
+			"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "octocat"}},
+			"repositories": []any{map[string]any{"id": float64(1296269), "full_name": "octocat/Hello-World"}},
+		}},
+		{name: "installation_repositories", event: "installation_repositories", body: map[string]any{
+			"action":               "removed",
+			"installation":         map[string]any{"id": float64(2), "account": map[string]any{"login": "octocat"}},
+			"repositories_removed": []any{map[string]any{"id": float64(1296269), "full_name": "octocat/Hello-World"}},
+		}},
+		{name: "github_app_authorization", event: "github_app_authorization", body: map[string]any{
+			"action": "revoked",
+			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
 		}},
 	}
 	published := map[string]bool{}

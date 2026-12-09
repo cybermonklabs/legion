@@ -3293,14 +3293,21 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
 **One shared listener per process.**
 Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the store's listener pool and LISTENs on every loop's channel beside the room-sync channels.
 A channel is registered only for a loop that will run:
-`dispatch_embeddings` only with an embedder, `dispatch_delivery_settings` only with NATS and the GitHub App, `dispatch_legion_settings` only with NATS, and `dispatch_github_read_attempts` only with a GitHub App configured.
+`dispatch_embeddings` requires an embedder.
+`dispatch_delivery_settings` requires NATS and the GitHub App.
+`dispatch_legion_settings` requires NATS.
+`dispatch_github_read_attempts` and `dispatch_github_authority` require a configured GitHub App.
 No loop waits for the listener: each runs its boot pass whether or not it has connected, and keeps its due-time timers while it has no connection.
 Postgres does not replay a notification sent while nothing listened, so the hub signals every loop after each successful LISTEN, the first included, and a change made while it was redialing (backing off 1 to 30 s) is caught up then.
 
 **The GitHub intake** (`delivery.Intake`) checks each message's subject before it decodes anything:
-only `notifications.github.<owner>.<repo>.pr.<n>`, with nothing after the number, `notifications.github.<owner>.<repo>.workflow.<file>.<action>` and `notifications.github.<owner>.<repo>.push.branch.<branch>` can carry a kind it handles, and every other subject
-— checks, comments, issues, a push of a tag, job events, `pr.<n>.review` — is acknowledged with no decode.
-A wanted message runs under its key: a pull request under its repository and number, read from the subject, a push of a branch under its repository, read from the subject, and a workflow run under its payload's `repo` and `run_id`.
+It accepts pull requests, workflow runs and branch pushes on their existing subjects.
+It also accepts `repository`, `installation`, `installation_repositories` and `github_app_authorization` as the final subject token.
+Authority events use the key `github_authority <owner>/<repo>` and change no Delivery timeline fact.
+A pull request uses its repository and number as its key.
+A branch push uses its repository.
+A workflow run uses its payload's `repo` and `run_id`.
+Other subjects are acknowledged without decoding, except the configured merge-window and merge-group-cancel subjects described above.
 The intake hands a push of a branch to the architecture importer, which imports every enabled component source on that repository and branch at once rather than at its next five-minute pass (`delivery.PushImports`, `architecture.Importer.Pushed`).
 The intake binds its durable and runs whether or not `delivery_settings` holds a row (`Intake.Run`): a `pull_request` envelope's head row, a push of a branch and a completed CI-results run (below) read no setting, and only the delivery timeline's own work, a merged pull request's row and every other workflow run, waits for the settings (`Intake.route`).
 It binds only once the settings cache's first read of `delivery_settings` has answered, whatever it found (`SettingsCache.Read`), so a deployment with settings never routes an envelope by the nothing the cache holds before that read.
@@ -3309,7 +3316,8 @@ A take-over of a durable that exists starts it right after its ack floor, by the
 A start past the stream's end, after the stream was cut or created again, is moved back to the first message the stream holds and logged at `ERROR`, as the session consumers move one (`withinStream`).
 A durable lost while the intake delivers from it, deleted or gone with the stream's data, is logged at `ERROR` and created again right after the last ack floor the intake read of it, a start recorded in the hold's token so another holder creates it there too, and the envelopes published before the new create are delivered (`heldDurable.check`).
 A push is no delivery fact: a push of a branch calls the importer once, a push of a tag calls nothing, and neither records an `issue.deployed` or moves the Delivery page's event freshness, `last_event_at` (`TestTheIntakeHandsABranchPushToItsImporter`).
-A hand-off that fails is logged at `WARN` (`process event`) and the envelope acknowledged, as `Intake.deliver` does for a handler's error other than `ErrHeadNotStored` and `errMergeGroupNotRecorded`, since the importer's five-minute pass imports the source all the same.
+A failed importer hand-off is logged at `WARN` and acknowledged because the importer's five-minute pass repairs it.
+Failed head writes, merge-group records and authority applications use separate retry paths.
 The intake hands a completed run of `.github/workflows/ci-results-push.yaml` or `.github/workflows/ci-results.yaml` (an envelope whose `action` is `completed`) of a repository a project defaults to, under the name it has now, to the reader of CI-results runs, before it reads the delivery settings, for the first project by key that defaults to the repository (`Intake.readCIResultsRun`, `delivery.CIResults.Read`, CI reconcile above); the read writes no fact of the delivery timeline.
 The listener relays the `workflow_run` of such a run whatever pull requests it names, where it publishes no other workflow run that names one (`contracts.GithubEnvelopes`), so a push run of a branch an open pull request has as its head reaches the intake too.
 The envelope names the run and its attempt alone, and the reader reads every fact it records from GitHub, so a forged envelope can have Dispatch read a run, and never record one GitHub does not hold.
@@ -3321,8 +3329,11 @@ Its durable's `AckWait`, `MaxAckPending` and filter subject are unchanged.
 A GitHub delivery can reach the intake more than once.
 `applied_deliveries` records each effect a delivery applied, keyed by GitHub's delivery id (the envelope's `SourceEventID`) and the effect's name, in the effect's own transaction (`claimEffect`, `appliedOnce`): a delivery seen again writes none of the effects it applied, and a failed apply records nothing.
 The intake and the reconcile store only the conclusions the columns take, `success`, `failure` and `cancelled` in `delivery_runs` and `skipped` and `timed_out` too in `delivery_run_jobs`, and any other as none (`mapRunConclusion`, `mapJobConclusion`), so no measure sees `startup_failure`, `action_required` or `stale`.
-Every envelope is acknowledged once its handler has run, whatever the handler made of it, with two exceptions, each handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s), for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of it, and acknowledged with an error at the last of them (`Intake.deliver`):
-a `pull_request` envelope whose pull request's head row could not be stored at all (`ErrHeadNotStored`), and a merge group envelope of a repository `DISPATCH_MERGE_GROUP_CANCELS` names whose record for the merge-group cancel could not be written (`errMergeGroupNotRecorded`, Merge-group cancel, above).
+Most envelopes are acknowledged after their handler returns.
+A failed head write (`ErrHeadNotStored`) or merge-group record (`errMergeGroupNotRecorded`) retries after 10 seconds, for at most 30 deliveries.
+At that cap, Dispatch logs an error and acknowledges those two kinds.
+A failed authority application (`errGitHubAuthorityNotApplied`) retries after 10 seconds without that cap.
+It is not acknowledged until its transaction commits.
 No reconcile pass repairs a head row that write did not reach, since the passes read only the rows a write left unread: a row never written is offered to no pass, and a row the write missed keeps the head of the write before it until the pull request's next event.
 Nothing else records such a merge group event either: acknowledged, the envelope would lose its group's cancel, and CI's own act alone would end that group's runs.
 Each hand-back is the process's own answer to the durable rather than the stop's, so it is made only while the process still holds the durable's hold and the hold records the deliver subject the envelope arrived on:
@@ -3384,6 +3395,66 @@ A take-over under way when the context ends — a standby's poll
 its own bounds (`takeOverFinishWithin`, 10 s, and the hold's deadline) end it inside that budget, and no attempt starts once the context has ended.
 The server's shutdown waits for `Run`'s stop, which begins at the signal and gives handlers 15 s from it, then closes the intake client and waits each pending hand-back finalizer before it deregisters the process and closes the database pool.
 That wait can outlive the usual shutdown reserve only while `Client.Close` waits for nats.go's lock, behind the writes queued on it, each until the 5 s write deadline (above), or behind a reconnect attempt's dial and handshake; a kubelet kill then ends the client and renewal, and the hold lapses.
+
+### GitHub authority events
+
+The GitHub listener verifies each webhook signature before it publishes an authority event on JetStream.
+Repository events use `notifications.github.<owner>.<repo>.repository`.
+Their actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+The payload carries the numeric repository id and its current full name.
+Unknown delivery fields and unknown optional payload fields remain readable.
+Older envelope kinds are ignored by `DecodeGitHubAuthorityEvent`.
+
+Installation events use `notifications.github.unknown.unknown.installation` for `deleted` and `suspend`.
+Removed repositories use `notifications.github.unknown.unknown.installation_repositories` with action `removed`.
+The payload lists affected numeric repository ids.
+A suspension with no list ends no repository authority because this server holds no installation-to-repository coverage map.
+When the id list exceeds 2,048 characters, the listener logs it and sends `repositories_truncated: "true"` instead.
+Dispatch then invalidates every repository.
+No organization-members permission is required.
+Membership removal can remain unseen until the private proof's one-hour or token-expiry bound.
+
+The intake applies each delivery in one transaction:
+
+1. Insert its `applied_deliveries` record with effect `github_authority`.
+   A recorded delivery changes nothing again.
+2. Advance the matching `github_repository_generations` rows.
+   Numeric ids also match former repository names.
+   The current name matches a read whose id is not known yet.
+   Other cold rows with no numeric id are also invalidated because their repository identity is not known yet.
+3. Append `github_repository.invalidated` to `events`.
+4. Notify `dispatch_github_authority` when a generation moved.
+5. Commit before acknowledging the JetStream message.
+
+A failed transaction records none of these effects and returns the message for another delivery.
+Authority applications have no retry-count cap.
+Repeated failures can therefore occupy an intake slot until the write succeeds or the process stops.
+The log identifies each delivery and retry.
+A duplicate or delayed event can only invalidate.
+In particular, `publicized` never writes a PUBLIC decision.
+The next read obtains fresh GitHub evidence.
+A read started at an earlier generation cannot publish authority over the new generation.
+
+Authorization revocations use `notifications.github.unknown.unknown.github_app_authorization` with action `revoked`.
+The sender's numeric GitHub user id selects all matching `github_connections` rows that are not already unlinked.
+The transaction advances their connection generations, changes their state to `reconnect_required` and clears both sealed tokens.
+It also deletes their `github_reader_proofs`.
+Unrelated connections and proofs remain unchanged.
+Every request reads connection state, so revoked source does not require a notification to stop serving.
+There is no hot reader-proof or connection-token cache to evict.
+
+Every process uses its shared `pglisten.Hub` to receive the repository notification.
+The notification is a hint, not an access grant.
+The eviction loop compares its hot repositories with durable generations after each notification and each successful LISTEN.
+The latter comparison includes reconnects and recovers notifications that the connection missed.
+The loop removes positive file entries, negative file entries and branch resolutions only for changed repositories.
+Generation bookkeeping is limited to 4,096 repositories.
+Immutable shared bytes remain in Postgres and grant nothing without current authority.
+Every request checks durable authority before returning source, even if a notification was lost.
+
+No migration or new table is required.
+This path reuses `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events`.
+The existing harness reset already includes them.
 
 ### The Legion state intake
 
@@ -8713,6 +8784,8 @@ Each item below names a path with its method and identity, then its purpose.
   Private proofs last one hour at most and never past access-token expiry.
   Repository and connection generations end older evidence.
   Each request checks durable authority before it returns retained source.
+  Signed repository events end authority earlier and prompt targeted hot-cache eviction on every process.
+  Missed notification hints cannot bypass the durable generation check.
   Concurrent expiry checks share one recheck per repository and reader, as applicable.
   A cache hit never extends a validation time.
   Null visibility and definitive reader denials retry after one minute.
@@ -10918,6 +10991,14 @@ every signed-in caller's event feed on the live socket replays it, so it names n
 a mark-all (`POST /api/v1/me/inbox/read`) and a dismissal (`POST /api/v1/me/inbox/dismiss`) each name none, since one event per project stands for every thread they changed there.
 `priority.updated` is each priority write's (`POST /api/v1/priorities`, `PATCH` and `DELETE /api/v1/priorities/{id}`), and carries exactly `{id, change}`, `change` being `created`, `updated` or `deleted`:
 a priority belongs to no project, so the event names no owner (`issue_key` null, `project` empty, `seq` 0), wakes nobody, and is published on no NATS subject; a reader refetches its priorities on every write, and on a delete also the work under that priority, the work under none and every issue read or listing whose rows advance it.
+`github_repository.invalidated` carries `{repository_ids: string[], every_repository: boolean}` on the browser event stream.
+The array contains numeric GitHub repository ids as decimal strings.
+An empty array with `every_repository: true` invalidates every repository.
+The event has no owner, uses sequence zero and has no NATS destination.
+It wakes no agent.
+The existing event stream relay reads it from `events` after the invalidation transaction commits.
+It requests preview invalidation without changing document nodes or editor DOM.
+Clients that do not know the event type ignore it.
 `references_changed` names the targets whose inbound edges the write moved that a reader refreshes by name: an issue (`{kind:
 "issue", id}`), an ask (`{kind: "ask", id, issue_key?, artifact_id?}`, with the issue or document whose ask list holds its row) and a document or file (`{kind: "artifact", id, ref}`:
 its uuid, the node id `GET /api/v1/references` reports for it, and the `dispatch://` address its Referenced by panel is opened on, `ref` absent when its owner names no address), and a block of a document (`{kind: "block", id, ref, artifact_id}`:

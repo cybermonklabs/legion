@@ -163,6 +163,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Thread read";
     case "decision.kept":
       return "Kept a decision";
+    case "github_repository.invalidated":
+      return "GitHub snippet authority invalidated";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
     case "project.access_changed":

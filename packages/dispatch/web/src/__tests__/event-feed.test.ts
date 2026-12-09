@@ -2217,6 +2217,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     superseded_approval: null,
     versions_through: 2,
   }),
+  "github_repository.invalidated": event(
+    "github_repository.invalidated",
+    { every_repository: false, repository_ids: ["3130"] },
+    { issue_key: null, project: "", seq: 0 }
+  ),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",
     phase: "implement",

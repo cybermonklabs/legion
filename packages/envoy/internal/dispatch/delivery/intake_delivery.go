@@ -795,7 +795,9 @@ func (d *intakeDelivery) mayAnswer() bool {
 // from its envelope, whether the intake wants it and the key its handler runs under. Only these
 // shapes can carry a kind route handles: a pull request's own subject, pr.<n>; a workflow run's,
 // workflow.<file>.<action>; a push of a branch's, push.branch.<branch>, whose branch is one
-// segment however many dots or slashes it holds (contracts.GithubPushSubject); for a repository
+// segment however many dots or slashes it holds (contracts.GithubPushSubject); a GitHub authority
+// event's, whose kind is the last segment (contracts.IsGitHubAuthorityKind), keyed with its
+// repository's subject, so one repository's events are handled in order; for a repository
 // of windowRepos (DISPATCH_MERGE_WINDOW_REPOS) alone, the merge window's pull request review and
 // checks settlement, pr.<n>.review and pr.<n>.checks, keyed with the pull request, so one pull
 // request's events are handled in order; and, for a repository of windowRepos or of cancels
@@ -849,7 +851,8 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 		(window || slices.ContainsFunc(cancels, func(entry cancel.Entry) bool { return subjectNamesRepo(tokens, entry.Repo) }))
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
-	if !pullRequest && !mergeGroup && !workflow && !branchPush {
+	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -884,6 +887,9 @@ func subjectKey(subject string, tokens []string) string {
 		return "push " + tokens[2] + "/" + tokens[3]
 	case "merge_group":
 		return "merge_group " + tokens[2] + "/" + tokens[3]
+	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
+		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
+		return "github_authority " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject
 }

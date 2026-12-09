@@ -627,6 +627,7 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 // workflow_run:            workflow.<filename>.<action>
 // Its default-branch copy: default_branch.workflow.<filename>.<action>.<event> (GithubEnvelopes)
 // Actions job finished:   job.<run_id>.completed (a check_run on the default branch, of a run with no pull request)
+// Authority events:       repository, installation, installation_repositories, github_app_authorization
 // Returns empty string for events that should not be routed (e.g. push to refs that aren't heads or tags).
 func githubTopic(owner string, repo string, event string, body map[string]any) string {
 	if runID, _, ok := githubActionsJob(event, body); ok {
@@ -726,19 +727,24 @@ var githubEventParents = map[string]string{
 	"issue_comment":               "issue",
 }
 
-// githubEventKinds names the topic kind of each GitHub event the listener publishes.
+// githubEventKinds names the topic kind of each GitHub event the listener publishes. The four
+// authority events (github_authority_event.go) are published under their own event names.
 var githubEventKinds = map[string]string{
-	"pull_request":                "pr",
-	"issues":                      "issue",
-	"sub_issues":                  "sub_issue",
-	"push":                        "push",
-	"check_run":                   "ci",
-	"check_suite":                 "ci",
-	"workflow_run":                "workflow",
-	"issue_comment":               "comment",
-	"pull_request_review":         "review",
-	"pull_request_review_comment": "comment",
-	"merge_group":                 "merge_group",
+	"pull_request":                              "pr",
+	"issues":                                    "issue",
+	"sub_issues":                                "sub_issue",
+	"push":                                      "push",
+	"check_run":                                 "ci",
+	"check_suite":                               "ci",
+	"workflow_run":                              "workflow",
+	"issue_comment":                             "comment",
+	"pull_request_review":                       "review",
+	"pull_request_review_comment":               "comment",
+	"merge_group":                               "merge_group",
+	GitHubAuthorityKindRepository:               GitHubAuthorityKindRepository,
+	GitHubAuthorityKindInstallation:             GitHubAuthorityKindInstallation,
+	GitHubAuthorityKindInstallationRepositories: GitHubAuthorityKindInstallationRepositories,
+	GitHubAuthorityKindAuthorization:            GitHubAuthorityKindAuthorization,
 }
 
 // githubJobKind is the kind a finished Actions job on the default branch, of a run with no pull
@@ -1072,6 +1078,8 @@ func githubSummary(event string, body map[string]any) string {
 			status += "/" + conclusion
 		}
 		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, status)
+	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
+		summary = githubAuthoritySummary(event, repository, action, body)
 	default:
 		summary = fmt.Sprintf("%s %s", event, action)
 	}
@@ -1080,7 +1088,8 @@ func githubSummary(event string, body map[string]any) string {
 
 // githubPayload encodes, as one JSON object, the fields a consumer reads of an event the listener
 // normalizes. Every event githubEventKinds names has a case here but check_suite, and a check run
-// has one only as a finished Actions job: a pull request's CI folds into the CI store instead.
+// has one only as a finished Actions job: a pull request's CI folds into the CI store instead. An
+// authority event has one only for the actions it is published for (githubAuthorityPayload).
 func githubPayload(event string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {
@@ -1314,6 +1323,10 @@ func githubPayload(event string, body map[string]any) string {
 			"completed_at": nestedString(body, "check_run", "completed_at"),
 			"head_sha":     nestedString(body, "check_run", "head_sha"),
 			"url":          nestedString(body, "check_run", "html_url"),
+		}
+	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
+		if data = githubAuthorityPayload(event, repo, body); data == nil {
+			return ""
 		}
 	default:
 		return ""

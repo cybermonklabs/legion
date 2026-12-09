@@ -755,12 +755,13 @@ type RouteMux interface {
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{
-		Wait:              s.waitBackground,
-		ArmExit:           s.natsExit.arm,
-		ResumeDeliveries:  s.resumeOwedDeliveries,
-		EventHead:         s.eventFeedHead,
-		EventHorizon:      s.horizon,
-		PostSystemMessage: s.postSystemMessage,
+		Wait:                      s.waitBackground,
+		ArmExit:                   s.natsExit.arm,
+		ResumeDeliveries:          s.resumeOwedDeliveries,
+		EventHead:                 s.eventFeedHead,
+		EventHorizon:              s.horizon,
+		PostSystemMessage:         s.postSystemMessage,
+		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 	}
 }
 
@@ -793,6 +794,11 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
+	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
+	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
+	// store.GitHubAuthorityChannel.
+	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past

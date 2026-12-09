@@ -10,7 +10,8 @@
 // handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
 // Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
-// message is acknowledged and which nothing else would write. The intake also
+// message is acknowledged and which nothing else would write. A GitHub authority event whose
+// transaction failed retries without a count cap (errGitHubAuthorityNotApplied). The intake also
 // hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
 // that fails is logged and the message acked too, and that five-minute pass is its catch-up.
@@ -207,6 +208,12 @@ func (in *Intake) Run(ctx context.Context) {
 // route takes the envelope and not its payload alone. That record is no delivery fact either, and
 // a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back.
 //
+// A GitHub authority event (contracts.IsGitHubAuthorityKind: a repository's lifecycle or
+// visibility, an installation's removal or suspension, an authorization's revocation) is handed to
+// applyGitHubAuthority alone, before the merge window, and answered not handled: it is no
+// delivery fact. Its application that fails is route's error, errGitHubAuthorityNotApplied, which
+// deliver hands back.
+//
 // route handles the envelope as the GitHub delivery it carries, its SourceEventID
 // (withDeliveryID). Only the writes made through appliedOnce or claimEffect are written once for
 // that delivery, however often NATS or the redelivery sweep hands the envelope back. The
@@ -244,6 +251,9 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	case "push":
 		err = in.handlePushEnvelope(ctx, payload)
 	case "review", "checks", "merge_group":
+	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
+		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
+		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
 	default:
 		return false, nil
 	}
@@ -568,6 +578,10 @@ func consumerGenerationMetadata() map[string]string {
 // finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
 // opens again one decided failed or handed_off (cancel.RecordEvent).
 //
+// A failed GitHub authority application retries after the same delay without a count cap.
+// No failed authority write is acknowledged. Its transaction includes delivery deduplication,
+// so retrying a committed application cannot advance generations twice.
+//
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
 // has lapsed reaches the durable a take-over created again or kept under the same name, where it
@@ -592,9 +606,7 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored is set by the two route errors NATS must redeliver, a head row and a merge group
-	// record that were not stored, which the deferred answer below reads: every other path
-	// acknowledges.
+	// A failed authority write always retries. Head and merge-group writes use their own cap.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
@@ -635,6 +647,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
 			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
+		return
+	case errors.Is(err, errGitHubAuthorityNotApplied):
+		notStored = true
+		in.tuning.log.Warn("dispatch delivery: a GitHub authority event was not applied; handing the envelope back",
+			"subject", msg.Subject, "delivery_guid", envelope.SourceEventID,
+			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)

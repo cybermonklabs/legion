@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The signed GitHub webhook path now publishes repository lifecycle, visibility,
+  installation-removal and App-authorization revocation events through JetStream.
+  Dispatch records delivery deduplication and authority changes in one transaction.
+  A failed application retries without acknowledgement or a retry-count cap.
+  Repository generations end public decisions and private-reader proofs across processes.
+  Revocation ends matching connections, removes tokens and preserves unrelated readers.
+  The shared Postgres listener prompts targeted hot-cache eviction and compares durable
+  generations after reconnects. Requests check durable authority even without a hint.
+  The browser event stream carries github_repository.invalidated without changing documents.
+  Existing tables hold these effects. No migration is required.
+time: 2026-12-09T01:19:51Z
+custom:
+    Issue: github-authority-events

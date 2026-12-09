@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -324,15 +325,18 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
 // eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey, and an event naming none
-// of them is one of exactly three kinds, each told by its payload: a session-addressed message or
+// of them is one of exactly four kinds, each told by its payload: a session-addressed message or
 // viewer state (agentEventSessionID), keyed "agent:<session>"; a priority's write
-// (model.PriorityEventPayload, `priority.updated`), keyed "priority:<id>"; and a group's write
+// (model.PriorityEventPayload, `priority.updated`), keyed "priority:<id>"; a group's write
 // (model.AccessGroupEventPayload, `access_group.changed`), keyed "access_group:<name>", since a
-// group belongs to no project. Any other ownerless event is refused, so there is still no
-// ownerless event for a plain configuration change: a cross-project singleton settings table (no
-// project, issue, or artifact of its own) has nothing valid to pass here. See
-// api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
-// checked this directly and deliberately skips appending an event rather than inventing an owner.
+// group belongs to no project; and a GitHub event's end of repositories' authority
+// (model.GitHubRepositoryInvalidatedEventPayload, `github_repository.invalidated`), keyed
+// "github_repository:<ids>", since a repository belongs to no project. Any other ownerless event
+// is refused, so there is still no ownerless event for a plain configuration change: a
+// cross-project singleton settings table (no project, issue, or artifact of its own) has nothing
+// valid to pass here. See api/settings_delivery.go's putDeliverySettings doc comment for a worked
+// example of a route that checked this directly and deliberately skips appending an event rather
+// than inventing an owner.
 //
 // The key of an ownerless event locks nothing: eventOwnerLock names no owner lock for it, so
 // LockOwners takes none and lockEventOwner takes only the transaction id, and QueueAppend's
@@ -340,7 +344,8 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // priority is the priority_nodes row each wrote before it appended (Append's doc). Two writes of
 // different priorities share no row, so the broker adds no wait between them; they wait on each
 // other only where their own writes do, as a create and a rank move both take the order's
-// allocation lock (prioritystore.RankAt).
+// allocation lock (prioritystore.RankAt). A repository event is ordered by the generation rows
+// its transaction moved before it appended (store.EndGitHubAuthority).
 func eventOwnerKey(e model.Event) (string, error) {
 	owners := 0
 	if e.IssueKey != nil {
@@ -364,6 +369,14 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "", fmt.Errorf("ownerless group event requires type access_group.changed and a group name")
 			}
 			return "access_group:" + payload.Name, nil
+		case model.GitHubRepositoryInvalidatedEventPayload:
+			if e.Type != model.GitHubRepositoryInvalidatedEvent || (len(payload.RepositoryIDs) == 0 && !payload.EveryRepository) {
+				return "", fmt.Errorf("ownerless repository event requires type %s and a repository", model.GitHubRepositoryInvalidatedEvent)
+			}
+			if payload.EveryRepository {
+				return "github_repository:*", nil
+			}
+			return "github_repository:" + strings.Join(payload.RepositoryIDs, ","), nil
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -520,7 +533,8 @@ func Quiet(e model.Event) bool {
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
-		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed":
+		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
+		model.GitHubRepositoryInvalidatedEvent:
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -529,9 +543,10 @@ func Quiet(e model.Event) bool {
 		// visibility, or of a group, is who may see what: every reader resolves its viewer again
 		// on it, and nobody is asked anything by it. A change of an issue's role holders is the
 		// Legion daemon's own record of which session it gave each role: a reader of the issue's
-		// log reads it to learn who held a role at a past time, and it asks nobody anything. This
-		// build writes no settings.repo_project.updated; the case stays for the events and outbox
-		// rows an earlier build wrote (outbox/publisher.go).
+		// log reads it to learn who held a role at a past time, and it asks nobody anything. A
+		// repository's invalidation tells an open page to ask for its snippets again, and it asks
+		// nobody anything. This build writes no settings.repo_project.updated; the case stays for
+		// the events and outbox rows an earlier build wrote (outbox/publisher.go).
 		return true
 	case "ask.edited":
 		// A version move of an approval request that an earlier version already moved since it was

@@ -156,6 +156,7 @@ var unchangingTypes = map[string]string{
 	"handoff.recorded":                          "a handoff is not an issue, comment, message or ask",
 	"decision.kept":                             "a kept decision is not an issue, comment, message or ask",
 	"priority.updated":                          "a priority is not an issue, comment, message or ask",
+	"github_repository.invalidated":             "repository authority changes no searchable text",
 }
 
 // errUnreadablePayload is a rule's answer for a payload that lacks a field the rule reads, which

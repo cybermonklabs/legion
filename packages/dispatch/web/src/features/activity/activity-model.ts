@@ -93,6 +93,8 @@ function describe(
       return "read a thread";
     case "decision.kept":
       return "kept a decision";
+    case "github_repository.invalidated":
+      return "invalidated GitHub snippet authority";
     case "priority.updated":
       return `${event.payload.change} priority ${event.payload.id}`;
     case "project.access_changed":

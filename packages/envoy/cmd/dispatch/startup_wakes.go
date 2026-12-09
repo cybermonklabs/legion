@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -40,6 +41,7 @@ func (startup *startupState) configureWakes() {
 		},
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	var gitHubAuthorityWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
@@ -69,6 +71,7 @@ func (startup *startupState) configureWakes() {
 	}
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
+		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
 	}
 	var windowRefreshWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
@@ -101,6 +104,7 @@ func (startup *startupState) configureWakes() {
 		settings:             settingsWake,
 		legionSettings:       legionSettingsWake,
 		gitHubReads:          gitHubReadsWake,
+		gitHubAuthority:      gitHubAuthorityWake,
 		excerpts:             excerptsWake,
 		editNotices:          editNoticesWake,
 		events:               eventsWake,

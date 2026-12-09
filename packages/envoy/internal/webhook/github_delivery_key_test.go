@@ -69,6 +69,25 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 		{name: "sub_issues added", event: "sub_issues", body: githubFixture(t, "sub-issues-added")},
 		{name: "workflow_run completed", event: "workflow_run", body: githubFixture(t, "workflow-run-completed")},
 		{name: "workflow_run completed on the default branch, published again under its event", event: "workflow_run", body: githubFixture(t, "workflow-run-default-branch-schedule")},
+		{name: "repository privatized", event: "repository", body: map[string]any{
+			"action":     "privatized",
+			"repository": map[string]any{"id": 186853002, "name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+			"sender":     map[string]any{"id": 1, "login": "octocat", "type": "User"},
+		}},
+		{name: "installation_repositories removed", event: "installation_repositories", body: map[string]any{
+			"action":               "removed",
+			"repositories_removed": []any{map[string]any{"id": 1296269, "full_name": "example-org/example-repo"}},
+			"sender":               map[string]any{"id": 1, "login": "octocat", "type": "User"},
+		}},
+		{name: "installation deleted", event: "installation", body: map[string]any{
+			"action":       "deleted",
+			"repositories": []any{map[string]any{"id": 1296269, "full_name": "example-org/example-repo"}},
+			"sender":       map[string]any{"id": 1, "login": "octocat", "type": "User"},
+		}},
+		{name: "github_app_authorization revoked", event: "github_app_authorization", body: map[string]any{
+			"action": "revoked",
+			"sender": map[string]any{"id": 1, "login": "octocat", "type": "User"},
+		}},
 	}
 	var published []string
 	for _, row := range rows {

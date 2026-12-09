@@ -55,6 +55,10 @@ notifications.github.<owner>.<repo>.pr.<n>.review     reviews
 notifications.github.<owner>.<repo>.pr.<n>.mention    comments that mention the trigger (@legion)
 notifications.github.<owner>.<repo>.pr.<n>.checks     a commit's checks have all finished
 notifications.github.<owner>.<repo>.merge_group      queue group checks requested or destroyed
+notifications.github.<owner>.<repo>.repository       repository lifecycle or visibility
+notifications.github.unknown.unknown.installation   installation deleted or suspended
+notifications.github.unknown.unknown.installation_repositories  repositories removed
+notifications.github.unknown.unknown.github_app_authorization   authorization revoked
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
@@ -80,6 +84,23 @@ A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeu
 `destroyed` one from a listener older than the key.
 Dispatch records the group for its merge window; Legion's intake treats it as
 no workflow fact.
+
+Repository authority events use numeric repository ids, not repository names, to end cached authority.
+The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
+Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
+Their actions are `deleted`, `suspend` and, for `installation_repositories`, `removed`.
+If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
+An authorization revocation carries the sender's numeric `github_user_id`.
+
+The listener publishes one envelope per delivery through the existing JetStream path.
+Unknown delivery fields do not change its meaning, and unsupported actions publish nothing.
+Dispatch records delivery deduplication and durable invalidation before it acknowledges the message.
+A failed durable write is retried.
+Neither a publicized event nor a delayed event grants source access.
+The `dispatch_github_authority` notification prompts hot-cache eviction, with durable generation checks after a reconnect.
+The browser stream carries the ownerless `github_repository.invalidated` event.
+`packages/envoy/cmd/dispatch/README.md` describes its tables and application rules.
 
 A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
 `notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event

@@ -190,7 +190,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
-	file, err := s.githubSnippets.read(r.Context(), s.deps.GitHub, pool, reader, as, owner, name, query.Blob, segments)
+	file, err := s.githubSnippets.read(r.Context(), s.deps.GitHub, pool, reader, as, authority.Generation, owner, name, query.Blob, segments)
 	if err != nil {
 		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
 			slog.Warn("dispatch: the file of a GitHub snippet could not be read", "repository", repository,
@@ -350,9 +350,10 @@ type gitHubSnippetRead struct {
 // gitHubSnippetFiles is what the snippet route keeps of GitHub for the life of the process, and
 // the reads of it in flight. files holds each file read, by repository, commit and path
 // (gitHubSnippetFileKey), and undrawable the keys of the paths that hold no lines to draw at
-// their commit; a commit never changes, so neither ever goes stale and an entry leaves only to
-// make room. branches holds, by repository and blob, the commit and path a link at a branch or a
-// tag was last read at, which stands for the link for gitHubSnippetBranchFresh. One lock holds the
+// their commit; a commit never changes, so neither goes stale, and an entry leaves to make room,
+// or when a GitHub event ends its repository's authority (evictInvalidated). branches holds, by
+// repository and blob, the commit and path a link at a branch or a tag was last read at, which
+// stands for the link for gitHubSnippetBranchFresh. One lock holds the
 // caches and the reads in flight together, so a request that finds no entry either joins the read
 // that will make it or finds the entry that read made. The zero value is ready: the first read
 // makes the caches. Nothing here decides who may read a file: the route reads the caller's access
@@ -364,11 +365,17 @@ type gitHubSnippetFiles struct {
 	undrawable *bytelru.Cache[string, string]
 	branches   map[string]gitHubSnippetBranch
 	reads      map[string]*gitHubSnippetRead
+	// generations holds, for each repository with an entry kept here, the lowest durable
+	// invalidation generation that a request read before it kept an entry of that repository. A
+	// repository whose durable generation differs has its entries removed (evictInvalidated).
+	generations map[string]int64
 	// now is the clock branches' answers are aged by; init takes time.Now where a test set none.
 	now func() time.Time
 	// joined, which only a test sets before its first request, is called with a read's key each
 	// time a request waits on a read another request started, after the request has joined it.
 	joined func(key string)
+	// compared, set only by a test before the loop starts, reports a finished eviction pass.
+	compared func()
 }
 
 func (c *gitHubSnippetFiles) init() {
@@ -377,6 +384,7 @@ func (c *gitHubSnippetFiles) init() {
 		c.undrawable = bytelru.New[string, string](gitHubSnippetUndrawableBytes)
 		c.branches = map[string]gitHubSnippetBranch{}
 		c.reads = map[string]*gitHubSnippetRead{}
+		c.generations = map[string]int64{}
 		if c.now == nil {
 			c.now = time.Now
 		}
@@ -413,8 +421,9 @@ func gitHubCommitRef(ref string) bool {
 // the read until its own ctx ends; the read itself runs on ctx's values without its cancellation,
 // bounded by gitHubSnippetReadTimeout, since other requests may be waiting on it. An installation
 // token is minted only for a read GitHub is asked, so a request whose file is kept asks GitHub
-// nothing at all.
-func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, pool *store.Pool, reader githubauthority.Reader, as githubapp.Credential, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
+// nothing at all. generation is the repository's durable invalidation generation as the request
+// read it before it called read, which an entry kept here is recorded under (generations).
+func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, pool *store.Pool, reader githubauthority.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
 	c.init()
 	repository := owner + "/" + name
 	backing := store.GitHubSnippets{Pool: pool}
@@ -457,6 +466,13 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		if file.commit == "" {
 			return
 		}
+		// Bound the repository bookkeeping as well as the byte caches.
+		if _, held := c.generations[repository]; !held && len(c.generations) >= gitHubSnippetBranchesMax {
+			for old := range c.generations {
+				c.evictLocked(old)
+				break
+			}
+		}
 		key := gitHubSnippetFileKey(owner, name, file.commit, file.path)
 		if err == nil {
 			c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+gitHubSnippetEntryBytes)
@@ -467,6 +483,9 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		}
 		if branchKey != "" {
 			c.keepBranch(branchKey, gitHubSnippetBranch{commit: file.commit, path: file.path, at: file.resolvedAt})
+		}
+		if kept, held := c.generations[repository]; !held || generation < kept {
+			c.generations[repository] = generation
 		}
 	}, func(ctx context.Context) (gitHubSnippetFile, error) {
 		load := func() (gitHubSnippetFile, bool, error) {
