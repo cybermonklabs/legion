@@ -31,10 +31,11 @@ func TestVerifyGoogleIdentityReadsTheAccount(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "google-signing-key")
 	issuer.Publish(signing)
-	verifier, err := New(context.Background(), issuer.URL(), googleTestAudience)
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("New(%s, %s): %v", issuer.URL(), googleTestAudience, err)
+		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
 	}
+	verifier := NewWithKeys(issuer.URL(), googleTestAudience, keys)
 
 	claims, err := verifier.VerifyGoogleIdentity(context.Background(), issuer.Mint(t, signing, googleIdentityClaims(issuer, googleTestAudience)))
 	if err != nil {

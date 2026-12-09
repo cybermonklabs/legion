@@ -23,13 +23,24 @@ const testAlgorithm = string(jose.RS256)
 
 // keysFor publishes one key as kid and returns the key source for the issuer serving it, with
 // nothing fetched yet: NewKeys reads discovery alone, so a test may count the first key-set read.
+// Its key-set reads end at the test's give-up (testwait.BoundArm) in place of FetchTimeout, so a
+// slow runner is not taken for an issuer that never answered; a test of FetchTimeout itself builds
+// its key source without the arm (TestCallersThatHangUpCostNoMoreThanOneReadPerSpacing).
 func keysFor(t *testing.T, issuer *oidctest.Issuer, kid string) (*Keys, *oidctest.Key) {
 	t.Helper()
 	signing := issuer.PublishKey(t, kid)
-	keys, err := NewKeys(context.Background(), issuer.URL())
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
 	}
+	checkUnread(t, issuer, keys)
+	return keys, signing
+}
+
+// checkUnread fails the test unless keys, just built on issuer, has read no key set, and has the
+// test's cleanup wait out a key-set read still in flight.
+func checkUnread(t *testing.T, issuer *oidctest.Issuer, keys *Keys) {
+	t.Helper()
 	if fetches := issuer.JWKSFetches(); fetches != 0 {
 		t.Fatalf("NewKeys read the key set %d times, want 0: the first Key reads it", fetches)
 	}
@@ -46,7 +57,6 @@ func keysFor(t *testing.T, issuer *oidctest.Issuer, kid string) (*Keys, *oidctes
 			testwait.Receive(t, "the key-set read in flight to end before the issuer closes", inflight.done)
 		}
 	})
-	return keys, signing
 }
 
 // signs reports whether raw, a token the test minted, verifies against key: the one way to show
@@ -677,7 +687,13 @@ func (c *heldWait) Value(key any) any {
 // of such callers costs the issuer at most one read per FailureSpacing.
 func TestCallersThatHangUpCostNoMoreThanOneReadPerSpacing(t *testing.T) {
 	issuer := oidctest.New(t)
-	keys, _ := keysFor(t, issuer, "exchange-key")
+	issuer.PublishKey(t, "exchange-key")
+	// No arm: keysFor's would replace the FetchTimeout every read here runs to.
+	keys, err := NewKeys(testwait.Context(t), issuer.URL())
+	if err != nil {
+		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
+	}
+	checkUnread(t, issuer, keys)
 	keys.FailureSpacing = time.Second
 	keys.FetchTimeout = 500 * time.Millisecond
 	if _, err := keys.Key(context.Background(), "exchange-key", testAlgorithm); err != nil {
