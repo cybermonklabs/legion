@@ -702,6 +702,8 @@ const actorWriteLostEditParagraph = "A passage the sweep reads."
 // (docs.PauseAfterFirstAppend), holding the document's advisory lock, while T's socket removes that
 // paragraph; once the room holds T's change the write goes on, finds its text gone from the room,
 // and is refused, naming T.
+// The edit on POST /api/v2/artifacts/{id}/edits carries a summary, so its refusal comes from
+// applyEdits' NamedVersion capture, and the other three edits routes' from its SnapshotVersion.
 //
 // The room holds T's change once it answers a request for its document, sent on T's socket after
 // the change, with a state holding everything T's copy holds (syncedPeer.barrier). The held write's
@@ -755,6 +757,9 @@ func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site se
 	body := map[string]any{
 		"ops":   []map[string]any{{"op": "replace", "find": actorWriteLostEditParagraph, "with": "A passage the sweep reads, edited."}},
 		"actor": claimActorBody(sightSeen, sightSeenTitle),
+	}
+	if site.route == "/api/v2/artifacts/{id}/edits" {
+		body["summary"] = "The lost-edit probe's named version"
 	}
 	if strings.HasSuffix(site.route, "/comments/{id}/state") {
 		suggestion := idOf(t, "T's fresh suggestion in the paragraph", actorWriteSeedT(t, w, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments", map[string]any{
