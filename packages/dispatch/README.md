@@ -26,6 +26,9 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
+Its accessible name does not wait for the remaining document blocks to finish building.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
@@ -664,7 +667,7 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 Run the fixtures and the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
+bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -

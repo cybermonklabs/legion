@@ -9,9 +9,8 @@ import (
 	"testing"
 )
 
-// The server image's recipe, the one whose go list and show_repo output testdata holds
-// (testdata/README.md has each command).
-var serverImage = recipes[0]
+// These captured modules are injected independently of the production owners.
+var serverImage = recipe{Name: "fixture-server-image", Platforms: []string{"linux/amd64"}}
 
 const heldWebsocket = "v1.5.4-0.20240701034025-d67f41855da4"
 
@@ -29,9 +28,9 @@ func fixture(t *testing.T, name string) string {
 func fixtureSources(t *testing.T, edit func(string) string) sources {
 	t.Helper()
 	return sources{
-		goList: func(r recipe, goos string) (string, error) {
-			if r.Name != serverImage.Name || goos != "linux" {
-				t.Fatalf("no fixture holds go list of %s for %s", r.Name, goos)
+		goList: func(r recipe, platform string) (string, error) {
+			if r.Name != serverImage.Name || platform != "linux/amd64" {
+				t.Fatalf("no fixture holds go list of %s for %s", r.Name, platform)
 			}
 			return edit(fixture(t, "golist-server-image-linux.txt")), nil
 		},

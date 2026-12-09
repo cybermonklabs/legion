@@ -367,8 +367,8 @@ var templateSteps = []string{embeddingsStatistics}
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset (and fails t then on GitHub Actions, whose jobs name a server: testdb.SkipOutsideCI), and
 // opens the admin pool, once: here, in the first test that asks, with that test's connect end,
-// unless RunEager opened it before the tests to make the filled templates its TestMain names. It
-// makes no template: Run resolves Open's in TestMain, on a connection of its own (templateConn)
+// unless RunEager opened it before the tests to make the filled templates its TestMain names.
+// It makes no template: Run resolves Open's in TestMain, on a connection of its own (templateConn)
 // and not on the admin pool, RunEager makes the filled templates its TestMain names, and the first
 // test that asks makes any other (OpenFrom, OpenFilled, OpenBuilt). The server's URL is kept as
 // DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's (shared.server), so no

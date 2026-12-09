@@ -3,9 +3,11 @@ package bep_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -287,6 +289,75 @@ func TestArtifactRejectsWrongReportAssociation(t *testing.T) {
 			}
 			editManifest(t, dir, row.edit)
 			requireRefused(t, dir, row.name, row.want)
+		})
+	}
+}
+
+func TestReadReportRejectsForeignResult(t *testing.T) {
+	a := readArtifact(t, "executed")
+	foreign := readArtifact(t, "served").Stream.TestResults[0]
+	foreign.Event = a.Stream.TestResults[0].Event
+	for _, manifested := range []bool{true, false} {
+		t.Run(fmt.Sprint("manifest=", manifested), func(t *testing.T) {
+			owner := *a
+			if !manifested {
+				// Relocate the real captured report bytes, then read the native pair again.
+				// This exercises native membership without relying on the capture runner.
+				dir := t.TempDir()
+				data, err := os.ReadFile(filepath.Join(a.Dir, "bep.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, rr := range a.Manifest.Results {
+					for _, report := range rr.Reports {
+						before, _ := json.Marshal(report.Reference.URI)
+						after, _ := json.Marshal("file://" + filepath.Join(a.Dir, filepath.FromSlash(report.Path)))
+						data = bytes.ReplaceAll(data, before, after)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				log, err := os.ReadFile(filepath.Join(a.Dir, "execution-log.binpb.zst"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "execution-log.binpb.zst"), log, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				native, err := bep.ReadInvocation(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				owner = *native
+				foreign.Outputs = []bep.File{{Name: "test.log", Kind: bep.FileContents, Contents: []byte("foreign")}}
+			}
+			// The owning result reads exactly its own copied report, which the manifest
+			// independently names, through either reader.
+			want, err := os.ReadFile(filepath.Join(a.Dir, filepath.FromSlash(a.Manifest.Results[0].Reports[0].Path)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, err := owner.ReadReport(owner.Stream.TestResults[0], 0); err != nil || !bytes.Equal(data, want) {
+				t.Fatalf("the artifact's own reference read %q (%v), want its report %q", data, err, want)
+			}
+			if data, err := owner.ReadReport(foreign, 0); err == nil {
+				t.Fatalf("foreign result read %q", data)
+			}
+			for _, change := range []func(*bep.TestResult){
+				func(r *bep.TestResult) { r.ID.Configuration += "-foreign" },
+				func(r *bep.TestResult) { r.ID.Run++ },
+				func(r *bep.TestResult) { r.ID.Shard++ },
+				func(r *bep.TestResult) { r.ID.Attempt++ },
+				func(r *bep.TestResult) { r.Outputs[0].URI += "-foreign" },
+			} {
+				r := owner.Stream.TestResults[0]
+				r.Outputs = slices.Clone(r.Outputs)
+				change(&r)
+				if data, err := owner.ReadReport(r, 0); err == nil {
+					t.Errorf("altered identity/reference read %q", data)
+				}
+			}
 		})
 	}
 }

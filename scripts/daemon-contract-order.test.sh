@@ -11,13 +11,13 @@
 # holds main's history and only the merge group's newest commit, and requires the script to fail
 # naming the commit before it, which that clone lacks.
 #
-# The adapter's cases run bazel/go/contract-order-status.sh, the status command of the stamped
-# run (the configuration x86-64-stamped), as Bazel runs it: from the root of a fixture that holds
-# copies of it and of the script at their repository paths. In a clone of the repository it prints
-# one line, the key STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there. Outside a
-# git checkout, in a clone without refs/remotes/origin/main and in a shallow clone, where the
-# script fails, it exits nonzero and prints no line of the key, so Bazel fails the build rather
-# than link an empty order.
+# The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
+# stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
+# script at their repository paths. In a clone of the repository it prints one line, the key
+# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there. Outside a git checkout, in
+# a clone without refs/remotes/origin/main and in a shallow clone, where the script fails, it
+# exits nonzero and prints no line of the key, so Bazel fails the build rather than link an empty
+# order.
 #
 # Run from the repository root: bash scripts/daemon-contract-order.test.sh
 set -euo pipefail

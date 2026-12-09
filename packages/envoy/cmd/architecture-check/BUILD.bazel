@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "architecture-check_lib",
@@ -21,6 +22,8 @@ go_test(
     name = "architecture-check_test",
     srcs = ["main_test.go"],
     data = [
+        ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
     ],
     embed = [":architecture-check_lib"],
@@ -36,4 +39,11 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/testcheckout",
     ],
+)
+
+# cmdtest builds this command in the checkout, not a prebuilt Bazel binary.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":architecture-check"],
 )

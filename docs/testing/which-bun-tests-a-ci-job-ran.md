@@ -12,7 +12,8 @@ A `bun_script_test` (a typecheck, a build, a lint) runs under no wrapper and pas
 
 The job keeps each target's `test.log` and `test.xml` in its artifact `bazel-results-<job>-<attempt>`, whose `manifest.json` names, for each `TestResult`, the path of each report under a copied `testlogs/dNNNNNN/` directory (`which-tests-a-ci-job-ran.md` gives the layout).
 A target whose inputs an earlier run passed is served from the remote cache, and its `test.xml` is then the report of the run that wrote the cache entry, not a run of this job.
-`bazel-cache ran` prints whether each target failed, ran, was served or was a local cache hit.
+`bazel-cache ran` prints each target's state with its configuration and invocation UUID, and each `TestResult`'s own state with its run, shard and attempt: `failed`, `ran`, `partial`, `served` (remote), `disk`, `local`, `action-free` or `missing`.
+The [test evidence notes](which-tests-a-ci-job-ran.md) give the identity and comparison rules.
 To list one job's targets with what happened to each, and the `test.xml` of each run, shard and attempt of a target, from the repository root:
 
 ```sh

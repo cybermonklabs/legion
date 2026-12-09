@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "artifact.go",
         "bazel.go",
+        "derive.go",
         "main.go",
         "playwright.go",
         "remote.go",

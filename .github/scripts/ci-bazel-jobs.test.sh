@@ -33,8 +33,8 @@
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it reaches no target's key, whatever test
 #                              reads it.
-#   every-test-target-in-a-configuration each test target of the graph is held by a pattern set of
-#                              a configuration, so a job of every full run requests it.
+#   every-test-target-in-a-configuration each test target of the graph is requested for execution
+#                              or compilation; a manual target must be named by its configuration.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
@@ -46,24 +46,16 @@
 #                              bazel/tree_aggregates.py, which says whether a package is in a
 #                              Go module of its own below a directory, gives each of the ROWS of
 #                              the NESTED program below its answer over a scratch tree.
-#   lock-inputs                bun.lock, .bun-version, each file: tarball a manifest installs, each
-#                              patch under patches/ and the root manifest's package_fields (its
-#                              read fields, bun_manifest_fields of bazel/bun/defs.bzl) are inputs
-#                              of every Bun
-#                              test target that installs (rdeps), and so is the package_fields of
-#                              each workspace it installs from (the one its package is in, and
-#                              each whose manifest its package's BUILD file owns); no such
-#                              target's runfiles hold a workspace manifest whole but those
-#                              workspaces', beyond the rows of WHOLE_MANIFEST_READS, so a change
-#                              to a field no Bun target reads of another workspace leaves the
-#                              action key of each Bun target of another workspace the same, and a
-#                              run that reads the cache serves it. One tagged bun-no-install
-#                              (install = False in bazel/bun/defs.bzl) runs with no node_modules
-#                              and reads none of them.
-#                              //:bun_frozen_install_inputs holds the lock and every manifest
-#                              whole, for the targets of a frozen install outside Bazel, and
-#                              //:bun_workspace_fields the package_fields of every workspace, for
-#                              a pack's.
+#   lock-inputs                every consumer of the existing Bun installation holds its lock,
+#                              version, patches, SDK tarballs and root/workspace fields. Consumers
+#                              come from the Bun runner and bun_checkout's tool environment,
+#                              including checkout shell targets, Go tests and binaries. Check
+#                              actual runfiles, not a producer's source closure. Whole manifests
+#                              are limited to their own workspaces, whole-source censuses and
+#                              WHOLE_MANIFEST_READS. bun-no-install only disables the runner's
+#                              placement; a separate bun_checkout can still supply an install.
+#                              Real installers retain whole manifests, and the shared frozen and
+#                              projected-workspace aggregates remain complete.
 #   pin-inputs                 .bazelversion and .bazelrc are inputs of every test target, and
 #                              .bun-version of every Bun test target.
 #   go-name-lists              the Go test name lists of the targets are current
@@ -75,7 +67,7 @@
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
 #                              package a race configuration runs is run by a plain one.
 #
-# A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl.
+# A Bun runner target is a test whose srcs is the runner of bazel/bun/defs.bzl.
 #
 # The cases read the tree they run in and ask Bazel about it, so they need a Bazel server and the
 # graph's external repositories. //.github/scripts:ci_bazel_jobs_test, a target of the lint
@@ -84,6 +76,10 @@
 #
 # Usage: .github/scripts/ci-bazel-jobs.test.sh [case...]   (no case: every case)
 # BAZEL names the Bazel command to run (default: bazel).
+#
+# Timing records go live to stderr, outside the captured case diagnostics and Bazel answers.
+# Elapsed times use a monotonic clock. Python cases share one batch, and PASS/FAIL records
+# follow the requested order, including shell cases interleaved with the Python cases.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -94,6 +90,21 @@ source "$script_dir/test-lib.sh"
 
 export BAZEL=${BAZEL:-bazel}
 
+monotonic() {
+  python3 -c 'import time; print(time.monotonic())'
+}
+
+report_duration() {
+  python3 -u -c '
+import sys
+import time
+print(f"timing: {sys.argv[1]} elapsed={time.monotonic() - float(sys.argv[2]):.3f}s", file=sys.stderr, flush=True)
+' "$1" "$2"
+}
+
+harness_started=$(monotonic)
+echo "timing: harness start" >&2
+
 read -r -d '' PROGRAM <<'PY' || true
 from functools import cache
 import json
@@ -102,17 +113,24 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
 
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, expression, path_of  # noqa: E402
+from bazel_patterns import Graph, expression, named_labels, path_of  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
 modes = sys.argv[2:]
+timing = open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1)
 problems: list[str] = []
 BUN_RUNNER = "//bazel/bun:runner.sh"
 BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
+# bun_checkout's canonical tool environment survives Go-part inheritance and applies to binaries
+# too. It identifies consumers even when a required data edge is missing.
+BUN_CHECKOUT_TARGETS = 'attr(env, "LEGION_BUN_CHECKOUT_INSTALL", //...)'
+BUN_INSTALL_TARGETS = (f'(({BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...)))'
+                       f' + {BUN_CHECKOUT_TARGETS})')
 
 
 @cache
@@ -165,9 +183,9 @@ def runfiles(targets):
             [BAZEL, "cquery", f"set({' '.join(wanted)})", "--output=starlark", f"--starlark:expr={RUNFILES_EXPR}"],
             capture_output=True, text=True,
         )
-        if done.returncode != 0:
+        errors = [line for line in done.stderr.splitlines() if line.startswith("ERROR:")]
+        if done.returncode != 0 or errors:
             lines = [line for line in done.stderr.splitlines() if line.strip()]
-            errors = [line for line in lines if line.startswith("ERROR:")]
             return None, (errors or lines or [f"exit {done.returncode}"])[-1]
         found = {target: set() for target in wanted}
         for line in done.stdout.splitlines():
@@ -179,6 +197,9 @@ def runfiles(targets):
             if label not in found:
                 return None, f"bazel cquery printed the runfiles of {label}, which it was not asked of"
             found[label].add(path)
+        missing = [target for target, paths in found.items() if not paths]
+        if missing:
+            return None, f"bazel cquery printed no runfiles for {', '.join(missing)}"
         _runfiles.update(found)
     return {target: _runfiles[target] for target in targets}, None
 
@@ -213,6 +234,12 @@ def configurations_match_targets():
     # graph. A pattern they hold nothing for is asked of Bazel on its own, so what this case says
     # of it is what `bazel query` says (a test_suite's tests, a file, an error).
     every_test, every_rule = graph("tests(//...)"), graph("//...")
+    missing_tag = "ci-bazel-jobs-nonexistent-target-tag"
+    found, error = query(expression(["//..."], missing_tag))
+    if found is None:
+        problems.append(f"the negative-control target_tag query fails: {error}")
+    elif found:
+        problems.append(f"the nonexistent target_tag {missing_tag} matches targets: {', '.join(sorted(found))}")
     for configuration in configurations():
         name = configuration["name"]
         for flag in configuration.get("flags") or []:
@@ -229,9 +256,11 @@ def configurations_match_targets():
                 if pattern.startswith("-"):
                     continue
                 universe = every_test if tested else every_rule
-                if universe is not None and universe.names(pattern):
+                tag = pattern_set.get("target_tag")
+                if not tag and universe is not None and universe.names(pattern):
                     continue
-                found, error = query(f'tests("{pattern}")' if tested else f'"{pattern}"')
+                selected = expression([pattern], tag)
+                found, error = query(f"tests({selected})" if tested else selected)
                 if found is None:
                     problems.append(f"{name} ({pattern_set['from']}): its pattern {pattern} fails: {error}")
                 elif not found:
@@ -349,9 +378,8 @@ def workspace_of(package):
 
 
 def installed_by(package):
-    """The workspaces a Bun target of a package installs from (BUN_WORKSPACES of
-    bazel/bun/defs.bzl): the one whose directory holds the package, and each whose manifest the
-    package's BUILD file owns (a directory of the package that is a workspace of its own)."""
+    """The workspaces a consumer resolves from (BUN_WORKSPACES of bazel/bun/inputs.bzl): the
+    deepest containing workspace, and each whose manifest the package's BUILD file owns."""
     found = workspace_of(package)
     owned = [workspace for workspace in workspaces()
              if workspace != found and package_of(label_of(f"{workspace}/package.json")) == package]
@@ -384,13 +412,13 @@ def lock_sources():
     return tuple(inputs)
 
 
-# The Bun targets that hold a manifest whole beside their own workspace's: (target, manifest, what
-# the target reads of it that its package_fields.json does not hold).
+# Consumers that read a foreign manifest beyond its projection: (target or canonical consumer
+# query, manifest, real read). Whole-source censuses are derived separately from their tree edge.
 WHOLE_MANIFEST_READS = [
     (
         "//packages/contracts:bun_test",
         "package.json",
-        "scripts/openapi-files.test.ts runs the root manifest's postinstall script, which it reads from its scripts",
+        "scripts/openapi-files.test.ts reads the root manifest's scripts.postinstall and executes it",
     ),
     (
         "//packages/dispatch:check_programs",
@@ -419,23 +447,70 @@ WHOLE_MANIFEST_READS = [
         "package.json",
         "it runs the root manifest's test:e2e-lib script, which bun run reads from its scripts",
     ),
+    (
+        "//docs/site:build",
+        "package.json",
+        "the build runs the root docs:media and docs:build scripts",
+    ),
+    (
+        "//docs/site:build",
+        "packages/dispatch/package.json",
+        "the build runs Dispatch's build:web script before taking screenshots",
+    ),
+    (
+        f'({BUN_CHECKOUT_TARGETS}) intersect rdeps(//..., "//.github/scripts:dispatch-browser-target.sh")',
+        "packages/contracts/package.json",
+        "browser setup hashes the whole contracts manifest and runs its build:dispatch script",
+    ),
+    *[
+        (
+            target,
+            f"packages/{plugin}/package.json",
+            "the Go tests pack this plugin, reading its scripts, files and omp metadata",
+        )
+        for target in (
+            "//packages/daemon/internal/daemon:daemon_plugin_pack_test",
+            "//packages/daemon/internal/daemon:daemon_step_models_chain_test",
+        )
+        for plugin in ("pi-envoy", "pi-legion")
+    ],
+    (
+        "//packages/daemon/internal/daemon:daemon_step_models_chain_test",
+        "packages/claude-envoy/package.json",
+        "build.ts --out writes and bundles the plugin's whole manifest",
+    ),
 ]
 
 
+@cache
+def whole_manifest_reads():
+    rows = []
+    for selector, manifest, why in WHOLE_MANIFEST_READS:
+        targets, error = ([selector], None) if selector.startswith("//") else query(selector)
+        if targets is None or not targets:
+            problems.append(f"{selector}: whole-manifest readers cannot be listed: {error or 'no targets'}")
+        rows.extend((target, manifest, why) for target in targets or [])
+    return rows
+
+
 def bun_fields(universe):
-    """The Bun targets of universe hold the package_fields of the root and of each workspace they
-    install from, and no workspace manifest whole but those workspaces' and the rows of
-    WHOLE_MANIFEST_READS: so a change to a field that no Bun target reads of another workspace, in
-    one workspace's manifest, leaves the action key of each Bun target of another the same."""
+    """Check consumers' workspace fields and their classified whole-manifest runfiles."""
     found, error = query(universe)
     if found is None:
-        problems.append(f"the Bun test targets that install cannot be listed: {error}")
+        problems.append(f"the Bun installation consumers cannot be listed: {error}")
         return
-    held_labels(["//:package_fields"], universe, "every Bun test target that installs")
+    held_labels(["//:package_fields"], universe, "every Bun installation consumer")
+    files, error = runfiles(found)
+    if files is None:
+        problems.append(f"the Bun installation consumers' runfiles cannot be read: {error}")
+        return
 
     by_workspace = {}
     for target in found:
         for workspace in installed_by(package_of(target)):
+            path = f"{workspace}/package_fields.json"
+            if path not in files[target]:
+                problems.append(f"{target}: {path} is no runfile of this installation consumer")
             by_workspace.setdefault(workspace, []).append(target)
     terms = {}
     for workspace, members in sorted(by_workspace.items()):
@@ -454,7 +529,7 @@ def bun_fields(universe):
                 for target in lacking or []:
                     problems.append(f"{target}: {fields_of(workspace)} is no input of it, and a Bun target "
                                     f"that installs from the workspace {workspace} must hold it "
-                                    f"(bazel/bun/defs.bzl adds it)")
+                                    f"(bazel/bun/inputs.bzl adds it)")
 
     # A target's graph holds a manifest whole when a node of its closure other than a
     # bun_manifest_fields rule names the manifest directly (its own data, a filegroup's srcs): the
@@ -468,15 +543,21 @@ def bun_fields(universe):
                 f'kind("^_bun_manifest_fields rule$", $d)))')
 
     rows = {}
-    for target, manifest, _ in WHOLE_MANIFEST_READS:
+    classified = whole_manifest_reads()
+    for target, manifest, _ in classified:
         rows.setdefault(manifest, set()).add(target)
+    censuses, error = query(f"({universe}) intersect rdeps(//..., //:tree, 1)")
+    if censuses is None:
+        problems.append(f"the whole-source census declarations cannot be listed: {error}")
+        return
+    censuses = set(censuses)
     allowed = {}
     for manifest in manifests():
         if manifest not in tracked():
             problems.append(f"{manifest}: git tracks no such file, and the root manifest lists its workspace")
             continue
         owner = None if manifest == "package.json" else manifest.rpartition("/")[0]
-        allowed[manifest] = set(by_workspace.get(owner, ())) | rows.get(manifest, set())
+        allowed[manifest] = set(by_workspace.get(owner, ())) | rows.get(manifest, set()) | censuses
 
     def beyond(manifest):
         kept = allowed[manifest]
@@ -510,11 +591,10 @@ def bun_fields(universe):
                                             f"(bazel/bun/defs.bzl), or add a row to WHOLE_MANIFEST_READS naming "
                                             f"what it reads beyond those fields")
 
-    if WHOLE_MANIFEST_READS:
-        # A row's target holds its manifest whole where its runfiles hold it, and the row is stale
-        # where they do not, whatever the graph reaches.
-        files, error = runfiles(sorted({target for target, _, _ in WHOLE_MANIFEST_READS}))
-        for target, manifest, _ in WHOLE_MANIFEST_READS:
+    if classified:
+        # A row is stale if the actual runfiles do not hold its manifest whole.
+        files, error = runfiles(sorted({target for target, _, _ in classified}))
+        for target, manifest, _ in classified:
             if files is None:
                 problems.append(f"{target}: the query of whether it holds {manifest} whole fails: {error}")
             elif manifest not in files[target]:
@@ -523,12 +603,33 @@ def bun_fields(universe):
 
 
 def lock_inputs():
-    targets = bun_targets()
-    if targets is not None:
-        # A target that runs with no install (bun-no-install) reads no manifest or lock file.
-        installing = f'{BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...))'
-        held_by(lock_sources(), installing, "every Bun test target that installs")
-        bun_fields(installing)
+    targets, error = query(BUN_INSTALL_TARGETS)
+    if targets is None or not targets:
+        problems.append(f"the Bun installation consumers cannot be listed: {error or 'no targets'}")
+    else:
+        held_labels(["@bun_deps//:install_fields.json", "@bun//:bun"], BUN_INSTALL_TARGETS,
+                    "every Bun installation consumer")
+        files, error = runfiles(targets)
+        if files is None:
+            problems.append(f"the Bun installation consumers' runfiles cannot be read: {error}")
+        else:
+            for target in targets:
+                for path in (*lock_sources(), "package_fields.json"):
+                    if path not in files[target]:
+                        problems.append(f"{target}: {path} is no runfile of this installation consumer")
+                if not any(path.endswith("/install_fields.json") and path.startswith("../")
+                           for path in files[target]):
+                    problems.append(f"{target}: the existing installation's install_fields.json is no runfile")
+        bun_fields(BUN_INSTALL_TARGETS)
+    # A source build is a real installer, unlike a consumer of its output directory. The rule
+    # requires its 40-hex stamp only with srcs; archive+pin builds forbid it. Match that positive
+    # input contract: query need not expose an unset srcs attribute as an empty list.
+    source_builds = 'attr(stamp, "^[0-9a-f]{40}$", kind("^_dispatch_build rule$", //...))'
+    installers, error = query(source_builds)
+    if installers is None or not installers:
+        problems.append(f"the this-tree Dispatch installers cannot be listed: {error or 'no targets'}")
+    else:
+        held_by([*manifests(), *lock_sources()], source_builds, "every this-tree Dispatch installer")
     held_by([*manifests(), *lock_sources()], "//:bun_frozen_install_inputs", "//:bun_frozen_install_inputs")
     held_labels(
         ["//:package_fields"] + [fields_of(workspace) for workspace in workspaces()],
@@ -547,19 +648,32 @@ def pin_inputs():
     held_by([".bazelversion", ".bazelrc"], RUN_TESTS, "every test target but an analysis test")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
+    held_by([".bun-version"], BUN_CHECKOUT_TARGETS, "every Bun checkout installation consumer")
 
 
 def every_test_target_in_a_configuration():
-    expressions = [f"tests({expression(pattern_set['patterns'])})"
-                   for configuration in configurations() for pattern_set in configuration["pattern_sets"]]
-    if not expressions:
+    if not any(configuration["pattern_sets"] for configuration in configurations()):
         problems.append(f"{CONFIGURATIONS} names no pattern")
         return
-    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
-    if unheld is None:
-        problems.append(f"the query of the test targets no configuration holds fails: {error}")
+    try:
+        rules = bazel_patterns.query_rules("tests(//...)", ("tags",))
+    except bazel_patterns.QueryFailed as error:
+        problems.append(f"the query of the test targets and their manual tags fails: {error}")
         return
-    for label in sorted(unheld):
+    every_test = Graph(rules)
+    manual = {label for label, rule in rules.items() if "manual" in rule["tags"]}
+    held = set()
+    for configuration in configurations():
+        named = named_labels(configuration)
+        for pattern_set in configuration["pattern_sets"]:
+            if pattern_set.get("target_tag"):
+                continue
+            try:
+                held |= every_test.tests(pattern_set["patterns"], named, manual)
+            except bazel_patterns.QueryFailed as error:
+                problems.append(f"{configuration['name']} ({pattern_set['from']}): {error}")
+                return
+    for label in sorted(every_test.labels - held):
         problems.append(f"{label}: no pattern of a configuration of {CONFIGURATIONS} holds it, so no job requests it")
 
 
@@ -622,7 +736,7 @@ STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:proof_sdk_offline_test",
         "packages/contracts/scripts/openapi-files.ts",
-        "packages/contracts/scripts/gen-api.ts imports it to assemble both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble both OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:proof_sdk_offline_test",
@@ -635,12 +749,12 @@ STEP_TRANSITIVE_READS = [
         "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
     ),
     (
-        "//.github/scripts:go_release_notices",
+        "//bazel/go:release_notices",
         "go.work",
-        "go-release-notices.sh runs host `go` under the root Go workspace",
+        "the declared notices actions run host `go` under the root Go workspace",
     ),
     (
-        "//.github/scripts:go_release_notices",
+        "//bazel/go:release_notices",
         "packages/envoy/infra/internal/natschart/LICENSE",
         "go-third-party-notices.sh copies the NATS Helm chart's LICENSE into the notices of "
         "pulumi-resource-envoy-infra, which links internal/natschart, and fails when it is missing or empty",
@@ -660,22 +774,22 @@ STEP_TRANSITIVE_READS = [
     (
         "//docs/site:build",
         "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipherd (config.go, brokerMain) whatever its build constraint, and Gazelle reads this one's tag as false, so the commands' go_srcs leave it out (packages/envoy's go_tree holds it)",
+        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipherd (config.go, brokerMain) whatever its build constraint, and Gazelle reads this one's tag as false, so it is in no go_library (the commands' go_srcs hold it as a file of cmd/cipherd's directory, bazel/go/srcs.bzl, and packages/envoy's go_tree holds it)",
     ),
     (
         "//docs/site:build",
         "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipher (codes.go, cliDir) whatever its build constraint, and Gazelle reads this one's tag as false, so the commands' go_srcs leave it out (packages/envoy's go_tree holds it)",
+        "cipher-refgen's parseDir, which docs:build runs, parses every non-test Go file of cmd/cipher (codes.go, cliDir) whatever its build constraint, and Gazelle reads this one's tag as false, so it is in no go_library (the commands' go_srcs hold it as a file of cmd/cipher's directory, bazel/go/srcs.bzl, and packages/envoy's go_tree holds it)",
     ),
     (
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_source_guards_test",
         "packages/envoy/cmd/cipherd/test_time_unit.go",
-        "readBrokerReference runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipherd whatever its build constraint (packages/envoy's go_tree holds it)",
+        "readBrokerReference, which TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers runs there, runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipherd whatever its build constraint (packages/envoy's tree holds it)",
     ),
     (
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_source_guards_test",
         "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "readBrokerReference runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipher whatever its build constraint (packages/envoy's go_tree holds it)",
+        "readBrokerReference, which TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers runs there, runs cipher-refgen over the checkout, whose parseDir parses every non-test Go file of cmd/cipher whatever its build constraint (packages/envoy's tree holds it)",
     ),
     (
         "//packages/envoy/cmd/cipher-refgen:cipher-refgen_test",
@@ -690,7 +804,7 @@ STEP_TRANSITIVE_READS = [
     (
         "//packages/envoy/cmd/cipherd:cipherd_test",
         "packages/envoy/cmd/cipher/renew_test_unit.go",
-        "buildAgentSecretsWithTestTimeUnit (outage_test.go) builds cmd/cipher with -tags cipher_test_time_unit, which takes this file, and the go_srcs of cmd/cipher leave it out (cmd/cipher's go_files hold it)",
+        "buildAgentSecretsWithTestTimeUnit (outage_test.go) builds cmd/cipher with -tags cipher_test_time_unit, which takes this file, a file of no go_library (cipherd's go_srcs of cmd/cipher hold it as a file of its directory, bazel/go/srcs.bzl, and cmd/cipher's go_files hold it)",
     ),
     (
         "//packages/envoy/scripts:dispatch_head_build",
@@ -986,10 +1100,16 @@ CASES = {
     "ignored-directories-untracked": ignored_directories_untracked,
 }
 for mode in modes:
-    problems.clear()
-    CASES[mode]()
-    (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
-    (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    os.environ["CI_BAZEL_JOBS_CASE"] = mode
+    started = monotonic()
+    print(f"timing: case {mode} start", file=timing, flush=True)
+    try:
+        problems.clear()
+        CASES[mode]()
+        (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
+        (out_dir / f"{mode}.status").write_text("1" if problems else "0")
+    finally:
+        print(f"timing: case {mode} elapsed={monotonic() - started:.3f}s", file=timing, flush=True)
 PY
 
 # bazel/tree_aggregates.py's nested(), imported and run over a scratch tree in which d holds a
@@ -1034,13 +1154,17 @@ tree_aggregates_complete() {
 
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
 run_case() {
-  local name=$1 out status
+  local name=$1 out status started
   shift
+  local -x CI_BAZEL_JOBS_CASE=$name
   echo "case: $name"
+  started=$(monotonic)
+  echo "timing: case $name start" >&2
   set +e
   out=$("$@" 2>&1)
   status=$?
   set -e
+  report_duration "case $name" "$started"
   if [ -n "$out" ]; then
     sed 's/^/    /' <<< "$out"
   fi
@@ -1067,14 +1191,61 @@ for name in "${cases[@]}"; do
   esac
 done
 
-py_dir=""
+py_dir=$(mktemp -d)
+trap 'rm -rf "$py_dir"' EXIT
+# A separate pipe keeps timing live even when a reader captures both of Bazel's output streams.
+# Keep one writer open until exit, then drain the reader before removing the scratch directory.
+export CI_BAZEL_JOBS_TIMING_PIPE="$py_dir/timing"
+mkfifo "$CI_BAZEL_JOBS_TIMING_PIPE"
+cat "$CI_BAZEL_JOBS_TIMING_PIPE" >&2 &
+timing_pid=$!
+exec {timing_fd}>"$CI_BAZEL_JOBS_TIMING_PIPE"
+trap 'exec {timing_fd}>&-; wait "$timing_pid" || true; rm -rf "$py_dir"' EXIT
+
+# All helpers already honor BAZEL. This temporary wrapper times their calls without buffering or
+# changing the real command's stdin, stdout or stderr, and without changing its cache options.
+export CI_BAZEL_JOBS_REAL_BAZEL=$BAZEL
+cat > "$py_dir/bazel" <<'PY'
+#!/usr/bin/env python3
+import os
+import shlex
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from time import monotonic
+
+command = [os.environ["CI_BAZEL_JOBS_REAL_BAZEL"], *sys.argv[1:]]
+identity = f"bazel[{os.getpid()}] case={os.environ['CI_BAZEL_JOBS_CASE']}"
+details = f"command={shlex.join(command)}"
+for argument in sys.argv[1:]:
+    if argument.startswith("--query_file="):
+        details += f" query={Path(argument.split('=', 1)[1]).read_text().strip()!r}"
+status = None
+with open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1) as timing:
+    started = monotonic()
+    print(f"timing: {identity} start {details}", file=timing, flush=True)
+    try:
+        status = subprocess.call(command)
+    finally:
+        print(f"timing: {identity} elapsed={monotonic() - started:.3f}s exit={status}", file=timing, flush=True)
+if status < 0:
+    if -status not in (signal.SIGKILL, signal.SIGSTOP):
+        signal.signal(-status, signal.SIG_DFL)
+    os.kill(os.getpid(), -status)
+sys.exit(status)
+PY
+chmod +x "$py_dir/bazel"
+export BAZEL="$py_dir/bazel"
+report_duration startup "$harness_started"
 py_err=""
 if [ "${#py_cases[@]}" -gt 0 ]; then
-  py_dir=$(mktemp -d)
-  trap 'rm -rf "$py_dir"' EXIT
+  batch_started=$(monotonic)
+  echo "timing: shared-python-batch start" >&2
   # All requested Python cases run in one process, sharing tracked files, configurations and
   # graph queries; PYTHONDONTWRITEBYTECODE leaves no __pycache__ in .github/scripts or bazel.
-  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -u -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1) || true
+  report_duration shared-python-batch "$batch_started"
 fi
 
 for name in "${cases[@]}"; do
@@ -1100,4 +1271,5 @@ for name in "${cases[@]}"; do
   esac
 done
 
+report_duration total "$harness_started"
 summary "ci-bazel-jobs: the configurations of the run's jobs and the inputs of their Bazel targets"

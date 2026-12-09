@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "spec-check_lib",
@@ -101,6 +102,8 @@ go_test(
         "state_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
@@ -156,6 +159,13 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# cmdtest builds this command in the checkout; its nested Go tests use fixture modules.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":spec-check"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

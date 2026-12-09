@@ -270,8 +270,8 @@ ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 # textsearch-build stages fetch its armored export from
 # https://www.postgresql.org/media/keys/ACCC4CF8.asc — RSA-4096 key
 # B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository" — and check
-# it against this SHA-256, the pgdg-key row's digest, before apt reads one index signed by it, so a
-# rotated or re-exported key fails the build and gets read by a person instead of being trusted.
+# it against this SHA-256, the pgdg-key row's digest, before apt reads one signed index.
+# A rotated or re-exported key fails the build rather than being trusted.
 ARG PGDG_KEY_SHA256
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
@@ -675,6 +675,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     mkdir -p /out; \
     CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
 
+# The standard-library-only execution owner is native even when target variables are set.
+FROM go-base AS release-go
+RUN --mount=type=bind,source=tools/bazelci/cmd/release-go/main.go,target=/tmp/release-go.go \
+    GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS= \
+    go build -trimpath -o /release-go /tmp/release-go.go
+
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
 # rebuilds neither. GOMODCACHE is /gomodcache here, and the go-licenses and gopls stages keep Go's
@@ -693,7 +699,8 @@ COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 # since a go command refuses a work file whose module it cannot read. The two still build with the
 # versions the four-module workspace resolves: the test job's .github/scripts/check-go-work-sum.sh
 # fails when go work sync would change any module's go.mod, so each go.mod holds that resolution.
-RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools
+RUN --mount=type=bind,from=release-go,source=/release-go,target=/usr/local/bin/release-go \
+    release-go workspace-edit /src/go.work
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
 # GOPROXY falls through to the next source on an error alone, so proxy.golang.org would never be
@@ -766,12 +773,14 @@ ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
-RUN test -n "$LEGION_REVISION" \
+RUN --mount=type=bind,from=release-go,source=/release-go,target=/usr/local/bin/release-go \
+    test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
-    && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
-    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher
+    && target="$(go env GOOS)/$(go env GOARCH)" \
+    && RELEASE_GO_DIR=/src/packages/daemon release-go build worker-legion "$target" legion /out/legion "$ldflags" \
+    && RELEASE_GO_DIR=/src/packages/envoy release-go build worker-agent-secrets "$target" cipher /out/agent-secrets
 
 # ------------------------------------------------------------------------------------------------
 # toolchain: what a worker needs to work a repository that is not Legion's, specific to none: uv (which

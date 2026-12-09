@@ -34,10 +34,11 @@ connections=$1
 # The stack's run directory is made under TMPDIR, the test's own, which dispatch-browser-target.sh
 # exported.
 #
-# e2e/harness-postgres.ts starts one pgvector image with pg_textsearch 1.5.1 preloaded per stack
-# (.github/ci-images.yaml's pgvector-textsearch row). The shard and alone legs take their stacks'
-# PostgreSQL out of the image they run in (DISPATCH_E2E_PG_BIN) instead, which is no route here:
-# this leg runs on the runner and only its Playwright command is in a container.
+# pgvector, the copy in ghcr.io/cybermonklabs/legion/ci (.github/ci-images.yaml),
+# started per stack by e2e/harness-postgres.ts. The shard and alone legs take their
+# stacks' PostgreSQL out of the image they run in (DISPATCH_E2E_PG_BIN) instead, which
+# is no route here: this leg runs on the runner and only its Playwright command is in
+# a container.
 export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the

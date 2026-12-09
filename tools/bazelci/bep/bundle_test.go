@@ -5,14 +5,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
+	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
@@ -83,15 +88,17 @@ func stage(t *testing.T, shape string, edit func(event map[string]any)) bep.Bund
 	if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	copyTree(t, filepath.Join(shapeDir(shape), "execution-log.binpb.zst"), filepath.Join(dir, "execution-log.binpb.zst"))
 	in := bep.BundleInput{
 		BEP:     filepath.Join(dir, "bep.json"),
-		ExecLog: filepath.Join(shapeDir(shape), "execution-log.binpb.zst"),
+		ExecLog: filepath.Join(dir, "execution-log.binpb.zst"),
 		Origin:  testOrigin,
 		Results: filepath.Join(dir, "out", "results"),
 		Cache:   filepath.Join(dir, "out", "cache"),
 	}
 	if _, err := os.Stat(filepath.Join(shapeDir(shape), "disk-cache")); err == nil {
-		in.DiskCache = filepath.Join(shapeDir(shape), "disk-cache")
+		in.DiskCache = filepath.Join(dir, "disk-cache")
+		copyTree(t, filepath.Join(shapeDir(shape), "disk-cache"), in.DiskCache)
 	}
 	return in
 }
@@ -457,9 +464,14 @@ func stageArtifact(t *testing.T, name string) bep.BundleInput {
 	if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	copyTree(t, filepath.Join(src, "results", "execution-log.binpb.zst"), filepath.Join(dir, "execution-log.binpb.zst"))
+	disk := filepath.Join(dir, "disk-cache")
+	if _, err := os.Stat(filepath.Join(src, "cache", "bazel-new")); err == nil {
+		copyTree(t, filepath.Join(src, "cache", "bazel-new"), disk)
+	}
 	return bep.BundleInput{
-		BEP: filepath.Join(dir, "bep.json"), ExecLog: filepath.Join(src, "results", "execution-log.binpb.zst"),
-		DiskCache: filepath.Join(src, "cache", "bazel-new"), Origin: testOrigin,
+		BEP: filepath.Join(dir, "bep.json"), ExecLog: filepath.Join(dir, "execution-log.binpb.zst"),
+		DiskCache: disk, Origin: testOrigin,
 		Results: filepath.Join(dir, "out", "results"), Cache: filepath.Join(dir, "out", "cache"),
 	}
 }
@@ -469,6 +481,15 @@ func stageArtifact(t *testing.T, name string) bep.BundleInput {
 func rebundle(t *testing.T, in bep.BundleInput, scope bep.CacheScope) bep.BundleInput {
 	t.Helper()
 	out := t.TempDir()
+	// Each rebundle represents a separate job, even when given a shared fixture.
+	// Its mutable disk cache and collection record belong to that job alone.
+	if in.DiskCache != "" {
+		disk := filepath.Join(out, "disk-cache")
+		if _, err := os.Stat(in.DiskCache); err == nil {
+			copyTree(t, in.DiskCache, disk)
+		}
+		in.DiskCache = disk
+	}
 	in.Scope, in.Results, in.Cache = scope, filepath.Join(out, "results"), filepath.Join(out, "cache")
 	if _, err := bep.Bundle(in); err != nil {
 		t.Fatalf("Bundle, taking %s: %v", scope, err)
@@ -969,5 +990,367 @@ func TestBundleTakesNoEntryOfAnotherInvocation(t *testing.T) {
 				t.Errorf("the disk cache holds %d entries no executed spawn names, and %d files", other, len(disk))
 			}
 		})
+	}
+}
+
+// These are mutations of captured invocations, not new native captures.
+// A is pass_test; B is hello's link; C is the external test's unexecuted entry.
+// X is B's output, planted before collection 1 but named by no spawn there.
+func TestBundleFullScopeTakesEachNewOrChangedFileOnce(t *testing.T) {
+	t.Parallel()
+	first := stage(t, "cold", nil)
+	disk := filepath.Join(t.TempDir(), "disk-cache")
+	copyTree(t, first.DiskCache, disk)
+	first.DiskCache = disk
+	second := stageArtifact(t, "uploads/staging")
+	markBundleTestsServed(t, second.ExecLog)
+	third := stage(t, "cold", nil)
+	log := readLog(t, first.ExecLog)
+	entries := testEntriesOf(t, log, disk)
+	a, c, reports := "", "", ""
+	for _, s := range log.Spawns {
+		if s.Digest != nil && !s.IsTestXMLGeneration() {
+			switch s.TargetLabel {
+			case "//:pass_test":
+				a = entryPath(s.Digest.Hash)
+			case "@@ext+//:ext_test":
+				c = entryPath(s.Digest.Hash)
+			case "//:reports_test":
+				reports = entryPath(s.Digest.Hash)
+			}
+		}
+	}
+	if a == "" || c == "" {
+		t.Fatal("the cold population lacks A or C")
+	}
+	// Add a root Directory and stderr, using real orphan CAS bytes.
+	// Invocation 3 must repeat those too, along with files, stdout, Trees and Tree files.
+	referenced := map[string]bool{}
+	for _, e := range entries {
+		for _, p := range namedBlobs(t, disk, e) {
+			referenced[p] = true
+		}
+	}
+	var extra []bucket.Digest
+	coldFiles := cacheFiles(t, disk)
+	for _, p := range slices.Sorted(maps.Keys(coldFiles)) {
+		if strings.HasPrefix(p, "cas/") && !referenced[p] {
+			extra = append(extra, bucket.Digest{Hash: filepath.Base(p), SizeBytes: int64(len(coldFiles[p]))})
+		}
+	}
+	if len(extra) < 2 {
+		t.Fatal("no orphan CAS bytes for the root and stderr controls")
+	}
+	data, result := readEntry(t, disk, reports)
+	data = protowire.AppendTag(data, 3, protowire.BytesType)
+	data = protowire.AppendBytes(data, outputDirectory("extra-directory", result.Directories[0].TreeDigest, extra[0]))
+	data = protowire.AppendTag(data, 8, protowire.BytesType)
+	data = protowire.AppendBytes(data, digestMessage(extra[1]))
+	writeCacheFile(t, disk, reports, string(data))
+	staging := cacheFiles(t, second.DiskCache)
+	var b, x, missing string
+	for _, s := range readLog(t, second.ExecLog).Spawns {
+		if s.Mnemonic == "CppLink" {
+			b = entryPath(s.Digest.Hash)
+			x = namedBlobs(t, second.DiskCache, b)[0]
+		}
+		if s.Mnemonic == "CppCompile" {
+			missing = namedBlobs(t, second.DiskCache, entryPath(s.Digest.Hash))[0]
+		}
+	}
+	if b == "" || x == "" || missing == "" {
+		t.Fatal("the staging population lacks B, X or the missing-blob control")
+	}
+	for _, e := range append(entries, entryPath(log.Spawns[0].Digest.Hash)) {
+		if slices.Contains(namedBlobs(t, disk, e), x) {
+			t.Fatalf("X is already named by invocation 1's %s", e)
+		}
+	}
+	writeCacheFile(t, disk, x, staging[x])
+	u := blobPath(strings.Repeat("ab", 32))
+	changedCAS := ""
+	named := map[string]bool{}
+	for p := range cacheFiles(t, disk) {
+		if strings.HasPrefix(p, "ac/") {
+			for _, blob := range namedBlobs(t, disk, p) {
+				named[blob] = true
+			}
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(cacheFiles(t, disk))) {
+		if strings.HasPrefix(p, "cas/") && p != x && !named[p] {
+			changedCAS = p
+			break
+		}
+	}
+	if changedCAS == "" {
+		t.Fatal("the cold disk has no unnamed CAS size-change control")
+	}
+	reconstructed := map[string]string{}
+	var snapshots, payloads []map[string]string
+	for i, in := range []bep.BundleInput{first, second, third} {
+		if i == 1 {
+			// Only build entries change: A and its XML generation were served.
+			for p, data := range staging {
+				if strings.HasPrefix(p, "ac/") && slices.Contains(entries, p) {
+					continue
+				}
+				if p != missing {
+					writeCacheFile(t, disk, p, data)
+				}
+			}
+			other := stageArtifact(t, "artifacts/executed")
+			writeCacheFile(t, disk, c, cacheFiles(t, other.DiskCache)[c])
+			writeCacheFile(t, disk, u, "unnamed blob U\n")
+			writeCacheFile(t, disk, changedCAS, cacheFiles(t, disk)[changedCAS]+"\x00")
+		}
+		out := t.TempDir()
+		in.DiskCache, in.Results, in.Cache = disk, filepath.Join(out, "results"), filepath.Join(out, "cache")
+		snapshot := cacheFiles(t, disk)
+		if _, err := bep.Bundle(in); err != nil {
+			t.Fatal(err)
+		}
+		got := payload(t, in.Cache)
+		snapshots, payloads = append(snapshots, snapshot), append(payloads, got)
+		maps.Copy(reconstructed, got)
+		requireFiles(t, fmt.Sprintf("reconstructed snapshot %d", i+1), reconstructed, snapshot)
+		if i == 0 {
+			requireFiles(t, "the first whole payload", got, snapshot)
+		}
+		if _, err := os.Stat(disk + ".collected.json"); err != nil {
+			t.Errorf("collection %d did not keep its common record beside the disk cache: %v", i+1, err)
+		}
+	}
+	for p, data := range snapshots[0] {
+		if _, ok := payloads[1][p]; ok && snapshots[1][p] == data && p != x {
+			t.Errorf("payload 2 repeats unchanged %s", p)
+		}
+	}
+	for _, p := range []string{b, x, c, u, changedCAS} {
+		if got, ok := payloads[1][p]; !ok || got != snapshots[1][p] {
+			t.Errorf("payload 2 lacks the bytes of %s", p)
+		}
+	}
+	if _, ok := payloads[1][a]; ok {
+		t.Error("payload 2 repeats A's served entry")
+	}
+	if _, ok := payloads[1][missing]; ok {
+		t.Error("payload 2 invented the absent closure blob")
+	}
+	var executed []string
+	for _, s := range readLog(t, third.ExecLog).Spawns {
+		if !s.CacheHit && s.Digest != nil {
+			executed = append(executed, entryPath(s.Digest.Hash))
+		}
+	}
+	requireFiles(t, "payload 3's complete executed closure", payloads[2], wantPayload(t, disk, executed))
+}
+
+func TestBundleFullScopeRecordMissingOrUnreadable(t *testing.T) {
+	t.Parallel()
+	t.Run("missing record", func(t *testing.T) {
+		in := stage(t, "cold", nil)
+		first := rebundle(t, in, bep.CacheEverything)
+		record := first.DiskCache + ".collected.json"
+		if err := os.Remove(record); err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		first.Results, first.Cache = filepath.Join(out, "results"), filepath.Join(out, "cache")
+		if _, err := bep.Bundle(first); err != nil {
+			t.Fatal(err)
+		}
+		requireFiles(t, "missing record's whole copy", payload(t, first.Cache), cacheFiles(t, first.DiskCache))
+	})
+	for _, data := range []string{"not JSON\n", "null\n", "{}\n"} {
+		t.Run(strings.TrimSpace(data), func(t *testing.T) {
+			in := stage(t, "cold", nil)
+			record := in.DiskCache + ".collected.json"
+			if err := os.WriteFile(record, []byte(data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := bep.Bundle(in)
+			if err == nil || !strings.Contains(err.Error(), "collection record") || !strings.Contains(err.Error(), record) {
+				t.Errorf("Bundle: %v, want a specific collection-record error", err)
+			}
+			got, err := os.ReadFile(record)
+			if err != nil || string(got) != data {
+				t.Errorf("unreadable record changed: %q (%v)", got, err)
+			}
+			requireBundleReportsMatchSource(t, in)
+		})
+	}
+	t.Run("record is a directory", func(t *testing.T) {
+		in := stage(t, "cold", nil)
+		record := in.DiskCache + ".collected.json"
+		if err := os.Mkdir(record, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bep.Bundle(in); err == nil || !strings.Contains(err.Error(), "collection record") {
+			t.Errorf("Bundle: %v, want a collection-record error", err)
+		}
+		if st, err := os.Stat(record); err != nil || !st.IsDir() {
+			t.Errorf("record directory changed: %v", err)
+		}
+		requireBundleReportsMatchSource(t, in)
+	})
+}
+
+func TestBundleCacheFailureKeepsValidatedResults(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{"cache output", "cache payload"} {
+		t.Run(fault, func(t *testing.T) {
+			in := stage(t, "cold", nil)
+			var before []byte
+			if fault == "cache output" {
+				if err := os.MkdirAll(in.Cache, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(in.Cache, "occupied"), []byte("keep\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// Keep the Unix socket path below its platform limit.
+				parent, err := os.MkdirTemp("", "bundle-cache-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.RemoveAll(parent) })
+				disk := filepath.Join(parent, "disk-cache")
+				copyTree(t, in.DiskCache, disk)
+				in.DiskCache = disk
+				first := in
+				out := t.TempDir()
+				first.Results, first.Cache = filepath.Join(out, "results"), filepath.Join(out, "cache")
+				if _, err := bep.Bundle(first); err != nil {
+					t.Fatal(err)
+				}
+				before, err = os.ReadFile(in.DiskCache + ".collected.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A socket faults the cache walk after output preparation, independently of
+				// permissions and of results collection.
+				listener, err := net.Listen("unix", filepath.Join(in.DiskCache, "cas", "socket"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer listener.Close()
+			}
+			if _, err := bep.Bundle(in); err == nil || !strings.Contains(err.Error(), "cache collection") {
+				t.Errorf("Bundle: %v, want a cache collection error", err)
+			}
+			requireBundleReportsMatchSource(t, in)
+			if before != nil {
+				after, err := os.ReadFile(in.DiskCache + ".collected.json")
+				if err != nil || !bytes.Equal(before, after) {
+					t.Errorf("failed cache collection advanced its record (%v)", err)
+				}
+			}
+		})
+	}
+}
+
+func requireBundleReportsMatchSource(t *testing.T, in bep.BundleInput) {
+	t.Helper()
+	want, err := bep.ReadFile(in.BEP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := bep.ReadArtifact(in.Results)
+	if err != nil {
+		t.Fatalf("cache failure lost validated results: %v", err)
+	}
+	if a.Manifest.Origin.BazelUUID != want.Started.UUID || !reflect.DeepEqual(a.Stream.TestResults, want.TestResults) {
+		t.Errorf("retained native results:\n%+v\nwant source invocation %s:\n%+v", a.Stream.TestResults, want.Started.UUID, want.TestResults)
+	}
+	for _, r := range want.TestResults {
+		for i, ref := range r.Outputs {
+			if ref.Kind != bep.FileURI {
+				t.Fatalf("source %s report %d is not the fixture's file URI: %+v", r.ID.Label, i, ref)
+			}
+			source := strings.TrimPrefix(ref.URI, "file://")
+			expected, err := os.ReadFile(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := a.ReadReport(r, i)
+			if err != nil || !bytes.Equal(got, expected) {
+				t.Errorf("retained %s result %+v report %d differs from source %s: %v", r.ID.Label, r.ID, i, source, err)
+			}
+		}
+	}
+}
+
+func writeCacheFile(t *testing.T, disk, rel, data string) {
+	t.Helper()
+	p := filepath.Join(disk, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// markBundleTestsServed changes only the execution state of the staging capture's test
+// spawns. Its build spawns still execute; the same test digests exist in the cold cache.
+func markBundleTestsServed(t *testing.T, logPath string) {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := dec.DecodeAll(data, nil)
+	dec.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	marked := 0
+	for len(raw) > 0 {
+		entry, n := protowire.ConsumeBytes(raw)
+		if n < 0 {
+			t.Fatal(protowire.ParseError(n))
+		}
+		raw = raw[n:]
+		var rewritten []byte
+		for len(entry) > 0 {
+			num, typ, tag := protowire.ConsumeTag(entry)
+			n := protowire.ConsumeFieldValue(num, typ, entry[tag:])
+			if n < 0 {
+				t.Fatal(protowire.ParseError(n))
+			}
+			field := entry[:tag+n]
+			if num == 7 && typ == protowire.BytesType {
+				spawn, _ := protowire.ConsumeBytes(entry[tag:])
+				if bytes.Contains(spawn, []byte(execlog.TestRunnerMnemonic)) {
+					spawn = protowire.AppendTag(slices.Clone(spawn), 12, protowire.VarintType)
+					spawn = protowire.AppendVarint(spawn, 1)
+					spawn = protowire.AppendTag(spawn, 11, protowire.BytesType)
+					spawn = protowire.AppendString(spawn, "disk cache hit")
+					field = protowire.AppendBytes(protowire.AppendTag(nil, 7, protowire.BytesType), spawn)
+					marked++
+				}
+			}
+			rewritten = append(rewritten, field...)
+			entry = entry[tag+n:]
+		}
+		out = protowire.AppendBytes(out, rewritten)
+	}
+	if marked != 2 {
+		t.Fatalf("marked %d staging test spawns, want 2", marked)
+	}
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	if err := os.WriteFile(logPath, enc.EncodeAll(out, nil), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

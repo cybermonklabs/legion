@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "shim",
@@ -49,7 +50,14 @@ go_test(
     ],
     data = [
         "//packages/daemon/internal/workspace:all_files",  # keep
-    ],
+    ] + select({
+        # childstarts_test.go's startwalk loads these roots only in a plain build.
+        "//bazel/go:race": [],
+        "//conditions:default": [
+            ":libraries_go_srcs",
+            "//:go_work",
+        ],
+    }),  # keep
     embed = [":shim"],
     # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
     # runner's module cache.
@@ -83,5 +91,15 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testexec",
+    ],
+)
+
+# startwalk's shim.Run and workspace.WarmCodegraphIndex roots and their imports.
+# keep
+go_srcs(
+    name = "libraries_go_srcs",
+    deps = [
+        ":shim",
+        "//packages/daemon/internal/workspace",
     ],
 )

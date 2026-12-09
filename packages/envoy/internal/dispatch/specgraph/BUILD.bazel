@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "specgraph",
@@ -93,7 +94,9 @@ go_test(
         "yamlinput_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":library_go_srcs",  # keep
         ":specgraph",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
     embed = [":specgraph"],
@@ -114,6 +117,13 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# The dependency-boundary and member checks list this library and its imports.
+# keep
+go_srcs(
+    name = "library_go_srcs",
+    deps = [":specgraph"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

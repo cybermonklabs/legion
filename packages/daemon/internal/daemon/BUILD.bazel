@@ -88,6 +88,7 @@ go_library(
         "specs.go",
         "stallbackstop.go",
         "startclaim.go",
+        "step_commits.go",
         "stranded.go",
         "supervisor.go",
         "task_text_send.go",
@@ -276,6 +277,7 @@ go_test(
         "claims_to_refresh_test.go",
         "clean_session_stop_test.go",
         "clonecredential_test.go",
+        "close_notice_test.go",
         "close_scratch_dispatch_test.go",
         "commit_outcome_backfill_owner_test.go",
         "commit_outcome_news_owner_test.go",
@@ -779,6 +781,8 @@ go_test(
         "status_scratch_dispatch_test.go",
         "step_agent_lock_test.go",
         "step_agent_test.go",
+        "step_commits_scratch_dispatch_test.go",
+        "step_commits_test.go",
         "step_line_test.go",
         "step_models_live_test.go",
         "step_models_test.go",
@@ -832,6 +836,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/contracts:files_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -1020,17 +1025,18 @@ go_test_part(
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
-    "//:bun.lock",
-    "//:package.json",
-    "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
-    "//packages/envoy-client:tree",
+    # Pack loads every workspace; only the plugins being packed need packaging fields whole.
+    "//:bun_workspace_fields",
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
     "//packages/pi-envoy:tree",
     "//packages/pi-legion:tree",
-    "//packages/pi-shared:tree",
-    "//patches:tree",
+    "//packages/pi-shared:srcs",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 
@@ -1081,6 +1087,7 @@ go_test_part(
     ],
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
+        "//:go_work",
         "//packages/claude-envoy:tree",
         "//packages/envoy:envoy_stack_go_srcs",
         "//scripts:e2e/step-models-check.sh",

@@ -1,0 +1,68 @@
+{
+  "ci_base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "registry_mode": "head",
+  "shard": [
+    {
+      "architecture": "x86-64",
+      "entry": "x86-64-1",
+      "groups": [
+        {
+          "command": "build",
+          "configuration": "build",
+          "count": 1,
+          "flags": [
+            "--lockfile_mode=off",
+            "--symlink_prefix=/",
+            "--jobs=1",
+            "--local_test_jobs=1",
+            "--local_resources=cpu=2",
+            "--local_resources=memory=2048",
+            "--nozip_undeclared_test_outputs",
+            "--nobuild_event_json_file_path_conversion",
+            "--build_event_json_file=/capture/repository/tools/bazelci/testdata/bazel/repair-one/audit-fixed/bep.json",
+            "--execution_log_compact_file=/capture/repository/tools/bazelci/testdata/bazel/repair-one/audit-fixed/execution-log.binpb.zst",
+            "--local_resources=cpu=1",
+            "--local_resources=memory=1536",
+            "--spawn_strategy=local",
+            "--disk_cache=/capture/scratch/repair-one/warm-disk"
+          ],
+          "labels_file": "build.txt",
+          "startup_flags": [
+            "--batch",
+            "--output_user_root=/capture/output-user-root",
+            "--host_jvm_args=-Xmx768m"
+          ]
+        },
+        {
+          "command": "test",
+          "configuration": "test",
+          "count": 1,
+          "flags": [
+            "--lockfile_mode=off",
+            "--symlink_prefix=/",
+            "--jobs=1",
+            "--local_test_jobs=1",
+            "--local_resources=cpu=2",
+            "--local_resources=memory=2048",
+            "--nozip_undeclared_test_outputs",
+            "--nobuild_event_json_file_path_conversion",
+            "--build_event_json_file=/capture/repository/tools/bazelci/testdata/bazel/repair-one/audit-fixed/bep.json",
+            "--execution_log_compact_file=/capture/repository/tools/bazelci/testdata/bazel/repair-one/audit-fixed/execution-log.binpb.zst",
+            "--local_resources=cpu=1",
+            "--local_resources=memory=1536",
+            "--spawn_strategy=local",
+            "--disk_cache=/capture/scratch/repair-one/warm-disk"
+          ],
+          "labels_file": "test.txt",
+          "startup_flags": [
+            "--batch",
+            "--output_user_root=/capture/output-user-root",
+            "--host_jvm_args=-Xmx768m"
+          ]
+        }
+      ],
+      "runs_on": "ubuntu-24.04"
+    }
+  ]
+}

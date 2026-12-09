@@ -49,9 +49,8 @@ _LONG = [
 # runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
 # runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
 # it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
-# are unset. test/route-answers.ts, which most suites import, reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# are unset.
+# test/route-answers.ts reads the OpenAPI document assembled from the committed entries.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -71,9 +70,8 @@ bun_test(
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the test script's second run (`bun run
-# test:long`), as bun_test, with the API document assembled as for bun_test (GEN_API).
-# dispatch-askgate.test.ts runs Node.js for its shell-escape cases: the pinned Node.js the target
-# holds, first on its PATH (bazel/tools/defs.bzl).
+# test:long`), as bun_test. dispatch-askgate.test.ts runs Node.js for its shell-escape cases: the
+# pinned Node.js the target holds, first on its PATH (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test_long",
     timeout = "long",
@@ -193,8 +191,7 @@ bun_test(
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the fixture CI job's
 # results through ci-report, the two files below, which build ci-report and spec-check beside the
-# broker's stack. ci-report.live.test.ts imports test/route-answers.ts, so the copy assembles the
-# API document first (GEN_API).
+# broker's stack.
 bun_test(
     name = "bun_test_ci_report",
     srcs = [

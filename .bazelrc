@@ -56,9 +56,14 @@ build:ci --lockfile_mode=error
 # CI reads each test's result back from the remote cache where a run already passed the same
 # inputs: setup-bazel's ~/.bazelrc names the cache, and a job without one runs every test.
 # The daily audit mode (a scheduled run of ci.yaml, or a dispatch with its `audit` input) runs with
-# --config=ci --config=audit: every action runs again and no result is read from a cache, so the
-# run compares what it gets with what the cache holds for the same inputs.
+# --config=ci --config=audit, whose flags read no action result from the remote or disk cache and
+# no cached test result. They do not clear the output base's own action state, so an action an
+# earlier command of the job already ran would not run again: bazel-shards run --audit runs a
+# synchronous `bazel clean` before each configuration group, and passes these flags again after
+# the group's own, so every action runs again and the run compares what it gets with what the
+# cache holds for the same inputs.
 build:audit --noremote_accept_cached
+build:audit --disk_cache=
 test:audit --nocache_test_results
 # A failing test's whole log in the job's log, and not only in its job's bazel-results-* artifact:
 # --test_output=errors prints the log of each test that failed and of no other, and the default
@@ -118,9 +123,9 @@ test:ci --test_env=GOTOOLCHAIN
 # GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
 # setup-bazel exports the GOROOT of the Go SDK Bazel fetched, which it puts on PATH.
 test:ci --test_env=GOROOT
-# The release builds (bazel/dispatch/defs.bzl, whose action takes the default shell environment)
-# read the same module cache and Bun's install cache, which main's go-modules and bun-cache fills
-# hold for each pinned release, through the same proxy and toolchain rule.
+# The release builds (bazel/dispatch/defs.bzl) and GoReleaseNotices actions (bazel/go/release.bzl)
+# take the default shell environment and read the same module cache through the same proxy and
+# toolchain rule. Release builds also read Bun's install cache, filled for each pinned release.
 build:ci --action_env=GOMODCACHE
 build:ci --action_env=BUN_INSTALL_CACHE_DIR
 build:ci --action_env=GOPROXY

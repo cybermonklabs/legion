@@ -31,10 +31,17 @@ on:
 permissions:
   contents: read
 
+# Use the installed, pinned Go SDK rather than allowing go run to fetch another toolchain.
+env:
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
+
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # Four step limits (3 + 2 + 2 + 2 minutes), plus one minute for setup and cleanup.
+    # Setup (2 min), preparation (3 min) and Build (3 min) have individual caps.
+    # The 10-minute job cap also bounds checkout, Buildx, probe and artifact handover;
+    # the step caps are failure bounds, not additive reservations.
     timeout-minutes: 10
     env:
       # A local Docker export name, never a registry input.
@@ -62,6 +69,22 @@ jobs:
           )
           printf '%s\n' "$output" | tee -a "$GITHUB_OUTPUT"
 
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        timeout-minutes: 2
+        with:
+          job: browser-image
+          restore-go-caches: 'false'
+          restore-fills: 'false'
+
+      - name: Prepare pinned browser inputs
+        id: browser_inputs
+        timeout-minutes: 3
+        run: |
+          GOWORK=off go run -C tools ./bazelci/cmd/browser-inputs prepare \
+            --lock ../.github/docker/browser-packages.lock.json --ci-tools ../.github/ci-tools.yaml \
+            --out "$RUNNER_TEMP/browser-inputs"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
@@ -84,6 +107,7 @@ jobs:
         with:
           context: .github/docker
           file: .github/docker/browser.Dockerfile
+          build-contexts: browser_inputs=${{ runner.temp }}/browser-inputs
           platforms: linux/amd64
           provenance: false
           labels: legion.browser-image.source-sha256=${{ steps.row.outputs.source }}

@@ -1,3 +1,7 @@
+load(":release.bzl", "release_checks")
+
+release_checks()
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -5,9 +9,19 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The race build of a Go rule: the race configuration of .bazelrc (build:race), or a go_test whose
+# race attribute is "on" (rules_go's transition sets the flag for the target itself). A target
+# whose reads differ in that build selects on it.
+config_setting(
+    name = "race",
+    flag_values = {"@rules_go//go/config:race": "True"},
+    visibility = ["//visibility:public"],
+)
+
 # The status command of daemon-go's merge-order targets (--workspace_status_command), which the
 # flags of their configuration in .github/ci/configurations.json name, held by the step target
-# //.github/ci/jobs:daemon-go_steps, and which scripts/daemon-contract-order.test.sh tests.
+# //.github/ci/jobs:daemon-go_steps.
+# scripts/daemon-contract-order.test.sh tests the adapter.
 # keep
 exports_files(
     ["contract-order-status.sh"],
@@ -17,7 +31,7 @@ exports_files(
     ],
 )
 
-# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin step to the build tags
+# The macros go-tagged-tests.test.sh reads, which holds the go_vet_darwin step to the build tags
 # go_build_tags.py prints.
 exports_files(
     ["defs.bzl"],
@@ -28,5 +42,15 @@ exports_files(
 # keep
 exports_files(
     ["test-report.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# Patches applied to the existing go_deps repositories after their BUILD files are generated.
+# keep
+exports_files(
+    [
+        "auth-source-inputs.patch",
+        "storage-conformance-inputs.patch",
+    ],
     visibility = ["//visibility:public"],
 )

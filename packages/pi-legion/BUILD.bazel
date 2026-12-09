@@ -125,10 +125,7 @@ _LANE_TOOLS = [
 # test-timings.json; timeouts and preloads from bunfig.toml). Its *-omp.test.ts files run the
 # pinned Oh My Pi (LEGION_TEST_OMP), extensions/legion.test.ts jj, and the skill scenarios the go
 # of the Go SDK the lane holds: the lane holds all three (bazel/tools/defs.bzl).
-# scripts/skill-scenarios/controller-p0.test.ts reads both Dispatch OpenAPI documents
-# (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
-# from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
-# both).
+# controller-p0.test.ts reads both OpenAPI documents, assembled after the copy's commit.
 bun_test(
     name = "bun_test",
     timeout = "eternal",

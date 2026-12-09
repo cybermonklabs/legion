@@ -29,6 +29,8 @@ go_test(
         "mock_test.go",
         "server_test.go",
     ],
+    # The temporary standard-library-only main is built from the checkout's directory.
+    data = ["//:go_work"],  # keep
     embed = [":mcpbridge"],
     # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
     # in the checkout (testcheckout), with the runner's module cache.

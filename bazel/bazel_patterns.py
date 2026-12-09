@@ -38,11 +38,11 @@ class ConfigurationsFailed(Exception):
 
 
 def pattern_sets(root):
-    """(job, unit, patterns, configuration) for each pattern set of the configurations file under
-    root, in the file's order: job and unit are the set's `from`, and configuration is the
-    configuration that holds the set (tools/bazelci/cmd/bazel-shards's package doc says what each
-    field is). ConfigurationsFailed where the file cannot be read, or where a set's `from` is no
-    `<job>/<unit>` or its patterns name no target, with every such set named."""
+    """(job, unit, patterns, pattern_set, configuration) for each pattern set of the configurations
+    file under root, in the file's order: job and unit are the set's `from`, patterns is its
+    target-pattern list, pattern_set is the complete set object, and configuration holds it.
+    ConfigurationsFailed where the file cannot be read, a set's `from` is no `<job>/<unit>`, or
+    its patterns name no target, with every such set named."""
     path = os.path.join(root, CONFIGURATIONS)
     try:
         with open(path, encoding="utf-8") as handle:
@@ -61,7 +61,7 @@ def pattern_sets(root):
             elif not patterns or patterns[0].startswith("-"):
                 problems.append(f"{where}: its patterns name no target")
             else:
-                found.append((match.group(1), match.group(2), patterns, configuration))
+                found.append((match.group(1), match.group(2), patterns, pattern_set, configuration))
     if problems:
         raise ConfigurationsFailed(f"{CONFIGURATIONS}: " + "; ".join(problems))
     return found
@@ -107,13 +107,46 @@ def query(text, output="label"):
     return list(query_lines(text, output=output))
 
 
-def expression(patterns):
-    """The patterns as one query, read left to right as a command line reads them."""
+def query_rules(text, fields):
+    """Rules keyed by label, retaining their kind and the requested string-list attributes.
+    Stream one rule at a time; callers that only need tags do not retain sources or data."""
+    rules = {}
+    for line in query_lines(text, output="streamed_jsonproto"):
+        target = json.loads(line)
+        rule = target.get("rule")
+        if target.get("type") != "RULE" or not rule:
+            continue
+        attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
+                      if a["name"] in fields}
+        rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in fields}}
+    return rules
+
+
+def expression(patterns, target_tag=None):
+    """The patterns as one query, optionally restricted to one exact Bazel target tag."""
     text = ""
     for pattern in patterns:
         word = json.dumps(pattern[1:] if pattern.startswith("-") else pattern)
         text = f"({text} {'-' if pattern.startswith('-') else '+'} {word})" if text else word
+    if target_tag:
+        tag = rf"[\[ ]{target_tag}[,\]]"
+        text = f'attr(tags, "{tag}", {text})'
     return text
+
+
+def named_labels(configuration):
+    """Positive, non-wildcard labels across all sets, as Configuration.NamedLabels reads them."""
+    named = set()
+    for pattern_set in configuration["pattern_sets"]:
+        for pattern in pattern_set["patterns"]:
+            if pattern.startswith("-") or "..." in pattern:
+                continue
+            package, colon, name = pattern.partition(":")
+            if not colon:
+                name = package.rsplit("/", 1)[-1]
+            if name not in ("all", "*", "all-targets", ""):
+                named.add(f"{package}:{name}")
+    return named
 
 
 def path_of(label):
@@ -176,3 +209,12 @@ class Graph:
                 return None
             held = held - named if negative else held | named
         return held
+
+    def tests(self, patterns, named, manual):
+        """Test labels requested for execution or compilation, with the planner's manual rule.
+        A suite or an unfamiliar pattern falls back to Bazel; an unreadable query raises
+        QueryFailed. `named` spans the configuration, not just this pattern set."""
+        labels = self.evaluate(patterns, every_positive_names=True)
+        if labels is None:
+            labels = set(query(f"tests({expression(patterns)})"))
+        return labels - (manual - named)

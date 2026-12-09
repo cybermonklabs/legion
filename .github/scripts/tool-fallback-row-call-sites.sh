@@ -51,8 +51,10 @@ for row in $rows; do
   # ci_tools_* call that names it, the `row=` an action or the Mac bootstrap assigns where the
   # call site names the row through a variable, and the ci_tool's actual `rows` dictionary.
   # Match each row's whole name, so jj-aarch64 cannot count as a reader of jj.
+  row_pattern=$(printf '%s' "$row" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
   readers=$( {
-    grep -rn -- "$row" .github/actions .github/scripts/ci-tools-proof.sh \
+    grep -rnE -- "(^|[^[:alnum:]_-])${row_pattern}([^[:alnum:]_-]|$)" \
+      .github/actions .github/scripts/ci-tools-proof.sh \
       .github/scripts/bootstrap-bazel-macos.sh | grep -E 'ci_tools_|row=' || true
     while IFS=$'\t' read -r name site; do
       if [ "$name" = "$row" ]; then printf '%s\n' "$site"; fi

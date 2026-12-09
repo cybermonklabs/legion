@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part", "go_test_report")
+load("//bazel/go:host.bzl", "host_go_commands")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
@@ -377,7 +378,10 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        ":host_builds",  # keep
+        "//:go_work",  # keep
         "//packages/contracts:fixtures/short-thumbprint.json",  # keep
+        "//packages/envoy/cmd/cipher/builds/describe",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
@@ -390,6 +394,7 @@ go_test(
     tools = ["go"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/cmd/cipher/builds",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -577,6 +582,21 @@ go_srcs(
         ":cipher",
         "//packages/envoy/cmd/cipherd",
     ],
+)
+
+# The same constructors the two owning tests call, transported across the module boundary.
+# keep
+host_go_commands(
+    name = "host_builds",
+    command = {
+        "directory": "packages/envoy/cmd/cipher",
+        "describe": [
+            "go",
+            "run",
+            "./builds/describe",
+        ],
+    },
+    holder = "cipher_test",
 )
 
 # This BUILD file, which //.github/scripts:go_cpu_record_test reads for the target

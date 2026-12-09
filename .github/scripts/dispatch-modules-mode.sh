@@ -16,6 +16,10 @@
 #     packages/envoy/internal/dispatch/tables/lint-packages.txt: check --exact.
 #   * pull_request, any other change: check.
 #   * merge_group and every other event: check.
+#   * a run with no base (CI_COMPARISON_KIND=none, the explicit no-base fact of a local plan with
+#     no base, which the lint-base configuration passes): check, whatever the event. With no base
+#     there is no change to read, so the script reads no event, fetches nothing and never chooses
+#     check --exact or skips the check.
 # A manifest's name alone is no move: without registry_test.go at the head nothing holds the tree
 # to the map, and a pull request that adds a manifest would skip check --exact.
 #
@@ -27,12 +31,10 @@
 # let a change to an output pass on its decisions alone. Any other command that fails exits with
 # that command's status, so the collection that runs it fails closed.
 #
-# Its input: GITHUB_EVENT_NAME, the event, which lint-inputs collect sets from its --event when it
-# runs this script in its private repository of H
-# (`tools/bazelci/cmd/lint-inputs/lint-inputs.sh#cmd_collect`); the boundary target reads the
-# choice that collection recorded, and no event. Stdout holds `check --exact` or `check` and
-# nothing else. Every message goes to stderr: the line that names the choice and why, a refusal as
-# an ::error line, and git's own output.
+# Its inputs are the explicit CI_COMPARISON_KIND=none fact, or GITHUB_EVENT_NAME,
+# which lint-inputs collect sets from its --event in its private repository of H.
+# The boundary target reads the recorded choice and no caller event.
+# Stdout holds only `check --exact` or `check`; diagnostics go to stderr.
 #
 # Run inside the checkout: .github/scripts/dispatch-modules-mode.sh
 # Its tests are in dispatch-modules-mode.test.sh, whose target
@@ -40,6 +42,15 @@
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [ -n "${CI_COMPARISON_KIND+set}" ]; then
+  if [ "$CI_COMPARISON_KIND" != none ]; then
+    echo "::error file=.github/scripts/dispatch-modules-mode.sh::CI_COMPARISON_KIND is '$CI_COMPARISON_KIND': a plan with no base passes none, and a plan with a base passes no CI_COMPARISON_KIND" >&2
+    exit 2
+  fi
+  echo "dispatch-modules mode: check: this run has no base (CI_COMPARISON_KIND=none), so it reads no change against one and no event" >&2
+  echo check
+  exit 0
+fi
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 
 if [ "$event" != pull_request ]; then

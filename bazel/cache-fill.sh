@@ -20,11 +20,11 @@
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
 #       --config=ci --keep_going --nobuild //...` (covering changes, lint's graph queries and every
 #       non-manual target under the default configuration) and `--nobuild` for every distinct
-#       --config=<x> set of the configurations of that architecture (over the union of their
-#       pattern sets, covering manual targets and tag-gated dependencies), executing zero build
-#       actions. Any failure exits 1, so the workflow saves nothing and keeps main's last good
-#       entry. Then keeps only repository cache entries read or written by this run (newer than the
-#       moment this verb started), and, where REPO_CONTENTS_CACHE names one, only the repository
+#       --config=<x> set of that architecture (over the union of their pattern sets, covering
+#       manual targets), executing zero build actions. Any failure exits 1, so the workflow saves
+#       nothing and keeps main's last good entry. Then keeps only repository cache entries read or
+#       written by this run (newer than the moment this verb started), and, where REPO_CONTENTS_CACHE
+#       names one, only the repository
 #       contents cache's entries this run read or wrote: Bazel 8.9.0 touches an entry's
 #       <uuid>.recorded_inputs file on each fetch that reads it and writes it with the entry. It
 #       prints both caches' sizes (to $GITHUB_STEP_SUMMARY too where it is set).
@@ -108,8 +108,8 @@ for configuration in found:
 if not has_changes and not groups:
     fail(f"no job restores Bazel caches on {want_os}/{want_arch}, so there is nothing to fill")
 
-# Batch the pattern sets that share a --config set into one analysis, except that each set with a
-# `-pattern` after the first runs alone, so no set's subtraction removes another set's targets.
+# Batch the sets that share --config into one analysis, except that each set with a `-pattern`
+# after the first runs alone, so no subtraction removes another set's targets.
 batches = []
 for configs, items in sorted(groups.items()):
     base_name = ",".join(c.removeprefix("--config=") for c in configs) or "default"

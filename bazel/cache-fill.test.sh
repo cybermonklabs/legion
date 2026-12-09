@@ -79,13 +79,18 @@ FIXTURE_CONFIGURATIONS='{"configurations": [
   {"name": "arm64", "architecture": "arm64", "job": "shard", "command": "test", "flags": [],
    "pattern_sets": [{"from": "envoy-go/legs", "patterns": ["//packages/envoy/..."]}]},
   {"name": "arm64-natslive", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=natslive"],
-   "pattern_sets": [{"from": "envoy-go/natslive", "patterns": ["//packages/envoy/live/..."]}]}
+   "pattern_sets": [{"from": "envoy-go/natslive", "patterns": ["//packages/envoy/live/..."]}]},
+  {"name": "arm64-release-builds", "architecture": "arm64", "job": "shard", "entry": "arm64-release-builds", "command": "build", "flags": [],
+   "pattern_sets": [
+     {"from": "release/builds", "target_tag": "release-cross-build", "patterns": ["//packages/release/..."]}]},
+  {"name": "arm64-release-notices", "architecture": "arm64", "job": "shard", "entry": "arm64-release-notices", "command": "build", "flags": [],
+   "pattern_sets": [{"from": "release/notices", "patterns": ["//bazel/go:release_notices"]}]}
 ]}'
 
 echo "case: platforms emits one entry per architecture the configurations and the changes job name"
 root=$(make_fixture configurations "$FIXTURE_CONFIGURATIONS")
 plats=$(cd "$root" && bazel/cache-fill.sh platforms)
-check "emits 2 platforms for 5 configurations and changes" "$(is "$(jq 'length' <<<"$plats")" 2)"
+check "emits 2 platforms across all configurations and changes" "$(is "$(jq 'length' <<<"$plats")" 2)"
 check "platforms are Linux/ARM64 on ubuntu-24.04-arm and Linux/X64 on ubuntu-24.04" \
   "$(is "$(jq -c '[.[] | [.os, .arch, .runner]]' <<<"$plats")" '[["Linux","ARM64","ubuntu-24.04-arm"],["Linux","X64","ubuntu-24.04"]]')"
 x64_only=$(make_fixture x64-only '{"configurations": [{"name": "x86-64", "architecture": "x86-64", "job": "shard", "command": "test", "flags": [], "pattern_sets": [{"from": "a/a", "patterns": ["//a/..."]}]}]}')
@@ -140,6 +145,8 @@ calls=$(cat "$log")
 check "the ARM64 fill analyses its own --config=natslive" \
   "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --config=natslive --target_pattern_file=')"
 check "  and no X64 configuration's --config=race" "$(is "$(contains "$calls" '--config=race')" false)"
+check "the default batch includes the release packages and manual notices aggregate together" \
+  "$(contains "$calls" '^PATTERNS: //packages/envoy/\.\.\. //packages/release/\.\.\. //bazel/go:release_notices$')"
 
 echo "case: repository fails on a platform with no jobs or when bazel fails"
 status=0

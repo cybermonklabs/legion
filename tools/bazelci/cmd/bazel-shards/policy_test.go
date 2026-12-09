@@ -39,7 +39,9 @@ var slowSuites = map[string]string{
 // request's plan, whatever its labels, lanes or approval, and in every full run's, while a set
 // named worker-image/worker-image that does not declare the field is in every plan; a fast set on
 // either side of a set the plan leaves out stays; no plan changes the configurations it reads;
-// and the flags of every retained group and the Dispatch admission evidence stay unchanged.
+// and the flags of every retained group and the Dispatch admission evidence stay unchanged. A
+// local plan with --no-base requests what a local plan with a base requests, the configurations
+// that read the base among them, whose groups alone pass the no-base fact in place of the base.
 func TestPlanRunPolicy(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	writePreviousPin(t, root, strings.Repeat("a", 40))
@@ -127,7 +129,19 @@ func TestPlanRunPolicy(t *testing.T) {
 	requestedBy[[2]string{"around", "//around:between"}] = ""
 	requestedBy[[2]string{"around", "//around:envoy_go"}] = "envoy_go"
 	requestedBy[[2]string{"around", "//around:after"}] = ""
-	file.Configurations = append(file.Configurations, mixed, image, named, around)
+	// Two configurations that read the base, a shard's and a lint configuration's: every plan
+	// requests them, a plan with no base too.
+	readsShard := configurations.Configuration{Name: "arm64-reads-base", Architecture: "arm64", Job: "shard", Command: "test",
+		Flags:       []string{"--test_timeout=900", baseFlag, "--test_env=REGISTRY_MODE"},
+		PatternSets: []configurations.PatternSet{{From: "registry/registry", Patterns: []string{"//registry:registry_test"}}}}
+	readsLint := configurations.Configuration{Name: "lint-reads-base", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{baseFlag},
+		PatternSets: []configurations.PatternSet{{From: "lint/base-reading-steps", Patterns: []string{"//lint:contract", "//lint:boundary"}}}}
+	answer(readsShard, 0)
+	answer(readsLint, 0)
+	requestedBy[[2]string{readsShard.Name, "//registry:registry_test"}] = ""
+	requestedBy[[2]string{readsLint.Name, "//lint:contract"}] = ""
+	requestedBy[[2]string{readsLint.Name, "//lint:boundary"}] = ""
+	file.Configurations = append(file.Configurations, mixed, image, named, around, readsShard, readsLint)
 	// wanted says whether a plan requests the pair: a full run requests every pair, an approval
 	// every held-back suite's, a pull request the suite of its lane, and none of them but a full
 	// run a full_runs_only set's.
@@ -157,7 +171,7 @@ func TestPlanRunPolicy(t *testing.T) {
 		name, event, state, association, userType string
 		labels                                    []string
 		inputs                                    map[string]any
-		full, approval, none                      bool
+		full, approval, none, noBase              bool
 		lane                                      string
 	}{
 		{name: "plain PR", event: "pull_request"},
@@ -178,6 +192,8 @@ func TestPlanRunPolicy(t *testing.T) {
 		{name: "merge group", event: "merge_group", full: true},
 		// A local plan names no event and no payload.
 		{name: "local plan with no event", full: true},
+		// A local plan with --no-base requests the same targets.
+		{name: "local plan with no base", full: true, noBase: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			labels := []map[string]string{}
@@ -194,7 +210,12 @@ func TestPlanRunPolicy(t *testing.T) {
 			}
 			writeJSON(t, event, payload)
 			out := filepath.Join(t.TempDir(), "plan.json")
-			args := []string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}
+			args := []string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--registry-mode", "head", "--out", out}
+			if tc.noBase {
+				args = append(args, "--no-base")
+			} else {
+				args = append(args, "--base", "HEAD^")
+			}
 			if tc.event != "" {
 				args = append(args, "--event-name", tc.event, "--event-path", event)
 			}
@@ -237,10 +258,22 @@ func TestPlanRunPolicy(t *testing.T) {
 			for _, entry := range p.entries() {
 				for _, group := range entry.Groups {
 					at := slices.IndexFunc(file.Configurations, func(c configurations.Configuration) bool { return c.Name == group.Configuration })
-					if !slices.Equal(group.Flags, file.Configurations[at].Flags) {
-						t.Errorf("%s changed flags: %v", group.Configuration, group.Flags)
+					want := slices.Clone(file.Configurations[at].Flags)
+					var mark *comparison
+					if tc.noBase && slices.Contains(want, baseFlag) {
+						want[slices.Index(want, baseFlag)] = noBaseFlag
+						mark = noComparison()
+					}
+					if !slices.Equal(group.Flags, want) || !reflect.DeepEqual(group.Comparison, mark) {
+						t.Errorf("%s: flags %q, comparison %+v; want %q, %+v", group.Configuration, group.Flags, group.Comparison, want, mark)
 					}
 				}
+			}
+			if wantNamed := []string{"arm64-reads-base", "lint-reads-base"}; tc.noBase && !slices.Equal(p.NoBaseConfigurations, wantNamed) {
+				t.Errorf("no_base_configurations %q; want %q", p.NoBaseConfigurations, wantNamed)
+			}
+			if !tc.noBase && (p.Comparison != nil || p.NoBaseConfigurations != nil || !fullCommit.MatchString(p.CIBaseSHA)) {
+				t.Errorf("a plan with a base holds comparison %+v, no_base_configurations %q, ci_base_sha %q", p.Comparison, p.NoBaseConfigurations, p.CIBaseSHA)
 			}
 			if !reflect.DeepEqual(p.DispatchAdmission, admission) {
 				t.Errorf("dispatch admission %+v; want %+v", p.DispatchAdmission, admission)

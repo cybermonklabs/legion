@@ -78,7 +78,7 @@
 #      any download to that row's digest, so another version's download fails rather than runs.
 #      A .bazelversion with no bazel row, or a bazel row with no readable, nonempty .bazelversion,
 #      is refused too. Darwin and -aarch64 rows carry the base row's version.
-#      The crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp
+#      The crane, changie, elan, pulumi-cli, temurin-jre, mise, jj, uv, omp
 #      and bazelisk rows are their own pins. The worker image takes its pins of mise, jj, uv, Oh
 #      My Pi, bazelisk and Bazel from these rows too: its Dockerfile declares them as ARGs with no
 #      default and each build passes the values `bazel-pins build-args` reads here.

@@ -10,7 +10,14 @@
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+
+FROM go-base AS release-go
+RUN --mount=type=bind,source=tools/bazelci/cmd/release-go/main.go,target=/tmp/release-go.go \
+    GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS= \
+    go build -trimpath -o /release-go /tmp/release-go.go
+
+FROM go-base AS build
 
 WORKDIR /src
 
@@ -37,8 +44,9 @@ COPY packages/envoy/internal/logging ./internal/logging
 
 # /out/THIRD_PARTY_NOTICES: the licenses of what envoy-merge-window compiles in, the Go standard
 # library and runtime among them. Fails the build when a license cannot be determined.
-RUN mkdir -p /out \
-    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -trimpath -o /out/envoy-merge-window ./cmd/merge-window \
+RUN --mount=type=bind,from=release-go,source=/release-go,target=/usr/local/bin/release-go \
+    mkdir -p /out \
+    && RELEASE_GO_DIR=/src release-go build merge-window-image "linux/$(go env GOARCH)" merge-window /out/envoy-merge-window \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices ./cmd/merge-window \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion merge window worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \

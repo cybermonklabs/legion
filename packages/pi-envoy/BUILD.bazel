@@ -41,9 +41,8 @@ _TEST_DATA = _PACK_DATA + [
 # configuration in .github/ci/configurations.json, x86-64, passes as a fixed --test_env value
 # (.github/ci-notes/ci.md#the-services-every-shard-job-starts). The Docker row talks to the
 # runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
-# does. @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import,
-# reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# does.
+# route-answers.ts reads the OpenAPI document assembled from the committed entries.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -91,8 +90,6 @@ bun_script_test(
 # The envoy-session-stall pattern set's stall test of
 # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
 # the script's own is the suite's guard: bun takes the last `--timeout` of its command line.
-# envoy.test.ts imports route-answers, so the copy assembles the API document first, as for
-# bun_test (GEN_API).
 bun_test(
     name = "bun_test_stall",
     srcs = ["extensions/envoy.test.ts"],

@@ -1,10 +1,9 @@
 name: Build CI Image
 
-# Builds and publishes the CI images .github/scripts/ci_images.py's BUILT_IMAGES assigns to this
-# workflow, currently pgvector-textsearch, whether or not their `built:` row is written yet.
-# Each ci.yaml caller passes the Dockerfile, its context and its own job id. The metadata also
-# selects the native platform legs. The browser image has its own build-only workflow and
-# main-only publisher; this workflow refuses its Dockerfile before any publication.
+# The main-only PostgreSQL publisher calls this workflow with its registered Dockerfile,
+# context and job id. Each native build leg prepares its locked original archives before Docker.
+# Browser publication uses browser-image.yaml and browser-image-publish.yaml independently.
+# .github/scripts/ci_images.py owns the registered recipe label and native platforms.
 # A push that changes a recipe builds and pushes its image, and a later push writes the digest
 # this run prints into the row. A published digest is reused only when its label matches this
 # tree's recipe.
@@ -35,9 +34,7 @@ on:
       ref:
         description: Image reference pinned by that digest
         value: ${{ jobs.publish.outputs.ref }}
-  # A direct dispatch builds the pgvector-textsearch image by default and skips the ci-ok report,
-  # because it passes no ci-ok-changes. The browser image is built by browser-image.yaml and
-  # published from main by browser-image-publish.yaml.
+  # Direct dispatch uses the same native PostgreSQL build as the main-only caller.
   workflow_dispatch:
     inputs:
       dockerfile:
@@ -72,15 +69,10 @@ jobs:
       contents: read
       actions: read
       checks: write
-    # The commit each job checks out: the PR head on a pull request (github.sha would be the
-    # ephemeral merge commit there), the triggering commit on every other event, where no
-    # pull_request payload exists. Each job that checks out names it itself, as worker-image.yaml's
-    # build job does: held at workflow level, CodeQL's actions/cache-poisoning/poisonable-step
-    # query read it as a checkout of a pull request's code in workflow_dispatch's default-branch
-    # context, which it never is, since a dispatch carries no pull_request payload and takes
-    # github.sha.
+    # The entry guard admits only a push or direct dispatch at refs/heads/main.
+    # Every job checks out that triggering main commit, never a pull-request head.
     env:
-      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      BUILT_SHA: ${{ github.sha }}
     outputs:
       publish: ${{ steps.decide.outputs.publish }}
       registry: ${{ steps.row.outputs.registry }}
@@ -90,6 +82,19 @@ jobs:
       platforms: ${{ steps.row.outputs.platforms }}
       image-key: ${{ steps.row.outputs.image-key }}
     steps:
+      - name: Require a main publication entry
+        env:
+          PUBLISH_EVENT: ${{ github.event_name }}
+          PUBLISH_REF: ${{ github.ref }}
+        run: |
+          case "$PUBLISH_EVENT:$PUBLISH_REF" in
+            push:refs/heads/main|workflow_dispatch:refs/heads/main) ;;
+            *)
+              echo "::error::CI image publication requires a push or dispatch at refs/heads/main; received $PUBLISH_EVENT:$PUBLISH_REF" >&2
+              exit 1
+              ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILT_SHA }}
@@ -168,7 +173,9 @@ jobs:
     # plus 53 s x 1.15 (61 s) is 361 s, rounded up to 7 minutes.
     timeout-minutes: 7
     env:
-      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
+      BUILT_SHA: ${{ github.sha }} # prepare says why
+      GOPROXY: https://proxy.golang.org
+      GOTOOLCHAIN: local
     permissions:
       contents: read
       packages: write
@@ -179,6 +186,23 @@ jobs:
         with:
           ref: ${{ env.BUILT_SHA }}
           persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Prepare pinned PostgreSQL inputs
+        timeout-minutes: 3
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          CONTEXT: ${{ inputs.context }}
+        run: |
+          GOWORK=off go run -C tools ./bazelci/cmd/browser-inputs prepare \
+            --lock "../$CONTEXT/packages-${PLATFORM#linux/}.lock.json" \
+            --ci-tools ../.github/ci-tools.yaml --out "$RUNNER_TEMP/pgvector-textsearch-inputs"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
@@ -208,6 +232,7 @@ jobs:
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
+          build-contexts: pgvector_textsearch_inputs=${{ runner.temp }}/pgvector-textsearch-inputs
           platforms: ${{ matrix.platform }}
           provenance: false
           # A revision or version label would move the digest even for an unchanged recipe.
@@ -263,7 +288,7 @@ jobs:
     # 18 s x 1.15 rounds to 21 s, so use the 2-minute floor.
     timeout-minutes: 2
     env:
-      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
+      BUILT_SHA: ${{ github.sha }} # prepare says why
     permissions:
       contents: read
       packages: write
@@ -367,8 +392,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # Attest every digest this run pushed, including on a pull request: its digest can be pinned
-  # in the next push. The attestation names the publishing workflow, ref and commit, not main.
+  # Attest only a digest published after the main-entry guard passed.
+  # The attestation records the publishing workflow, main ref and triggering commit.
   attest:
     needs: [prepare, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.prepare.outputs.publish == 'true' }}
