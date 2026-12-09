@@ -403,7 +403,7 @@ const inboxBackToList: LayoutState = {
  *  folds the sidebar to one line of its group names until the reader opens it, so the page as it
  *  loads draws none of them at every width, and the state that opens the sidebar
  *  (`issueDetailsOpen`) requires all four at every width. */
-const ISSUE_DETAILS_GROUPS = ["labels", "components", "pull-requests", "links"];
+export const ISSUE_DETAILS_GROUPS = ["labels", "components", "pull-requests", "links"];
 
 /** Today's issue page with its sidebar open, as a reader opens it (`openIssueDetails`). */
 const issueDetailsOpen: LayoutState = {

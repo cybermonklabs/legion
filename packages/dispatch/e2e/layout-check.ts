@@ -34,6 +34,7 @@ import {
 } from "./layout-proof";
 import {
   BODY_FRAME_TUPLES,
+  ISSUE_DETAILS_GROUPS,
   type LayoutCase,
   type LayoutRoute,
   type LayoutSeed,
@@ -691,13 +692,52 @@ export function layoutReadsOf({ route, mode }: LayoutCase): LayoutRead[] {
   return reads;
 }
 
-/** Six seconds per actual fresh load, including each pair's reference; no duplicated route cost. */
+/** The widths at which a plain route read of a route with document comments holds them through
+ *  every sidebar disclosure (`preserveDocumentComments`): a phone, the middle band, a desktop. */
+const COMMENT_PRESERVATION_WIDTHS: readonly number[] = [390, 900, 1440];
+
+/** The steps of `preserveDocumentComments` at `width` that wait on the page, in the bands it
+ *  reads from the viewport. Each list of the stress issue's sidebar drawn past its cap takes one
+ *  press of its "+N"; `ISSUE_DETAILS_GROUPS` names those lists, so their count is that list's
+ *  length. History and the collaborators are one disclosure each. A phone first exercises the
+ *  sidebar with the sheet closed, then reopens the sheet and proves the page under it inert
+ *  (`expectSheetInert`); the middle band folds the sidebar by press and by Shift+M, and opens it
+ *  again where it is shut. */
+function commentPreservationSteps(width: number): number {
+  const disclosures = ISSUE_DETAILS_GROUPS.length + 2;
+  if (width <= 761) return 2 + disclosures;
+  if (width < 1280) return 3 + disclosures;
+  return disclosures;
+}
+
+/** The reads one `read` of `route` counts toward its row's time: each fresh load, a pair's
+ *  reference among them. A route with document comments counts its real work as reads too: the
+ *  document's opening on each load (Enter on the anchored block's row and the draw), a route
+ *  read's press on the mark that opens the drawer or the phone's sheet, and, on a plain route
+ *  read at a preservation width, each step of `preserveDocumentComments` that waits on the
+ *  page. */
+export function countedReadsOf(
+  route: Pick<LayoutRoute, "documentComments" | "newIssuePage">,
+  read: LayoutRead
+): number {
+  const loads = read.kind === "pair" ? 2 : 1;
+  if (route.documentComments !== true) return loads;
+  if (read.kind !== "route") return loads * 2;
+  const preserved =
+    route.newIssuePage === true &&
+    read.state === undefined &&
+    COMMENT_PRESERVATION_WIDTHS.includes(read.width);
+  return 3 + (preserved ? commentPreservationSteps(read.width) : 0);
+}
+
+/** Six seconds per counted read (`countedReadsOf`), each pair's reference among them, never
+ *  under 60 s; no duplicated route cost. */
 export function layoutRowTimeoutMs(layoutCase: LayoutCase): number {
-  const loads = layoutReadsOf(layoutCase).reduce(
-    (total, read) => total + (read.kind === "pair" ? 2 : 1),
+  const counted = layoutReadsOf(layoutCase).reduce(
+    (total, read) => total + countedReadsOf(layoutCase.route, read),
     0
   );
-  return Math.max(60_000, loads * 6_000);
+  return Math.max(60_000, counted * 6_000);
 }
 
 /** Only checked shell inputs may differ between equal-B drawings. */
@@ -826,7 +866,10 @@ export async function checkLayout(
               await unmodified({ ...place, state: name });
             });
           }
-          if (route.documentComments === true && [390, 900, 1440].includes(read.width)) {
+          if (
+            route.documentComments === true &&
+            COMMENT_PRESERVATION_WIDTHS.includes(read.width)
+          ) {
             await preserveDocumentComments(page, seed);
             await settleForComparison(page, inFlight);
             await unmodified({ ...place, state: "comments-preserved" });
