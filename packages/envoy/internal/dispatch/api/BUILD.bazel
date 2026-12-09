@@ -1377,6 +1377,8 @@ go_test(
         "priority_members_append_cost_test.go",
         "priority_members_fill_test.go",
         "priority_members_locks_test.go",
+        "priority_members_projection_races_test.go",
+        "priority_members_recovery_test.go",
         "priority_newest_event_test.go",
         "priority_node_test.go",
         "priority_plans_test.go",

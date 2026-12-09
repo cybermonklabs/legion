@@ -169,6 +169,7 @@ go_test(
         "priority_members_fields_migrations_test.go",
         "priority_members_lock_twins_test.go",
         "priority_members_migrations_test.go",
+        "priority_members_tree_catalog_test.go",
         "project_owners_test.go",
         "project_rank_order_migration_test.go",
         "projects_default_assignee_not_null_migration_test.go",

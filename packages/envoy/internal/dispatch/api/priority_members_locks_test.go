@@ -29,13 +29,16 @@ func newPriorityMembersRaceRig(t *testing.T, options testServerOptions) *depende
 	// The recompute's AFTER STATEMENT trigger fires even when it inserts no members.
 	if _, err := rig.database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		alter table dependency_test_arms add column event_id integer;
+		alter table dependency_test_arms add column projection_table text not null default 'priority_members';
 		create table dependency_test_members_markers (id integer primary key, marker text);
 		create or replace function dependency_test_park() returns trigger language plpgsql as $$
-		declare armed_id integer; event_arm integer;
+		declare armed_id integer; event_arm integer; projection_table text;
 		begin
-			select id, event_id into armed_id, event_arm from dependency_test_arms where issue_key = new.issue_key;
+			select id, event_id, a.projection_table into armed_id, event_arm, projection_table
+			from dependency_test_arms a where issue_key = new.issue_key;
 			if found and nullif(current_setting('dependency_test.members_arm', true), '') is null then
 				perform set_config('dependency_test.members_arm', armed_id::text, true);
+				perform set_config('dependency_test.projection_table', projection_table, true);
 				if event_arm is not null then
 					perform pg_advisory_xact_lock_shared(%[1]d, event_arm);
 				end if;
@@ -45,7 +48,8 @@ func newPriorityMembersRaceRig(t *testing.T, options testServerOptions) *depende
 		create function dependency_test_park_members() returns trigger language plpgsql as $$
 		declare armed_id integer := nullif(current_setting('dependency_test.members_arm', true), '')::integer;
 		begin
-			if armed_id is not null then
+			if armed_id is not null and tg_table_name = coalesce(
+				nullif(current_setting('dependency_test.projection_table', true), ''), 'priority_members') then
 				insert into dependency_test_members_markers (id, marker)
 				values (armed_id, current_setting('dispatch.dependency_locks', true))
 				on conflict (id) do nothing;
@@ -54,6 +58,8 @@ func newPriorityMembersRaceRig(t *testing.T, options testServerOptions) *depende
 			return null;
 		end $$;
 		create trigger dependency_test_park_members after insert on priority_members
+		for each statement execute function dependency_test_park_members();
+		create trigger dependency_test_park_resolved after insert on issue_resolved
 		for each statement execute function dependency_test_park_members();
 	`, dependencyBarrierNamespace)); err != nil {
 		t.Fatalf("install priority members recompute barrier: %v", err)
@@ -128,6 +134,12 @@ func (r *priorityMembersRace) startAtEvent(write priorityMembersWrite, tree, mod
 
 func (r *priorityMembersRace) startArmed(write priorityMembersWrite, barrier dependencyBarrier) priorityMembersCall {
 	r.t.Helper()
+	fields := write.request.body
+	_, repo := fields["repo"]
+	_, components := fields["components"]
+	if write.request.method == http.MethodPost && fields["parent"] == nil && fields["advances"] == nil || repo || components {
+		execDependencySQL(r.t, r.rig, `update dependency_test_arms set projection_table = 'issue_resolved' where id = $1`, barrier.id)
+	}
 	if write.rawParent == "" {
 		call := startDependencyWrite(r.t, r.ctx, r.rig, write.request, &r.running)
 		return priorityMembersCall{barrier: barrier, call: call, key: write.key, check: func() {
@@ -281,7 +293,7 @@ func requireInheritedPriorityMember(t *testing.T, rig *dependencyRaceRig, priori
 func TestACreateUnderAParentCommitsWhileAReparentInAnotherTreeIsHeldInItsRecompute(t *testing.T) {
 	t.Parallel()
 	rig := newPriorityMembersRaceRig(t, testServerOptions{})
-	createTestProject(t, rig.handler, "ALPHA", "BETA")
+	createTestProject(t, rig.handler, "ALPHA", "BETA", "GAMMA")
 	priority := createTestPriority(t, rig.handler, map[string]any{"title": "A priority in both trees"}, "alice").ID
 	parent := seedPriorityIssue(t, rig.handler, "ALPHA", "Root A", "", "", []string{priority})
 	rootB := seedPriorityIssue(t, rig.handler, "BETA", "Root B", "", "", []string{priority})
@@ -291,12 +303,17 @@ func TestACreateUnderAParentCommitsWhileAReparentInAnotherTreeIsHeldInItsRecompu
 	move := race.start(priorityMembersPatch(y, map[string]any{"parent": x}))
 	movePID := race.park(move, 0)
 	requirePriorityMembersHeldLock(t, rig, movePID, "ShareLock")
-	create := race.start(priorityMembersCreate(t, rig, "ALPHA", map[string]any{"parent": parent}))
-	createPID := race.park(create, movePID)
-	race.commit(create)
-	race.park(move, 0) // The create answered 201 without releasing the reparent's recompute.
+	withParent := race.start(priorityMembersCreate(t, rig, "ALPHA", map[string]any{"parent": parent}))
+	withParentPID := race.park(withParent, movePID)
+	requirePriorityMembersHeldLock(t, rig, withParentPID, "ShareLock")
+	withoutParent := race.start(priorityMembersCreate(t, rig, "GAMMA", map[string]any{}))
+	withoutParentPID := race.park(withoutParent, movePID)
+	requirePriorityMembersHeldLock(t, rig, withoutParentPID, "ShareLock")
+	race.commit(withParent)
+	race.commit(withoutParent)
+	race.park(move, 0) // Both creates answered 201 while the third tree's recompute stayed held.
 	race.commit(move)
-	t.Logf("create backend %d waited only for its test barrier and committed while reparent backend %d was still parked", createPID, movePID)
+	t.Logf("create backends %d and %d waited only for their own barriers while reparent backend %d stayed parked", withParentPID, withoutParentPID, movePID)
 	requirePriorityMembersCensus(t, rig)
 }
 
@@ -370,19 +387,9 @@ func TestAReparentBesideAnAssertOnAnAncestorLeavesThePriorityMembersEqualToTheWa
 
 func TestAnAdvancesPatchBesideACreateUnderAParentInItsTreeLeavesThePriorityMembersEqualToTheWalk(t *testing.T) {
 	t.Parallel()
-	rig := newPriorityMembersRaceRig(t, testServerOptions{})
-	createTestProject(t, rig.handler, "ALPHA")
-	parent := seedDependencyIssue(t, rig, "ALPHA", "Parent", "", nil)
-	priority := createTestPriority(t, rig.handler, map[string]any{"title": "Parent's priority"}, "alice").ID
-	race := newPriorityMembersRace(t, rig)
-	assert := race.start(priorityMembersPatch(parent, map[string]any{"advances": []string{priority}}))
-	assertPID := race.park(assert, 0)
-	create := race.start(priorityMembersCreate(t, rig, "ALPHA", map[string]any{"parent": parent}))
-	requirePriorityMembersWait(t, race.wait(create, assertPID), priorityMembersWaitKey(t, rig, parent), assertPID, "ShareLock")
-	race.commit(assert)
-	race.park(create, 0)
-	race.commit(create)
-	requirePriorityMembersCensus(t, rig)
+	for _, createFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("create_first=%t", createFirst), func(t *testing.T) { raceAdvancesAndCreate(t, createFirst, false) })
+	}
 }
 
 func TestEachMarkedWriteHoldsThePriorityMembersKeyShared(t *testing.T) {
@@ -427,10 +434,8 @@ func checkPriorityMembersWriteModes(t *testing.T, earlier bool, mode, marker str
 		return priorityMembersCreate(t, rig, "ALPHA", map[string]any{"advances": []string{priority}})
 	})
 	check("create without parent or advances", func(t *testing.T) priorityMembersWrite {
-		// A plain root queues only issue_resolved's recompute. Stop it after that insert,
-		// once it has taken the same projection key, rather than waiting for a members insert.
-		execDependencySQL(t, rig, `create trigger dependency_test_park_resolved
-			after insert on issue_resolved for each statement execute function dependency_test_park_members()`)
+		// A plain root queues only issue_resolved's recompute. Its statement barrier
+		// observes the projection key even though no priority_members insert runs.
 		return priorityMembersCreate(t, rig, "ALPHA", map[string]any{})
 	})
 	check("repo PATCH", func(*testing.T) priorityMembersWrite {
@@ -527,7 +532,14 @@ func TestAnUnmarkedWriteTakesThePriorityMembersKeyExclusively(t *testing.T) {
 		aPID := race.park(a, 0)
 		requirePriorityMembersHeldLock(t, rig, aPID, firstMode)
 		b := race.start(second)
-		requirePriorityMembersWait(t, race.wait(b, aPID), priorityMembersWaitKey(t, rig, ""), aPID, secondMode)
+		wait := race.wait(b, aPID)
+		if moveFirst {
+			requirePriorityMembersWait(t, wait, priorityMembersWaitKey(t, rig, ""), aPID, secondMode)
+		} else if wait.kind != "transactionid" || !slices.Contains(wait.blockers, aPID) {
+			// The marked assert has locked Y FOR SHARE. The raw UPDATE waits on
+			// that row before reaching its own exclusive recompute at commit.
+			t.Fatalf("raw UPDATE did not wait for the marked recompute's target row: %+v", wait)
+		}
 		race.commit(a)
 		requirePriorityMembersHeldLock(t, rig, race.park(b, 0), secondMode)
 		race.commit(b)
@@ -537,10 +549,9 @@ func TestAnUnmarkedWriteTakesThePriorityMembersKeyExclusively(t *testing.T) {
 
 func TestTheRigCatchesAnAdvancesWriteWithNoTreeLock(t *testing.T) {
 	t.Parallel()
-	forEachPriorityMembersMoveOrder(t, false, func(t *testing.T, moveFirst bool) {
-		rig := newPriorityMembersRaceRig(t, testServerOptions{dependencyFault: faultNoAdvancesTreeLock})
-		requirePriorityMembersRaceDifference(t, rig, false, moveFirst)
-	})
+	for _, createFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("create_first=%t", createFirst), func(t *testing.T) { raceAdvancesAndCreate(t, createFirst, true) })
+	}
 }
 
 func TestTheRigCatchesAPriorityMembersLockSharedForEveryCaller(t *testing.T) {
@@ -555,13 +566,22 @@ func TestTheRigCatchesAPriorityMembersLockSharedForEveryCaller(t *testing.T) {
 		`); err != nil {
 			t.Fatalf("make the priority members lock shared for unmarked callers: %v", err)
 		}
-		requirePriorityMembersRaceDifference(t, rig, true, moveFirst)
+		requireRawPriorityMembersRaceDifference(t, rig, moveFirst)
 	})
 }
 
-func requirePriorityMembersRaceDifference(t *testing.T, rig *dependencyRaceRig, raw, moveFirst bool) {
+func requireRawPriorityMembersRaceDifference(t *testing.T, rig *dependencyRaceRig, moveFirst bool) {
 	t.Helper()
-	f := seedPriorityMembersMove(t, rig, raw)
+	f := seedPriorityMembersMove(t, rig, true)
+	// Move Y into R1, not out: while that move is uncommitted Y is absent
+	// from the assert's target set. Its row lock cannot mask a broken
+	// exclusive-key fallback, and the FK's KEY SHARE on X1 is compatible.
+	var x1 string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select parent_key from issues where key = $1`, f.y).Scan(&x1); err != nil {
+		t.Fatal(err)
+	}
+	execDependencySQL(t, rig, `update issues set parent_key = $1 where key = $2`, f.move.rawParent, f.y)
+	f.move.rawParent = x1
 	first, second := f.ordered(moveFirst)
 	race := newPriorityMembersRace(t, rig)
 	a := race.start(first)
@@ -575,9 +595,6 @@ func requirePriorityMembersRaceDifference(t *testing.T, rig *dependencyRaceRig, 
 	report := readPriorityMembersCensus(t, rig)
 	want := graphcensus.PriorityMemberDifference{PriorityID: f.priority, IssueKey: f.y, Inherited: true}
 	differences := report.ReportedOnlyInWalk // Moving in beside an assert misses the new member.
-	if raw {
-		differences = report.ReportedOnlyInTable // Moving out beside an assert leaves a stale member.
-	}
 	if report.Equal() || !slices.Contains(differences, want) {
 		t.Fatalf("fault did not leave the expected difference for %+v:\n%s", want, priorityMembersCensusText(report))
 	}
