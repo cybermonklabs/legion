@@ -425,7 +425,6 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
-        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
     ],
 )
 
@@ -538,6 +537,7 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
     ],
 )
 
@@ -1195,8 +1195,8 @@ exports_files(
     ],
 )
 
-# The tool list the shell harnesses and install actions read, fixturegit's jj pin,
-# and modelreplay's pins of Quint and its evaluator.
+# The tool list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose
+# install actions read it, fixturegit's pin of jj, and modelreplay's pins of Quint and its evaluator.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
