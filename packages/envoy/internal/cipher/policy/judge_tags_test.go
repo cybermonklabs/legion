@@ -281,3 +281,38 @@ func TestGuidanceAloneDoesNotSelectJudge(t *testing.T) {
 		}
 	}
 }
+
+// TestAHumanProfileKeepsItsFingerprintWhenOnlyItsSourceTierMovesToOrFromJudge: a human-tier
+// profile's authority is its own tier and its cap, and the judge never decides it. When its
+// source's tier moves to or from judge while the profile's effective tier, cap, owner,
+// requesters and kind stay the same, the profile's fingerprint (Secret.ProfileDigest, which a
+// request freezes and each release compares) stays the same, so no live person-approved grant
+// of the profile ends over a change that does not affect it.
+func TestAHumanProfileKeepsItsFingerprintWhenOnlyItsSourceTierMovesToOrFromJudge(t *testing.T) {
+	read := func(t *testing.T, sourceTier string) policy.Secret {
+		t.Helper()
+		// The same guidance and the same 15m cap on every tier, so only the tier moves.
+		s := judgeSource(sourceTier)
+		file := policytest.KindsFile(`{"name":"HUMAN_PROFILE","source":"JUDGED_KEY","tier":"human","proxy":"example"}`)
+		cur := policytest.ProfiledCurrent(t, memory.New(s), file)
+		return servedProfile(t, cur.Get(), "HUMAN_PROFILE")
+	}
+	for _, c := range []struct{ from, to string }{
+		{policy.TierHuman, policy.TierJudge},
+		{policy.TierAgent, policy.TierJudge},
+		{policy.TierJudge, policy.TierHuman},
+		{policy.TierJudge, policy.TierAgent},
+	} {
+		t.Run(c.from+"-to-"+c.to, func(t *testing.T) {
+			before, after := read(t, c.from), read(t, c.to)
+			if before.Tier != policy.TierHuman || after.Tier != policy.TierHuman || before.MaxGrant != after.MaxGrant ||
+				before.Owner != after.Owner || before.Requesters != after.Requesters || before.Proxy != after.Proxy {
+				t.Fatalf("fixture: the profile's effective policy moved: %+v -> %+v", before, after)
+			}
+			if after.ProfileDigest != before.ProfileDigest {
+				t.Fatalf("source tier %s -> %s moved HUMAN_PROFILE's fingerprint %s -> %s; its tier (human) and cap (%s) did not change, so its live grants must not end",
+					c.from, c.to, before.ProfileDigest, after.ProfileDigest, after.MaxGrant)
+			}
+		})
+	}
+}
