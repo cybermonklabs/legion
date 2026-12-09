@@ -3,7 +3,7 @@ import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
-import type { InboxRow } from "../../api/types";
+import type { CredentialPendingRow, InboxRow } from "../../api/types";
 
 /** The mocks every Inbox render needs: the signed-in login, and Dispatch's list views - the Inbox's
  *  rows and the credential requests waiting on the reader (`views`); an open ask card also reads
@@ -45,6 +45,20 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getReferences.mockRestore();
   });
   return mocks;
+}
+
+export function secretRequest(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
+  return {
+    approve_url: "https://secrets.example.com/approve/record-1",
+    dispatch_scopes: null,
+    identifiers: ["DEMO_API_KEY"],
+    kind: "agent_secret",
+    reason: "",
+    record_id: "record-1",
+    requested_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    session: { enrollment: null, request: null },
+    ...overrides,
+  };
 }
 
 /** The default assignee of the project every fixture row belongs to: the third and last step the
