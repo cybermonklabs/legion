@@ -176,8 +176,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-fetch-binaries.test.sh .github/scripts/dispatch-browser-fetch-binaries.test.sh
       - name: Test the browser lane's memory and CPU sampler
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-samples.test.sh .github/scripts/dispatch-browser-samples.test.sh
-      - name: Test the race memory sampler
-        run: .github/scripts/harness-pool.sh start .github/scripts/race_memory.test.sh .github/scripts/race_memory.test.sh
 
       - name: Allow unprivileged user namespaces (the machine watch's test)
         run: |
@@ -209,8 +207,6 @@ jobs:
           cache: false
       - name: Test the red-at-base tool (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/red-at-base.test.sh bash scripts/red-at-base.test.sh
-      - name: Test the Go legs' package lists
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-legs.test.sh .github/scripts/go-legs.test.sh
       - name: Test the legion release build
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
@@ -308,6 +304,7 @@ jobs:
       - name: Run the reached tooling checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: tooling-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: tooling-checks

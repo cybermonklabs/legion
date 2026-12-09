@@ -9,7 +9,6 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-check_script="$script_dir/check-workflow-files.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

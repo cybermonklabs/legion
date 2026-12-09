@@ -138,8 +138,9 @@ type dispatchBrokerRig struct {
 	// tokens is what the broker's introspection answered for each broker token the proxy saw, by
 	// its digest, read while that token was live.
 	tokens map[string]rigToken
-	// documentsOfP is the id of every document and file of P's issues, which names reads a
-	// request of /api/v1/artifacts/{id} by; K4 fills it once the run with P's tokens is over.
+	// documentsOfP holds the IDs of P's issue documents and files, so names can classify reads
+	// of /api/v1/artifacts/{id} and /api/v2/artifacts/{id}.
+	// K4 fills it once the run with P's tokens is over.
 	documentsOfP map[string]bool
 	// direct is the HTTP client of the rig's own setup, outside the proxy.
 	direct *http.Client
@@ -1256,7 +1257,11 @@ func (p *rigReport) write(name string) string {
 // that belongs to no issue — a session's own conversation, a direct message, the caller itself.
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
-	parts := strings.Split(strings.TrimPrefix(route, "/api/v1/"), "/")
+	rest, ok := strings.CutPrefix(route, "/api/v1/")
+	if !ok {
+		rest = strings.TrimPrefix(route, "/api/v2/")
+	}
+	parts := strings.Split(rest, "/")
 	switch {
 	case len(parts) >= 2 && parts[0] == "issues":
 		project, _, _ := strings.Cut(parts[1], "-")
@@ -1828,8 +1833,9 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
-// daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
+// internal/dispatch's HTTPClient, its writes and every read, Whoami among them, on the
+// daemon's issue of P.
+// The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
 // UploadArtifactOver writes the document again over that token, as the close_wait_publish row
@@ -1876,6 +1882,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
+	call("IssueRow", true, readIssue)
+	call("SetStatusMarked", false, func() error {
+		_, err := client.SetStatusMarked(ctx, issue, "in_progress", uuid.NewString(), 0)
+		return err
+	})
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
@@ -1948,8 +1959,8 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // Control: the same scripts with a token of OtherProjectAccount (project Q), whose entry fixes the
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
-// only a Legion daemon's session writes: the daemon's script's step record, its rating and its
-// plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
+// only a Legion daemon's session writes: the daemon's script's step record, its rating, its
+// experiment and its plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
 // other-project-worker is no daemon's session. The table names each request that names no issue,
 // which this control cannot tell apart: the conversation file's upload to the caller's own session
 // among them. Its upload to the role of P's session, another session's conversation, is refused
@@ -2024,7 +2035,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the four records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the five records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})

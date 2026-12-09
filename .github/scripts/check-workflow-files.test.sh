@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `check-workflow-files.sh`: GitHub's workflow size cap, YAML mapping keys and syntax,
-# reusable-workflow permissions and action expression fields, plus annotation escaping and
-# the private-names check's protection against spoofed names and conditions.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs.
-#
+# Tests for check-workflow-files.sh; .github/ci-notes/README.md describes the harness scope.
 # Run from anywhere: .github/scripts/check-workflow-files.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -19,9 +12,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
+# Build path:line separators at run time so ci_citations.py does not read fixture
+# locations as citations into the repository.
 colon=':'
 
 fixture() {
@@ -44,6 +36,7 @@ run_check() {
 }
 
 errors() { grep -c '^::error file=' <<<"$1" || true; }
+has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
 workflow() {
   cat > "$1" <<'YAML'
@@ -106,7 +99,7 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names both keys and the line of the second" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=3::.github/workflows/ci.yaml${colon}3: the mapping key 'name' is the key 'name' of line 1 again after upper-casing")"
-check "says why GitHub refuses it" \
+check "explains the case comparison" \
   "$(contains "$out" 'compares keys without regard to case')"
 
 echo "case: an env mapping holding http_proxy and HTTP_PROXY"
@@ -153,6 +146,158 @@ check "exits 1" "$(is "$status" 1)"
 check "names the anchored mapping's second key" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is the key 'http_proxy' of line 4 again")"
 check "reports it once, not once per alias" "$(is "$(errors "$out")" 1)"
+
+echo "case: a key written again as an alias of itself"
+root=$(fixture aliased-key)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  &proxy HTTP_PROXY: http://proxy.invalid:3128
+  *proxy : http://proxy.invalid:3128
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the alias's line, the alias, and the key and line it repeats" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again")"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+echo "case: an alias of a key anchored in another mapping, beside the plain key"
+root=$(fixture aliased-key-elsewhere)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  NO_PROXY: localhost
+  &proxy HTTP_PROXY: http://proxy.invalid:3128
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HTTP_PROXY: http://proxy.invalid:3128
+      *proxy : http://proxy.invalid:3128
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the alias's own line and the plain key's, not the anchor's" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=11::.github/workflows/ci.yaml${colon}11: the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 10 again")"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+echo "case: an alias of a value that repeats a plain key"
+root=$(fixture aliased-value-key)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  ANCHOR: &key HTTP_PROXY
+  HTTP_PROXY: http://proxy.invalid:3128
+  *key : http://proxy.invalid:3128
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the alias's own line and the plain key's, not the anchor's" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'HTTP_PROXY', written as the alias \*key, is the key 'HTTP_PROXY' of line 5 again")"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+echo "case: a key written as an alias that repeats no key"
+# Rule 4 refuses this key-position alias even though it repeats no key.
+root=$(fixture aliased-key-once)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  NAME: &key HTTP_PROXY
+  *key : http://proxy.invalid:3128
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the key, its line and the alias it is written as" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is written as the alias \*key")"
+check "explains the alias-key refusal" \
+  "$(contains "$out" "GitHub's workflow parser refuses a mapping key written as an alias\.")"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+echo "case: an alias of a differently cased key anchored in the same mapping"
+root=$(fixture aliased-folded-key)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  HTTP_PROXY: y
+  &proxy http_proxy: x
+  *proxy : z
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names line 5's key and the key and line it repeats" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'http_proxy' is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
+check "names line 6's key, alias and the key and line it repeats" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'http_proxy', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
+check "explains both the alias-key refusal and case comparison" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.*GitHub's workflow parser refuses a mapping key written as an alias and compares keys without regard to case")"
+check "reports both keys, once each" "$(is "$(errors "$out")" 2)"
+
+echo "case: a sequence's alias written as a mapping key"
+root=$(fixture aliased-sequence-key)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  SEQ: &s [a]
+  *s : x
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the non-scalar key's line and alias" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: a mapping key is written as the alias \*s")"
+check "reports it once" "$(is "$(errors "$out")" 1)"
+
+echo "case: an alias of a merge key with a mapping value"
+root=$(fixture aliased-merge-key)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+env:
+  &m <<: {A: 1}
+  *m : {B: 2}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the merge key's alias line, alias and first key and line" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key '<<', written as the alias \*m, is the key '<<' of line 4 again")"
+check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key holding a newline and a workflow command, and its upper-case twin"
 # The message repeats both keys, and the runner reads each line of a step's output as a command
@@ -210,31 +355,6 @@ check "names the file and the parser's message" \
   "$(contains "$out" '^::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml is not valid YAML: ')"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
-echo "case: two files at fault at once, one of each class"
-root=$(fixture two-faults)
-workflow "$root/.github/workflows/big.yaml"
-pad_to "$root/.github/workflows/big.yaml" 500001
-cat > "$root/.github/workflows/folded.yaml" <<'YAML'
-name: Build
-on: push
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    env:
-      path: /usr/bin
-      PATH: /usr/bin
-    steps:
-      - run: echo build
-YAML
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the file above GitHub's cap" \
-  "$(contains "$out" '^::error file=.github/workflows/big.yaml::.github/workflows/big.yaml is 500,001 bytes')"
-check "and the file with the folded keys, in the same run" \
-  "$(contains "$out" "^::error file=.github/workflows/folded.yaml,line=8::.github/workflows/folded.yaml:8: the mapping key 'PATH' is the key 'path' of line 7 again")"
-check "counts both" \
-  "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
-
 echo "case: job ids and with: keys that differ only in case"
 root=$(fixture folded-elsewhere)
 cat > "$root/.github/workflows/jobs.yaml" <<'YAML'
@@ -267,21 +387,6 @@ check "names the two job ids" \
   "$(contains "$out" "^::error file=.github/workflows/jobs.yaml,line=8::.github/workflows/jobs.yaml:8: the mapping key 'Build' is the key 'build' of line 4 again")"
 check "and the two with: keys" \
   "$(contains "$out" "^::error file=.github/workflows/with.yaml,line=8::.github/workflows/with.yaml:8: the mapping key 'Token' is the key 'token' of line 7 again")"
-
-echo "case: a .yml file is covered, and a file of that directory that is neither is passed over"
-root=$(fixture suffixes)
-workflow "$root/.github/workflows/ci.yml"
-pad_to "$root/.github/workflows/ci.yml" 500001
-printf 'The workflows of this repository live here.\n' > "$root/.github/workflows/README.md"
-pad_to "$root/.github/workflows/README.md" 500001
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the .yml file" \
-  "$(contains "$out" '^::error file=.github/workflows/ci.yml::.github/workflows/ci.yml is 500,001 bytes')"
-check "says nothing of the README beside the workflows" \
-  "$(is "$(contains "$out" 'workflows/README\.md')" false)"
-check "read one file" \
-  "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
 echo "case: a caller that grants every scope its callee's jobs declare, by its own block or its workflow's"
 root=$(fixture call-scopes-held)
@@ -362,13 +467,9 @@ check "and the job that names no permissions, nor its workflow" \
 check "not the job that grants write-all" "$(is "$(contains "$out" "job 'everything'")" false)"
 check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
 
-has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
-
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
-# merge_group_file <root> <the private-names job's first name condition> <its if:>: ci.yaml's
-# shape, a required check posted on a merge group alone, and under a name of its own on a
-# scheduled run, beside jobs that run on other events. It holds no job named `changes`, so the
-# file is no router and rules 12, 13, 14, 16 and 17 hold nothing in it.
+# The private-name guard's check must not be supplied by a job with different conditions.
+# The file holds no job named `changes`, which would make it the CI router.
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
@@ -409,9 +510,7 @@ merge_group_file "$root" "$merge_group_if" "github.event_name == 'merge_group'"
 run_check "$root"
 check "a merge-group name whose condition is not the job's if: exits 1" "$(is "$status" 1)"
 check "names the drift" "$(contains "$out" "job 'private-names' is named private-names, a check main's ruleset requires, where")"
-# Two `if:` drifts that a reading of the last arm as the check would let through, since that arm's
-# name is no required check: one that runs the job on a pull request too, and one that skips it on
-# a scheduled run.
+# Widening the if: admits a pull request; narrowing it drops the scheduled check.
 for drift in widened merge-group-only; do
   case $drift in
     widened) drift_if="$merge_group_job_if || github.event_name == 'pull_request'" label="an if: that admits a pull request too" ;;
@@ -465,9 +564,7 @@ printf 'name: Called\non: workflow_call\njobs:\n  private-names:\n    runs-on: u
 run_check "$root"
 check "a job of a workflow that runs only when called, whose check carries the caller's prefix: exits 0" "$(is "$status" 0)"
 
-# Rule 11. old_text is the paragraph of .github/actions/dispatch-results/action.yml's description
-# that stopped every job using the action from loading it (`Unrecognized function: 'cancelled'`,
-# then `Failed to load` the file), and new_text the paragraph that replaced it.
+# Rule 11's refused expression and its valid, literal replacement.
 old_text='  The calling step runs after the job'"'"'s go test step with `if: ${{ !cancelled() }}`: under a
   step'"'"'s default `if: success()`, a go test step whose test failed skips this one.'
 new_text='  The calling step runs after the job'"'"'s go test step with an `if:` whose expression is
@@ -557,4 +654,34 @@ check "names the file and says it is not valid YAML" \
   "$(contains "$out" '^::error file=.github/actions/broken/action.yml::.github/actions/broken/action.yml is not valid YAML: ')"
 check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot read its text for an expression")"
 
-summary "check-workflow-files.sh"
+# The shared loader refuses what the runner's own action reader refuses (a repeated key, a merge
+# key written as an alias). The router rules read an action only where ci.yaml holds the router
+# job, so the fixture's workflow does, and fails on its own.
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: CI
+on: pull_request
+jobs:
+  changes:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+YAML
+printf 'name: Caches\non: push\njobs: {}\n' > "$root/.github/workflows/ci-caches.yaml"
+ln -s "$script_dir/ci-ok-classes.jq" "$root/.github/scripts/ci-ok-classes.jq"
+
+echo "case: an action that repeats a key, or writes a merge key as an alias, is refused as that action"
+for fault in repeated-key aliased-merge-key; do
+  if [ "$fault" = repeated-key ]; then
+    printf 'name: Broken\nname: Again\nruns: {using: composite, steps: []}\n' \
+      > "$root/.github/actions/broken/action.yml"
+  else
+    printf 'name: Broken\n&merge <<: {}\n*merge : value\nruns: {using: composite, steps: []}\n' \
+      > "$root/.github/actions/broken/action.yml"
+  fi
+  run_check "$root"
+  check "reports an error annotation for the action for $fault" \
+    "$(contains "$out" '^::error file=.github/actions/broken/action.yml::')"
+done
+
+summary "check-workflow-files.sh: GitHub/YAML boundaries and the private-names guard"

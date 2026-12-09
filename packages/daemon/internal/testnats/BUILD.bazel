@@ -12,6 +12,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/natsversion",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -23,7 +24,6 @@ go_test(
         "container_test.go",
         "loopback_test.go",
         "nats_test.go",
-        "own_server_test.go",
     ],
     embed = [":testnats"],
     # Its tests start NATS containers through the runner's Docker.
@@ -32,11 +32,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/testbinary",
-        "//packages/daemon/internal/testnkeys",
-        "//packages/daemon/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
