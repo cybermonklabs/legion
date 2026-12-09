@@ -145,6 +145,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 	noFact := "it applies no fact"
 	noRequester := "the operator's bearer redeems no grant, so no requester is noted and a fact it applies waits for nothing (TestAFactNoAgentRequestedWaitsForNothing)"
 	controller := "the controller's grant notes no requester (redeem): the controller runs no step"
+	ownSecret := "the claim's own secret authenticates it, never a grant, so no requester is noted (redeem) and its fact waits for no stream"
 	table := map[string]agentRoute{
 		"GET /legion/v1/state":                         {none: "a read of the daemon's state; " + noFact},
 		"GET /legion/v1/issues/{key}/record":           {none: "a read of one issue's record; " + noFact},
@@ -158,6 +159,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/activity":              {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/owed":                  {none: "a read of what the claim owes, from the record; " + noFact},
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
+		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run and ends no step"},
+		"POST /legion/v1/claims/wait-news":             {none: ownSecret + "; its fact, intake.WaitNews, ends the claim's declared wait and no step"},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
 		"POST /legion/v1/controller/github-credential": {none: "the controller's GitHub credential; " + noFact},

@@ -166,8 +166,15 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID, Branch: run.Branch})
+	// The start names the run's branch only where it is a task's own: the issue's own branch is the
+	// one a start that names none works on, and a row naming it is refused (nameStartBranch names a
+	// start's branch by the same rule).
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID}
+	if run.Branch != claim.IssueBranch(issue.Key) {
+		start.Branch = run.Branch
+	}
+	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, start)
 }
 
 // WaitReconciler runs after workflow and admission in the same fact transaction.

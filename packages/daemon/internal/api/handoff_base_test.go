@@ -221,8 +221,10 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 		github, served := newBaseGitHub(t)
 		h, facts := newHandoffHarness(t, served, nil, nil)
 		const key = "LEGION-214"
+		// The plan's rows first and the issue seeded over them (recordtest.SeedAt), which starts task
+		// a's implementer step: seeded first, the issue would run the default plan's task instead.
+		seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskWaiting})
 		seedIssueAt(t, h, key, phase.Implementing)
-		seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 1})
 		github.opens("legion/LEGION-214", openPull{number: 9, base: "legion/LEGION-300"})
 
 		completion(t, completeImplementing(t, h, key)())

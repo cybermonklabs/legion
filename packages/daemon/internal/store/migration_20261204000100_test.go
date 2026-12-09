@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // taskHeldVersion is the version of the migration this file tests, so the test can migrate through
@@ -93,7 +94,9 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...strin
 // The way back runs again with no error, as each project's session of a rollback runs it: where
 // the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
 // Each migrate stops before 20261207052831_step_runs, which drops the columns of a task's held
-// start: there they stand, and so does every column of claims the store's read of a claim names.
+// start: there they stand. The store's read of a claim names pending_task_deliveries.wait_id too,
+// which 20261208231848_step_run_waits adds above it and which no column this test reads depends
+// on, so the test applies that one migration alone after its first migrate, before it reads a claim.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
 // control: the migration without its update, where the task of each held issue reads running), a
@@ -210,6 +213,18 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	}
 
 	migrateThrough(t, st, stepRunsVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version != stepRunWaitsVersion {
+			continue
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s, whose column the store's read of a claim names: %v", migration.Name, err)
+		}
+	}
 	const implementersPlanTask = `select coalesce(plan_task, 'null') from pending_task_deliveries where delivery_id = 'outbox:7'`
 	if got := rowsAsText(t, st, implementersPlanTask); !slices.Equal(got, []string{""}) {
 		t.Errorf("the plan_task of the pending task the release before wrote, after the migration = %q, want '': a task that names no plan task", got)

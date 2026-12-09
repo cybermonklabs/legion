@@ -1191,11 +1191,12 @@ func inThisRelease(version int) bool {
 }
 
 // kindsAboveOutboxKinds is each outbox kind a migration above migrations.OutboxKinds adds by
-// inserting its row into outbox_kinds: cap_prompt (20261204085751_cap_prompt), and
-// task_pull_requests_close and task_copy_remove (20261204104442_task_pull_request_kinds). No kind
-// check that a migration at or below migrations.OutboxKinds writes names one of them.
+// inserting its row into outbox_kinds: cap_prompt (20261204085751_cap_prompt),
+// task_pull_requests_close and task_copy_remove (20261204104442_task_pull_request_kinds), and
+// wait_due (20261208231848_step_run_waits). No kind check that a migration at or below
+// migrations.OutboxKinds writes names one of them.
 var kindsAboveOutboxKinds = []record.OutboxKind{
-	record.OutboxKindCapPrompt, record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove,
+	record.OutboxKindCapPrompt, record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
 }
 
 // laneKindsThroughOutboxKinds is every kind the outbox's lanes run but those of

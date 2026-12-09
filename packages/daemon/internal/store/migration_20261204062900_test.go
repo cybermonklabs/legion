@@ -85,9 +85,9 @@ func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(
 	}
 	standsBefore := rowsAsText(t, st, joinWaitStands)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the join wait: %v", err)
-	}
+	// Through this migration alone: 20261207052831_step_runs, above it, drops plan_tasks.part_of,
+	// which the release before writes, and every daemon of a database moves past it together.
+	migrateThrough(t, st, joinWaitVersion)
 	if got := rowsAsText(t, st, joinWaitStands); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
 	}
@@ -154,9 +154,7 @@ func TestMigrationJoinWaitLeavesEveryTaskWithNoJoinAndItsWayBackDropsTheColumns(
 		t.Fatalf("the tasks after the way back stand %v, want %v: where they stood, task a's wait for its join ended and task b's wait for its agent kept", got, standsAfter)
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate again after the way back: %v", err)
-	}
+	migrateThrough(t, st, joinWaitVersion)
 	noJoin = append(noJoin, "e attempt 0, unmerged false")
 	if got := rowsAsText(t, st, joinWaitJoins); !slices.Equal(got, noJoin) {
 		t.Fatalf("the joins after the roll forward = %v, want %v: the columns added again, with no join waited for", got, noJoin)

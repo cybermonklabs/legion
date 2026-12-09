@@ -404,7 +404,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound}
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -534,6 +534,11 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateChange:    "",
 		OutboxKindStateAdmission: "",
 		OutboxKindStateBoot:      "",
+		// The time of a worker's declared wait hands that worker the task of its wait's time, or
+		// wakes its released pod for it (workflow's waitDue): a wake of a role the pause stopped,
+		// which waits for the resume as each task, notice and wake of such a role does, so the wait
+		// stands through the pause and its time reaches the worker at the resume.
+		OutboxKindWaitDue: "every row",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -839,6 +844,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a task copy's removal of a branch of no task", payload: TaskCopyRemove{Generation: 2, Task: "b", Branch: "legion/LEGION-208.b/../x"}, reason: taskCopyRemoveRefusal},
 		{name: "a task copy's removal of no task", payload: TaskCopyRemove{Generation: 2, Branch: "legion/LEGION-208.b"}, reason: "names the task the plan removed"},
 		{name: "a task copy's removal of no generation", payload: TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"}, reason: "names the task the plan removed"},
+		{name: "a wait's time of no declaration", payload: WaitDue{}, reason: "a wait's time names no declaration"},
 		{name: "unsupported payload", payload: unsupportedOutboxPayload{}, reason: "unknown outbox payload"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -261,6 +261,11 @@ func recordedContractAtOrBelow(n int) int {
 // that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
 // the caller of an answer that carries the key by its pod.
 //
+// The owed answer's row takes off `wait`, the one key the step-run waits entry
+// (contract_20261209015059_step-run-waits.go) added to the owed answer, below that entry's number
+// (entryNumber(stepRunWaitsContract)). It follows strip, and placedByPod places the caller of the
+// owed answer by its pod.
+//
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
 // settings key no reader types is owed neither a stand-in nor a band, whatever a contract did to

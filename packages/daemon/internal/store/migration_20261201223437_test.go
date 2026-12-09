@@ -355,11 +355,13 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Twenty-four migrations stand
+// the rows the release before cannot decode and keeps every other. Thirty migrations stand
 // above this one by stamp. The test migrates the store through
 // 20261207001429_production_check_of_each_merge, so it holds all of them, and a rollback to a
-// release before this one runs their ways back first, as the guide orders them: that of
-// 20261206053940_sign_off_wake, whose release reached main last, first of all, then the three
+// release before this one runs their ways back first, as the guide orders them: those of the six
+// of dispatch://INFRA-4113 below that stamp, whose release reached main last, first of all, newest
+// first (20261206214137_task_attestations down to 20261204062900_join_wait), then that of
+// 20261206053940_sign_off_wake, whose release reached main next, then the three
 // whose releases reached main before it, 20261203182606_release_suspends_claims, then
 // 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
 // (runTheClaimTokenWaysBack), then the production check of each merge's,
@@ -408,8 +410,21 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	// The six of dispatch://INFRA-4113's release below the production check of each merge reached
+	// main last, so their ways back run first, newest first, in the order their rollback files give
+	// (docs/rollbacks/20261206214137_task_attestations.md, 20261205170634_claim_role_entries.md,
+	// 20261204223521_plan_added.md, 20261204140411_claim_start_plan_task.md,
+	// 20261204104442_task_pull_request_kinds.md and 20261204062900_join_wait.md).
+	runTheWaysBackInOrder(t, conn,
+		releaseWayBack{taskAttestationsVersion, "the task attestations"},
+		releaseWayBack{claimRoleEntriesVersion, "the release that keeps the entries of the other roles a claim works"},
+		releaseWayBack{planAddedVersion, "the tasks a version added"},
+		releaseWayBack{claimStartPlanTaskVersion, "the release that keeps the task of a claim's unfinished start"},
+		releaseWayBack{taskPullRequestKindsVersion, taskPullRequestKindsRelease},
+		releaseWayBack{joinWaitVersion, joinWaitRelease},
+	)
 	if _, err := conn.run(t, wayBackOf(t, signOffWakeVersion, "sign-off wake"), ""); err != nil {
-		t.Fatalf("run the way back of the sign-off wake, which runs first: %v", err)
+		t.Fatalf("run the way back of the sign-off wake, which runs after the six of INFRA-4113: %v", err)
 	}
 	runTheClaimTokenWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {
