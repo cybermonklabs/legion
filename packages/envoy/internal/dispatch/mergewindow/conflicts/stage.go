@@ -1,6 +1,12 @@
 package conflicts
 
-import "net/http"
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+)
 
 type StageMember struct {
 	Number int    `json:"number"`
@@ -40,10 +46,241 @@ type DeleteRefsRequest struct {
 	Refs  []string `json:"refs"`
 }
 
-func (h *handler) stage(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "staging is not built", http.StatusNotImplemented)
+var stagingRefRule = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
+
+func parseStagingRef(ref string) (string, error) {
+	if !stagingRefRule.MatchString(ref) {
+		return "", fmt.Errorf("ref must be automation/merge-bot/<lowercase UUIDv7>/<positive push number>")
+	}
+	return ref, nil
 }
 
-func (h *handler) deleteStagingRefs(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "staging ref deletion is not built", http.StatusNotImplemented)
+func parseStage(req StageRequest) (StageRequest, error) {
+	if len(req.Members) == 0 || len(req.Members) > maxQuestions {
+		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members", maxQuestions)
+	}
+	var err error
+	if req.Repo, err = parseRepo(req.Repo); err != nil {
+		return StageRequest{}, err
+	}
+	if req.Base, err = parseCommit("base", req.Base); err != nil {
+		return StageRequest{}, err
+	}
+	for i := range req.Members {
+		member := &req.Members[i]
+		if member.Number < 1 {
+			return StageRequest{}, fmt.Errorf("members[%d].number must be positive", i)
+		}
+		if member.Head, err = parseCommit(fmt.Sprintf("members[%d].head", i), member.Head); err != nil {
+			return StageRequest{}, err
+		}
+		if member.Below != "" {
+			if member.Below, err = parseCommit(fmt.Sprintf("members[%d].below", i), member.Below); err != nil {
+				return StageRequest{}, err
+			}
+		}
+	}
+	if req.Push {
+		if req.Ref, err = parseStagingRef(req.Ref); err != nil {
+			return StageRequest{}, err
+		}
+		if req.ExpectSHA, err = parseCommit("expect_sha", req.ExpectSHA); err != nil {
+			return StageRequest{}, err
+		}
+	}
+	return req, nil
+}
+
+func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
+	var raw StageRequest
+	if !decode(w, request, &raw) {
+		return
+	}
+	req, err := parseStage(raw)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := h.acquire(request.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer h.release()
+	repo, err := h.repository(req.Repo)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	answer, err := repo.stage(request.Context(), req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	respond(w, answer)
+}
+
+func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
+	shas := make([]string, 0, 1+2*len(req.Members))
+	shas = append(shas, req.Base)
+	for _, member := range req.Members {
+		shas = append(shas, member.Head)
+		if member.Below != "" {
+			shas = append(shas, member.Below)
+		}
+	}
+	if err := r.prepareAll(ctx, req.Token, [][]string{shas})[0]; err != nil {
+		return StageAnswer{}, err
+	}
+	defer r.worked(ctx)
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	dir, err := r.borrowComparison(ctx)
+	if err != nil {
+		return StageAnswer{}, err
+	}
+	defer r.returnComparison(dir)
+	g := &gitRunner{repo: r, dir: dir, token: req.Token, shared: true}
+	answer := StageAnswer{Method: MethodVersion, Commits: make([]string, 0, len(req.Members))}
+	tip := req.Base
+	for _, member := range req.Members {
+		var options []string
+		if member.Below != "" {
+			ancestor, err := g.isAncestor(ctx, member.Below, member.Head)
+			if err != nil {
+				return StageAnswer{}, err
+			}
+			if !ancestor {
+				return StageAnswer{}, errStackNotUpToDate
+			}
+			options = []string{"--merge-base=" + member.Below}
+		}
+		merged, err := g.merge(ctx, options, "change", tip, "priority", member.Head)
+		if err != nil {
+			return StageAnswer{}, err
+		}
+		if merged.conflicted {
+			files, count := capFiles(normalNames(merged.paths))
+			answer.Conflict = &StageConflict{Number: member.Number, Files: files, FileCount: count}
+			return answer, nil
+		}
+		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head[:12], member.Number)
+		tip, err = g.squashMessage(ctx, tip, merged.tree, message)
+		if err != nil {
+			return StageAnswer{}, err
+		}
+		answer.Commits = append(answer.Commits, tip)
+		answer.Tree = merged.tree
+	}
+	answer.SHA = tip
+	if req.Push {
+		if tip != req.ExpectSHA {
+			answer.Changed = true
+			return answer, nil
+		}
+		ref := "refs/heads/" + req.Ref
+		// The empty lease permits creation, never a fast-forward of an existing ref.
+		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
+			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
+			if readErr != nil || refs[ref] != tip {
+				return StageAnswer{}, fmt.Errorf("push staging ref %s: %w", req.Ref, err)
+			}
+		}
+		answer.Pushed = true
+	}
+	return answer, nil
+}
+
+func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request) {
+	var req DeleteRefsRequest
+	if !decode(w, request, &req) {
+		return
+	}
+	var err error
+	if req.Repo, err = parseRepo(req.Repo); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(req.Refs) > maxQuestions {
+		http.Error(w, fmt.Sprintf("a delete request carries at most %d refs", maxQuestions), http.StatusBadRequest)
+		return
+	}
+	for i, ref := range req.Refs {
+		if req.Refs[i], err = parseStagingRef(ref); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	if len(req.Refs) == 0 {
+		respond(w, struct{}{})
+		return
+	}
+	if err := h.acquire(request.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer h.release()
+	repo, err := h.repository(req.Repo)
+	if err == nil {
+		err = repo.deleteStagingRefs(request.Context(), req)
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	respond(w, struct{}{})
+}
+
+func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
+	if err := r.prepare(ctx, req.Token, nil); err != nil {
+		return err
+	}
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	g := &gitRunner{repo: r, dir: r.dir, token: req.Token}
+	names := make([]string, len(req.Refs))
+	for i, ref := range req.Refs {
+		names[i] = "refs/heads/" + ref
+	}
+	refs, err := g.remoteStagingRefs(ctx, names)
+	if err != nil {
+		return err
+	}
+	args := []string{"push", "--", "origin"}
+	for _, ref := range names {
+		if refs[ref] != "" {
+			args = append(args, ":"+ref)
+		}
+	}
+	if len(args) == 3 {
+		return nil
+	}
+	if _, err := g.run(ctx, nil, args...); err != nil {
+		// Another worker may have completed the same delete while this request was in flight.
+		remaining, readErr := g.remoteStagingRefs(ctx, names)
+		if readErr != nil || len(remaining) != 0 {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *gitRunner) remoteStagingRefs(ctx context.Context, names []string) (map[string]string, error) {
+	out, err := g.run(ctx, nil, append([]string{"ls-remote", "--refs", "--", "origin"}, names...)...)
+	if err != nil {
+		return nil, err
+	}
+	refs := make(map[string]string)
+	for line := range strings.Lines(string(out)) {
+		sha, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !ok || !shaRule.MatchString(sha) {
+			return nil, fmt.Errorf("git ls-remote returned an unread staging ref")
+		}
+		for _, name := range names {
+			if ref == name {
+				refs[ref] = sha
+				break
+			}
+		}
+	}
+	return refs, nil
 }
