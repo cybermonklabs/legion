@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -21,7 +22,9 @@ import (
 // the walk treats it, and on an item that names no such type.
 func TestSSATypesAreEachAnItemOfThePackageDoc(t *testing.T) {
 	t.Parallel()
-	loaded, err := packages.Load(&packages.Config{Mode: packages.NeedTypes | packages.NeedName}, "golang.org/x/tools/go/ssa")
+	// The go command runs in the module's checkout: under Bazel a test's working directory holds
+	// links to its declared files alone, so it finds no module there.
+	loaded, err := packages.Load(&packages.Config{Mode: packages.NeedTypes | packages.NeedName, Dir: testcheckout.In(t, filepath.Join("..", "..", ".."))}, "golang.org/x/tools/go/ssa")
 	if err != nil {
 		t.Fatal(err)
 	}

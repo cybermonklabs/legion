@@ -1,4 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_GO_LIST_TESTS = [
+    "TestSSATypesAreEachAnItemOfThePackageDoc",
+]
 
 go_library(
     name = "claimwalk",
@@ -58,9 +62,46 @@ go_test(
         "superset_test.go",
         "values_test.go",
     ],
+    # The test that runs the host's go (packages.Load of go/ssa) is claimwalk_go_list_test's (below).
+    args = [
+        "-test.skip",
+        anchored(_GO_LIST_TESTS),
+    ],  # keep
+    data = [
+        "//packages/daemon/internal/store:testdata/claims-statements-at-main.txt",  # keep
+    ],
     embed = [":claimwalk"],
     deps = [
+        "//packages/envoy/testcheckout",
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/ssa",
+    ],
+)
+
+# The test of this package that runs the host's go, outside the sandbox: go needs its module cache,
+# its build cache and the network for a module the cache lacks, which .bazelrc's ci config passes
+# through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles entry
+# is, so the test runs go in the checkout the runfiles link to (testcheckout). Its data is what
+# that go reads: the daemon and envoy trees and the workspace's go.work, go.work.sum and tools
+# module files, since go.work names every module.
+# keep
+go_test_part(
+    name = "claimwalk_go_list_test",
+    of = "claimwalk_test",
+    args = [
+        "-test.run",
+        anchored(_GO_LIST_TESTS),
+    ],
+    data = [
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
