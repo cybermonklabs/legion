@@ -12,5 +12,6 @@ func TestTheAuditCodeRunsOnAMonthPartitionedTable(t *testing.T) {
 }
 
 func TestEveryNamedPartitionIsProtected(t *testing.T) {
-	auditpartitiontest.RunEveryNamedPartitionIsProtected(t)
+	// This head is reviewed as support 1 before any test database is inspected.
+	auditpartitiontest.RunEveryNamedPartitionIsProtected(t, auditpartitiontest.Support1)
 }

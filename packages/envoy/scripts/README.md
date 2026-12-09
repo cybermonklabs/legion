@@ -262,6 +262,13 @@ The per-case runner does not call `t.Helper()`.
 For fatal errors, `failure-sites.json` therefore names the in-case call or the first callee not marked as a helper.
 That site locates the failure without keeping its message.
 
+`TestEveryNamedPartitionIsProtected` selects its reviewed support or canonical-cleanup stage before reading a catalog.
+Support stages require the temporary numeric GiST definition on the parent and every physical child, including a later-created month.
+Canonical cleanup requires that index absent and drains the bounded store source through complete identities, including repeated numeric IDs in its isolated retired fixture.
+All stages keep the relation and frozen-backfill protections.
+An isolated minimum-rights role drives the real mark insert, closure read and pruning, and cannot update or truncate the marks.
+That role proves conversion preservation, not delivery of production serving rights.
+
 `architecture` (check `c-component-file`) checks two surfaces apart.
 The unchanged `architecture-check` binary judges the note set's validity.
 Its package's test binary runs the coverage helper `TestNotesCoverPackagesChild` through `go tool test2json`, so no broker package imports the notes parser.

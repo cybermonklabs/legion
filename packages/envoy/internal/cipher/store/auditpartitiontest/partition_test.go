@@ -139,3 +139,33 @@ func TestTupleSnapshotsKeepRepeatedNumericIDs(t *testing.T) {
 		t.Fatal("independent snapshots enumerate public identities in different orders")
 	}
 }
+
+// TestTemporaryNumericGiSTUsesAllFourDefinitions holds the semantic matcher to
+// PostgreSQL's column/expression output, including its quoted bigint spelling.
+// The database inventory separately requires the gist access method and visits
+// the parent and every pg_inherits child.
+func TestTemporaryNumericGiSTUsesAllFourDefinitions(t *testing.T) {
+	t.Parallel()
+	for _, sample := range []struct {
+		name string
+		keys []string
+		want bool
+	}{
+		{"reviewed expressions", []string{"at", "id", "(id >> 32)", "(id & 4294967295::bigint)"}, true},
+		{"deparsed bigint", []string{"at", "id", "((id >> 32))", "((id & '4294967295'::bigint))"}, true},
+		{"missing expressions", []string{"at", "id"}, false},
+		{"wrong column order", []string{"id", "at", "(id >> 32)", "(id & 4294967295::bigint)"}, false},
+		{"wrong high component", []string{"at", "id", "(id >> 31)", "(id & 4294967295::bigint)"}, false},
+		{"wrong low component", []string{"at", "id", "(id >> 32)", "(id & 4294967294::bigint)"}, false},
+		{"wrong low operator", []string{"at", "id", "(id >> 32)", "(id | 4294967295::bigint)"}, false},
+		{"different source expression", []string{"at", "id", "(request_id >> 32)", "(id & 4294967295::bigint)"}, false},
+		{"extra key", []string{"at", "id", "(id >> 32)", "(id & 4294967295::bigint)", "source_generation"}, false},
+		{"different expression grouping", []string{"at", "id", "(id >> (32 + 1))", "(id & 4294967295::bigint)"}, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			if got := temporaryNumericGiST(sample.keys); got != sample.want {
+				t.Errorf("temporary numeric GiST meaning for %q: got %t, want %t", sample.keys, got, sample.want)
+			}
+		})
+	}
+}

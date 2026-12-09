@@ -5,6 +5,10 @@ body: |
   changes no audit row or frozen fact. These store operations add no ticker or HTTP policy change.
   Partition-retention proofs compare generation, timestamp and row ID together, so repeated
   numeric IDs cannot hide a missing or changed retained tuple.
+  The isolated partition oracle selects its reviewed stage before catalog inspection, requires the
+  support or cleanup GiST layout, and traverses retired rows through the bounded store source.
+  A minimum-rights fixture exercises mark reads, inserts and pruning, refuses updates and
+  truncation, and proves conversion preservation without claiming production rights integration.
   An internal public-event source selects a bounded time-ordered range or an exact unfinished
   event once, resolves frozen facts there, and keeps projection and reconstruction in one
   work-pool SCROLL operation. Native cleanup finishes before the source operation returns.

@@ -116,7 +116,8 @@ func conversionSQL(t *testing.T) string {
 // scenarioRole creates a NOLOGIN role of the test's own, prefix and random hex, on the
 // DatabaseURLEnv server, and drops it when t ends. A role is the server's, so a test calls this
 // before storetest.URL: cleanups run last first, so the test's database, whose tables, privileges
-// and default privileges name the role, is dropped before the role is.
+// and default privileges name the role, is dropped before the role is. A server login
+// without CREATEROLE skips only outside CI, as the isolated serving-rights fixture does.
 func scenarioRole(t *testing.T, prefix string) string {
 	t.Helper()
 	server := os.Getenv(storetest.DatabaseURLEnv)
@@ -137,6 +138,10 @@ func scenarioRole(t *testing.T, prefix string) string {
 		}
 		defer conn.Close(ctx)
 		if _, err := conn.Exec(ctx, statement); err != nil {
+			var pgErr *pgconn.PgError
+			if strings.HasPrefix(statement, "create role ") && errors.As(err, &pgErr) && pgErr.Code == "42501" {
+				testdb.SkipOutsideCI(t, "this server's login cannot make an isolated partition role (%s): %v", statement, err)
+			}
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
