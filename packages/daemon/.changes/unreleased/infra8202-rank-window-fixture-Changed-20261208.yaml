@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  Share the merge-window GitHub fixture between the live delivery-rank proofs and the inherited-rank browser proof. The browser fixture uses a small prebuilt command for external GitHub facts, while Bun owns the real conflict worker, CI bus and temporary Dispatch process; it does not run a daemon test binary.
+time: 2026-12-08T19:42:30Z
+custom:
+  Issue: INFRA-8202

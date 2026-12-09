@@ -1,4 +1,4 @@
-/** Check c-quiet of the Issues list contract (verification.md v19, plan v22): `/issues`, open in the
+/** Check c-quiet of the Issues list contract: `/issues`, open in the
  *  view all in the one board order as R and scrolled until three pages are loaded, reads the list
  *  only for what an event can change: none in five minutes with no write; the changed page once
  *  for a retitle; none for an event of C, also one that would move an issue into the view triage;
@@ -7,8 +7,12 @@
  *  most one read of each loaded page for a comment on an unloaded issue with L, after which both
  *  loaded pages equal the server's fresh reads of them, and none for a comment on an issue
  *  without L.
+ *  Each page's GET and delivery-rank POST count separately. A rank read names exactly that
+ *  page's ordered keys, never several pages together, and follows that GET's browser-network
+ *  completion, not when Node finishes reading its body. A retitle keeps those keys and reads no
+ *  rank metadata; changed keys may read that page's metadata once.
  *
- *  One row, in `test.step` sections, as plan v22 says. It first runs all six steps on the home
+ *  One row uses six `test.step` sections. It first runs them on the home
  *  page `/`, which draws no issue list, with every write the steps on `/issues` make, step 6's two
  *  comments included, and counts the requests of each closed-list query in each step there. It
  *  saves each field those writes change and writes it back through the API before the list phase,
@@ -22,8 +26,7 @@
  *  Every request a page sends is recorded with the query that sent it. The shell's queries are a
  *  closed list (`SHELL_QUERIES`): the queries `features/sidebar/Sidebar.tsx` starts and the
  *  deployment health read of `features/shell/DeploymentResilience.tsx`, each with its query key and
- *  the route and parameters it sends, read from the code at this head (no request names its query
- *  key on the wire here, since #7269's read-purpose header has not merged). On `/issues` a
+ *  the route and parameters it sends. Requests carry no query key on the wire here. On `/issues` a
  *  closed-list request counts as the shell's up to the same step's count on `/`, each one beyond
  *  it counts as a read of the list, and so does every request of any other query, whatever its
  *  route or parameters. Only the shell's timer, below, is left out of both counts.
@@ -51,29 +54,24 @@
  *  pages alike, its projects refetch has answered with that barrier's repository while visible,
  *  and the page has had no request in flight for longer than the scheduler's minimum interval.
  *  A socket delivers in order, so every event of the step's writes has reached the page by then;
- *  the list reads nothing for a project's update (the plan's row E24). While hidden, the barrier
+ *  the list reads nothing for a project's update. While hidden, the barrier
  *  waits for the frame and quiet only: the scheduler holds every refetch until the page is shown.
  *  @stack real the server's live socket delivers each write's event to the page, with what the
  *  list's refresh rule decides by, and the server answers each page the list reads again */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { sessionLabel } from "@legion/contracts/actor-label";
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Request } from "@playwright/test";
 
-import {
-  inboxQuery,
-  myRepliesCountQuery,
-  prioritySummaryQuery,
-  projectsQuery,
-  userAgentStateQuery,
-  whoAmIQuery,
-} from "../web/src/api/queries";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { LiveServerFrame, Project } from "../web/src/api/types";
+import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
+import { listAddressGrammar } from "../web/src/features/issues-list/list-address";
 import {
-  CREDENTIAL_POLL_INTERVAL_MS,
-  credentialPendingQuery,
-} from "../web/src/features/credentials/pending";
+  issuesListQueryKey,
+  issuesListRankQueryKey,
+  listPageParameters,
+} from "../web/src/features/issues-list/list-declaration";
 import {
   createComment,
   deleteComment,
@@ -92,6 +90,8 @@ import {
   LIST_PAGE,
   LIST_PROJECTS,
   LIST_READER,
+  type ListRead,
+  type ListReads,
   type ListShape,
   listIdentity,
   listQuery,
@@ -108,28 +108,11 @@ import {
   viewChip,
   watchListReads,
 } from "./issues-list-seed";
+import { CREDENTIAL_READ, SHELL_QUERIES } from "./issues-list-shell-queries";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
-
-/** One query of the shell's closed list: what the check calls it, the query key that sends it,
- *  the route and parameters it sends, and how a request is known to be it. */
-interface ShellQuery {
-  readonly name: string;
-  readonly key: string;
-  readonly route: string;
-  readonly sends: (url: URL) => boolean;
-}
-
-/** The shell's credential-requests read, part of the inbox count: the one closed-list query that
- *  runs on a timer (`CREDENTIAL_POLL_INTERVAL_MS`). */
-const CREDENTIAL_READ: ShellQuery = {
-  key: JSON.stringify(credentialPendingQuery().queryKey),
-  name: "the inbox count: the credential requests",
-  route: "GET /api/v1/credential-requests?approver=me",
-  sends: (url) => url.pathname === "/api/v1/credential-requests" && url.search === "?approver=me",
-};
 
 /** v19's 14 s, a second under the timer's interval: "A credential-requests read in the 14 s after
  *  that completion counts by the step rule. Outside those windows, a read of it sent at least 14 s
@@ -149,67 +132,6 @@ const EVENT_ARRIVAL_MS = 9_000;
 /** v19: "A write with no such try in three tries fails its step." */
 const WRITE_TRIES = 3;
 
-/** The shell's closed list of queries, from `features/sidebar/Sidebar.tsx` (the inbox, the
- *  pinned issues, the projects, the priority summary, the inbox count - `useInboxCount`, which
- *  reads the unread threads, the inbox, the signed-in person and the credential requests - the
- *  user's agent state and the pinned agents, which read one query) and
- *  `features/shell/DeploymentResilience.tsx`'s deployment health read. */
-const SHELL_QUERIES: readonly ShellQuery[] = [
-  {
-    key: JSON.stringify(inboxQuery().queryKey),
-    name: "the inbox",
-    route: "GET /api/v1/inbox",
-    sends: (url) => url.pathname === "/api/v1/inbox" && url.search === "",
-  },
-  {
-    key: JSON.stringify(["issues", "pinned"]),
-    name: "the pinned issues",
-    route: "GET /api/v1/issues?pinned=true",
-    sends: (url) => url.pathname === "/api/v1/issues" && url.search === "?pinned=true",
-  },
-  {
-    key: JSON.stringify(projectsQuery().queryKey),
-    name: "the projects",
-    route: "GET /api/v1/projects",
-    sends: (url) => url.pathname === "/api/v1/projects" && url.search === "",
-  },
-  {
-    key: JSON.stringify(prioritySummaryQuery().queryKey),
-    name: "the priority summary",
-    route: "GET /api/v1/priorities?summary=true",
-    sends: (url) => url.pathname === "/api/v1/priorities" && url.search === "?summary=true",
-  },
-  {
-    key: JSON.stringify(myRepliesCountQuery().queryKey),
-    name: "the inbox count: the unread threads",
-    route: "GET /api/v1/me/replies?kind=reply,agent&limit=1",
-    sends: (url) =>
-      url.pathname === "/api/v1/me/replies" &&
-      [...url.searchParams].length === 2 &&
-      url.searchParams.get("kind") === "reply,agent" &&
-      url.searchParams.get("limit") === "1",
-  },
-  CREDENTIAL_READ,
-  {
-    key: JSON.stringify(whoAmIQuery().queryKey),
-    name: "the inbox count: the signed-in person",
-    route: "GET /auth/whoami",
-    sends: (url) => url.pathname === "/auth/whoami" && url.search === "",
-  },
-  {
-    key: JSON.stringify(userAgentStateQuery().queryKey),
-    name: "the user's agent state and the pinned agents",
-    route: "GET /api/v1/me/agents/state",
-    sends: (url) => url.pathname === "/api/v1/me/agents/state" && url.search === "",
-  },
-  {
-    key: "none: the fetch of deploymentChanged (features/shell/DeploymentResilience.tsx)",
-    name: "the deployment health read",
-    route: "GET /api/v1/dashboard/builds",
-    sends: (url) => url.pathname === "/api/v1/dashboard/builds" && url.search === "",
-  },
-];
-
 /** How long the page sends nothing before a step's edge: beyond the scheduler's deferred fetch. */
 const EDGE_QUIET_MS = MIN_REFETCH_INTERVAL_MS * 2;
 
@@ -222,14 +144,35 @@ const LABELLED_BY_UPDATE: ListShape = { label: [LIST_LABEL], sort: "-updated" };
 /** Where a step runs: the home page, whose counts are the shell's, or the list. */
 type Surface = "/" | "/issues";
 
+/** One page's ordered keys, from the list's real answered reads at the start of a label. */
+interface HeldPage {
+  readonly list: string;
+  readonly offset: number;
+  readonly keys: readonly string[];
+}
+
+/** The list's two reads, identified with their shared query-key builders. Unrecognized
+ *  requests have neither kind, but still count in `countStep`. */
+type ListRequest =
+  | { readonly kind: "page"; readonly key: string; readonly list: string; readonly offset: number }
+  | { readonly kind: "rank"; readonly key: string; readonly issues: readonly string[] };
+
 /** One request a page sent, on the surface and under the label it was sent under: a step, or a
  *  later try of a step's write (`Try`). */
 interface Sent {
   readonly at: number;
+  /** Keep the Request: Playwright fills its browser timing on response and requestfinished. */
+  readonly request: Request;
+  /** This GET's mutable answer from watchListReads, never a later read of the same offset. */
+  readonly answer: ListRead | undefined;
   readonly surface: Surface;
   readonly step: string;
   readonly method: string;
   readonly url: URL;
+  readonly body: string | null;
+  readonly queryKey: string | undefined;
+  readonly read: ListRequest | undefined;
+  readonly held: readonly HeldPage[];
   /** For a credential-requests read after the page's first, how long after the page's previous
    *  one it was sent; nothing for any other request. */
   readonly credentialGap: number | undefined;
@@ -318,8 +261,79 @@ interface SurfaceRun {
   write(step: string, write: TimedWrite): Promise<string>;
 }
 
-function watchSurface(page: Page, surface: Surface, ledger: Ledger): SurfaceRun {
+/** Recognizes only the exact parameters/body the list's shared queries send. Keep the raw
+ *  request too: a malformed page/rank read must count, not become an exemption. */
+function listRequest(
+  url: URL,
+  method: string,
+  body: string | null,
+  pageUrl: string
+): ListRequest | undefined {
+  if (isListRead(url, method) && body === null) {
+    const address = listAddressGrammar.read(new URL(pageUrl).searchParams);
+    const value = url.searchParams.get("offset");
+    if (value === null || !/^(0|[1-9]\d*)$/.test(value)) return undefined;
+    const offset = Number(value);
+    if (!Number.isSafeInteger(offset) || url.searchParams.getAll("offset").length !== 1) {
+      return undefined;
+    }
+    const expected = new URL(url);
+    expected.search = new URLSearchParams(
+      listPageParameters(address, offset).map(([name, parameter]) => [name, parameter])
+    ).toString();
+    if (listIdentity(url) !== listIdentity(expected)) return undefined;
+    return {
+      key: JSON.stringify(issuesListQueryKey(address, offset)),
+      kind: "page",
+      list: listIdentity(url),
+      offset,
+    };
+  }
+  if (method !== "POST" || url.pathname !== "/api/v2/delivery-rank" || url.search !== "") {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body ?? "");
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    Object.keys(parsed).length !== 1 ||
+    !("issues" in parsed) ||
+    !Array.isArray(parsed.issues) ||
+    parsed.issues.length === 0 ||
+    !parsed.issues.every((key) => typeof key === "string" && key !== "")
+  ) {
+    return undefined;
+  }
+  return {
+    issues: parsed.issues,
+    key: JSON.stringify(issuesListRankQueryKey(parsed.issues)),
+    kind: "rank",
+  };
+}
+
+/** Snapshot the pages from the existing response watcher, including their order. A later
+ *  request keeps its label's snapshot, even after a refreshed answer replaces those keys. */
+function heldPages(reads: ListReads | undefined): HeldPage[] {
+  const held = new Map<string, HeldPage>();
+  for (const read of reads?.all ?? []) {
+    if (read.page === undefined) continue;
+    held.set(JSON.stringify([read.list, read.offset]), {
+      keys: keysOf(read.page),
+      list: read.list,
+      offset: read.offset,
+    });
+  }
+  return [...held.values()];
+}
+
+function watchSurface(page: Page, surface: Surface, ledger: Ledger, reads?: ListReads): SurfaceRun {
   let label = "setup";
+  let held: readonly HeldPage[] = [];
   let lastCredentialRead: number | undefined;
   const credentialReadsDone: number[] = [];
   const frames: { at: number; issue: string | undefined; text: string }[] = [];
@@ -329,15 +343,40 @@ function watchSurface(page: Page, surface: Surface, ledger: Ledger): SurfaceRun 
     const at = Date.now();
     const method = request.method();
     const url = new URL(request.url());
+    const body = request.postData();
+    const read = listRequest(url, method, body, page.url());
+    const queryKey =
+      read?.key ??
+      (method === "GET" && body === null
+        ? SHELL_QUERIES.find((query) => query.sends(url))?.key
+        : undefined);
     let credentialGap: number | undefined;
-    if (method === "GET" && CREDENTIAL_READ.sends(url)) {
+    if (method === "GET" && body === null && CREDENTIAL_READ.sends(url)) {
       credentialGap = lastCredentialRead === undefined ? undefined : at - lastCredentialRead;
       lastCredentialRead = at;
     }
-    ledger.sent.push({ at, credentialGap, method, step: label, surface, url });
+    ledger.sent.push({
+      at,
+      body,
+      // watchListReads is installed first, so its last entry belongs to this GET's Request.
+      answer: read?.kind === "page" ? reads?.all.at(-1) : undefined,
+      credentialGap,
+      held,
+      method,
+      queryKey,
+      read,
+      request,
+      step: label,
+      surface,
+      url,
+    });
   });
   page.on("requestfinished", (request) => {
-    if (request.method() === "GET" && CREDENTIAL_READ.sends(new URL(request.url()))) {
+    if (
+      request.method() === "GET" &&
+      request.postData() === null &&
+      CREDENTIAL_READ.sends(new URL(request.url()))
+    ) {
       credentialReadsDone.push(Date.now());
     }
   });
@@ -365,6 +404,7 @@ function watchSurface(page: Page, surface: Surface, ledger: Ledger): SurfaceRun 
   /** Ends the label running and starts `next`, once the page has gone quiet. */
   const begin = async (next: string) => {
     await quiet();
+    held = heldPages(reads);
     label = next;
   };
 
@@ -529,8 +569,12 @@ function countStep(ledger: Ledger, step: string): StepCount {
   const homeSent = home.filter((one) => !isTimerRead(ledger, one));
   const listSent = list.filter((one) => !isTimerRead(ledger, one));
   const shell = SHELL_QUERIES.map((query) => {
-    const homeCount = homeSent.filter((one) => one.method === "GET" && query.sends(one.url)).length;
-    const listCount = listSent.filter((one) => one.method === "GET" && query.sends(one.url)).length;
+    const homeCount = homeSent.filter(
+      (one) => one.method === "GET" && one.body === null && query.sends(one.url)
+    ).length;
+    const listCount = listSent.filter(
+      (one) => one.method === "GET" && one.body === null && query.sends(one.url)
+    ).length;
     return {
       beyond: Math.max(0, listCount - homeCount),
       home: homeCount,
@@ -541,8 +585,13 @@ function countStep(ledger: Ledger, step: string): StepCount {
     };
   });
   const others = listSent
-    .filter((one) => one.method !== "GET" || !SHELL_QUERIES.some((query) => query.sends(one.url)))
-    .map((one) => `${one.method} ${one.url.pathname}${one.url.search}`);
+    .filter(
+      (one) =>
+        one.method !== "GET" ||
+        one.body !== null ||
+        !SHELL_QUERIES.some((query) => query.sends(one.url))
+    )
+    .map(describeSent);
   return {
     listReads: others.length + shell.reduce((sum, query) => sum + query.beyond, 0),
     others,
@@ -554,6 +603,11 @@ function countStep(ledger: Ledger, step: string): StepCount {
       list: list.length - listSent.length,
     },
   };
+}
+
+/** Unknown queries retain their full route, parameters and body in assertion failures. */
+function describeSent(one: Sent): string {
+  return `${one.method} ${one.url.pathname}${one.url.search}; query key: ${one.queryKey ?? "unrecognized"}; body: ${one.body ?? "none"}`;
 }
 
 /** Each closed-list query `/issues` sent more often in a step than `/` did, with how many. */
@@ -572,31 +626,33 @@ function expectNoListRead(ledger: Ledger, step: string): void {
   ).toBe(0);
 }
 
-/** Holds that every read of the list in `step` was a read of a page of `list` at one of
- *  `offsets`, each read at most once, or each read exactly once. */
+/** Each page GET keeps its own bound. A separate rank POST may name only the refreshed,
+ *  ordered keys of one changed held page whose response completed before the POST started in
+ *  browser time, once; retitling permits no rank read. On show, changed page keys need their new
+ *  rank read, but unchanged keys create no rank debt. */
 function expectReadsOf(
   ledger: Ledger,
   step: string,
   list: string,
   offsets: readonly number[],
-  each: "at most once" | "exactly once"
+  each: "at most once" | "exactly once",
+  rank: "none" | "changed keys"
 ): void {
   const counted = countStep(ledger, step);
   expect(beyondShell(counted), `step ${step}: no closed-list query beyond /`).toEqual([]);
-  const pages = stepSent(ledger, "/issues", step).filter((one) => isListRead(one.url, one.method));
+  const sent = stepSent(ledger, "/issues", step);
+  const pages = sent.flatMap((one) => (one.read?.kind === "page" ? [{ one, read: one.read }] : []));
+  const ranks = sent.flatMap((one) => (one.read?.kind === "rank" ? [{ one, read: one.read }] : []));
   expect(
     counted.others.length,
-    `step ${step}: each read of the list reads a page of it (${counted.others.join(", ")})`
-  ).toBe(pages.length);
+    `step ${step}: each list read is a recognized page GET or rank POST (${counted.others.join(", ")})`
+  ).toBe(pages.length + ranks.length);
   expect(
-    pages.map((one) => listIdentity(one.url)).filter((identity) => identity !== list),
+    pages.filter(({ read }) => read.list !== list),
     `step ${step}: no read of another list`
   ).toEqual([]);
   const times = new Map<number, number>();
-  for (const one of pages) {
-    const offset = Number(one.url.searchParams.get("offset") ?? "0");
-    times.set(offset, (times.get(offset) ?? 0) + 1);
-  }
+  for (const { read } of pages) times.set(read.offset, (times.get(read.offset) ?? 0) + 1);
   expect(
     [...times.keys()].filter((offset) => !offsets.includes(offset)),
     `step ${step}: no read of a page it does not change`
@@ -608,6 +664,60 @@ function expectReadsOf(
     } else {
       expect(read, `step ${step}: the page at ${offset} read at most once`).toBeLessThanOrEqual(1);
     }
+  }
+  if (rank === "none") {
+    expect(
+      ranks.map(({ one }) => describeSent(one)),
+      `step ${step}: no rank read`
+    ).toEqual([]);
+  }
+  const rankTimes = new Map<number, number>();
+  for (const { one, read } of ranks) {
+    // Bodies arrive asynchronously in Node. Attribute the exact GET's eventual answer using
+    // browser startTime + responseEnd, not that observer's answeredAt or the newest page now.
+    const startedAt = one.request.timing().startTime;
+    const matches = pages.filter(({ one: page }) => {
+      const timing = page.request.timing();
+      return (
+        startedAt > 0 &&
+        timing.startTime > 0 &&
+        timing.responseEnd >= 0 &&
+        timing.startTime + timing.responseEnd <= startedAt &&
+        page.answer?.page !== undefined &&
+        JSON.stringify(keysOf(page.answer.page)) === JSON.stringify(read.issues)
+      );
+    });
+    expect(
+      matches,
+      `step ${step}: rank keys name exactly one refreshed held page: ${describeSent(one)}`
+    ).toHaveLength(1);
+    const offset = (matches[0] as (typeof pages)[number]).read.offset;
+    const before = one.held.find((page) => page.list === list && page.offset === offset);
+    expect(before, `step ${step}: rank page at ${offset} was held before the write`).toBeDefined();
+    expect(
+      read.issues,
+      `step ${step}: unchanged keys at ${offset} do not reread rank metadata`
+    ).not.toEqual(before?.keys);
+    rankTimes.set(offset, (rankTimes.get(offset) ?? 0) + 1);
+  }
+  for (const offset of offsets) {
+    const rankRead = rankTimes.get(offset) ?? 0;
+    if (each === "exactly once") {
+      const before = sent[0]?.held.find((page) => page.list === list && page.offset === offset);
+      expect(before, `step ${step}: the page at ${offset} was held while hidden`).toBeDefined();
+      const answered = pages.find(({ read }) => read.offset === offset)?.one.answer?.page;
+      const changed =
+        rank === "changed keys" &&
+        before !== undefined &&
+        JSON.stringify(before.keys) !== JSON.stringify(keysOf(answered));
+      expect(rankRead, `step ${step}: changed keys at ${offset} read rank once`).toBe(
+        changed ? 1 : 0
+      );
+    }
+    expect(
+      rankRead,
+      `step ${step}: the rank of the page at ${offset} read at most once`
+    ).toBeLessThanOrEqual(1);
   }
 }
 
@@ -621,6 +731,28 @@ async function attachCounts(ledger: Ledger, testInfo: TestInfo): Promise<void> {
     body: JSON.stringify(
       {
         shellQueries: SHELL_QUERIES.map(({ key, name, route }) => ({ key, name, route })),
+        requests: ledger.sent.map((one) => ({
+          at: one.at,
+          body: one.body,
+          networkTiming: one.request.timing(),
+          pageAnswer:
+            one.answer === undefined
+              ? null
+              : {
+                  keys: keysOf(one.answer.page),
+                  list: one.answer.list,
+                  observedAt: one.answer.answeredAt ?? null,
+                  offset: one.answer.offset,
+                  status: one.answer.status ?? null,
+                },
+          held: one.held,
+          queryKey: one.queryKey ?? null,
+          rankIssues: one.read?.kind === "rank" ? one.read.issues : null,
+          request: describeSent(one),
+          step: one.step,
+          surface: one.surface,
+          timer: isTimerRead(ledger, one),
+        })),
         steps: ledger.steps.map((step) => ({
           ...countStep(ledger, step),
           tries: ledger.tries
@@ -633,7 +765,7 @@ async function attachCounts(ledger: Ledger, testInfo: TestInfo): Promise<void> {
               label: attempt.label,
               requests: sentIn(ledger, attempt.surface, attempt.label).map(
                 (one) =>
-                  `${one.method} ${one.url.pathname}${one.url.search}${isTimerRead(ledger, one) ? " (the shell's timer)" : ""}`
+                  `${describeSent(one)}${isTimerRead(ledger, one) ? " (the shell's timer)" : ""}`
               ),
               sentAt: attempt.sentAt,
               surface: attempt.surface,
@@ -1041,7 +1173,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
         const page = await context.newPage();
         await page.setViewportSize({ height: 1800, width: 1440 });
         const reads = watchListReads(page);
-        const list = watchSurface(page, "/issues", ledger);
+        const list = watchSurface(page, "/issues", ledger, reads);
         const fresh = (shape: ListShape, offset: number) =>
           freshKeys(context.request, shape, offset);
         await list.open();
@@ -1076,7 +1208,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           );
           await list.eventsDelivered();
           await list.enter("3a");
-          expectReadsOf(ledger, "2", all, [LIST_PAGE], "at most once");
+          expectReadsOf(ledger, "2", all, [LIST_PAGE], "at most once", "none");
         });
 
         let triage = "";
@@ -1116,7 +1248,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           await expect(listRow(page, arriving)).toBeVisible();
           await list.eventsDelivered();
           await list.enter("4 opens all");
-          expectReadsOf(ledger, "4a", triage, [0], "at most once");
+          expectReadsOf(ledger, "4a", triage, [0], "at most once", "changed keys");
 
           await viewChip(page, "All").click();
           await expect(viewChip(page, "All")).toHaveAttribute("aria-pressed", "true");
@@ -1142,7 +1274,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
             .toBe(true);
           await list.eventsDelivered();
           await list.enter("5 hidden");
-          expectReadsOf(ledger, "4b", all, [0], "at most once");
+          expectReadsOf(ledger, "4b", all, [0], "at most once", "changed keys");
           expect(
             keysOf(reads.newest(all, 0)?.page),
             "the first page as the server reads it"
@@ -1181,7 +1313,14 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           await reads.settled();
           await list.eventsDelivered();
           await list.enter("6 opens the filtered view");
-          expectReadsOf(ledger, "5 shown", all, [0, LIST_PAGE, 2 * LIST_PAGE], "exactly once");
+          expectReadsOf(
+            ledger,
+            "5 shown",
+            all,
+            [0, LIST_PAGE, 2 * LIST_PAGE],
+            "exactly once",
+            "changed keys"
+          );
           for (const offset of [0, LIST_PAGE, 2 * LIST_PAGE]) {
             expect(
               keysOf(reads.newest(all, offset)?.page),
@@ -1230,7 +1369,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           await reads.settled();
           await list.eventsDelivered();
           await list.enter("6b");
-          expectReadsOf(ledger, "6a", labelled, [0, LIST_PAGE], "at most once");
+          expectReadsOf(ledger, "6a", labelled, [0, LIST_PAGE], "at most once", "changed keys");
           for (const offset of [0, LIST_PAGE]) {
             expect(
               keysOf(reads.newest(labelled, offset)?.page),
