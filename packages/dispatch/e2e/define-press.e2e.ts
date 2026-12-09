@@ -627,6 +627,8 @@ async function expectCrossedDefined(page: Page): Promise<void> {
 }
 
 for (const place of READ_PLACES) {
+  // SLOW(>=2s): a seeded issue opened in its place, a definition, Escape, a drag and a second
+  // definition.
   test(`after Escape closes Define in ${place.name}, one drag pressed inside the defined words selects the words it crosses`, async ({
     page,
   }) => {
@@ -806,6 +808,8 @@ function recordSelections(
 }
 
 for (const place of READ_PLACES) {
+  // SLOW(>=2s): a seeded issue opened in its place, a drag, two definitions and a read of the
+  // stored text.
   test(`a double-click after a drag, Define and Escape selects the double-clicked word in ${place.name}`, async ({
     page,
   }) => {
@@ -830,6 +834,8 @@ for (const place of READ_PLACES) {
     });
   });
 
+  // SLOW(>=2s): a seeded issue opened in its place, a drag, a double-click, a definition and a
+  // read of the stored text.
   test(`a double-click after a drag selects the double-clicked word in ${place.name}`, async ({
     page,
   }) => {
