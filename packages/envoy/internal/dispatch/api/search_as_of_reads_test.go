@@ -704,8 +704,8 @@ type cutReadsCorpus struct {
 // creating event of the comment of that project's first comment window becomes an edit's before
 // the keyword table's fill. It then fills the keyword table past the cut (fillTextVersionsPast),
 // builds the vector indexes again (asOfSyntheticFinish), records the embeddings project_key fill
-// done, turns autovacuum off for every table of its database, then vacuums and analyzes every
-// table so later vacuums cannot change index-only scans' reads.
+// done, turns autovacuum off for every table of its database outside the system catalogs, then
+// vacuums and analyzes every table so later vacuums cannot change index-only scans' reads.
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
 	ctx := t.Context()
@@ -755,11 +755,11 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 	// mark every page all-visible, because another session held the horizon, is vacuumed again
 	// later, during whichever statement is sampled then. The second run then plans with the new
 	// relallvisible once the sampling backend reads the invalidation, as a backend does that falls
-	// behind the shared invalidation queue other tests' clones fill. So this private database runs
-	// no autovacuum or autoanalyze, on a table or on its TOAST table, as storetest's
-	// embeddingsStatistics turns them off for embeddings. Each fixture write vacuums and analyzes what
-	// it wrote before the next count, and main's statement and the head's are counted under the same
-	// inputs.
+	// behind the shared invalidation queue other tests' clones fill. So no table of this private
+	// database outside the system catalogs, nor its TOAST table, is autovacuumed or autoanalyzed, as
+	// storetest's embeddingsStatistics turns them off for embeddings. Each fixture write vacuums and
+	// analyzes what it wrote before the next count, and main's statement and the head's are counted
+	// under the same inputs.
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
 			r record;
@@ -1040,19 +1040,19 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 // planWorkDifferences names each node at which two counted runs' plan or row work differ, by its
 // place in the walk, with every field of both nodes in Go syntax: Node.String names only the scan,
 // which hides the loops, rows, conditions and removed-row counts the comparison also reads.
-func planWorkDifferences(first, then []explaintest.Node) string {
+func planWorkDifferences(first, second []explaintest.Node) string {
 	var b strings.Builder
-	if len(first) != len(then) {
-		fmt.Fprintf(&b, "the first count has %d nodes and the second %d\n", len(first), len(then))
+	if len(first) != len(second) {
+		fmt.Fprintf(&b, "the first count has %d nodes and the second %d\n", len(first), len(second))
 	}
-	for at := range max(len(first), len(then)) {
+	for at := range max(len(first), len(second)) {
 		switch {
 		case at >= len(first):
-			fmt.Fprintf(&b, "node %d: only in the second count: %#v\n", at, then[at])
-		case at >= len(then):
+			fmt.Fprintf(&b, "node %d: only in the second count: %#v\n", at, second[at])
+		case at >= len(second):
 			fmt.Fprintf(&b, "node %d: only in the first count: %#v\n", at, first[at])
-		case !reflect.DeepEqual(first[at], then[at]):
-			fmt.Fprintf(&b, "node %d:\nfirst: %#v\nthen:  %#v\n", at, first[at], then[at])
+		case !reflect.DeepEqual(first[at], second[at]):
+			fmt.Fprintf(&b, "node %d:\nfirst:  %#v\nsecond: %#v\n", at, first[at], second[at])
 		}
 	}
 	return b.String()
