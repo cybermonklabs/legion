@@ -33,19 +33,19 @@ const SendRequestKeyColumnInsert = `
 	insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, send_request_key)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
 
-// sendRequestKeysCarryPrefix begins the name of each file of migration 20261206082611, which
-// carries the keys of that column into message_send_request_keys, and which no release that ran
-// the first text of 20261204090404 had.
+// sendRequestKeysCarryPrefix begins the name of the one file of migration 20261206082611, its
+// .up.sql, which carries the keys of that column into message_send_request_keys, and which no
+// release that ran the first text of 20261204090404 had.
 const sendRequestKeysCarryPrefix = "20261206082611_message_send_request_keys_carry."
 
 // OpenAtSendRequestKeyColumn returns a store on a new database as a release that ran the first
 // text of 20261204090404 left it: messages has send_request_key, and there is no
 // message_send_request_keys. A test writes the rows that release wrote, then calls Migrate, as the
 // next release's boot does. Each call clones a template made once (OpenFrom), which the runner
-// migrates over every embedded migration but the files of 20261206082611, with the text of
-// 20261204090404 in place of this tree's (sendRequestKeyColumnText), and on which it then runs
-// each of templateSteps, as on Open's (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is
-// unset.
+// migrates over every embedded migration but the one file of 20261206082611 (its .up.sql), with
+// the text of 20261204090404 in place of this tree's (sendRequestKeyColumnText), and on which it
+// then runs each of templateSteps, as on Open's (migrateWith). It skips t when
+// DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, sendRequestKeyColumnKey, func(databaseURL string) error {
@@ -59,8 +59,8 @@ func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 
 // sendRequestKeyColumnSet is the migration set of OpenAtSendRequestKeyColumn's template, laid out
 // as the embedded one (store.Migrations). It refuses an embedded set in which it finds no file of
-// 20261204090404 to replace or not the two files of 20261206082611 to leave out, since a set made
-// from it would not be the one that release ran.
+// 20261204090404 to replace or not the one file of 20261206082611 (its .up.sql) to leave out, since
+// a set made from it would not be the one that release ran.
 func sendRequestKeyColumnSet() (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")
@@ -88,8 +88,8 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 	if !replaced {
 		return nil, fmt.Errorf("the embedded migrations hold no %s to replace with its first text", sendRequestKeyColumnFile)
 	}
-	if leftOut != 2 {
-		return nil, fmt.Errorf("the embedded migrations hold %d files named %s*, want the two of 20261206082611 to leave out", leftOut, sendRequestKeysCarryPrefix)
+	if leftOut != 1 {
+		return nil, fmt.Errorf("the embedded migrations hold %d files named %s*, want the one file of 20261206082611, its .up.sql, to leave out", leftOut, sendRequestKeysCarryPrefix)
 	}
 	return set, nil
 }
