@@ -103,14 +103,24 @@ const STRESS_LABEL_TEXT = new RegExp(`^(${STRESS_LABELS.join("|")})$`);
  *  groups that were folded inside the one it opened, which the next round finds. `group` keeps
  *  it to the groups of that name. Fewer presses than `atLeast` throws: a state that opened
  *  nothing would read the folded page again. Past `maxPresses` presses it throws, since a group
- *  that never stays open would otherwise be pressed for ever. */
+ *  that never stays open would otherwise be pressed for ever. `eachPress`, where given, makes
+ *  each press: it is handed that one press, the click of the "+N" control and the wait for its
+ *  group to open, and awaits what its caller does around it, such as a phone row that closes a
+ *  modal sheet before the press and opens it again after. The next count reads the page it
+ *  leaves. */
 export async function openCappedGroups(
   scope: Page | Locator,
   {
     atLeast,
     group,
     maxPresses = 50,
-  }: { readonly atLeast: number; readonly group?: string; readonly maxPresses?: number }
+    eachPress = (press) => press(),
+  }: {
+    readonly atLeast: number;
+    readonly group?: string;
+    readonly maxPresses?: number;
+    readonly eachPress?: (press: () => Promise<void>) => Promise<void>;
+  }
 ): Promise<number> {
   const groups =
     group === undefined
@@ -122,7 +132,8 @@ export async function openCappedGroups(
     )
     .filter({ visible: true });
   for (let presses = 0; ; presses += 1) {
-    // The caller settled the page, and each press below waits for its own group to open.
+    // The caller settled the page, and each press below, with whatever `eachPress` does around
+    // it, waits for its own group to open.
     const left = await closed.count();
     if (left === 0) {
       if (presses < atLeast) {
@@ -140,10 +151,12 @@ export async function openCappedGroups(
     const control = closed.first();
     // The control's own attribute, read once to find the group this one press opens.
     const opened = await control.getAttribute("aria-controls");
-    await control.click();
-    await scope
-      .locator(`[id=${JSON.stringify(opened ?? "")}][data-layout-open]`)
-      .waitFor({ state: "attached" });
+    await eachPress(async () => {
+      await control.click();
+      await scope
+        .locator(`[id=${JSON.stringify(opened ?? "")}][data-layout-open]`)
+        .waitFor({ state: "attached" });
+    });
   }
 }
 

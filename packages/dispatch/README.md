@@ -265,7 +265,11 @@ machine with no container.
 A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout").
 `bun run e2e:layout` runs it over the review corpus and a stress layer (`e2e/layout-seed.ts`).
 `e2e/layout-routes.ts` defines 46 routes, including every reviewed page and each delivered new issue-page preset.
-The document route seeds real anchored threads, and its browser actions open Reply with an unsent draft for sidebar-preservation readings.
+The document route seeds real anchored threads, and its browser actions open Reply with an unsent draft for sidebar-preservation readings at 390, 900 and 1440 px.
+At 900 and 1440 px the same thread, card and Reply elements stay mounted, uncovered and reachable by pointer and Tab through the fold at 900 px, the counted-list reveal, History and the collaborator disclosure.
+At 390 px the comment sheet is a modal dialog, so the row first checks with native browser input that the page under the open Thread dialog takes no input: a pointer press at the mark's center lands in the sheet or its shade, and Tab from the sheet's last tab stop and Shift+Tab from its first keep the focus in the sheet.
+The row reads the press's target and stops the press at the window, so the press acts on nothing.
+Then, for each counted-list press, the History reveal and the collaborator disclosure, the row types the draft into the open thread's Reply, closes the sheet with Back and Close, uses that one disclosure, presses the same mark again, and requires the same thread, its Reply's pointer and Tab reach, and the exact draft.
 One `LayoutCase` descriptor supplies the title, route, reading mode and scrollbar context to execution, timeout accounting and listing readers.
 The 46 standard cases and two pair-only cases all retain `@pr`.
 The check reads each plain load and named reader state on a fresh document.

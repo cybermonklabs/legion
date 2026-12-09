@@ -475,7 +475,7 @@ export async function expectWholeRenderedText(page: Page, expectedNode: string):
 async function reachableReply(page: Page, field: Locator, draft: string): Promise<void> {
   await expect(field).toBeVisible();
   await expect(field).toBeEnabled();
-  await expect(field).toHaveValue(draft);
+  await expect(field, "the Reply keeps the exact unsent draft").toHaveValue(draft);
   await field.scrollIntoViewIfNeeded(WAIT);
   const reachable = await field.evaluate((el) => {
     const box = el.getBoundingClientRect();
@@ -526,17 +526,143 @@ async function reachableCard(card: Locator, control: Locator, what: string): Pro
   });
 }
 
-/** Phone disclosures precede the comment dialog; desktop/middle disclosures retain Reply DOM. */
+/** The events of one pointer press, in the order the browser sends them. */
+const PRESS_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+
+/** CSS selectors of what `expectSheetInert` presses and reads. */
+interface SheetSelectors {
+  /** A control on the page under the sheet. */
+  readonly control: string;
+  readonly shade: string;
+  readonly sheet: string;
+}
+
+/** The page under an open modal sheet takes no native input, which `aria-modal` alone does not
+ *  prove. A real pointer press at the center of the page's `control` must be hit-tested into the
+ *  `sheet` or its `shade` and never onto the control, and Tab from the sheet's last tab stop and
+ *  Shift+Tab from its first must keep the focus inside the sheet. Each event of the press is read
+ *  and stopped at the window, ahead of every handler added after it, so the press acts on nothing
+ *  it lands on, and no key types into a field. */
+async function expectSheetInert(page: Page, selectors: SheetSelectors): Promise<void> {
+  const pressed = page.locator(selectors.control).first();
+  // Where the press aims, read once the control has come to rest under the open sheet.
+  const center = await settledValue("the page control's center under the sheet", () =>
+    pressed.evaluate((el, sheetSelector) => {
+      const box = el.getClientRects()[0] ?? el.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      return {
+        x,
+        y,
+        placed: {
+          inView: x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight,
+          onPage: el.closest(sheetSelector) === null,
+        },
+      };
+    }, selectors.sheet)
+  );
+  expect(
+    center.placed,
+    "the pressed control stands on the page, in the view the sheet covers"
+  ).toEqual({ inView: true, onPage: true });
+  const recording = await page.evaluateHandle(
+    ({ control, shade, sheet, types }) => {
+      const landed: string[] = [];
+      const placeOf = (target: EventTarget | null): string => {
+        if (!(target instanceof Element)) return "no element";
+        const element = target;
+        const within = (selector: string) => element.closest(selector) !== null;
+        if (within(control)) return "the page control";
+        if (within(sheet) || within(shade)) return "the sheet or its shade";
+        return `the page's ${element.tagName.toLowerCase()}`;
+      };
+      const read = (event: Event) => {
+        landed.push(
+          `${event.type}${event.isTrusted ? "" : " (synthetic)"} on ${placeOf(event.target)}`
+        );
+        event.stopImmediatePropagation();
+        // A cancelled pointerdown would hold back the mousedown this reads next.
+        if (event.type !== "pointerdown") event.preventDefault();
+      };
+      for (const type of types) {
+        window.addEventListener(type, read, { capture: true });
+      }
+      return {
+        end: () => {
+          for (const type of types) {
+            window.removeEventListener(type, read, { capture: true });
+          }
+          return landed;
+        },
+      };
+    },
+    { ...selectors, types: PRESS_EVENTS }
+  );
+  await page.mouse.click(center.x, center.y);
+  expect(
+    await recording.evaluate((reading) => reading.end()),
+    "a native press at the page control's center reached the page under the open sheet"
+  ).toEqual(PRESS_EVENTS.map((type) => `${type} on the sheet or its shade`));
+  await recording.dispose();
+  const sheetBox = page.locator(selectors.sheet);
+  for (const [end, key] of [
+    ["last", "Tab"],
+    ["first", "Shift+Tab"],
+  ] as const) {
+    const from = await sheetBox.evaluate((el, which) => {
+      // The sheet's tab stops as the browser's own Tab order takes them: each element in that
+      // order that is enabled, drawn and not inert.
+      const stops = [
+        ...el.querySelectorAll<HTMLElement>(
+          "a[href], button, input, select, summary, textarea, [contenteditable], [tabindex]"
+        ),
+      ].filter(
+        (stop) =>
+          stop.tabIndex >= 0 &&
+          !stop.matches(":disabled") &&
+          stop.closest("[inert]") === null &&
+          stop.checkVisibility() &&
+          getComputedStyle(stop).visibility === "visible"
+      );
+      const stop = which === "last" ? stops[stops.length - 1] : stops[0];
+      stop?.focus();
+      if (stop === undefined || document.activeElement !== stop) return null;
+      const name = stop.getAttribute("aria-label") ?? stop.textContent?.trim().slice(0, 40) ?? "";
+      return `${stop.tagName.toLowerCase()} "${name}"`;
+    }, end);
+    expect(from, `the open sheet has a ${end} tab stop that takes the focus`).not.toBeNull();
+    await page.keyboard.press(key);
+    await expect
+      .poll(() => sheetBox.evaluate((el) => el.contains(document.activeElement)), {
+        message: `${key} from the sheet's ${end} tab stop (${from}) left the sheet`,
+      })
+      .toBe(true);
+  }
+}
+
+/** At desktop and middle widths each disclosure keeps the same thread, card and Reply elements
+ *  mounted and reachable. The phone's comment sheet is modal, so there the page under the open
+ *  Thread dialog must first take no native input (`expectSheetInert`). Then each disclosure runs
+ *  with the sheet closed: the draft is typed into the open thread's Reply before the sheet's own
+ *  Back and Close, and after the disclosure a press on the same mark must show the same thread,
+ *  its reachable Reply and the exact draft. */
 export async function preserveDocumentComments(page: Page, seed: LayoutSeed): Promise<void> {
   const phone = (page.viewportSize()?.width ?? 0) <= 761;
   const middle = !phone && (page.viewportSize()?.width ?? 0) < 1280;
-  const drawer = page.locator('[data-testid="desktop-margin-shell"][data-details]');
-  const card = drawer.locator(`[data-margin-item=${JSON.stringify(seed.documentComment)}]`);
+  const sheetSelector = '[data-testid="desktop-margin-shell"][data-details]';
+  const markSelector = `[data-document-drawn] [data-id=${JSON.stringify(seed.documentMark)}]`;
+  const cardSelector = `[data-margin-item=${JSON.stringify(seed.documentComment)}]`;
+  const drawer = page.locator(sheetSelector);
+  const card = drawer.locator(cardSelector);
   const other = drawer.locator(`[data-margin-item=${JSON.stringify(seed.documentCommentOther)}]`);
-  const field = card.getByRole("textbox", { exact: true, name: "Reply" });
+  const thread = drawer.getByRole("dialog", { exact: true, name: "Thread" });
+  // A phone opens the mark's thread in its own Thread dialog, so the Reply is read there: a
+  // Thread dialog that shows another thread holds no such Reply.
+  const field = (phone ? thread : drawer)
+    .locator(cardSelector)
+    .getByRole("textbox", { exact: true, name: "Reply" });
   // A collapsed card's own existing control: the one that opens that thread.
   const otherControl = other.getByRole("button", { expanded: false }).first();
-  const thread = drawer.getByRole("dialog", { exact: true, name: "Thread" });
   const draft = "An unsent layout preservation reply";
   const closePhone = async () => {
     await expect(thread).toBeVisible();
@@ -546,20 +672,18 @@ export async function preserveDocumentComments(page: Page, seed: LayoutSeed): Pr
     await expect(drawer).toBeHidden();
   };
   const reopenPhone = async () => {
-    await page
-      .locator(`[data-document-drawn] [data-id=${JSON.stringify(seed.documentMark)}]`)
-      .first()
-      .click(WAIT);
+    await page.locator(markSelector).first().click(WAIT);
     await expect(drawer).toHaveAttribute("role", "dialog");
     await expect(drawer).toHaveAttribute("aria-modal", "true");
     await expect(thread).toBeVisible();
-    await expect(field).toBeVisible();
+    await expect(field, "the mark's press shows its own thread's Reply").toBeVisible();
   };
   let held: ElementHandle | null = null;
   let heldCard: ElementHandle | null = null;
   let heldOther: ElementHandle | null = null;
   if (phone) {
-    // The marked address opens the review sheet; disclosures run with every modal closed.
+    // The route's press on the mark opened the sheet. The sidebar's own readings run with every
+    // modal closed, and a new press on the same mark opens the Thread dialog held below.
     const shown = await settledState("the marked phone comment sheet", [
       ["thread dialog", thread],
       ["review sheet", drawer],
@@ -571,6 +695,12 @@ export async function preserveDocumentComments(page: Page, seed: LayoutSeed): Pr
     await drawer.getByTestId("details-close").click(WAIT);
     await expect(drawer).toBeHidden();
     await exerciseSidebar(page);
+    await reopenPhone();
+    await expectSheetInert(page, {
+      control: markSelector,
+      shade: '[data-testid="details-shade"]',
+      sheet: sheetSelector,
+    });
   } else {
     await expect(card).toHaveCount(1);
     await expect(other).toHaveCount(1);
@@ -613,31 +743,40 @@ export async function preserveDocumentComments(page: Page, seed: LayoutSeed): Pr
     }
   }
   const sidebar = page.locator("[data-issue-sidebar]").first();
-  const actions = [
-    async () => {
-      await openCappedGroups(sidebar, { atLeast: 1 });
-    },
-    async () => {
-      await sidebar.getByRole("button", { exact: true, name: "Show the history" }).click(WAIT);
-      await expect(page.getByTestId("issue-history")).toBeVisible();
-    },
-    async () => {
-      const collaborators = sidebar.locator("[data-sidebar-collaborators]");
-      await collaborators.click(WAIT);
-      await expect(collaborators).toHaveAttribute("aria-expanded", "true");
-    },
-  ];
-  for (const act of actions) {
-    await act();
-    if (!phone) await assertPreserved();
-  }
+  const revealHistory = async () => {
+    await sidebar.getByRole("button", { exact: true, name: "Show the history" }).click(WAIT);
+    await expect(page.getByTestId("issue-history")).toBeVisible();
+  };
+  const openCollaborators = async () => {
+    const collaborators = sidebar.locator("[data-sidebar-collaborators]");
+    await collaborators.click(WAIT);
+    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+  };
   if (phone) {
-    await reopenPhone();
-    await field.fill(draft, WAIT);
-    await assertPreserved();
-    // Back intentionally unmounts the phone Reply; its real held draft must return on reopen.
-    await closePhone();
-    await reopenPhone();
+    // One disclosure with the modal sheet closed. The draft is typed before the sheet closes,
+    // never after the disclosure, so only a kept draft can pass. Each press of a counted list
+    // is a disclosure of its own, so a draft its first press loses fails there.
+    const disclose = async (use: () => Promise<void>) => {
+      await field.fill(draft, WAIT);
+      await closePhone();
+      await use();
+      await reopenPhone();
+      await assertPreserved();
+    };
+    await openCappedGroups(sidebar, { atLeast: 1, eachPress: disclose });
+    await disclose(revealHistory);
+    await disclose(openCollaborators);
+  } else {
+    for (const act of [
+      async () => {
+        await openCappedGroups(sidebar, { atLeast: 1 });
+      },
+      revealHistory,
+      openCollaborators,
+    ]) {
+      await act();
+      await assertPreserved();
+    }
   }
   await assertPreserved();
 }
