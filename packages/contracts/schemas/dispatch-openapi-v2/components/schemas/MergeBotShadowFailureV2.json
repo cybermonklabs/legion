@@ -11,8 +11,6 @@
         "memberships_unknown",
         "bot_ran_ci",
         "day_not_over",
-        "groups_not_tested",
-        "no_known_cause",
         "stage_day"
       ],
       "type": "string"

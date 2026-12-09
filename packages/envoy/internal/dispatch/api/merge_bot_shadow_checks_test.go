@@ -87,39 +87,20 @@ func TestTheShadowReportUsesTheQueueEntryProposal(t *testing.T) {
 	}
 }
 
-func TestTheShadowReportRequiresNonemptyTestedGroupsAndKnownFailedCauses(t *testing.T) {
+func TestTheShadowReportRejectsOnlyEmptyRecordedGroups(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"control evidence present", "only empty groups", "every run not tested", "failed cause unknown", "no failed run"} {
-		t.Run(scenario, func(t *testing.T) {
-			members := []mergebot.Member{{Number: 1, Head: "h1"}}
-			want := []string{}
-			cause := mergebot.RunCause{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(2, 30), Verdict: "lands"}
-			conclusion := "failure"
-			switch scenario {
-			case "only empty groups":
-				members, want = nil, []string{"no_group", "groups_not_tested"}
-			case "every run not tested":
-				members, want = append(members, mergebot.Member{Number: 2, Head: "h2"}), []string{"groups_not_tested"}
-			case "failed cause unknown":
-				cause.Verdict, want = "unknown", []string{"groups_not_tested", "no_known_cause"}
-			case "no failed run":
-				conclusion, want = "success", []string{"no_known_cause"}
-			}
-			records := &shadowRecords{
-				groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(1, 0), BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint, Members: members}},
-				reads:  []mergebot.QueueRead{shadowQueueRead(shadowAt(1, 59), "g1", 1)}, bases: map[string]string{"g1": "base"}, causes: []mergebot.RunCause{cause},
-				outcomes: []mergebot.Outcome{shadowOutcome(1, mergebot.OutcomeLanded, shadowAt(2, 30), 101, "")},
-			}
-			handler, _ := shadowServer(t, records, []shadowRun{{id: 101, sha: "g1", created: shadowAt(2, 0), conclusion: conclusion}}, nil)
-			report := shadowOf(t, handler, "alice")
-			got := []string{}
-			for _, failure := range report.Failures {
-				got = append(got, failure.Kind)
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("day failures = %v, want %v", got, want)
-			}
-		})
+	records := &shadowRecords{
+		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(1, 0), BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint}},
+		reads:  []mergebot.QueueRead{shadowQueueRead(shadowAt(1, 59), "g1", 1)}, bases: map[string]string{"g1": "base"},
+		causes: []mergebot.RunCause{{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(2, 30), Verdict: "lands"}},
+	}
+	handler, _ := shadowServer(t, records, []shadowRun{{id: 101, sha: "g1", created: shadowAt(2, 0), conclusion: "failure"}}, nil)
+	report := shadowOf(t, handler, "alice")
+	if len(report.Failures) != 1 || report.Failures[0].Kind != shadowNoGroup {
+		t.Fatalf("only empty recorded groups must fail no_group: %+v", report.Failures)
+	}
+	if len(report.Diagnostics) != 1 || report.Diagnostics[0].Kind != shadowGroupsNotTested {
+		t.Fatalf("untested comparison is a separate diagnostic: %+v", report.Diagnostics)
 	}
 }
 
@@ -160,7 +141,7 @@ func TestTheShadowReportFindsPushAndDispatchedStagingCIRuns(t *testing.T) {
 	}
 }
 
-func TestTheShadowDayRequiresAnOutcomeNotAMatchingUnknownRun(t *testing.T) {
+func TestTheShadowDayDiagnosesUnknownOutcomesWithoutChangingValidity(t *testing.T) {
 	t.Parallel()
 	groups := []mergeBotGroupV2{{Members: []mergeBotMemberV2{{Number: 1, Head: "h1"}}}}
 	failed := mergeBotShadowRunV2{
@@ -180,10 +161,10 @@ func TestTheShadowDayRequiresAnOutcomeNotAMatchingUnknownRun(t *testing.T) {
 				} else {
 					matching.Status = "in_progress"
 				}
-				failures := shadowFailures(shadowRepo, shadowDay, shadowAt(23, 59), shadowAt(30, 0),
+				failures, diagnostics := shadowDayStatus(shadowRepo, shadowDay, shadowAt(23, 59), shadowAt(30, 0),
 					groups, []mergeBotShadowRunV2{matching, failed}, nil)
-				if len(failures) != 1 || failures[0].Kind != shadowGroupsNotTested {
-					t.Fatalf("no outcome was compared, but failures=%+v; want only groups_not_tested", failures)
+				if len(failures) != 0 || len(diagnostics) != 1 || diagnostics[0].Kind != shadowGroupsNotTested {
+					t.Fatalf("unknown outcomes are diagnostic only: failures=%+v diagnostics=%+v", failures, diagnostics)
 				}
 			})
 		}
@@ -199,9 +180,10 @@ func TestTheShadowDayRequiresAnOutcomeNotAMatchingUnknownRun(t *testing.T) {
 			if verdict == "lands" {
 				matching.Conclusion = new("success")
 			}
-			if failures := shadowFailures(shadowRepo, shadowDay, shadowAt(23, 59), shadowAt(30, 0),
-				groups, []mergeBotShadowRunV2{matching, failed}, nil); len(failures) != 0 {
-				t.Fatalf("a known outcome was compared, but failures=%+v", failures)
+			failures, diagnostics := shadowDayStatus(shadowRepo, shadowDay, shadowAt(23, 59), shadowAt(30, 0),
+				groups, []mergeBotShadowRunV2{matching, failed}, nil)
+			if len(failures) != 0 || len(diagnostics) != 0 {
+				t.Fatalf("known outcomes need no diagnostic: failures=%+v diagnostics=%+v", failures, diagnostics)
 			}
 		})
 	}

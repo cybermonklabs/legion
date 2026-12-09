@@ -7,7 +7,7 @@ body: |-
   that holds its merge group (or `null`, unknown), each member's outcome, the proposal in effect
   at its current queue entry and the cause recorded for a failed run. Outcomes are read through
   the six hours after the day. `bot_runs` includes push and workflow_dispatch staging runs.
-  The day requires a nonempty proposal, a known outcome comparison and a known failed-run cause.
+  Only the approved recording predicates fail the day. Missing comparison coverage is diagnostic, not agreement.
   Missing records return `404 FEATURE_OFF`. Otherwise an unserved repository returns `404 NOT_FOUND`.
   An incomplete GitHub listing returns `502 GITHUB_UNREADABLE` (`delivery.ListWorkflowEventRuns`).
 time: 2026-12-07T22:13:35Z
