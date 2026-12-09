@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import type {
   ConversationPage,
@@ -36,6 +36,7 @@ import {
 import {
   assistant,
   bashCall,
+  bashResult,
   custom,
   earlierPresses,
   exactUserText,
@@ -252,16 +253,18 @@ async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise
 }
 
 /** A Send pressed in the live view, and what its row did until the stored read drew its message:
- *  one element at the place it was drawn, the focus and the reader's place, all kept. */
+ *  its Send watch, and, once the driver found it bound, that binding and how many lines the
+ *  session's journal held then, which `bindingOrder` judges it by. */
 type Pressed = {
   stored: StoredSend;
-  binding?: SendBinding;
+  bound?: { binding: SendBinding; journalAtBinding: number };
   watch: SendWatch;
   failures: string[];
 };
 
 async function press(
   view: ConversationPage,
+  runner: Runner,
   body: string,
   mode: SendMode,
   baseline: boolean,
@@ -270,16 +273,17 @@ async function press(
   const stored = await view.send(body, "history", { mode, ...(held && { held }) });
   const bound = baseline
     ? undefined
-    : await view.waitBound(stored.id, held !== undefined).then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error })
-      );
+    : await view
+        .waitBound(stored.id, held !== undefined)
+        .then(async (binding) => ({
+          binding,
+          journalAtBinding: (await runner.journal.read()).length,
+        }))
+        .catch((error: unknown) => ({ error }));
   const watch = await view.endSendWatch();
   if (bound !== undefined && "error" in bound) throw bound.error;
-  const binding = bound?.value;
   const failures = baseline ? [] : sendWatchProblems(watch, false);
-  if (binding !== undefined) failures.push(...bindingProblems(binding, watch.order));
-  return { stored, ...(binding && { binding }), watch, failures };
+  return { stored, ...(bound && { bound }), watch, failures };
 }
 
 /** A row of the thread a case places, and how to know it. */
@@ -320,6 +324,131 @@ const piRow = (row: TranscriptRow) => {
   const ids = piRowIds(row);
   return (drawn: Row): boolean => ids.includes(drawn.id);
 };
+
+/**
+ * The journal line of each key the thread can draw one of the session's rows of `rows` under, and
+ * of `dispatch:<id>` for the row that took stored message `<id>`; a key several rows share stands
+ * at the first of them. Oh My Pi's rows by the ids `piRowIds` gives them, by the event the stream
+ * draws an entry as (`e:omp:<entry>`), and by a user message's tag or an Envoy card's
+ * `details.dispatchMessageId` for the stored message it took. Claude Code's by `u:`, `a:` and `e:`
+ * and a row's uuid, by `a:native:` and an assistant row's message id (`claudeRowStreamId` and
+ * `claudeResponseStreamId` in packages/claude-envoy/src/agent-stream-claude.ts), and by what the
+ * plugin keeps of a row's uuid beside the transcript (`.<session>.envoy-stream.jsonl`,
+ * `createClaudeTranscript` in packages/claude-envoy/src/claude-transcript.ts): the step the row
+ * is of (`a:<stepId>`, `claudeStepStreamId`) and the stored message the live view drew it as.
+ */
+async function nativeLines(
+  runner: Runner,
+  rows: readonly TranscriptRow[]
+): Promise<Map<string, number>> {
+  const lines = new Map<string, number>();
+  const place = (key: string, line: number) =>
+    lines.set(key, Math.min(line, lines.get(key) ?? line));
+  if (runner.label === "pi") {
+    for (const row of rows) {
+      for (const key of piRowIds(row)) place(key, row.line);
+      const entry = text(row.id);
+      if (entry !== "") place(`e:omp:${entry}`, row.line);
+      let stored = "";
+      if (row.type === "message" && roleOf(row) === "user") stored = text(fields(row.message).tag);
+      else if (custom("envoy-message")(row)) stored = text(fields(row.details).dispatchMessageId);
+      if (stored !== "") place(`dispatch:${stored}`, row.line);
+    }
+    return lines;
+  }
+  const byUuid = new Map<string, number>();
+  for (const row of rows) {
+    const uuid = text(row.uuid);
+    if (uuid === "") continue;
+    byUuid.set(uuid, row.line);
+    place(`e:${uuid}`, row.line);
+    if (row.type === "user") place(`u:${uuid}`, row.line);
+    if (row.type !== "assistant") continue;
+    place(`a:${uuid}`, row.line);
+    const message = text(fields(row.message).id);
+    if (message !== "") place(`a:native:${message}`, row.line);
+  }
+  const { transcript } = runner.runtime;
+  const kept = `.${basename(transcript, ".jsonl")}.envoy-stream.jsonl`;
+  for (const identity of await new Journal(join(dirname(dirname(transcript)), kept)).read()) {
+    const line = byUuid.get(text(identity.uuid));
+    if (line === undefined) continue;
+    const step = text(identity.stepId);
+    const stored = text(identity.dispatchMessageId);
+    if (step !== "") place(`a:${step}`, line);
+    if (stored !== "") place(`dispatch:${stored}`, line);
+  }
+  return lines;
+}
+
+/** Whether journal row `row` is an input the session took: a person's or the driver's message, or
+ *  Oh My Pi's Envoy card of a stored message, and no tool's result. */
+function inputRow(runner: Runner, row: TranscriptRow): boolean {
+  if (runner.label === "pi") {
+    return (
+      (row.type === "message" && roleOf(row) === "user") ||
+      (custom("envoy-message")(row) && text(fields(row.details).dispatchMessageId) !== "")
+    );
+  }
+  return (
+    row.type === "user" &&
+    row.isMeta !== true &&
+    !blocks(fields(row.message).content).some((part) => part.type === "tool_result")
+  );
+}
+
+/**
+ * The binding of `pressed` judged by the session's order (`bindingProblems`), once the session
+ * took the Send at journal line `take`, or never took it (`undefined`), and wrote its own turn.
+ */
+async function bindingOrder(
+  runner: Runner,
+  pressed: Pressed,
+  take: number | undefined
+): Promise<string[]> {
+  if (pressed.bound === undefined) return [];
+  const { binding, journalAtBinding } = pressed.bound;
+  const rows = await rowsAfter(runner, 0);
+  const lines = await nativeLines(runner, rows);
+  // A Send the session never took has no input after its take.
+  const after = take ?? Number.POSITIVE_INFINITY;
+  const next = rows.find((row) => row.line > after && inputRow(runner, row))?.line ?? null;
+  return bindingProblems(
+    binding,
+    pressed.watch.order,
+    { line: take ?? null, next, journalAtBinding },
+    (key) => lines.get(key)
+  );
+}
+
+/** Oh My Pi's Bash call of `command` after journal line `after`, and that call's result once it
+ *  holds `marker`. */
+async function bashAfter(
+  runner: Runner,
+  view: ConversationPage,
+  after: number,
+  command: string,
+  marker: string
+): Promise<{ call: TranscriptRow; result: TranscriptRow }> {
+  const call = await seenAfter(
+    runner,
+    view,
+    after,
+    `the Bash call ${command}`,
+    (row) => bashCall(row, "pi", command) !== ""
+  );
+  const id = bashCall(call, "pi", command);
+  const result = await seenAfter(
+    runner,
+    view,
+    call.line,
+    `the result of the Bash call ${command}`,
+    (row) =>
+      bashResult(row, "pi", id) &&
+      blocks(fields(row.message).content).some((part) => text(part.text).includes(marker))
+  );
+  return { call, result };
+}
 
 /**
  * The thread once it draws each of `named` and holds still for 900 ms: where each stands, and a
@@ -439,12 +568,13 @@ function caseReport(
  * Case 1: a later Aside taken before an earlier Send that waits. A held foreground Bash call
  * keeps the turn running. Oh My Pi, in its `one-at-a-time` steering mode, holds a steer and then
  * the Send in its steering queue, and takes the Aside at the next step with the steer, the Send
- * one step later. Until each stored message is drawn, its Send keeps its element, its place at the
- * thread's end, the focus and the reader's place. Once the session took both, the Aside and its
- * reply stand above the Send, live and after a reload. Claude Code's pane takes what waits in the
- * order it came (the bridge's queue), so where its journal shows the Send taken first, the case is
- * one that runtime does not produce. The baseline, which keeps press order until a reload, must
- * draw the Send above the Aside while live.
+ * one step later; its Aside asks for one Bash call, which with its result is the Aside's reply.
+ * When each stored message is drawn, its Send is still the element drawn at its press, below only
+ * rows the session took before it, with the focus and the reader's place kept (`bindingOrder`).
+ * Once the session took both, the Aside and its reply stand above the Send, live and after a
+ * reload. Claude Code's pane takes what waits in the order it came (the bridge's queue), so where
+ * its journal shows the Send taken first, the case is one that runtime does not produce. The
+ * baseline, which keeps press order until a reload, must draw the Send above the Aside while live.
  */
 async function laterAside(
   view: ConversationPage,
@@ -458,6 +588,13 @@ async function laterAside(
   const prefix = `${runner.prefix}-CASE1`;
   const sendReply = `${prefix}-SEND-ACK`;
   const asideReply = `${prefix}-ASIDE-ACK`;
+  // Oh My Pi's Aside asks for a tool call beside the steer's, which the model makes more reliably
+  // than text beside a call.
+  const asideCommand = `printf ${asideReply}`;
+  const asideAsks =
+    runner.label === "pi"
+      ? `call the bash tool once with exact command \`${asideCommand}\``
+      : `reply ${asideReply}`;
   const failures: string[] = [];
   const evidence: Record<string, unknown> = {};
   let verdict: NonNullable<Report["verdict"]> = baseline ? "ordering defect witnessed" : "shown";
@@ -490,7 +627,13 @@ async function laterAside(
         steeringQueue(state).includes(steer)
       );
     }
-    const send = await press(view, `Reply ${sendReply}. Do not call tools.`, "steer", baseline);
+    const send = await press(
+      view,
+      runner,
+      `Reply ${sendReply}. Do not call tools.`,
+      "steer",
+      baseline
+    );
     if (runner.label === "pi") {
       evidence.queuedSend = steeringQueue(
         await piQueued(runner, view, "the Send behind the steer", (state) => {
@@ -501,7 +644,8 @@ async function laterAside(
     }
     const aside = await press(
       view,
-      `Aside: reply ${asideReply} in your very next message, and go on with what was asked before.`,
+      runner,
+      `Aside: ${asideAsks} in your very next message, and go on with what was asked before.`,
       "aside",
       baseline
     );
@@ -524,7 +668,7 @@ async function laterAside(
       ...send.failures.map((failure) => `Send: ${failure}`),
       ...aside.failures.map((failure) => `Aside: ${failure}`)
     );
-    evidence.bindings = { send: send.binding, aside: aside.binding };
+    evidence.bindings = { send: send.bound, aside: aside.bound };
     evidence.watches = { send: send.watch, aside: aside.watch };
     await first.release();
     const from = first.call.line;
@@ -545,16 +689,29 @@ async function laterAside(
     const sendRowNative = await seenAfter(runner, view, from, "the Send's row", (row) =>
       takenRow(runner, row, send.stored)
     );
-    const asideReplyRow = await replyAfter(runner, view, asideRow.line, asideReply);
+    // Oh My Pi's Aside's reply is its Bash call and that call's result, drawn in the call's row.
+    const asideCall =
+      runner.label === "pi"
+        ? await bashAfter(runner, view, asideRow.line, asideCommand, asideReply)
+        : undefined;
+    const asideReplyRow =
+      asideCall?.call ?? (await replyAfter(runner, view, asideRow.line, asideReply));
     const sendReplyRow = await replyAfter(runner, view, sendRowNative.line, sendReply);
     evidence.journal = {
       heldCall: first.call.line,
       aside: asideRow.line,
       asideReply: asideReplyRow.line,
+      ...(asideCall && { asideReplyResult: asideCall.result.line }),
       send: sendRowNative.line,
       sendReply: sendReplyRow.line,
       steer,
     };
+    const sendOrder = await bindingOrder(runner, send, sendRowNative.line);
+    const asideOrder = await bindingOrder(runner, aside, asideRow.line);
+    failures.push(
+      ...sendOrder.map((failure) => `Send: ${failure}`),
+      ...asideOrder.map((failure) => `Aside: ${failure}`)
+    );
     if (asideRow.line > sendRowNative.line) {
       if (runner.label === "pi") {
         failures.push("Oh My Pi took the Aside after the earlier Send");
@@ -577,7 +734,7 @@ async function laterAside(
     if (verdict !== "runtime cannot produce") {
       const named: Named[] = [
         ["the Aside", sendRow(aside.stored)],
-        ["the Aside's reply", replyRow(asideReply)],
+        ["the Aside's reply", asideCall ? piRow(asideCall.call) : replyRow(asideReply)],
         ["the earlier Send", sendRow(send.stored)],
         ["the Send's reply", replyRow(sendReply)],
       ];
@@ -642,9 +799,9 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     );
     const heldLine = held.call.line;
     const waitsBefore = await bridgeWaits(runner);
-    const send = await press(view, `Reply ${reply}. Do not call tools.`, "steer", false);
+    const send = await press(view, runner, `Reply ${reply}. Do not call tools.`, "steer", false);
     failures.push(...send.failures);
-    evidence.binding = send.binding;
+    evidence.binding = send.bound;
     evidence.watch = send.watch;
     if (runner.label === "pi") {
       evidence.queued = steeringQueue(
@@ -704,6 +861,7 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     );
     const replied = await replyAfter(runner, view, card.line, reply);
     await waitIdle(runner.runtime, signal);
+    failures.push(...(await bindingOrder(runner, send, card.line)));
     const turns = (await rowsAfter(runner, 0)).filter((row) => takenRow(runner, row, send.stored));
     if (turns.length > 0) failures.push("the session also took the Send as its own turn");
     evidence.journal = { heldCall: heldLine, card: card.line, reply: replied.line };
@@ -900,9 +1058,9 @@ async function evictedTake(
     const body = `Reply ${reply}. Do not call tools.`;
     held = await view.holdSendAnswer(body);
     const pressedAt = Date.now();
-    const send = await press(view, body, "steer", baseline, held);
+    const send = await press(view, runner, body, "steer", baseline, held);
     failures.push(...send.failures);
-    evidence.binding = send.binding;
+    evidence.binding = send.bound;
     evidence.watch = send.watch;
     if (runner.label === "pi") {
       evidence.queued = steeringQueue(
@@ -965,6 +1123,7 @@ async function evictedTake(
     }
     const replied = await replyAfter(runner, view, taken.line, reply);
     await waitIdle(runner.runtime, signal);
+    failures.push(...(await bindingOrder(runner, send, taken.line)));
     journal.take = taken.line;
     journal.reply = replied.line;
     const answer: Named = ["its reply", runner.label === "pi" ? piRow(replied) : replyRow(reply)];
@@ -1064,9 +1223,9 @@ async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Pro
       `${prefix}-HELD-ACK`
     );
     const waitsBefore = await bridgeWaits(runner);
-    const send = await press(view, `Reply ${reply}. Do not call tools.`, "steer", false);
+    const send = await press(view, runner, `Reply ${reply}. Do not call tools.`, "steer", false);
     failures.push(...send.failures);
-    evidence.binding = send.binding;
+    evidence.binding = send.bound;
     evidence.watch = send.watch;
     if (runner.label === "pi") {
       await piQueued(runner, view, "the Send in Pi's steering queue", (state) =>
@@ -1098,6 +1257,7 @@ async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Pro
     await promptWhenIdle(runner.runtime, `Reply ${after}. Do not call tools.`, signal);
     const replied = await replyAfter(runner, view, afterLine, after);
     await waitIdle(runner.runtime, signal);
+    failures.push(...(await bindingOrder(runner, send, undefined)));
     const turns = (await rowsAfter(runner, heldLine)).filter((row) =>
       takenRow(runner, row, send.stored)
     );
@@ -1143,13 +1303,15 @@ async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Pro
 /**
  * c-send-order: four cases of a person's Send for the Oh My Pi session, then for the Claude Code
  * pane, each on the live view the case opens. The case that kills and resumes the session runs
- * last for each. The baseline runs cases 1 and 3, whose defects it must show.
+ * last for each. A baseline (`control`) runs the one case its build must fail: case 1 on
+ * b34dd355's build, case 3 on the head whose restored Send stands at its stored time.
  */
 export async function sendOrderScenario(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean
+  control: 1 | 3 | undefined
 ): Promise<Report[]> {
+  const baseline = control !== undefined;
   const reports: Report[] = [];
   for (const label of ["pi", "cc"] as const) {
     const runtime = rig[label];
@@ -1160,16 +1322,19 @@ export async function sendOrderScenario(
       journal: new Journal(runtime.transcript),
       prefix: `CONVERSATION-${label.toUpperCase()}-ORDER`,
     };
-    const cases: ((view: ConversationPage) => Promise<Report>)[] = [
-      (view) => laterAside(view, rig, runner, baseline),
-      (view) => evictedTake(view, runner, baseline),
-      ...(baseline
-        ? []
-        : [
-            (view: ConversationPage) => neverTaken(view, rig, runner),
-            (view: ConversationPage) => cardTake(view, rig, runner),
-          ]),
-    ];
+    const aside = (view: ConversationPage) => laterAside(view, rig, runner, baseline);
+    const evicted = (view: ConversationPage) => evictedTake(view, runner, baseline);
+    const cases: ((view: ConversationPage) => Promise<Report>)[] =
+      control === 1
+        ? [aside]
+        : control === 3
+          ? [evicted]
+          : [
+              aside,
+              evicted,
+              (view: ConversationPage) => neverTaken(view, rig, runner),
+              (view: ConversationPage) => cardTake(view, rig, runner),
+            ];
     for (const run of cases) {
       view.signal.throwIfAborted();
       await waitIdle(runtime, view.signal);

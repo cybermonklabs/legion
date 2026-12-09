@@ -1079,13 +1079,41 @@ export function unreportedFailures(
 }
 
 /**
- * What a pending Send's row did up to the record that set its `data-dispatch-turn` to its stored
- * message (`SendOrder.turn`): it must have stayed the element drawn at the press, at the index it
- * was drawn at (`SendOrder.drawn`), with the focus in the composer or the Send row (`binding`, the
- * first poll that found it bound). A row drawn after that record, its own turn's among them, is no
- * part of this, so where the poll found the Send decides nothing.
+ * Where the session's journal places a pending Send's take, read once the case is done with the
+ * Send: the line of the row that took it (null for a Send the session never took), the line of the
+ * next input the session took after that one (null where it took none), and how many lines the
+ * journal held when the driver found the Send bound (`waitBound`), which came after the record
+ * that bound it.
  */
-export function bindingProblems(binding: SendBinding, order: SendOrder): string[] {
+export type SendTake = { line: number | null; next: number | null; journalAtBinding: number };
+
+/**
+ * What a pending Send's row did up to the record that set its `data-dispatch-turn` to its stored
+ * message (`SendOrder.turn`), judged by the session's order and not by when rows came. The Send
+ * must be the element drawn at the press, drawn once, with the focus in the composer or the Send
+ * row (`binding`, the first poll that found it bound). At that record each row above it must be
+ * one the session took before it took the Send (`take`), and each row below it one of the Send's
+ * own turn: written after that take and before the next input the session took. `lineOf` answers
+ * the journal line of the row a key names, its own or, for `dispatch:<id>`, the one that took
+ * stored message `<id>`. A row is placed by what its key (`SendOrder.shown`, `TurnChange.ids`)
+ * names:
+ * - another stored message stands at the line of the row that took it, where the journal held
+ *   that line when the binding was found; else it is a Send the session had not taken, as is a
+ *   Send of this view whose stored message the page had not named (`send:<key>`). Dispatch keeps
+ *   such Sends in the order they were pressed, so one may stand only above a Send the session had
+ *   not taken either, and only where the thread drew it before the press.
+ * - any other key is the session's own row. One the thread drew before the press was written
+ *   before the press, so before the take; any other must be a key `lineOf` answers, or it fails,
+ *   named. The composer stands outside the thread, so no key names it.
+ * A row drawn after that record, its own turn's among them, is no part of this, so where the poll
+ * found the Send decides nothing.
+ */
+export function bindingProblems(
+  binding: SendBinding,
+  order: SendOrder,
+  take: SendTake,
+  lineOf: (key: string) => number | undefined
+): string[] {
   const failures: string[] = [];
   const { drawn, turn } = order;
   if (!binding.sameElement || turn?.sameElement === false) {
@@ -1093,8 +1121,57 @@ export function bindingProblems(binding: SendBinding, order: SendOrder): string[
   }
   if (drawn === null || turn === null) {
     failures.push("no record of the Send's own element bound it to its stored message");
-  } else if (turn.index !== drawn.index) {
-    failures.push("the Send moved from the place it was drawn at before it bound");
+  } else if (turn.index < 0) {
+    failures.push("the Send was not among the thread's rows at the record that bound it");
+  } else {
+    const shown = new Set(order.shown);
+    // A Send the session never took has no row after its take, and none of its own turn.
+    const taken = take.line ?? Number.POSITIVE_INFINITY;
+    const next = take.next ?? Number.POSITIVE_INFINITY;
+    const waited = taken > take.journalAtBinding;
+    for (const [index, key] of turn.ids.entries()) {
+      if (index === turn.index) continue;
+      const side = index < turn.index ? "above" : "below";
+      // A journal line, a row drawn before the press, or a Send the session had not taken.
+      let place: number | "pressed" | "waiting" | undefined;
+      if (key.startsWith("dispatch:") || key.startsWith("send:")) {
+        const at = key.startsWith("dispatch:") ? lineOf(key) : undefined;
+        place = at !== undefined && at <= take.journalAtBinding ? at : "waiting";
+      } else {
+        place = shown.has(key) ? "pressed" : lineOf(key);
+      }
+      if (place === undefined) {
+        failures.push(
+          `${key} stood ${side} the Send when it bound, and names no row of the session's journal`
+        );
+      } else if (key === turn.to || place === taken) {
+        failures.push(`the Send stood again ${side} itself when it bound, as ${key}`);
+      } else if (place === "waiting") {
+        if (side === "below" || !waited || !shown.has(key)) {
+          failures.push(
+            `${key}, a Send the session had not taken, stood ${side} the Send when it bound`
+          );
+        }
+      } else if (side === "above") {
+        if (place !== "pressed" && place > taken) {
+          failures.push(
+            `${key}, written at line ${place} after the Send's take, stood above it when it bound`
+          );
+        }
+      } else if (take.line === null) {
+        failures.push(`${key} stood below the Send, which the session never took, when it bound`);
+      } else if (place === "pressed") {
+        failures.push(`${key}, drawn before the press, stood below the Send when it bound`);
+      } else if (place < taken) {
+        failures.push(
+          `${key}, written at line ${place} before the Send's take, stood below it when it bound`
+        );
+      } else if (place >= next) {
+        failures.push(
+          `${key}, written at line ${place} in a later turn, stood below the Send when it bound`
+        );
+      }
+    }
   }
   if (!binding.focusKept) failures.push("the focus moved before the Send bound");
   return failures;

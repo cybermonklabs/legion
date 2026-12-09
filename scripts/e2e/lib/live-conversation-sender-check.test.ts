@@ -14,6 +14,7 @@ import {
   problems,
   referenceProblems,
   replayedRowIds,
+  type SendTake,
   stillUndrawn,
   takePlaceInversions,
 } from "./live-conversation-check";
@@ -770,53 +771,181 @@ test("A person's input quoted by a separate event, which an older web draws as a
   expect(problems(doubled, "shown")).toContain("duplicate wire identities");
 });
 
-test("A pending Send binds at the place it was drawn, and a replaced or moved one is refused", () => {
-  const sendId = "send:case-3";
-  // Claude Code's case 3 as the live run drew it: the Send drawn last at index 30 of 31 rows,
-  // bound by a record of its own element at that index, then its own turn's two rows below it.
-  const drawn = { record: 0, batch: 0, index: 30, rows: 31 };
-  const turn = {
-    record: 2,
-    batch: 1,
-    rowId: sendId,
+/** The record that bound a pending Send to its stored message `to`, by a record of its own
+ *  element, while the thread drew rows keyed `ids`, top to bottom. */
+function bindingRecord(ids: string[], to: string): NonNullable<SendOrder["turn"]> {
+  return {
+    record: 3,
+    batch: 2,
+    rowId: "send:pressed",
     sameElement: true,
     from: null,
-    to: "dispatch:stored-send",
-    index: 30,
-    rows: 31,
+    to,
+    index: ids.indexOf(to),
+    rows: ids.length,
+    ids,
   };
-  const order: SendOrder = { records: 5, batches: 3, drawn, turn };
-  // The first poll found it bound after those two rows came: not the last row, the same element.
-  const polled: SendBinding = {
-    sendId,
-    sameElement: true,
-    index: 30,
-    rows: 33,
-    focusKept: true,
-    held: true,
-  };
-  expect(bindingProblems(polled, order)).toEqual([]);
-  // Oh My Pi's case 3: a row came above it after it bound, and the poll found it one place down.
-  expect(bindingProblems({ ...polled, index: 31, rows: 32 }, order)).toEqual([]);
+}
 
-  const moved = "the Send moved from the place it was drawn at before it bound";
+/** A Send watch's order of a Send pressed after the thread drew rows keyed `shown`, drawn last. */
+function watchedOrder(shown: string[], turn: SendOrder["turn"]): SendOrder {
+  const drawn = { record: 0, batch: 0, index: shown.length, rows: shown.length + 1 };
+  return { records: 4, batches: 3, shown, drawn, turn };
+}
+
+// The first poll that found the Send bound: the same element, with the focus kept.
+const polled: SendBinding = {
+  sendId: "send:pressed",
+  sameElement: true,
+  index: 11,
+  rows: 12,
+  focusKept: true,
+  held: true,
+};
+// Oh My Pi's case 3 as a live run drew it. Ten rows were drawn before the press, the earlier case's
+// Aside and Send among them, which the session took at journal lines 19 and 27, and the Send was
+// drawn last, at index 10 of 11. As the session took it, it wrote a context row
+// (`envoy-answers-sent`, line 33) before the Send's own message (line 34). The view drew that row
+// above the pending Send in a batch of its own, and the Send bound at index 11 of 12, the same
+// element. The session's reply is line 38, and its next input line 50.
+const firstShown = "e:omp:dispatch-first";
+const piShown = [
+  firstShown,
+  "u1796822005956",
+  "a1796822006126",
+  "u1796822007994",
+  "dispatch:case1-aside",
+  "a1796822009708",
+  "dispatch:case1-send",
+  "a1796822011034",
+  "a1796822011090",
+  "e:omp:7ee7162f",
+];
+const piSend = "dispatch:case3-send";
+const piLines: Record<string, number> = {
+  "dispatch:case1-aside": 19,
+  "dispatch:case1-send": 27,
+  "e:omp:530a95f5": 33,
+  [piSend]: 34,
+  "e:omp:88b3a12d": 34,
+  a1796822133639: 38,
+  a1796822300000: 52,
+};
+const piLine = (key: string) => piLines[key];
+const piTake: SendTake = { line: 34, next: 50, journalAtBinding: 34 };
+const piBound = bindingRecord([...piShown, "e:omp:530a95f5", piSend], piSend);
+// Claude Code's case 3 where the Send's own turn came before the record that bound it: the held
+// turn's reply (line 30) above it, its own message (line 32), then that message's hook context and
+// its reply (lines 33 and 35) below it, and the next input the session took at line 40.
+const ccShown = ["u:held-prompt", "a:held-turn:0"];
+const ccSend = "dispatch:cc-case3-send";
+const ccLines: Record<string, number> = {
+  "a:held-turn:1": 30,
+  [ccSend]: 32,
+  "e:send-context": 33,
+  "a:send-turn:0": 35,
+  "u:next-prompt": 40,
+  "a:next-turn:0": 42,
+};
+const ccLine = (key: string) => ccLines[key];
+const ccTake: SendTake = { line: 32, next: 40, journalAtBinding: 36 };
+
+test("A pending Send binds below the rows taken before it and above its own turn's rows", () => {
+  expect(piBound.index).toBe(11);
+  expect(bindingProblems(polled, watchedOrder(piShown, piBound), piTake, piLine)).toEqual([]);
+  // The Send's reply, written after the take and before the next input, below it.
+  const reply = bindingRecord([...piShown, "e:omp:530a95f5", piSend, "a1796822133639"], piSend);
+  expect(bindingProblems(polled, watchedOrder(piShown, reply), piTake, piLine)).toEqual([]);
+  const own = bindingRecord(
+    [...ccShown, "a:held-turn:1", ccSend, "e:send-context", "a:send-turn:0"],
+    ccSend
+  );
+  expect(bindingProblems(polled, watchedOrder(ccShown, own), ccTake, ccLine)).toEqual([]);
+  // A Send the session never took, drawn below every row it drew, as case 4's.
+  const never: SendTake = { line: null, next: null, journalAtBinding: 40 };
+  expect(bindingProblems(polled, watchedOrder(piShown, piBound), never, piLine)).toEqual([]);
+});
+
+test("A binding refuses a replaced Send, a later turn above it and an older row below it", () => {
+  const order = watchedOrder(piShown, piBound);
   const replaced = "another element stood for the Send before it bound";
-  // A row drawn above it before it bound moved it.
-  expect(bindingProblems(polled, { ...order, turn: { ...turn, index: 31, rows: 32 } })).toEqual([
-    moved,
-  ]);
   // Another element under the Send's id bound in its place, or stood for it at the poll.
-  expect(bindingProblems(polled, { ...order, turn: { ...turn, sameElement: false } })).toEqual([
+  const other = watchedOrder(piShown, { ...piBound, sameElement: false });
+  expect(bindingProblems(polled, other, piTake, piLine)).toEqual([replaced]);
+  expect(bindingProblems({ ...polled, sameElement: false }, order, piTake, piLine)).toEqual([
     replaced,
   ]);
-  expect(bindingProblems({ ...polled, sameElement: false }, order)).toEqual([replaced]);
   // A replacement drawn already bound leaves no record of the Send's own element binding it.
-  expect(bindingProblems({ ...polled, sameElement: false }, { ...order, turn: null })).toEqual([
+  const unbound = watchedOrder(piShown, null);
+  expect(bindingProblems({ ...polled, sameElement: false }, unbound, piTake, piLine)).toEqual([
     replaced,
     "no record of the Send's own element bound it to its stored message",
   ]);
-  expect(bindingProblems({ ...polled, focusKept: false }, order)).toEqual([
+  // A row of a later turn, written after the session took the Send, above it.
+  const later = bindingRecord([...piShown, "e:omp:530a95f5", "a1796822300000", piSend], piSend);
+  expect(bindingProblems(polled, watchedOrder(piShown, later), piTake, piLine)).toEqual([
+    "a1796822300000, written at line 52 after the Send's take, stood above it when it bound",
+  ]);
+  // Rows older than the Send below it: one written before its take, one drawn before its press.
+  const older = bindingRecord([...piShown, piSend, "e:omp:530a95f5"], piSend);
+  expect(bindingProblems(polled, watchedOrder(piShown, older), piTake, piLine)).toEqual([
+    "e:omp:530a95f5, written at line 33 before the Send's take, stood below it when it bound",
+  ]);
+  const pressed = bindingRecord([...piShown.slice(1), piSend, firstShown], piSend);
+  expect(bindingProblems(polled, watchedOrder(piShown, pressed), piTake, piLine)).toEqual([
+    "e:omp:dispatch-first, drawn before the press, stood below the Send when it bound",
+  ]);
+  // A row of the turn after the Send's own, below it.
+  const next = bindingRecord([...ccShown, "a:held-turn:1", ccSend, "a:next-turn:0"], ccSend);
+  expect(bindingProblems(polled, watchedOrder(ccShown, next), ccTake, ccLine)).toEqual([
+    "a:next-turn:0, written at line 42 in a later turn, stood below the Send when it bound",
+  ]);
+  // Any row below a Send the session never took.
+  const never: SendTake = { line: null, next: null, journalAtBinding: 40 };
+  const reply = bindingRecord([...piShown, piSend, "a1796822133639"], piSend);
+  expect(bindingProblems(polled, watchedOrder(piShown, reply), never, piLine)).toEqual([
+    "a1796822133639 stood below the Send, which the session never took, when it bound",
+  ]);
+  // A row whose key names no row of the session's journal, and the Send's own take drawn again.
+  const unknown = bindingRecord([...piShown, "t:call-1", piSend], piSend);
+  expect(bindingProblems(polled, watchedOrder(piShown, unknown), piTake, piLine)).toEqual([
+    "t:call-1 stood above the Send when it bound, and names no row of the session's journal",
+  ]);
+  const again = bindingRecord([...piShown, piSend, "e:omp:88b3a12d"], piSend);
+  expect(bindingProblems(polled, watchedOrder(piShown, again), piTake, piLine)).toEqual([
+    "the Send stood again below itself when it bound, as e:omp:88b3a12d",
+  ]);
+  expect(bindingProblems({ ...polled, focusKept: false }, order, piTake, piLine)).toEqual([
     "the focus moved before the Send bound",
+  ]);
+});
+
+test("A waiting Send stands above a pending Send only if both wait and it was drawn first", () => {
+  // Oh My Pi's case 1: the earlier Send, bound and waiting behind the steer, is drawn above the
+  // Aside when the Aside binds; the session takes the Aside (line 19) before the Send (line 27).
+  const shown = ["u1796822005956", "a1796822006126", "dispatch:case1-send"];
+  const aside = "dispatch:case1-aside";
+  const lines: Record<string, number> = { "dispatch:case1-send": 27, [aside]: 19 };
+  const lineOf = (key: string) => lines[key];
+  const waited: SendTake = { line: 19, next: 27, journalAtBinding: 12 };
+  const turn = bindingRecord([...shown, aside], aside);
+  expect(bindingProblems(polled, watchedOrder(shown, turn), waited, lineOf)).toEqual([]);
+  const above =
+    "dispatch:case1-send, a Send the session had not taken, stood above the Send when it bound";
+  // The Aside taken by the time its binding was found, or the Send not drawn before its press.
+  const taken: SendTake = { ...waited, journalAtBinding: 20 };
+  expect(bindingProblems(polled, watchedOrder(shown, turn), taken, lineOf)).toEqual([above]);
+  const late = watchedOrder(shown.slice(0, 2), turn);
+  expect(bindingProblems(polled, late, waited, lineOf)).toEqual([above]);
+  const below = bindingRecord([...shown.slice(0, 2), aside, "dispatch:case1-send"], aside);
+  expect(bindingProblems(polled, watchedOrder(shown, below), waited, lineOf)).toEqual([
+    "dispatch:case1-send, a Send the session had not taken, stood below the Send when it bound",
+  ]);
+  // A Send of this view whose stored message the page had not named waits as well.
+  const unnamed = watchedOrder(["send:earlier"], bindingRecord(["send:earlier", aside], aside));
+  expect(bindingProblems(polled, unnamed, waited, lineOf)).toEqual([]);
+  expect(bindingProblems(polled, unnamed, taken, lineOf)).toEqual([
+    "send:earlier, a Send the session had not taken, stood above the Send when it bound",
   ]);
 });
 

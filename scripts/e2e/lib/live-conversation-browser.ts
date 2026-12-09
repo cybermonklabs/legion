@@ -106,10 +106,11 @@ type Insertion = {
 /**
  * The first record that set the watched Send's `data-dispatch-turn` to a `dispatch:` identity: the
  * row it changed, by `data-message-id`, whether that row is the element drawn for the Send, the
- * value it replaced and the value it set, and the row's index among the thread's rows and their
- * count, read once its batch had applied. A record holds the replaced value alone: the value set
- * is the replaced value of the row's next record in the batch, or, for its last, the row's value
- * when the batch is read.
+ * value it replaced and the value it set, the row's index among the thread's rows and their count,
+ * and the key of each of those rows top to bottom (`ids`: its `data-dispatch-turn`, else its
+ * `data-message-id`), read once its batch had applied. A record holds the replaced value alone:
+ * the value set is the replaced value of the row's next record in the batch, or, for its last, the
+ * row's value when the batch is read.
  */
 type TurnChange = {
   record: number;
@@ -120,18 +121,24 @@ type TurnChange = {
   to: string;
   index: number;
   rows: number;
+  ids: string[];
 };
 /**
  * The order of the MutationRecords a Send watch's observer was handed, both row insertions and
  * changes of a row's `data-dispatch-turn`. A record's number is its place in that one sequence,
  * and a batch's its place among the observer's callbacks and the stop's `takeRecords`, each from
  * 0. Records keep their order within a batch, so the numbers order an insertion against an
- * attribute change of the same batch. No record carries a time. `drawn` and `turn` place the Send
- * at the record that bound it (`bindingProblems`, live-conversation-check.ts).
+ * attribute change of the same batch. No record carries a time. `shown`, `drawn` and `turn` place
+ * the Send at the record that bound it (`bindingProblems`, live-conversation-check.ts).
  */
 export type SendOrder = {
   records: number;
   batches: number;
+  /**
+   * The key of each row the thread drew when the watch began, before the press, top to bottom,
+   * as `TurnChange.ids` keys them.
+   */
+  shown: string[];
   /**
    * The batch that first drew the watched Send, the number of its record of the Send (null where
    * an earlier batch added it), and the Send's index among the thread's rows and their count, read
@@ -430,8 +437,18 @@ export class ConversationPage {
             row.getAttribute("data-message-id")
           )
         );
-        // The observer's records numbered as it is handed them (`SendOrder`).
-        const order: SendOrder = { records: 0, batches: 0, drawn: null, turn: null };
+        // The key a row names its message by: a Send's stored message once known, else its own id.
+        const keyOf = (row: Element) =>
+          row.getAttribute("data-dispatch-turn") ?? row.getAttribute("data-message-id") ?? "";
+        // The observer's records numbered as it is handed them (`SendOrder`), after the rows the
+        // thread drew before the press.
+        const order: SendOrder = {
+          records: 0,
+          batches: 0,
+          shown: Array.from(viewport.querySelectorAll("[data-message-id]"), keyOf),
+          drawn: null,
+          turn: null,
+        };
         const record: Omit<SendWatch, "finalPlace"> = {
           readerTarget: reader,
           sendId: null,
@@ -639,6 +656,7 @@ export class ConversationPage {
               to,
               index: rows.indexOf(row),
               rows: rows.length,
+              ids: rows.map(keyOf),
             };
             return;
           }

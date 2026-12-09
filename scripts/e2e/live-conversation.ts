@@ -52,6 +52,7 @@ async function drive(): Promise<number> {
       "older-dispatch": { type: "boolean" },
       "plugins-from": { type: "string" },
       "send-order": { type: "boolean" },
+      "send-order-case": { type: "string" },
       "sender-origin": { type: "boolean" },
       "web-dist": { type: "string" },
     },
@@ -59,7 +60,7 @@ async function drive(): Promise<number> {
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
                                        [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page
-                                        | --sender-origin [--native-codex PATH] --send-order --codex-history
+                                        | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
                                        [--older-dispatch] [--main-reference FILE]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
@@ -95,6 +96,9 @@ report of the --baseline --older-dispatch run of the same plugins. Each case mus
 that run drew it: once, in its style and words, and none lost or added, but for a row not the
 person's that this web draws as an event row, and a Send at its journal place.
 The exposure guard still judges a legacy person's row of an event frame as that event.
+--send-order-case 1|3: with --send-order --baseline, the one case that baseline must fail. Case 1's
+control is ${orderBaseRevision}'s own build; case 3's is the head with the restored Send placed at its
+stored time, which the guide's patch makes, on its own web.
 Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
 omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     return 0;
@@ -146,6 +150,18 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     }
   } else if (values["codex-reference"] !== undefined) {
     throw new Error("--codex-reference goes with --codex-old-plugin");
+  }
+  const sendOrderCase = values["send-order-case"];
+  if (sendOrderCase !== undefined && sendOrderCase !== "1" && sendOrderCase !== "3") {
+    throw new Error("--send-order-case needs 1 or 3");
+  }
+  if (
+    (sendOrderCase !== undefined) !==
+    (values.baseline === true && values["send-order"] === true)
+  ) {
+    throw new Error(
+      "--send-order --baseline names its one control case with --send-order-case 1 (the b34dd355 build) or 3 (the head's stored-time patch), and only that baseline takes it"
+    );
   }
   if (
     values["main-reference"] !== undefined &&
@@ -403,7 +419,8 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
             );
           }
           if (codexSteps.includes("send-order")) {
-            reports.push(...(await sendOrderScenario(view, checkedRig, baseline)));
+            const control = sendOrderCase === "1" ? 1 : sendOrderCase === "3" ? 3 : undefined;
+            reports.push(...(await sendOrderScenario(view, checkedRig, control)));
           }
           if (codexSteps.includes("codex-history")) {
             reports.push(...(await codexHistoryScenario(view, checkedRig, baseline)));

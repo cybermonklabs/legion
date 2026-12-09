@@ -1,0 +1,50 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
+--- a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
+@@ -334,6 +334,22 @@
+       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
+       return;
+     }
++    // Mutant for the c-send-order case-3 control: a Send whose take this tab kept stands at its
++    // stored `created_at`, ignoring that cached take and every paged take.
++    if (knownTakes.has(source.id)) {
++      local.set(slot.rowKey, {
++        ...sendRow(
++          slot,
++          { ...message, createdAt: new Date(source.created_at), stream: undefined },
++          { ...sourceMarks, dispatchTurn: dispatchId(source.id), turn: undefined },
++          source.created_at,
++          undefined,
++          true
++        ),
++        awaitsTurn: undefined,
++      });
++      return;
++    }
+     local.set(
+       slot.rowKey,
+       sendRow(
+@@ -394,8 +410,8 @@
+     }
+     // A take this tab saw before its frame left the replay places the stored copy where that take
+     // frame did (`sendTakes`); native history brings the frame itself back.
+-    const observed =
+-      first === undefined && stream === undefined ? knownTakes.get(message.id) : undefined;
++    // Mutant for the c-send-order case-3 control: no cached take places a stored copy.
++    const observed: StreamPosition | undefined = undefined;
+     const content =
+       outputs === undefined && echo === undefined
+         ? [{ text: message.body, type: "text" as const }]
+@@ -464,6 +480,12 @@
+       continue;
+     }
+     if (!observedTakes.has(source.id)) observedTakes.set(source.id, frame.stream);
++    // Mutant for the c-send-order case-3 control: a paged take of a Send whose take this tab kept
++    // does not place it; its stored copy stands at its stored `created_at`.
++    if (knownTakes.has(source.id)) {
++      holders.set(frame.id, storedRowKey(source));
++      continue;
++    }
+     const report = match === true ? undefined : match;
+     const outputs = shellReports.byCommand.get(source.id)?.outputs;
+     if (slot === undefined && shellCommandFrom(source.body) !== undefined) {

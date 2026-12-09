@@ -4,7 +4,17 @@
 
 Each press goes through `ConversationPage.send`, in Dispatch's Send mode or as an Aside.
 Until the stored read draws the message (`waitBound`: the row names `dispatch:<id>`, and no write of it is out), the Send must stay one element with the focus in the composer or the Send row, and the Send watch's reader place held (`sendWatchProblems`).
-Its place is read at the record that set its `data-dispatch-turn` (the watch's `order.turn`), not at the poll that found it bound, since rows can come between the two: that record must be of the Send's own element, at the index it was drawn at (`order.drawn`), or the case fails (`bindingProblems`).
+Its place is read at the record that set its `data-dispatch-turn` (the watch's `order.turn`), not at the poll that found it bound, since rows can come between the two.
+It is judged by the session's order, not by when rows came, once the case has read the session's take of the Send (`bindingProblems`).
+That record must be of the Send's own element, and the Send must be drawn once.
+Each row above the Send must be one the session took before it took the Send, such as the context row the session writes as it takes it, and each row below it one of the Send's own turn, written after that take and before the next input the session took.
+The record keeps the key of each row then (`order.turn.ids`: its `data-dispatch-turn`, else its `data-message-id`), and the watch keeps the key of each row drawn before the press (`order.shown`).
+A row drawn before the press whose key names no stored message was written before the press, so before the take.
+Any other row of the session's stands at its journal line: Oh My Pi's by the ids its stream gives the journal's rows, and Claude Code's by a row's uuid, an assistant row's message id, and the step and stored message the plugin keeps of a row beside the transcript (`.<session>.envoy-stream.jsonl`).
+Another stored Send stands at the line of the row that took it, where the journal held that line when the driver found the Send bound.
+Else that Send still waited, as did a Send of this view whose stored message the page had not named (`send:<key>`).
+Dispatch keeps waiting Sends in the order they were pressed, so such a Send may stand only above a Send that waited too, and only where it was drawn before that Send's press.
+A row of any other key fails the case, named.
 Order is then read from the drawn rows once they hold still for 900 ms, and each named row must be drawn once and below the one named before it.
 A thread that never settles for those 900 ms fails the case, on the head and the baseline.
 Before writing a native RPC command, the driver reads the log's size and starts the response reader at that byte offset.
@@ -14,6 +24,7 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
 
   A foreground Bash call reads a FIFO, so the turn runs until the driver writes a line.
   Oh My Pi runs with the interrupt mode `wait` and the steering mode `one-at-a-time`; an RPC steer asks for a second held call, and for any reply an Aside asks in that same message, the Send queues behind it, and the Aside, once Dispatch records that the session accepted it, lands at the next step with the steer.
+  Oh My Pi's Aside asks for one Bash call that prints `CONVERSATION-PI-ORDER-CASE1-ASIDE-ACK`, and that call with its result is the Aside's reply, since a model makes a tool call beside another more reliably than it writes text beside one; Claude Code's Aside asks for its reply in words.
   The Aside and its reply must stand above the Send and its reply, live and after a reload.
   Claude Code's pane takes what waits in the order it came (`deliver` and `sendQueued` in `packages/daemon/internal/claudebridge/bridge.go`), and gives an Aside a Send's handling (`INBOX_CAPABILITIES` in `packages/claude-envoy/src/legion-inbox.ts`): where its journal shows the Send taken first, the case's verdict is `runtime cannot produce`, with the journal lines and those sources.
 
@@ -37,7 +48,7 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
   Oh My Pi's rows are known by the ids its stream gives the journal's rows, and the pane's replies by their words, since the pane's stream names a reply by the bridge's step, which its journal does not hold.
   In each reading the reloaded Send must be drawn once and at least one padding row must be drawn, and once the pages are in each of the held turn's rows and the Send's reply must be drawn once.
   On the head, in each reading, the Send must stand below each row the session wrote before its take, the held turn's rows among them, and above its reply and every padding row, and must not be the thread's last row; once the pages are in, it must show no held controls.
-  The baseline draws the reloaded Send at its stored time, so it must draw it above a row the session wrote before its take.
+  Its control, the head with the case-3 patch applied, draws the reloaded Send at its stored time, so it must draw it above a row the session wrote before its take.
   Missing or duplicate Sends, missing held-turn rows, missing padding and unsettled rows fail the proof rather than witness the control.
 
 - Case 4, a Send the session never takes.
@@ -45,6 +56,6 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
   The Send queues behind a held call, and the live view's Stop withdraws it: Dispatch must record `withdrawn_at`, and the journal must hold no row of it.
   After a later turn, the Send must still be the thread's last row live, and after a reload it must stand at its stored time, below the held turn's prompt and above the later turn.
 
-Each report carries the case's native evidence: journal lines, the steering queue, the bridge's lines, Dispatch's attempt, each binding and Send watch, and the order it read.
+Each report carries the case's native evidence: journal lines, the steering queue, the bridge's lines, Dispatch's attempt, each binding with the journal's length when the driver found it, each Send watch, and the order it read.
 A Send watch's `order` numbers the records its observer took, so a report places the first record that set the Send's `data-dispatch-turn` against each row drawn while the Send was pending ([`live-conversation.ts`](../live-conversation.md#live-conversationts)).
-The baseline runs cases 1 and 3 only: case 1 must draw the earlier Send above the Aside while live, and case 3 must draw the reloaded Send above a row the session wrote before its take, each `ordering defect witnessed`.
+A baseline runs one case, the one `--send-order-case` names: case 1 on `b34dd355`'s build must draw the earlier Send above the Aside while live, and case 3 on the patched head must draw the reloaded Send above a row the session wrote before its take, each `ordering defect witnessed`.

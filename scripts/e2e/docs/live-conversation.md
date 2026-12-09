@@ -70,7 +70,7 @@ A row is unchecked if it arrived before that baseline, or if its window changed 
 Ending the watch records pending insertions and waits for their samples.
 It reads the final place in a task after the second animation frame's layout and ResizeObserver phase.
 The watch's observer also takes each change of a row's `data-dispatch-turn`, with the value it replaced, and numbers every record in the order the observer is handed them.
-Those numbers carry no time; the Send-order cases read where the Send stood at the record that bound it from them ([`lib/live-conversation-send-order.ts`](./lib/live-conversation-send-order.md#liblive-conversation-send-orderts)).
+Those numbers carry no time; the Send-order cases read from them where the Send stood at the record that bound it, and which rows stood above and below it then ([`lib/live-conversation-send-order.ts`](./lib/live-conversation-send-order.md#liblive-conversation-send-orderts)).
 `report.json`'s `sendWatch` contains:
 
 - `readerTarget` and whether the view could scroll.
@@ -79,7 +79,7 @@ Those numbers carry no time; the Send-order cases read where the Send stood at t
 
 - Each insertion's place and `finalPlace`.
 
-- `order`: how many records and batches the observer was handed, `drawn` (the batch that first drew the Send, and the Send's index once it applied), and `turn` (the first record that set the Send's `data-dispatch-turn` to `dispatch:<id>`, with the row's id, whether it is the Send's own element, the replaced and set values, and the row's index once its batch applied).
+- `order`: how many records and batches the observer was handed, `shown` (the key of each row the thread drew when the watch began, before the press: its `data-dispatch-turn`, else its `data-message-id`), `drawn` (the batch that first drew the Send, and the Send's index once it applied), and `turn` (the first record that set the Send's `data-dispatch-turn` to `dispatch:<id>`, with the row's id, whether it is the Send's own element, the replaced and set values, the row's index once its batch applied, and `ids`, the key of each row then, top to bottom).
   Each insertion's `record`, `batch` and `turnOrder` say whether its record came before or after that one.
 
 - `rowsAboveSend` and `rowsAboveSendWhileScrolled`: the above-Send insertions recorded and checked, respectively.
@@ -524,14 +524,20 @@ Native voice stop closes only its socket; another native realtime session can co
 `--send-order` runs c-send-order's four cases on the Oh My Pi session and then the Claude Code pane, on the same kind of stack:
 
 ```sh
-bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order --baseline  # expect exit 1
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order             # expect exit 0
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order --baseline --send-order-case 1  # expect exit 1
+# In a scratch checkout of the head with the case-3 patch applied, its web built:
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order --baseline --send-order-case 3 \
+  --plugins-from "$HEAD" --web-dist "$PATCHED_WEB"  # expect exit 1
 ```
 
 [`lib/live-conversation-send-order.ts`](./lib/live-conversation-send-order.md#liblive-conversation-send-orderts) says how each case holds the session and what it reads.
 Case 2 kills and resumes each session under the same id, through the stack's SIGUSR2 and SIGUSR1, and runs last for each.
 Claude Code's pane takes the Send and the Aside in the order they came, so its case 1 reports `runtime cannot produce` with the journal lines that show it.
-The baseline builds the plugins and the web app from `b34dd355`, which keeps press order until a reload, and runs cases 1 and 3: case 1 must draw the earlier Send above the Aside while live, and case 3 must draw the reloaded Send at its stored time, above a row the session wrote before its take (`ordering defect witnessed`).
+Each control runs only the case its build must fail (`--send-order-case`).
+Case 1's control builds the plugins and the web app from `b34dd355`, which keeps press order until a reload: it must draw the earlier Send above the Aside while live (`ordering defect witnessed`).
+Case 3's control is the head with [`testdata/send-order-case3-stored-time.patch`](../testdata/send-order-case3-stored-time.patch) applied to `mergeTranscript`, so that a Send whose take the tab kept stands at its stored `created_at`, ignoring that cached take and every paged take, and nothing else changes.
+Once "Load earlier turns" brings back the session's row written between the press and the take, that control must draw the Send above it (`ordering defect witnessed`).
 Each run writes `<head|baseline>-send-order-report.json` and `<head|baseline>-send-order-trace.zip`.
 
 ## Codex rows older than the replay
