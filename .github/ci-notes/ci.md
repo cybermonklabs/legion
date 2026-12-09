@@ -131,7 +131,6 @@ GitHub keeps artifacts for the run, not for one attempt.
 A rerun replaces the earlier attempt's artifacts so downstream jobs read the current attempt's selection and event fields.
 Without replacement, the upload can fail because the artifact name already exists.
 An earlier attempt's fail-open selection can also remain beside the rerun's computed selection.
-The same replacement rule applied to `ci-filters` before Bazel replaced the filter generator.
 
 
 ## Scope before checkout
