@@ -232,6 +232,8 @@ test("header attributes are ignored with or without requirement slots, but root,
     const words = document.createTextNode("Words.");
     paragraph.append(words);
     content.append(paragraph);
+    const nameWords = document.createTextNode("requirement");
+    name.append(nameWords);
 
     for (const target of [header, name]) {
       expect(
@@ -256,7 +258,7 @@ test("header attributes are ignored with or without requirement slots, but root,
         `withSlots=${withSlots}`
       ).toBe(false);
     }
-    for (const target of [name.firstChild as Node, words]) {
+    for (const target of [nameWords, words]) {
       expect(
         view.ignoreMutation?.({ target, type: "characterData" } as never),
         `withSlots=${withSlots}`
