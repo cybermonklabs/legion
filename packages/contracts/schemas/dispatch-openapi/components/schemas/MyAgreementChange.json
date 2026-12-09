@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "answer_event_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "by": {
+      "$ref": "#/components/schemas/Actor"
+    }
+  },
+  "required": [
+    "answer_event_id",
+    "at",
+    "by"
+  ],
+  "type": "object"
+}

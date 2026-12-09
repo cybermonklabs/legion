@@ -25,6 +25,7 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,
@@ -34,7 +35,7 @@ import {
   SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { installInboxApiMocks, selectWords } from "./inbox-fixture";
 import { address, mockIssueReads, renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
 
@@ -1205,5 +1206,45 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
     expect(plain.querySelector("[data-done-change]")).toBeNull();
   } finally {
     unmount();
+  }
+});
+
+// A mouse selection leaves focus outside the Change answer card. The Inbox's shared keys still
+// quote the selected question and offer Define.
+test("q and d act on the selected words of the card a Change answer opens, the focus outside it", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry()]) });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    const pane = await screen.findByTestId("inbox-pane");
+    const box = (await within(pane).findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const card = pane.querySelector<HTMLElement>('[data-answer-card="ask-1"]');
+    if (card === null) throw new Error("Change answer opened no card");
+    await waitFor(() => {
+      const question = card.querySelector("[data-ask-question] .dispatch-markdown");
+      if (question?.textContent !== "Which release path?") {
+        throw new Error("the question's words have not rendered");
+      }
+    });
+    const outside = screen.getByRole("button", { name: "History back" });
+    act(() => outside.focus());
+    expect(card.contains(document.activeElement)).toBe(false);
+    selectWords(card, "[data-ask-question] .dispatch-markdown");
+    const define = appKeymap
+      .describe()
+      .find((key) => key.scope === "ask" && key.id === "define");
+    expect(define).toEqual(expect.objectContaining({ enabled: true, keys: ["d"] }));
+    await user.keyboard("q");
+    await waitFor(() => expect(box.value).toBe("Go now.\n\n> Which release path?\n\n"));
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    unmount();
+    widthWas();
   }
 });
