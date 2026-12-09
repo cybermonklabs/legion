@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -176,4 +178,109 @@ func TestExpertPressSeedProfile(t *testing.T) {
 			t.Errorf("after closing %s, report does not contain %q:\n%s", closed.Key, strings.TrimSpace(want), &report)
 		}
 	})
+}
+
+// TestSeedEmbeddedFractionCoversTheWindowRows seeds the expert-press profile, as the transaction
+// recipe does, with --embedded-fraction 0.99, and holds its vectors to what a share promises: the
+// issues and each window kind's rows hold the share to within one row, an owner's windows after
+// its first are among them, every vector carries the seed's model and no other kind holds one,
+// and the query vector's row the report names holds one. The seed's own rule, which runs where
+// the flag is absent, is held by TestSeedAtASmallScale (assertWindowVectors).
+func TestSeedEmbeddedFractionCoversTheWindowRows(t *testing.T) {
+	t.Parallel()
+	const fraction = 0.99
+	ctx := t.Context()
+	database := storetest.Open(t)
+	var stdout, stderr bytes.Buffer
+	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
+		"--scale", "0.001", "--embedded-fraction", "0.99", "--no-migrate"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("the seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
+	}
+	if want := "\ndispatch-seed: embedded rows: --embedded-fraction 0.99: "; !strings.Contains(stdout.String(), want) {
+		t.Errorf("the report does not name the rule it took (%q):\n%s", want, stdout.String())
+	}
+
+	kinds := []string{"issue"}
+	for _, windowed := range windowedKinds {
+		kinds = append(kinds, windowed.kind)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select kind, count(*), count(embedding), count(embedding) filter (where model <> $1)
+		  from embeddings where kind = any($2) group by kind`, embeddingModel, kinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type tally struct {
+		Kind                    string
+		Rows, Embedded, Foreign int
+	}
+	tallies, err := pgx.CollectRows(rows, pgx.RowToStructByPos[tally])
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, counted := range tallies {
+		seen[counted.Kind] = true
+		if math.Abs(float64(counted.Embedded)-fraction*float64(counted.Rows)) >= 1 || counted.Foreign != 0 {
+			t.Errorf("%s: %d of %d rows hold a vector, %d of them under another model than %s; want %v of them to within one row, none under another",
+				counted.Kind, counted.Embedded, counted.Rows, counted.Foreign, embeddingModel, fraction)
+		}
+		t.Logf("%s: %d of %d rows hold a vector", counted.Kind, counted.Embedded, counted.Rows)
+	}
+	for _, kind := range kinds {
+		if !seen[kind] {
+			t.Errorf("no %s row is in embeddings, so the share was taken of nothing", kind)
+		}
+	}
+
+	var beyondFirst, otherKinds int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from (select 1 from embeddings where kind = $1 and embedding is not null
+		                               group by split_part(id, '#', 1) having count(*) > 1) o),
+		       (select count(*) from embeddings where embedding is not null and not kind = any($2))`,
+		refs.DocumentWindowKind, kinds).Scan(&beyondFirst, &otherKinds); err != nil {
+		t.Fatal(err)
+	}
+	if beyondFirst == 0 {
+		t.Error("no document holds a vector on more than one window, so the share reached no window after an owner's first")
+	}
+	if otherKinds != 0 {
+		t.Errorf("%d rows of another kind than an issue or a window hold a vector", otherKinds)
+	}
+
+	subject := regexp.MustCompile(`\n  query vector +the embedding of (\S+) ([^;\s]+);`).FindStringSubmatch(stdout.String())
+	if subject == nil {
+		t.Fatalf("the report names no query vector's row:\n%s", stdout.String())
+	}
+	var embedded bool
+	if err := database.Pool.QueryRow(ctx, `select embedding is not null from embeddings where kind = $1 and id = $2`,
+		subject[1], subject[2]).Scan(&embedded); err != nil || !embedded {
+		t.Errorf("the query vector's row %s %s holds no vector (%v)", subject[1], subject[2], err)
+	}
+}
+
+// TestEmbeddingShareOfATinyFractionTakesTheFirstRowAlone: a positive fraction far below any count
+// of decimal parts is a share of its own, exactly that fraction, never the seed's own rule, and
+// it takes the first row of a list and no other of its first million.
+func TestEmbeddingShareOfATinyFractionTakesTheFirstRowAlone(t *testing.T) {
+	for _, fraction := range []float64{1e-13, math.SmallestNonzeroFloat64} {
+		share, err := newEmbeddingShare(fraction)
+		if err != nil {
+			t.Fatalf("the share %g was refused: %v", fraction, err)
+		}
+		if share == (embeddingShare{}) {
+			t.Fatalf("the share %g is the seed's own rule", fraction)
+		}
+		if exact := math.Ldexp(float64(share.numerator), -int(share.shift)); exact != fraction {
+			t.Errorf("the share %g holds %g", fraction, exact)
+		}
+		if !share.takes(0) {
+			t.Errorf("the share %g does not take the first row", fraction)
+		}
+		for index := 1; index < 1_000_000; index++ {
+			if share.takes(index) {
+				t.Fatalf("the share %g takes row %d too", fraction, index)
+			}
+		}
+	}
 }

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"math/rand/v2"
 	"strconv"
 
@@ -35,6 +37,65 @@ const (
 // text, so a larger batch would make one statement several hundred megabytes.
 const embeddingBatch = 200
 
+// embeddingShare is which rows the seed gives a vector to. The zero value is the seed's own rule
+// (embeddedRows): every other issue in plan order, and the first window by id of every other
+// document, ask, comment and message in plan order. A share, which --embedded-fraction selects,
+// gives a vector to that share of the issues in plan order and of the window rows of each window
+// kind in id order, spread evenly over each list (takes): a share near 1 embeds nearly every
+// window of every owner, as a deployment whose queue has caught up holds them, where the seed's
+// own rule embeds one window of half the owners.
+type embeddingShare struct {
+	// The share is numerator / 2^shift, which is exactly the float64 it was made from, since a
+	// float64 is a 53-bit integer times a power of two; a numerator of 0 is the seed's own rule.
+	numerator uint64
+	shift     uint
+}
+
+// newEmbeddingShare is the share fraction names, every float64 above 0 and at most 1 taken as
+// it is. It refuses any other; the error reads after the fraction's name and never quotes the
+// fraction, which can be a value meant for another flag.
+func newEmbeddingShare(fraction float64) (embeddingShare, error) {
+	if !(fraction > 0 && fraction <= 1) {
+		return embeddingShare{}, errors.New("must be above 0 and at most 1")
+	}
+	// fraction = mantissa × 2^exponent with mantissa in [0.5, 1), whose 53 bits make it an
+	// integer once shifted 53 places.
+	mantissa, exponent := math.Frexp(fraction)
+	numerator := uint64(math.Ldexp(mantissa, 53))
+	zeros := bits.TrailingZeros64(numerator)
+	return embeddingShare{numerator: numerator >> zeros, shift: uint(53 - exponent - zeros)}, nil
+}
+
+// takes answers whether the row at index of a list gets a vector under the share. The rows it
+// takes are spread evenly: the first row is always taken, and of the first n rows it takes
+// 1 + floor((n-1) * share), within one row of the share of n. The row at index is taken where
+// floor(index * share) passes floor((index-1) * share), which, with the share at most 1, is where
+// index * numerator modulo 2^shift is below the numerator; the product is 128 bits wide, so the
+// answer is exact for every share and index.
+func (s embeddingShare) takes(index int) bool {
+	high, low := bits.Mul64(uint64(index), s.numerator)
+	switch {
+	case s.shift >= 128:
+		return high == 0 && low < s.numerator
+	case s.shift >= 64:
+		return high&(1<<(s.shift-64)-1) == 0 && low < s.numerator
+	default:
+		return low&(1<<s.shift-1) < s.numerator
+	}
+}
+
+// String is the rule in the words the report prints. A share is printed as the shortest decimal
+// that reads back as the same float64, so the report names the very fraction the run took.
+func (s embeddingShare) String() string {
+	if s.numerator == 0 {
+		return "the seed's own rule: every other issue in plan order, and the first window by id of " +
+			"every other document, ask, comment and message in plan order"
+	}
+	fraction := strconv.FormatFloat(math.Ldexp(float64(s.numerator), -int(s.shift)), 'g', -1, 64)
+	return "--embedded-fraction " + fraction + ": " + fraction + " of the issues in plan order and " +
+		"of the window rows of each document, ask, comment and message kind in id order, spread evenly"
+}
+
 // hnswBuildSettings keep the index build out of the host's shared memory. A parallel maintenance
 // operation asks for a dynamic shared memory segment sized by maintenance_work_mem, which lives
 // in /dev/shm, and a container holds that to 64 MB: CI's Postgres service refused one at
@@ -50,13 +111,13 @@ var hnswBuildSettings = []string{
 	`set local max_parallel_maintenance_workers = 0`,
 }
 
-// writeEmbeddings gives a vector to every row embeddedRows names: half the issues, and one window
-// of each of half the documents, asks, comments and messages. It drops every HNSW index of
-// embeddings first (hnswIndexes) and builds each again after: about 285,000 per-row insertions
-// into an HNSW index at scale 1 would dominate the run, where one build at the cluster's
-// maintenance memory is a fraction of it (the plan's Decision "The seed drops and rebuilds the
-// HNSW index around its vector writes"). Each build is serial and bounded, for the reason
-// hnswBuildSettings gives.
+// writeEmbeddings gives a vector to every row embeddedRows names: by the seed's own rule half the
+// issues, and one window of each of half the documents, asks, comments and messages, or the
+// share --embedded-fraction names (embeddingShare). It drops every HNSW index of embeddings first
+// (hnswIndexes) and builds each again after: about 285,000 per-row insertions into an HNSW index
+// at scale 1 would dominate the run, where one build at the cluster's maintenance memory is a
+// fraction of it (the plan's Decision "The seed drops and rebuilds the HNSW index around its
+// vector writes"). Each build is serial and bounded, for the reason hnswBuildSettings gives.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	for _, index := range hnswIndexes {
 		if _, err := r.database.Pool.Exec(ctx, `drop index if exists `+index.name); err != nil {
@@ -166,14 +227,15 @@ var windowedKinds = []struct {
 	},
 }
 
-// embeddedRows is every (kind, id) that gets a vector, in the order the vectors are drawn: every
-// other issue in plan order, then the first window by id of every other document, ask, comment
-// and message in plan order. An issue is embedded whole, through its own row; the other four are
-// embedded in windows of their blocks, and since migrations 20261102233626 to 20261102233629 hold
-// no row of their own kind, so a vector on a row of the kind itself would be a vector on nothing
-// and every window arm of meaning search would read no row. One window for each owner keeps the
-// count of the rule before windows, one vector for half the rows of each kind (about 285,000 at
-// scale 1); an owner with no window gets none.
+// embeddedRows is every (kind, id) that gets a vector, in the order the vectors are drawn. Under
+// a share it is sharedRows. By the seed's own rule it is every other issue in plan order, then
+// the first window by id of every other document, ask, comment and message in plan order. An
+// issue is embedded whole, through its own row; the other four are embedded in windows of their
+// blocks, and since migrations 20261102233626 to 20261102233629 hold no row of their own kind,
+// so a vector on a row of the kind itself would be a vector on nothing and every window arm of
+// meaning search would read no row. One window for each owner keeps the count of the rule before
+// windows, one vector for half the rows of each kind (about 285,000 at scale 1); an owner with no
+// window gets none.
 //
 // The issues' rows are the triggers', queued when the seed wrote each issue, and the windows are
 // the ones refs.WriteDocumentWindows and refs.WriteItemWindows wrote in the steps before this
@@ -181,6 +243,9 @@ var windowedKinds = []struct {
 // the rows the clusters' centres go to (writeEmbeddings) and the query vector's row are issues,
 // as they were before windows.
 func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err error) {
+	if r.embedded.numerator > 0 {
+		return r.sharedRows(ctx)
+	}
 	for index := 0; index < len(r.plan.issues); index += 2 {
 		kinds = append(kinds, "issue")
 		ids = append(ids, r.plan.issues[index].Key)
@@ -218,6 +283,41 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 		return nil
 	}); err != nil {
 		return nil, nil, fmt.Errorf("read the first window of each owner: %w", err)
+	}
+	return kinds, ids, nil
+}
+
+// sharedRows is embeddedRows under a share: the share of the issues in plan order, then the share
+// of each window kind's rows, in windowedKinds' order and by id within a kind, the ids compared
+// byte by byte so the order is no collation's. Every window an owner has is a row of the list, so
+// a share near 1 reaches its windows after the first too. The share's first row is always taken,
+// so the first row is the plan's first issue, the query vector's row. The window rows are judged
+// as they are scanned, so no list of a kind's every window is held.
+func (r *seedRun) sharedRows(ctx context.Context) (kinds, ids []string, err error) {
+	for index, issue := range r.plan.issues {
+		if r.embedded.takes(index) {
+			kinds = append(kinds, "issue")
+			ids = append(ids, issue.Key)
+		}
+	}
+	var id string
+	for _, windowed := range windowedKinds {
+		rows, err := r.database.Pool.Query(ctx,
+			`select id from embeddings where kind = $1 order by id collate "C"`, windowed.kind)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the %s windows: %w", windowed.kind, err)
+		}
+		index := 0
+		if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+			if r.embedded.takes(index) {
+				kinds = append(kinds, windowed.kind)
+				ids = append(ids, id)
+			}
+			index++
+			return nil
+		}); err != nil {
+			return nil, nil, fmt.Errorf("read the %s windows: %w", windowed.kind, err)
+		}
 	}
 	return kinds, ids, nil
 }

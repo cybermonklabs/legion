@@ -18,6 +18,9 @@ import (
 type seedRun struct {
 	database *store.Store
 	sizes    sizes
+	// embedded is which rows get a vector: the seed's own rule, or a share --embedded-fraction
+	// named (embeddingShare).
+	embedded embeddingShare
 	out      io.Writer
 	started  time.Time
 

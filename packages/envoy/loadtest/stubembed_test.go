@@ -46,12 +46,18 @@ func (s *syncBuffer) String() string {
 // the client's root pool holds the written file and nothing else.
 func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint string, client *http.Client, logged *syncBuffer) {
 	t.Helper()
+	return startStubEmbedWith(t, stubEmbedOptions{key: key, throttleEvery: throttleEvery})
+}
+
+// startStubEmbedWith is startStubEmbed for a stub of any options a command line resolves to: it
+// listens on a loopback port, writes its certificate under the test's own directory and logs
+// into the buffer it answers, whatever opts says of those three.
+func startStubEmbedWith(t *testing.T, opts stubEmbedOptions) (endpoint string, client *http.Client, logged *syncBuffer) {
+	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
 	logged = &syncBuffer{}
-	stub, err := newStubEmbed(stubEmbedOptions{
-		listen: "127.0.0.1:0", certOut: certOut, key: key, throttleEvery: throttleEvery,
-		lg: log.New(logged, "", 0),
-	})
+	opts.listen, opts.certOut, opts.lg = "127.0.0.1:0", certOut, log.New(logged, "", 0)
+	stub, err := newStubEmbed(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +262,7 @@ func TestStubEmbedRefusesABatchAndAWidthAzureWouldRefuse(t *testing.T) {
 
 // TestStubEmbedVectorOfIsDeterministicAndUnitLength: a text's vector is the same every time and
 // on every machine (nothing but the text goes into it), different texts differ, and every vector
-// is unit length, which is what cosine distance expects.
+// is scaled to unit length.
 func TestStubEmbedVectorOfIsDeterministicAndUnitLength(t *testing.T) {
 	// The first components of "spec loop", fixed here so a change to the derivation is noticed:
 	// a vector that drifts would silently re-rank a seed embedded by an earlier build.
@@ -391,5 +397,105 @@ func TestNewStubEmbedWritesItsCertificateAndTakesItsPort(t *testing.T) {
 	}
 	if _, err := newStubEmbed(stubEmbedOptions{listen: stub.addr(), certOut: certOut, key: "stub-key", lg: lg}); err == nil {
 		t.Error("a second stub took the same port")
+	}
+}
+
+// writeQueryVectors writes vectors as the -query-vectors file of a test, one JSON object of query
+// texts and their vectors, and answers its path.
+func writeQueryVectors(t *testing.T, name string, vectors map[string][]float32) string {
+	t.Helper()
+	payload, err := json.Marshal(vectors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestStubEmbedQueryVectorsAnswerTheirQueryTextsAlone: a text -query-vectors names, embedded by
+// Dispatch's own client as a query, gets the file's vector to the last bit through the JSON both
+// sides read, whatever its length; the same text embedded as a document, and a query text the
+// file does not name, keep their hashed vectors.
+func TestStubEmbedQueryVectorsAnswerTheirQueryTextsAlone(t *testing.T) {
+	// A vector no hash of "needle" gives, three times the length of the stub's own: the hashed
+	// vector of another text, scaled.
+	given := stubEmbedVectorOf("a vector from somewhere else")
+	for i := range given {
+		given[i] *= 3
+	}
+	path := writeQueryVectors(t, "query-vectors.json", map[string][]float32{"needle": given})
+	opts, err := stubEmbedArgs([]string{"-key-file", credentialFileAt(t, "embed-key", "stub-key\n"), "-query-vectors", path})
+	if err != nil {
+		t.Fatalf("-query-vectors was refused: %v", err)
+	}
+	endpoint, client, _ := startStubEmbedWith(t, opts)
+	azure := azureClientFor(t, endpoint, "stub-key", client)
+	queries, err := azure.Embed(context.Background(), []string{"needle", "haystack"}, embed.InputQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(queries[0], given) {
+		t.Errorf("the query \"needle\" embedded to %v…, want the file's %v…", queries[0][:3], given[:3])
+	}
+	if !slices.Equal(queries[1], stubEmbedVectorOf("haystack")) {
+		t.Error("the query \"haystack\", which the file does not name, lost its hashed vector")
+	}
+	documents, err := azure.Embed(context.Background(), []string{"needle"}, embed.InputDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(documents[0], stubEmbedVectorOf("needle")) {
+		t.Error("the document \"needle\" took the query's vector from the file, not its hashed one")
+	}
+}
+
+// TestStubEmbedQueryVectorsRefuseAFileTheStubCannotServe: a -query-vectors file that cannot be
+// read, is no JSON object of vectors, names no text or an empty one, or gives a vector of another
+// width than 1,536 or with every component zero is refused, and the refusal quotes neither the
+// path, nor a text, nor a number of the file.
+func TestStubEmbedQueryVectorsRefuseAFileTheStubCannotServe(t *testing.T) {
+	keyFile := credentialFileAt(t, "embed-key", "k\n")
+	vector := stubEmbedVectorOf("vector")
+	// The directory's name and every text are ones no refusal may print.
+	dir := filepath.Join(t.TempDir(), "zqpath7")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, payload string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(payload), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	encode := func(name string, vectors map[string][]float32) string {
+		payload, err := json.Marshal(vectors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return write(name, string(payload))
+	}
+	for name, path := range map[string]string{
+		"absent":         filepath.Join(dir, "absent.json"),
+		"a directory":    dir,
+		"no JSON object": write("list.json", "[1, 2]"),
+		"no JSON":        write("broken.json", `{"zqtext7": [0.5, zqtext7]}`),
+		"past float32":   write("huge.json", `{"zqtext7": [1e39]}`),
+		"no text":        encode("none.json", map[string][]float32{}),
+		"an empty text":  encode("empty.json", map[string][]float32{"": vector}),
+		"too narrow":     encode("narrow.json", map[string][]float32{"zqtext7": vector[:stubEmbedDimension-1]}),
+		"too wide":       encode("wide.json", map[string][]float32{"zqtext7": append(slices.Clone(vector), 0.5)}),
+		"zero vector":    encode("zero.json", map[string][]float32{"zqtext7": make([]float32, stubEmbedDimension)}),
+	} {
+		_, err := stubEmbedArgs([]string{"-key-file", keyFile, "-query-vectors", path})
+		switch {
+		case err == nil:
+			t.Errorf("%s: the file was taken", name)
+		case strings.Contains(err.Error(), "zqpath7") || strings.Contains(err.Error(), "zqtext7") || strings.Contains(err.Error(), "1e39"):
+			t.Errorf("%s: the refusal %q quotes the path or the file", name, err)
+		}
 	}
 }

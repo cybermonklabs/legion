@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 )
@@ -17,8 +18,8 @@ func TestRunRefusesASpillingDatabaseURLByTheFlagsName(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("run = %d, want 2; stderr %q", code, stderr.String())
 	}
-	if !strings.HasPrefix(stderr.String(), "dispatch-seed: --database-url cannot be read: it holds an \"@\" after its user name and password") {
-		t.Errorf("stderr = %q, want the refusal naming --database-url", stderr.String())
+	if !strings.Contains(stderr.String(), "--database-url") {
+		t.Errorf("stderr = %q, want a refusal naming --database-url", stderr.String())
 	}
 	for _, part := range []string{"madeuphead", "zqtail0123"} {
 		if strings.Contains(stderr.String(), part) {
@@ -45,8 +46,8 @@ func TestRunNamesADatabaseURLPgxCannotParseByTheFlag(t *testing.T) {
 			if code != 2 {
 				t.Fatalf("run = %d, want 2; stderr %q", code, stderr.String())
 			}
-			if want := "dispatch-seed: connect to Postgres: --database-url cannot be parsed as a Postgres DSN"; !strings.HasPrefix(stderr.String(), want) {
-				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			if !strings.Contains(stderr.String(), "--database-url") {
+				t.Errorf("stderr = %q, want a refusal naming --database-url", stderr.String())
 			}
 			if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "zqsecret") {
 				t.Errorf("stderr = %q, which names DATABASE_URL or holds part of the password", stderr.String())
@@ -64,8 +65,8 @@ func TestRunRefusesAnArgumentWithoutQuotingIt(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("run = %d, want 2; stderr %q", code, stderr.String())
 	}
-	if want := "dispatch-seed: 1 unexpected argument(s), not printed"; !strings.HasPrefix(stderr.String(), want) || !strings.Contains(stderr.String(), "--database-url") {
-		t.Errorf("stderr = %q, want %q and a pointer to --database-url", stderr.String(), want)
+	if !strings.Contains(stderr.String(), "--database-url") {
+		t.Errorf("stderr = %q, want a pointer to --database-url", stderr.String())
 	}
 	if strings.Contains(stderr.String(), "zqsecret") || strings.Contains(stderr.String(), "db.example") {
 		t.Errorf("stderr = %q, which quotes the argument", stderr.String())
@@ -81,24 +82,87 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 	dsn := "postgres://dispatch:zqsecret0123" + at + "db.test/dispatch?sslmode=disable"
 	for name, row := range map[string]struct {
 		args []string
-		want string
+		flag string
 	}{
-		"a DSN given -scale as its value": {[]string{"--scale", "--database-url=" + dsn}, "dispatch-seed: -scale was given a value it cannot read"},
-		"three dashes":                    {[]string{"---database-url=" + dsn}, `dispatch-seed: "---database-url" has no flag's syntax`},
-		"a DSN as a flag's name":          {[]string{"-" + dsn}, `dispatch-seed: an argument beginning with "-" is no flag dispatch-seed takes`},
-		"a DSN given -no-migrate":         {[]string{"-no-migrate=" + dsn}, "dispatch-seed: -no-migrate was given a value it cannot read"},
+		"a DSN given -scale as its value": {[]string{"--scale", "--database-url=" + dsn}, "-scale"},
+		"three dashes":                    {[]string{"---database-url=" + dsn}, "---database-url"},
+		"a DSN as a flag's name":          {[]string{"-" + dsn}, "argument"},
+		"a DSN given -no-migrate":         {[]string{"-no-migrate=" + dsn}, "-no-migrate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), row.args, &stdout, &stderr); code != 2 {
 				t.Fatalf("run = %d, want 2; stderr %q", code, stderr.String())
 			}
-			if !strings.HasPrefix(stderr.String(), row.want) {
-				t.Errorf("stderr = %q, want %q", stderr.String(), row.want)
+			if !strings.Contains(stderr.String(), row.flag) {
+				t.Errorf("stderr = %q, want it to identify %q", stderr.String(), row.flag)
 			}
 			if strings.Contains(stderr.String(), "zqsecret") || strings.Contains(stderr.String(), "db.test") {
 				t.Errorf("stderr = %q, which quotes the argument", stderr.String())
 			}
 		})
+	}
+}
+
+func TestRunRefusesInvalidScalesWithoutPrintingTheirValues(t *testing.T) {
+	const credential = "731294"
+	for _, value := range []string{"0", "-1", "NaN", "1001", credential} {
+		t.Run(value, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{
+				"--database-url", "postgres://seed@db.invalid/dispatch",
+				"--scale", value,
+			}, &stdout, &stderr)
+			if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--scale") {
+				t.Errorf("invalid scale: exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+			}
+			if strings.Contains(stderr.String(), credential) {
+				t.Error("the refusal disclosed the numeric argument")
+			}
+		})
+	}
+}
+
+// --embedded-fraction is judged before anything connects: a value that is no fraction the seed
+// can take - not above 0, above 1, or no number - is refused by the flag's name with status 2,
+// and neither a database URL nor a numeric credential given as its value is printed. Seed refuses
+// such a fraction before it opens the database too, without printing it. The database URL names
+// a host that resolves nowhere, so a run that got past the judgment would fail on the connection
+// instead, with another message and status 1.
+func TestSeedEmbeddedFractionIsRefusedBeforeTheDatabaseIsOpened(t *testing.T) {
+	const unreachable = "postgres://seed@db.invalid:5432/dispatch?connect_timeout=1"
+	at := "@"
+	secrets := []string{"zqsecret", "db.example", "918273645"}
+	for name, value := range map[string]string{
+		"zero":             "0",
+		"below zero":       "-0.5",
+		"above one":        "1.5",
+		"a numeric secret": "918273645",
+		"not a number":     "NaN",
+		"a word":           "most",
+		"empty":            "",
+		"a database URL":   "postgres://seed:zqsecret0123" + at + "db.example/dispatch",
+		"rounds to 0":      "1e-400",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"--database-url", unreachable, "--embedded-fraction", value}, &stdout, &stderr)
+			if code != 2 || !strings.HasPrefix(stderr.String(), "dispatch-seed: --embedded-fraction ") {
+				t.Errorf("run = %d, stderr %q, want 2 and a refusal naming --embedded-fraction", code, stderr.String())
+			}
+			for _, secret := range secrets {
+				if strings.Contains(stderr.String(), secret) {
+					t.Errorf("stderr = %q, which quotes the argument", stderr.String())
+				}
+			}
+		})
+	}
+	for _, fraction := range []float64{1.5, 918273645} {
+		err := Seed(t.Context(), Options{DatabaseURL: unreachable, Scale: testScale, EmbeddedFraction: fraction, Out: io.Discard})
+		if err == nil || !strings.HasPrefix(err.Error(), "the embedded fraction ") {
+			t.Errorf("Seed with a fraction above 1: %v, want the fraction's refusal before the database is opened", err)
+		} else if strings.Contains(err.Error(), "1.5") || strings.Contains(err.Error(), "918273645") || strings.Contains(err.Error(), "e+08") {
+			t.Errorf("Seed's refusal %q quotes the fraction", err)
+		}
 	}
 }

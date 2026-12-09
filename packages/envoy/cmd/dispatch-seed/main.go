@@ -26,7 +26,7 @@
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--embedded-fraction <f>] [--no-migrate]
 package main
 
 import (
@@ -38,6 +38,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -68,6 +69,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
+	embeddedFraction := flags.String("embedded-fraction", "", "give a vector to this fraction of the issues and of every window row (above 0 and at most 1); omitted, the seed's own rule: every other issue and the first window of every other document, ask, comment and message")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -97,18 +99,41 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if !(*scale > 0) || *scale > 1000 {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
+		fmt.Fprintln(stderr, "dispatch-seed: --scale must be above 0 and at most 1000; the argument is not printed")
 		return 2
 	}
 	if !validProfile(*profile) {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	var fraction float64
+	if flagGiven(flags, "embedded-fraction") {
+		// The value is never printed: a value this flag took can be a database URL or another
+		// credential given after it.
+		value, err := strconv.ParseFloat(strings.TrimSpace(*embeddedFraction), 64)
+		if err != nil {
+			fmt.Fprintln(stderr, "dispatch-seed: --embedded-fraction takes a number above 0 and at most 1; the argument is not printed, since it can be a database URL and its password")
+			return 2
+		}
+		if _, err := newEmbeddingShare(value); err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: --embedded-fraction %v; the argument is not printed, since it can be a credential meant for another flag\n", err)
+			return 2
+		}
+		fraction = value
+	}
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, EmbeddedFraction: fraction, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+// flagGiven answers whether the command line set the flag name, so a flag whose empty value
+// means nothing is told apart from one given empty.
+func flagGiven(flags *flag.FlagSet, name string) bool {
+	given := false
+	flags.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return given
 }
 
 // flagRefusal is err, a parse error of Go's flag package, in words that name the flag and never
@@ -154,13 +179,15 @@ func flagRefusal(err error) string {
 var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
 // Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+// (Scale), which rows get a vector (EmbeddedFraction: 0 is the seed's own rule, embeddingShare),
+// whether it brings the database to the current schema itself, and where it reports.
 type Options struct {
-	DatabaseURL string
-	Profile     string
-	Scale       float64
-	Migrate     bool
-	Out         io.Writer
+	DatabaseURL      string
+	Profile          string
+	Scale            float64
+	EmbeddedFraction float64
+	Migrate          bool
+	Out              io.Writer
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -170,6 +197,8 @@ type Options struct {
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool.
 //
+// The profile and embedded fraction are checked before the database is opened.
+//
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
 // release's own schema change - this change's ten migrations, 20261101182419 to 20261101182522,
@@ -178,6 +207,13 @@ type Options struct {
 func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
+	}
+	var share embeddingShare
+	if options.EmbeddedFraction != 0 {
+		var err error
+		if share, err = newEmbeddingShare(options.EmbeddedFraction); err != nil {
+			return fmt.Errorf("the embedded fraction %w", err)
+		}
 	}
 	var s sizes
 	if options.Profile == expertPressProfile {
@@ -202,20 +238,21 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("migrate database: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, s, out)
+	_, err = seed(ctx, database, s, share, out)
 	return err
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the
 // report printed. The tests seed the database storetest gave them through it, which is the same
 // path Seed takes once it has opened and migrated one.
-func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
+func seed(ctx context.Context, database *store.Store, sizes sizes, embedded embeddingShare, out io.Writer) (*seedRun, error) {
 	if sizes.expertPress {
 		fmt.Fprintln(out, "dispatch-seed: profile", expertPressProfile)
 	}
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
-	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}
+	fmt.Fprintf(out, "dispatch-seed: embedded rows: %s\n", embedded)
+	run := &seedRun{database: database, sizes: sizes, embedded: embedded, out: out, started: time.Now()}
 	if err := run.do(ctx); err != nil {
 		return nil, err
 	}
