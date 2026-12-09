@@ -303,9 +303,11 @@ func (l *liveRoots) missingCommitInPod(dir string, pod *corev1.Pod, prev runtime
 // runs in the workspace. The kind driver runs no supervisor, so it makes that Spawn itself: the
 // same spec with no resume field and InPlaceOfResume set.
 //
-// A maker runtime whose contract is one below the review-shared-workspace entry and at or above
-// the floor makes the issue's pod on the configured image, on a worker stream of its own, and
-// starts the architect and a stand-in reviewer there, so the pod's template records that maker.
+// A maker runtime whose contract is one below the task-branch-adoption entry and at or above
+// the reviewer-own-clone floor makes the issue's pod on the configured image, on a worker stream
+// of its own, and starts the architect and a stand-in reviewer there, so the template records that
+// maker. The stage uses the issue's own branch and no merged heads: lacking task-branch adoption
+// and merged-head handling therefore holds no launch (taskBranchWaitsForItsPod, mergedHeadsDrift).
 // Then the daemon restarts as a later release configured on another worker image would: the
 // maker and its stream end, so the pod's launchers and shims dial again, and a resumer runtime,
 // with the daemon's own contracts (sandboxContracts) and the same image under another reference
@@ -321,10 +323,10 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	t := l.t
 	t.Helper()
 	issue := sharedReviewUnsupportedIssue
-	entry, floor := api.DaemonAPIReviewSharedWorkspace(), api.DaemonAPIFloor()
+	entry, floor := api.DaemonAPITaskBranchAdoption(), api.DaemonAPIFloor()
 	maker := entry - 1
 	if maker < floor {
-		t.Fatalf("the review-shared-workspace entry is %d and the floor %d: no contract below the entry is at or above the floor, where a reviewer can work", entry, floor)
+		t.Fatalf("the task-branch-adoption entry is %d and the floor %d: no contract below the entry is at or above the floor", entry, floor)
 	}
 	listening, endListener := context.WithCancel(l.ctx)
 	defer endListener()

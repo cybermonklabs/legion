@@ -226,10 +226,10 @@ type Config struct {
 	// writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
 	// WorkspaceDir is the issue's workspace of the issue key, when it works repo: the directory the
-	// runtime tells every role's process as LEGION_WORKSPACE, and the one every role's process but
-	// the reviewer's starts in; the reviewer's starts in a directory of its own. The working copy
-	// line each start and resume of a phase's worker opens its task with (WorkingCopy, task,
-	// resumeText) names it for the repository the issue's record holds at the composing, and names
+	// runtime tells every role's process as LEGION_WORKSPACE, and the one every role's process
+	// starts in. The working copy line each start and resume of a phase's worker opens its task
+	// with (WorkingCopy, task, resumeText) names it for the repository the issue's record holds at
+	// the composing, and names
 	// the branch alone for a record that holds no repository, every launch of which the daemon
 	// refuses; every send of such a task names it again for the repository the process it goes to
 	// works (Engine.WorkingCopyAtSend), the zero Repository for a launch that named none, so a task

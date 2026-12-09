@@ -17,9 +17,9 @@ import (
 )
 
 // contractComparisonRow is one row of the table of what each comparison of a contract number
-// reads, under that row's own name. The Design (dispatch://INFRA-1569/spec, "What each comparison
-// reads") began the table; contractComparisonRows is its live record, which a change that adds or
-// moves a comparison keeps current. compares are the comparisons of the code the row names.
+// reads, under that row's own name. contractComparisonRows is the live record of what each
+// comparison reads, which a change that adds or moves a comparison keeps current.
+// compares are the comparisons of the code the row names.
 // declares are the declarations it names where its code is no comparison of its own: a number or
 // a table that another row's comparison reads, a check that the walk cannot read as Go (a script
 // the daemon renders), or a call of a check another row holds. A row holds at least one of the two.

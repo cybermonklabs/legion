@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -681,6 +682,19 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 				t.Errorf("imageProbe under %v requires no --resume-in-cwd, want it required: the architect resumes on Oh My Pi", backends)
 			}
 		})
+	}
+}
+
+// A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
+// The resume threshold must not move to this release's entry and discard those live sessions.
+func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
+	t.Parallel()
+	contracts := sandboxContracts()
+	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
+		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
+	}
+	if contracts.ResumeInCWD-1 < contracts.Floor {
+		t.Fatalf("the contract below the task-branch entry %d is below the floor %d, so the unsupported-route stage cannot exercise both rules", contracts.ResumeInCWD, contracts.Floor)
 	}
 }
 

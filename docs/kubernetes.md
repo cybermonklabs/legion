@@ -1213,7 +1213,10 @@ The flag picks the directory and nothing else: it grants no permission and adds 
 A fresh launch's `--session-id <id>` names an id the runtime chose just then, which no stored session holds, so it resumes nothing and carries no such flag.
 
 A pod this daemon makes runs the configured image, which the image probe held to `omp-resume-in-cwd=taken`.
-A pod that a daemon at or above the `review-shared-workspace` entry made runs an image that its own maker's probe held to the flag, whatever image the deployment runs since.
+The known-support threshold is the `task-branch-adoption` entry (`api.DaemonAPITaskBranchAdoption`, already read as `Contracts.TaskBranch`).
+Its worker image pins Oh My Pi `18.18.6-sami.20261203-095017`, which takes the option, and the image probe requires the image's plugin to declare the maker's own contract.
+Every later pin also takes the option.
+So a pod alive at rollout whose maker is recorded at or above that entry resumes with the flag, even on another image than the configured one.
 A launch that keeps a live pod on another image than the configured one, whose Sandbox records its maker below that entry or records none, cannot show that the pod's Oh My Pi takes the flag (`Contracts.BelowResumeInCWD`, `resumeDirectoryUnknown` in `packages/daemon/internal/runtime/sandbox/relaunch.go`).
 It sends that pod neither the flag nor a resume without it.
 The launch is refused before anything of the pod is touched, and the claim starts a fresh agent in the pod's launch directory in the same try, charged nothing (`SessionLossResumeDirectoryUnknown`).
@@ -3958,7 +3961,7 @@ It is the oldest daemon contract whose pods this daemon can still run roles in, 
 The first floor, `DaemonAPIFirstFloor` beside them, is the contract of the release that brought the floor.
 Each issue pod the daemon makes records the making daemon's contract on its Sandbox's pod template, as the annotation `legion.dev/daemon-api-version`.
 A pod with no such record, which a daemon before that release made, counts as made at the first floor, so the first floor stands for every daemon before it, and moving onto that release replaces no pod.
-The drift read gives a pod recorded below the floor the floor kind, which breaks, so the orphan sweep opens an update round over it at once, paced by `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` unless a reviewer waits on the pod (below), with a reason that names the floor ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+The drift read gives a pod recorded below the floor the floor kind, which breaks, so the orphan sweep opens an update round over it at once, paced by `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, with a reason that names the floor ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
 A pod recorded at the floor or above it gets no floor kind, and neither does a pod recorded above the daemon's own contract, which a pin moved back leaves.
 A release raises the floor when a pod made by an older daemon can no longer run a role under it: for example a break in that pod's launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi loading the daemon's plugin pair.
 A release that breaks a pod with no record raises the floor above the first floor.
@@ -4004,20 +4007,12 @@ The launcher read covers the other roles' private paths and the retired review-c
 In a gVisor pod the read uses its own user, mount, PID and IPC namespaces.
 In a microVM pod it keeps the container's `/proc`, as the role does, and the launcher clears the read's user namespace when it ends ([Pods in microVMs](#pods-in-microvms)).
 
-The Sandbox runtime refuses a reviewer's launch into a retained pod below the contract floor until its update round replaces it (`reviewerAwaitsReplacement`, `internal/runtime/sandbox/relaunch.go`).
-A reviewer that already runs in such a pod receives neither a new task nor a held message there (`reviewerPods.waits`, `internal/daemon/reviewer_pod.go`).
-The daemon logs the wait once for the pod.
-For a pod below the floor the line is `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.
-A reviewer waiting below the floor exempts its round from the opening limits, not from a project pause.
-The stale-plugin lane does not restart a reviewer in a pod below the floor.
-Other roles can continue in the old pod until replacement.
-After resume, a held conflict notice or merge-forward message can wake a released reviewer without delivering it to the old pod.
-For a launch waiting below the floor, those messages and role messages addressed to that claim do not keep the pod.
-The messages stay queued.
-The [ended pause's disk check](#pausing-a-project) still requires a clean read of every head before replacement.
+Reviewers have no separate contract-floor launch or delivery wait.
+Until the general paced update round replaces a below-floor pod, reviewers launch, resume and receive tasks and held messages as other roles do, subject to the ordinary launch and delivery rules.
+All round openings follow the project's opening limits and pause holds.
 
 Pin the daemon and matching worker image together.
-A compatible retained pod need not match the configured image just to start or resume a reviewer.
+A retained pod on another image whose maker is below the task-branch-adoption threshold resumes no Oh My Pi session (`resumeDirectoryUnknown`); the claim starts a fresh session instead ([Resume](#resume)).
 An already-running reviewer from an older build can still use its separate review clone.
 Keep that clone while an older reviewer uses it.
 
@@ -6345,8 +6340,9 @@ The issue clone names it as its `credential.helper`: `workspace-init provision` 
 Every role is also told it outside any clone, among nine git configuration entries git reads after every configuration file, the clone's own `.git/config` among them (`gitConfigPairs`, `manifest.go`):
 `GIT_CONFIG_COUNT=9`, `credential.https://github.com.helper` reset to empty and then set to `!legion git-credential`, `credential.https://github.com.useHttpPath=true`, `core.fsmonitor` set to empty, `core.hooksPath=/dev/null`, and the four pack settings `core.packedGitWindowSize=32m`, `core.packedGitLimit=256m`, `pack.windowMemory=64m` and `core.deltaBaseCacheLimit=64m` (`packWindowConfig`, `internal/workspace/config.go`).
 The reviewer receives those same nine pairs, with no reviewer-only `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM` or extra forced pairs.
-Normal provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone on tmux and in issue pods (`configureCloneMaintenance`, `internal/workspace/config.go`).
-Ordinary Git and jj commands read those maintenance settings from the clone, rather than from reviewer-only overrides.
+Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`, `internal/workspace/config.go`).
+Ordinary Git and jj commands in the pod read those maintenance settings from the clone, rather than from reviewer-only overrides.
+Tmux shared clones keep Git's automatic maintenance for every role.
 The published names remain reserved from operator configuration and launch specs even though the reviewer no longer receives them.
 These include `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, and `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` for indices 9 through 12 (`runtimeOwned`, `manifest.go`).
 
@@ -9847,7 +9843,6 @@ These rules pass over it:
   Over such a pod it is refused 409 `POD_HELD_BY_PAUSE` where a claim of the issue records the pod, by its process or a launch that waits on the pod, and 404 `NO_POD` where no claim records it (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
   The exception is a launch that the runtime refuses until the pod's round replaces the pod (`AwaitingPodRound`): it keeps its claim launching, which counts as a claim that may run, so a hold kept for it would keep the launch and the round waiting for ever.
   So a round reads a hold that only such launches need as it reads one that nothing needs (`podHolds.awaited`, `internal/daemon/podupdate.go`).
-  A queued merge-forward row or role message for a reviewer awaiting that pod's round at the contract floor counts toward the reviewer's claim, not the old pod (`pausePodNeededOnlyByClaims`, `internal/store/pause_pod_holds.go`).
   After the resume, a held pod that nothing needs, or only such launches, holds no round: a round that was open goes on, and the controller's request opens one, and neither starts a role.
   A launch that the pause owes such a role keeps the pod until the round's bound.
   Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.

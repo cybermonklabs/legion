@@ -146,8 +146,9 @@ Do not remove or restore another role's files.
 Then merge in the issue workspace and push.
 Do not record a handoff or complete your phase for the merge itself.
 If the daemon tells you to stop writing while a merge runs, stop workspace writes, including your jobs' writes.
-Preserve your local edits and evidence through the existing work-preservation workflow before the merge or a relaunch.
-Tell the merging role which paths you changed and where you saved them.
+Before a merge or relaunch, save staged and unstaged tracked edits (`git diff --binary HEAD`), untracked files and evidence under `$TMPDIR`.
+Before the shared write, tell the implementer which paths you changed and where you saved them through its role topic.
+If pod or disk replacement would delete `$TMPDIR`, attach the saved diff, files and evidence to Dispatch.
 Do not complete at the held head.
 Your turn, tool calls, jobs and session continue, except for the reviewer process replacement below.
 The reviewer's session also continues.

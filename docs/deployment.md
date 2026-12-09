@@ -1529,7 +1529,9 @@ A helper failure does not prevent ordinary inspection, testing or a verdict supp
 
 The reviewer uses the runtime's normal Git path and configuration, without a reviewer-only shim or command filter.
 Ordinary Git configuration can select external diff commands and text conversions.
-Normal provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone on tmux and in issue pods (`configureCloneMaintenance`).
+Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
+Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
+In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 

@@ -19,11 +19,15 @@ package api
 // probe refuses an image whose Oh My Pi does not take the flag, and a tmux daemon's boot gate
 // refuses a configured Oh My Pi invocation that does not, naming its version.
 //
-// Every issue pod records the contract of the daemon that made it, and every daemon at or above
-// this entry made its pods only on an image its probe showed takes the flag
-// (DaemonAPIReviewSharedWorkspace, sandbox.Contracts.BelowResumeInCWD). A launch that keeps a live
-// pod recorded below this entry, or recording none, on another image than the configured one does
-// not know whether that pod's Oh My Pi takes the flag. It refuses an Oh My Pi resume there before
+// Every issue pod records the contract of the daemon that made it. The known-support threshold
+// for --resume-in-cwd is the task-branch-adoption entry (DaemonAPITaskBranchAdoption,
+// sandbox.Contracts.BelowResumeInCWD): its image already pins Oh My Pi
+// 18.18.6-sami.20261203-095017, which takes the flag, and the image probe requires the image's
+// plugin to declare the maker's own contract. Later pins also take it. A pod alive at rollout
+// recorded at or above that entry therefore resumes with the flag, even on another image.
+// A launch that keeps a live pod recorded below that entry, or recording none, on another image
+// than the configured one does not know whether that pod's Oh My Pi takes the flag.
+// It refuses an Oh My Pi resume there before
 // anything starts, sends no unknown flag and no resume without the flag, and the claim starts a
 // fresh session in that pod's launch directory, charged nothing, which any task the claim holds
 // goes to (supervise.SessionLossResumeDirectoryUnknown). That fresh launch installs the current
@@ -51,13 +55,15 @@ package api
 // The reviewer uses ordinary Git without a reviewer-only shim, command filter, global/system
 // configuration suppression or extra forced pairs. A pod's reviewer receives the same nine
 // runtime pairs as every other role (sandbox.GitConfigPairs and GitConfigEnv), not the thirteen
-// described by the earlier reviewer-no-auto-maintenance entry. Normal provisioning persists
-// gc.auto=0 and maintenance.auto=false in shared clones on tmux and in issue pods
-// (workspace.configureCloneMaintenance). The published Git environment names remain reserved
-// from operator configuration and launch specs even when launches no longer emit them.
+// described by the earlier reviewer-no-auto-maintenance entry. Normal issue-pod provisioning
+// persists gc.auto=0 and maintenance.auto=false (workspace.configureIssueCloneMaintenance);
+// tmux shared clones keep automatic maintenance for every role. The published Git environment
+// names remain reserved from operator configuration and launch specs even when launches no
+// longer emit them.
 //
-// DaemonAPIFloor remains reviewer-own-clone. Reviewer launches and deliveries still wait for a
-// pod below that floor, but no reviewer-specific exact-image wait remains. General image,
+// DaemonAPIFloor remains reviewer-own-clone. No reviewer-only contract-floor or exact-image wait
+// remains: reviewers launch and receive tasks and held messages as other roles do until the
+// general paced update round replaces a below-floor pod. General image,
 // contract and session-identity checks remain. Runtime.WorkspaceWork uses a known-current
 // reviewer's own shim. If a legacy or unrecorded-contract reviewer's shim answers clean, the
 // launcher also checks the ordinary issue workspace in the same recorded pod with the same
@@ -68,15 +74,6 @@ package api
 // No HTTP request or answer shape changes, so this entry adds no fixture rows or serving-down
 // rule. The existing entry and its fixture keep their ids.
 const reviewSharedWorkspaceContract = 20261201103851
-
-// DaemonAPIReviewSharedWorkspace is the number this build gives the review-shared-workspace entry:
-// the first contract whose daemon starts issue pods only on an image whose Oh My Pi takes
-// --resume-in-cwd. Each issue pod records the contract of the daemon that made it
-// (`internal/runtime/sandbox`'s `contractAnnotation`), and a launch that keeps a live pod recorded
-// below this number, or recording none, on another image than the configured one starts a fresh
-// Oh My Pi session there rather than resume one without that flag
-// (`sandbox.Contracts.BelowResumeInCWD`).
-func DaemonAPIReviewSharedWorkspace() int { return entryNumber(reviewSharedWorkspaceContract) }
 
 func init() {
 	registerEntry(contractEntry{id: reviewSharedWorkspaceContract, slug: "review-shared-workspace"})

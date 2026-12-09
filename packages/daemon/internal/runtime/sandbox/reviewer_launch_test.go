@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,58 +11,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A reviewer starts only in an issue pod at or above the contract floor. A pod made below the
-// floor waits for its update round, also where it runs another image. A reviewer starts in a pod
-// at the floor even on another image, and a tester still starts in a pod below the floor. A
-// refusal must name the kept pod and change nothing in it.
-func TestAReviewersLaunchWaitsOnlyForTheContractFloor(t *testing.T) {
+// Reviewers launch in a kept pod as other roles do, below or at the contract floor and on either
+// image. Floor drift still schedules replacement; it does not add a reviewer-only launch wait.
+func TestAReviewersLaunchKeepsThePodUntilItsGeneralReplacement(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 240, Floor: 230, FirstFloor: 219}
-	const floorReason = "contract 225, below the floor 230"
-	for _, tc := range []struct {
-		recorded string
-		oldImage bool
-		refused  bool
-		reason   string
-	}{
-		{"225", false, true, floorReason},
-		{"225", true, true, floorReason},
-		{"230", false, false, ""},
-		{"230", true, false, ""},
-	} {
-		t.Run(fmt.Sprintf("contract %s, old image %t", tc.recorded, tc.oldImage), func(t *testing.T) {
-			t.Parallel()
-			g, r2, loc := recordedAt(t, tc.recorded, contracts)
-			if tc.oldImage {
-				r2.image = nextImage
-			}
-			g.clearActions()
-			g.launcher(otherToken)
-			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-			started, err := r2.Spawn(g.ctx, reviewer)
-			if !tc.refused {
-				if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
-					t.Fatalf("the reviewer's launch into a pod at the floor = %+v, %v; want it started in pod %s", started, err, loc.Sandbox.PodUID)
+	for _, recorded := range []string{"225", "230"} {
+		for _, oldImage := range []bool{false, true} {
+			t.Run(fmt.Sprintf("contract %s, old image %t", recorded, oldImage), func(t *testing.T) {
+				t.Parallel()
+				g, r2, loc := recordedAt(t, recorded, contracts)
+				if oldImage {
+					r2.image = nextImage
 				}
-				return
-			}
-			var refusal *runtime.AwaitingPodRound
-			if !errors.As(err, &refusal) || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Claim != otherToken {
-				t.Fatalf("the reviewer's launch into a pod recorded at %s = %v, want a runtime.AwaitingPodRound naming the reviewer in pod %s", tc.recorded, err, loc.Sandbox.PodUID)
-			}
-			if !strings.Contains(refusal.Reason, "needs replacement before review: "+tc.reason+"; its update round replaces it") {
-				t.Errorf("the refusal's reason is %q, want it to give %q", refusal.Reason, tc.reason)
-			}
-			if writes := g.writes(); len(writes) > 0 {
-				t.Errorf("the refused launch wrote %+v, want nothing of the pod touched", writes)
-			}
-			tester := workerSpec(t)
-			tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-			kept, err := r2.Resume(g.ctx, &loc, tester)
-			if err != nil || kept.Sandbox.PodUID != loc.Sandbox.PodUID {
-				t.Fatalf("the tester's launch into the pod below the floor = %+v, %v; want it kept, pod %s", kept, err, loc.Sandbox.PodUID)
-			}
-		})
+				g.launcher(otherToken)
+				reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+
+				started, err := r2.Spawn(g.ctx, reviewer)
+
+				if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
+					t.Fatalf("the reviewer's launch into a pod recorded at %s = %+v, %v; want it started in pod %s", recorded, started, err, loc.Sandbox.PodUID)
+				}
+			})
+		}
 	}
 }
 

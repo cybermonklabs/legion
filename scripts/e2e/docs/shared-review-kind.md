@@ -1,7 +1,6 @@
 # shared-review-kind.sh
 
 Proves `c53-review-workspace`: a real reviewer starts in the ordinary writable issue workspace, uses normal development tools, and distinguishes recorded-commit evidence from local edits.
-The earlier restricted-reader proof does not satisfy this check.
 It also shows, with a real Oh My Pi in tmux and in an issue pod, that a resumed reviewer session runs in the issue workspace at the recorded commit while the directory it was recorded in still exists ([Resume in the launch directory](#resume-in-the-launch-directory)).
 This proof changes no App, credential, repository rule, service authorization or verdict-publication rule.
 
@@ -161,7 +160,8 @@ So the pod's negative control is the former workspace, and the tmux subtest runs
 ### The unsupported route
 
 The stage `pod-unsupported-route` shows once what a resume does into a kept pod that cannot show its Oh My Pi takes the option.
-A runtime whose contract is one below the `review-shared-workspace` entry, and at or above the floor, makes a second issue pod, `REVIEW-2`, on a worker stream of its own, so that pod's template records a maker below the entry.
+A runtime whose contract is one below the `task-branch-adoption` entry, and at or above the `reviewer-own-clone` floor, makes a second issue pod, `REVIEW-2`, on a worker stream of its own, so that pod's template records a maker below the known-support threshold.
+This stage uses the issue's own branch and no merged heads, so being below the task-branch and workspace-merged-heads entries holds no launch.
 The driver then restarts the daemon as a later release on another worker image would.
 That runtime and its stream end, so the pod's launchers and shims dial again, and a runtime with the daemon's own contracts listens at the same address, configured on the same image under another reference.
 It must read the pod as made below the entry on another image.

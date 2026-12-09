@@ -258,10 +258,12 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // ErrResumeDirectoryUnknown is an Oh My Pi Resume the runtime refused because the place it would
 // start the agent cannot show that its Oh My Pi takes --resume-in-cwd: the Sandbox runtime keeps a
 // live issue pod on another image than the configured one whose record of its maker is below the
-// first contract whose pods all take the flag (sandbox.Contracts.BelowResumeInCWD). Every Oh My Pi
-// resume carries that flag, since a resumed session otherwise runs in the directory it was saved
-// in while that directory exists, and an Oh My Pi without it stops at the flag; a resume without
-// the flag could run the agent in a stale directory. So the runtime sends neither, and nothing was
+// task-branch adoption entry (sandbox.Contracts.BelowResumeInCWD). That entry's image already pins
+// an Oh My Pi with the flag, and its probe requires the plugin to declare the maker's contract;
+// later pins take it too, so pods alive at rollout at or above that entry resume with the flag.
+// Every Oh My Pi resume carries it, since a resumed session otherwise runs in the directory it
+// was saved in while that directory exists, and an Oh My Pi without it stops at the flag; a resume
+// without the flag could run the agent in a stale directory. So the runtime sends neither, and nothing was
 // started. The session is still in its store: the caller starts a fresh agent in the pod's launch
 // directory in its place, charged nothing and reported in true words (supervise's start,
 // SessionLossResumeDirectoryUnknown), and that Spawn carries SpawnSpec.InPlaceOfResume. The

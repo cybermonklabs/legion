@@ -2644,12 +2644,6 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
-	// reviewerPods is the reviewer pod rule (reviewer_pod.go): whether a reviewer's issue pod is
-	// below the contract floor, the pods a reviewer waits on to be replaced, which the sweep reads
-	// to open a round over them, the hold on a reviewer's task and held messages in such a pod
-	// (Deps.DeliveryWaits, outbox.deliverHeld), and the stale-plugin lane's term that leaves such a
-	// reviewer to that pod's round. Nil holds nothing, as a runtime that runs no issue pods does.
-	reviewerPods *reviewerPods
 }
 
 // promptAgents is the sorted names of every task agent the role prompts dispatch
@@ -2923,7 +2917,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// any machine exists, as every answer the workflow lends supervision is on the plan built
 	// before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
-	sup.deps.DeliveryWaits = supervisionOf.reviewerPods.waits
 	return supervisionOf, nil
 }
 
@@ -2970,7 +2963,6 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		reviewerPods: newReviewerPods(rt, sandboxContracts(), log),
 	}
 }
 
@@ -3490,7 +3482,7 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 		if m, supervised := s.supervisor.Machine(c.Token); supervised {
 			c = m.Published()
 		}
-		if !staleForTheLane(c, noInstall, s.reviewerPods.behind) {
+		if !staleForTheLane(c, noInstall) {
 			continue
 		}
 		if !s.plan.pluginRelaunchable {
@@ -3528,10 +3520,9 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 	}
 }
 
-// staleForTheLane is the stale-plugin lane's own stale claim, in the six terms its two readers
+// staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its two readers
 // read alike: a recorded session, a process that holds a capability, a recorded plugin contract
-// that is not this daemon's, no pod update round, a launch that installs a plugin at all, and no
-// reviewer in an issue pod below the contract floor.
+// that is not this daemon's, no pod update round, and a launch that installs a plugin at all.
 // The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
 // of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
 // added to one of them alone makes the count name work the lane never does or hide work it will
@@ -3559,22 +3550,12 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // daemon's contract (supervise's endCurrentPluginRound) is no longer stale at all, and the
 // contract term above passes over it.
 //
-// A reviewer whose issue pod is below the contract floor is out of the set (reviewerPodBehind,
-// reviewerPods.behind): a reviewer starts only in a pod at or above the floor, so its relaunch in
-// place is one the runtime refuses until that pod's round replaces the pod, and that round,
-// which the floor's drift opens over such a pod, is what replaces it. The other roles of that pod
-// are relaunched in place as before. reviewerPodBehind nil is no such reviewer, which a runtime
-// that runs no issue pods and a source a test builds by hand read as.
-//
 // noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
 // hand holds: serve gives the state's source the rule over this deployment's configuration and
 // the lane's own pass builds a closure of it at every sweep, so no daemon reads this term as
 // nil, a tmux daemon included (noPluginInstall, serve, refreshStalePlugins).
-func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(supervise.Claim) bool) bool {
+func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
-		return false
-	}
-	if reviewerPodBehind != nil && reviewerPodBehind(c) {
 		return false
 	}
 	return noPluginInstall == nil || !noPluginInstall(c)
@@ -3587,11 +3568,10 @@ func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(
 // holds no more than a minute of that pacing at a time (dispatch://INFRA-2712 R4).
 //
 // The set is the one refreshStalePlugins walks, read through that pass's own predicate and the
-// whole of it (staleForTheLane): the round term and the reviewer's floor term are in there with
-// the other four, so no claim the pass would post is left out of this count and none it passes
-// over is named by it. It is computed here, where the lane's own rule lives, rather than in
-// internal/api, which does not own that rule and which cuts the body to its caller only after it
-// is built (api's stateFor).
+// whole of it (staleForTheLane), so no claim the pass would post is left out of this count and
+// none it passes over is named by it. It is computed here, where the lane's own rule lives,
+// rather than in internal/api, which does not own that rule and which cuts the body to its caller
+// only after it is built (api's stateFor).
 //
 // A claim in a turn is counted, for the same reason the pass posts it: the lane has it left to
 // refresh, its relaunch is raised at that turn's end (supervise's holdStaleRelaunch, afterTurn),
@@ -3602,10 +3582,10 @@ func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(
 // Error line per stale claim at boot, and this count is what that gap costs, standing at the
 // claims the lane cannot act on beside those lines. A count zeroed there would read as a lane
 // with nothing left, which is the one thing such a daemon is not.
-func claimsToRefresh(claims []supervise.Claim, noPluginInstall, reviewerPodBehind func(supervise.Claim) bool) int {
+func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Claim) bool) int {
 	left := 0
 	for _, c := range claims {
-		if staleForTheLane(c, noPluginInstall, reviewerPodBehind) {
+		if staleForTheLane(c, noPluginInstall) {
 			left++
 		}
 	}
@@ -4133,15 +4113,11 @@ type source struct {
 	// legion.yaml once and an edit to it restarts the daemon, so once-at-boot is live.
 	settings api.Settings
 	// noPluginInstall is whether a claim's launch installs no plugin at all (the package's
-	// noPluginInstall over this daemon's configuration), and reviewerPodBehind whether a claim is
-	// a reviewer whose issue pod is below the contract floor (reviewerPods.behind): the two terms
-	// of the stale-plugin lane's own rule that the claim itself does not carry, which State needs
-	// to count what that lane has left
-	// (api.State.ClaimsToRefresh). Nil is every launch installing a plugin, and no such reviewer,
-	// which only a source a test builds by hand reads as: serve sets both fields over the daemon's
-	// own configuration and runtime.
-	noPluginInstall   func(supervise.Claim) bool
-	reviewerPodBehind func(supervise.Claim) bool
+	// noPluginInstall over this daemon's configuration), the term of the stale-plugin lane's
+	// rule that the claim itself does not carry and that State needs to count the lane's work
+	// (api.State.ClaimsToRefresh). Nil is every launch installing a plugin, which only a source
+	// a test builds by hand reads as: serve sets it over the daemon's own configuration.
+	noPluginInstall func(supervise.Claim) bool
 	// architectStalls is, by root key, every arm of the architect-stalled reading that holds for
 	// that root's architect (admit.Admission.ArchitectStallArms over the workflow's own admission),
 	// which State serves as each root's `architectStalls`; nil for a daemon with no workflow,
@@ -4193,10 +4169,9 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		// The same rule the lane itself reads, over the same configuration, so the count the state
 		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
 		// NoPluginInstall option).
-		noPluginInstall:   func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
-		reviewerPodBehind: s.reviewerPods.behind,
-		architectStalls:   architectStalls,
-		stateRun:          stateRun,
+		noPluginInstall: func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		architectStalls: architectStalls,
+		stateRun:        stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
 		// `dispatchCredential` (dispatchTokensOf).
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
@@ -4765,7 +4740,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall, s.reviewerPodBehind)
+	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):
 	// `paused` with the roles it waits on and the rows it holds while the project is paused, and
 	// `lastPause` while it runs after a pause has ended (decision 25 of dispatch://INFRA-3759).
