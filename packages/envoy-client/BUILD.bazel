@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -49,7 +49,9 @@ _LONG = [
 # runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
 # runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
 # it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
-# are unset.
+# are unset. test/route-answers.ts, which most suites import, reads
+# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
+# the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -57,7 +59,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _LONG,
     ),
-    before = _SAME_TEST_SCRIPT,
+    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA + _LONG,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -69,12 +71,12 @@ bun_test(
 )
 
 # Job envoy-client (unit envoy-client/envoy-client): the test script's second run (`bun run
-# test:long`), as bun_test.
+# test:long`), as bun_test, with the API document assembled as for bun_test (GEN_API).
 bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT,
+    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:long",
@@ -187,13 +189,15 @@ bun_test(
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the fixture CI job's
 # results through ci-report, the two files below, which build ci-report and spec-check beside the
-# broker's stack.
+# broker's stack. ci-report.live.test.ts imports test/route-answers.ts, so the copy assembles the
+# API document first (GEN_API).
 bun_test(
     name = "bun_test_ci_report",
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
+    before = GEN_API,
     bun_args = [
         "--preload",
         "@legion/test-fixtures/row-deadline",
