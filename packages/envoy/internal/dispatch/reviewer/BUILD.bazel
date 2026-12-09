@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "reviewer",
+    srcs = [
+        "define.go",
+        "doc.go",
+        "input.go",
+        "model.go",
+        "preserve.go",
+        "record.go",
+        "rewrite.go",
+        "rules.go",
+        "schema.go",
+    ],
+    embedsrcs = [
+        "prompts/define-question.md",
+        "prompts/define.md",
+        "prompts/rewrite-question.md",
+        "prompts/rewrite.md",
+        "prompts/rules.md",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/reviewer",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/prompttags",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/writingcheck/plainwords",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "reviewer_test",
+    srcs = [
+        "define_test.go",
+        "helpers_test.go",
+        "input_test.go",
+        "model_test.go",
+        "preserve_test.go",
+        "record_test.go",
+        "rewrite_test.go",
+        "rules_test.go",
+    ],
+    embed = [":reviewer"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

@@ -40,7 +40,7 @@ _TEST_DATA = _BUILD_DATA + [
 ]
 
 # Nothing commits dist/ or legion/: release.yaml's claude_envoy_build builds them. A target whose
-# tests read them builds and checks them in its copy first: verify-build.sh into a tar
+# tests or pack read them builds and checks them in its copy first: verify-build.sh into a tar
 # outside the copy, then that tar's two directories into the package
 # (what release-push.sh extract-built does after its check-built, which verify-build.sh has run;
 # extract-built finds the checkout with git, and a copy is no git checkout). The copy holds each
@@ -53,7 +53,7 @@ rm -rf packages/claude-envoy/dist packages/claude-envoy/legion
 tar -xf "$TEST_TMPDIR/claude-envoy-built.tar" -C packages/claude-envoy --no-same-owner
 """
 
-# Job claude-envoy: `bun run lint --diagnostic-level=warn
+# Job claude-envoy (unit claude-envoy/claude-envoy): `bun run lint --diagnostic-level=warn
 # --max-diagnostics=none`, with this package's biome.json named on the command line
 # (--config-path). That file is self-contained (`"root": false`, no `extends`); unnamed, Biome
 # would check the copy under the root biome.json, whose formatting differs (the root's
@@ -69,7 +69,7 @@ bun_script_test(
     data = _PACKAGE,
 )
 
-# Job claude-envoy: the typecheck (`bun run typecheck`:
+# Job claude-envoy (unit claude-envoy/claude-envoy): the typecheck (`bun run typecheck`:
 # contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
@@ -78,7 +78,8 @@ bun_script_test(
     ],
 )
 
-# Jobs claude-envoy and tooling-checks: the release's build and check of the plugin
+# Jobs claude-envoy (unit claude-envoy/claude-envoy) and tooling-checks (unit
+# tooling-checks/tooling-checks): the release's build and check of the plugin
 # (`bun run verify-build <tar>`). The tar must be outside the repository's root, the copy's: the
 # argument, from the package's directory of the copy ($TEST_TMPDIR/ws), names
 # $TEST_TMPDIR/claude-envoy-built.tar.
@@ -89,7 +90,7 @@ bun_script_test(
     script = "verify-build",
 )
 
-# Job claude-envoy: the test script (`bun run test`), after the
+# Job claude-envoy (unit claude-envoy/claude-envoy): the test script (`bun run test`), after the
 # build its tests read (_BUILT), with LEGION_E2E on, which runs
 # tests/agent-stream-reply-grant.test.ts's NATS image
 # under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
@@ -113,7 +114,7 @@ bun_test(
     ],
 )
 
-# Job tooling-checks: the check that the Claude Code plugin's
+# Job tooling-checks (unit tooling-checks/tooling-checks): the check that the Claude Code plugin's
 # build input list covers what the build reads (`bun test tests/build-inputs.test.ts`): the
 # build's two halves, run in a subprocess, each read matched against scripts/build-inputs.txt with
 # git in a scratch repository. The test
@@ -130,13 +131,30 @@ bun_test(
     tags = ["no-sandbox"],
 )
 
-# Job envoy-session-stall: `bun run test:stall`
+# Job claude-envoy (unit claude-envoy/claude-envoy): the release's two packs, the Claude Code
+# plugin and the Codex plugin (tests/pack-check.sh), after the build they pack (_BUILT): both
+# tarballs go to the target's undeclared outputs, from which the job uploads claude-envoy-pr.
+bun_script_test(
+    name = "pack",
+    before = _BUILT,
+    command = [
+        "bash",
+        "tests/pack-check.sh",
+    ],
+    data = _BUILD_DATA + [
+        "//.github/actions/private-names-packed-plugin:all_files",
+        "//.github/scripts:reads_claude_envoy",
+        "//:reads_claude_envoy",
+        "//scripts:daemon-contract.sh",
+    ],
+)
+
+# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
 # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
 # bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
 # caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
-# runs outside the sandbox. A caller that links natsd and the listener first passes their
-# directory with --test_env=LEGION_ENVOY_STACK_BIN; the stack then starts those two and builds
-# neither.
+# runs outside the sandbox; in the job it starts the natsd and listener the job links before Bazel
+# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
@@ -224,7 +242,8 @@ filegroup(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",
