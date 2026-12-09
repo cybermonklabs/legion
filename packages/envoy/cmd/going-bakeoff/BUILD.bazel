@@ -21,6 +21,9 @@ go_binary(
 go_test(
     name = "going-bakeoff_test",
     srcs = ["main_test.go"],
+    data = [
+        "//packages/envoy/going:bakeoff/cases.json",  # keep
+    ],
     embed = [":going-bakeoff_lib"],
     deps = [
         "//packages/envoy/agentloop",

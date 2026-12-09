@@ -283,6 +283,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/going/agent:__pkg__",
+        "//packages/envoy/going/eval:__pkg__",
     ],
 )
 

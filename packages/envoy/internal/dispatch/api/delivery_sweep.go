@@ -89,14 +89,15 @@ import (
 // is held while it runs: a send may now wait a listener take-over out, listenerTakeoverWindow
 // (12 s) from its first try, and the try that starts just inside that window is bounded by the
 // listener client's own five seconds, so one attempt is about 17 seconds at worst. A pass reads
-// four kinds - the owed message attempts, the keyed sends with no attempt, the owed mention
-// attempts and the owed side questions - deliverySweepBatch of each, and sends them
-// broadcastDeliveryWorkers (4) at a time. The 300 attempts of the first three kinds are 75 rounds
-// of about 17 seconds, some 21 minutes; a side question's send has no take-over wait, so its batch
-// adds at most 25 rounds of the client's five seconds, about two minutes. Some 23 minutes is the
-// worst case, and no other process runs a pass of that loop for the whole of it. It needs every
-// one of those 300 attempts to meet a take-over, and every side question a listener silent for
-// the whole of the client's window; a pass with nothing owed ends in six reads and one update.
+// five kinds - the owed message attempts, the keyed sends with no attempt, the sends a run's call
+// landed with no attempt, the owed mention attempts and the owed side questions -
+// deliverySweepBatch of each, and sends them broadcastDeliveryWorkers (4) at a time. The 400
+// attempts of the first four kinds are 100 rounds of about 17 seconds, some 28 minutes; a side
+// question's send has no take-over wait, so its batch adds at most 25 rounds of the client's five
+// seconds, about two minutes. Some 30 minutes is the worst case, and no other process runs a pass
+// of that loop for the whole of it. It needs every one of those 400 attempts to meet a take-over,
+// and every side question a listener silent for the whole of the client's window; a pass with
+// nothing owed ends in seven reads and one update.
 const deliverySweepBatch = 100
 
 // sweepBatchSize is the batch one pass of the delivery sweep reads of each kind: deliverySweepBatch

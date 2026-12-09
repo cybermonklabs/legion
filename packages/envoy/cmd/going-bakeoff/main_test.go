@@ -1,6 +1,6 @@
 package main
 
-//ci:reads packages/envoy/going/bakeoff/cases.json TestSavedAnswersScoreAgainstTheCasesGiven reads the committed case set (moduleRoot, going/bakeoff/cases.json)
+//ci:reads packages/envoy/going/bakeoff/cases.json TestSavedAnswersScoreAgainstTheCasesGiven reads the committed case set (../../going/bakeoff/cases.json, named in the test's data)
 
 import (
 	"bytes"
@@ -490,11 +490,9 @@ func chosenIn(t *testing.T, path string) []going.Record {
 // against the case set with 10 labels changed are right on 10 fewer, under 95%; and against a
 // case set whose words they do not answer they are refused.
 func TestSavedAnswersScoreAgainstTheCasesGiven(t *testing.T) {
-	root, err := moduleRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases, _, err := caseSet(filepath.Join(root, "going", "bakeoff", "cases.json"))
+	// The committed case set, by its path from this package: the test's data names it
+	// (//packages/envoy/going:bakeoff/cases.json), so Bazel's sandbox holds it at that path too.
+	cases, _, err := caseSet(filepath.Join("..", "..", "going", "bakeoff", "cases.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

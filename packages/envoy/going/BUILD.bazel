@@ -78,3 +78,11 @@ exports_files(
     ["decision_models.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
+
+# Files the tests of other packages read, each named in the data of that test: going-bakeoff's
+# TestSavedAnswersScoreAgainstTheCasesGiven scores saved answers against the committed case set.
+# keep
+exports_files(
+    ["bakeoff/cases.json"],
+    visibility = ["//packages/envoy/cmd/going-bakeoff:__pkg__"],
+)

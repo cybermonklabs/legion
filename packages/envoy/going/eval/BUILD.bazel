@@ -44,6 +44,9 @@ go_test(
         "write_lock_steps_test.go",
         "write_test.go",
     ],
+    data = [
+        "//packages/contracts:fixtures/shown-values.json",  # keep
+    ],
     embed = [":eval"],
     deps = [
         "//packages/envoy/going/chips",
