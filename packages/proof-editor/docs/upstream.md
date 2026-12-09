@@ -47,9 +47,18 @@ So Bun and Vite run the fork's sources, and no consumer restates a path to them.
 No TypeScript program may open the fork's sources, which do not type-check, and none does: tsc takes the `types` condition.
 `scripts/build-upstream-tarball.ts` generates those declarations from the pinned sources when it packs the tarball, and nobody edits them.
 
+## Dispatch textarea patch
+
+The root `react-dom@19.2.8` patch changes Dispatch's controlled textarea inputs, not the document editor or its parsers.
+It updates an existing textarea text node instead of replacing it while the default value follows the current value.
+Replacing that node ends Chromium's native typing group.
+The patch covers the development and production client and profiling builds.
+`packages/dispatch/e2e/textarea-undo.e2e.ts` checks text and selection through real browser undo, including the row `comment: a typed run is one undo step, as in a plain textarea`.
+
 ## Editor and parser patches
 
-Eight of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other four (`nats`, `playwright`, `@assistant-ui/react`, `@biomejs/biome`) change neither.
+Eight of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers.
+The other five (`nats`, `playwright`, `@assistant-ui/react`, `@biomejs/biome`, `react-dom`) change neither.
 Each row of the table below names a patch's key, the hunks it holds, and the test rows that fail without it.
 A row of `tests/heavy-bodies.test.ts` is named for its engine and its shape, `the read-only engine parses <shape> at a cost proportional to its length` and `the default mode parses <shape> at a cost proportional to its length` (`refuses` for the typed fence), so the table names the shapes.
 
