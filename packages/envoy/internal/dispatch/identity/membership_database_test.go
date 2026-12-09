@@ -48,7 +48,7 @@ func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 	database := storetest.Open(t)
 	pool := fixedDatabaseClock(t, database, databaseNow)
 	people := peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
-	if err := people.SignIn(ctx, memberEmail, "refresh-1"); err != nil {
+	if err := people.SignIn(ctx, memberEmail, "refresh-1", ""); err != nil {
 		t.Fatalf("sign in: %v", err)
 	}
 	var refreshes atomic.Int32

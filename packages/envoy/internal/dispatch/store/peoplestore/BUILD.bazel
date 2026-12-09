@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "main_test.go",
         "parallel_rule_test.go",
+        "people_name_test.go",
         "people_test.go",
         "refresh_token_seal_test.go",
         "sessions_test.go",
