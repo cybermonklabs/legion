@@ -998,13 +998,13 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 // The taskless predicate also requires the current tree re-admission, in-workflow records and a
 // lifecycle open under the workflow.
 // A retired claim is never the released claim the backstop wakes.
-func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow []string) (bool, error) {
 	var waits bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+slotWaitingStart+`
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+slotWaitingStart("$2")+`
 		and exists (select 1 from issues i where i.key = outbox.issue
 			and i.phase = outbox.payload->>'phase'
 			and i.generation = coalesce((outbox.payload->>'generation')::bigint, 0)))`,
-		issue).Scan(&waits); err != nil {
+		issue, outOfWorkflow).Scan(&waits); err != nil {
 		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
 	}
 	return waits, nil

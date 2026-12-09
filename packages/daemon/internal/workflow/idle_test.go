@@ -786,7 +786,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	}
 
 	var decided IdleDecision
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", issue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		decided = IdleRelease(view, now, idlePeriod, runtime.PodImageConfigured, false)
 		if !decided.Release {
 			return store.IdleReleaseMark{}, nil

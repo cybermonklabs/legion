@@ -4733,11 +4733,13 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
 	// A caller below the entry that retired the P0 bound is served its stand-in, whose live value
-	// is the project's newest stored change of the retired bound (api.LegacyP0BoundLiveTx): read
-	// only, and served to that caller alone.
-	if state.Admission.LegacyP0BoundLive, err = api.LegacyP0BoundLiveTx(ctx, tx, s.project); err != nil {
+	// is the project's newest stored change of the retired bound (store.LegacyP0BoundLiveTx),
+	// mapped by api.LegacyP0BoundLiveViewOf and served to that caller alone.
+	legacy, found, err := store.LegacyP0BoundLiveTx(ctx, tx, s.project)
+	if err != nil {
 		return api.State{}, nil, err
 	}
+	state.Admission.LegacyP0BoundLive = api.LegacyP0BoundLiveViewOf(legacy, found)
 	controller, _, err := s.store.ControllerTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
@@ -4820,9 +4822,11 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	}
 	observed.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	observed.Settings = s.settings
-	if observed.Admission.LegacyP0BoundLive, err = api.LegacyP0BoundLiveTx(ctx, tx, s.project); err != nil {
+	legacy, found, err := store.LegacyP0BoundLiveTx(ctx, tx, s.project)
+	if err != nil {
 		return api.State{}, nil, err
 	}
+	observed.Admission.LegacyP0BoundLive = api.LegacyP0BoundLiveViewOf(legacy, found)
 	return observed, claims, nil
 }
 

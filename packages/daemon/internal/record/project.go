@@ -1727,19 +1727,17 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		// The issue must need a slot where it stands (NeedsSlot, under the facts' own rule:
-		// LineFacts.NeedsSlot), the same question the release of one asks, so that no issue the
-		// release would free is offered one here: an issue that owes a start its phase has moved
-		// past — a run that ended before its slot came, whose row the repair pass finishes
-		// (admit's finishFencedStarts) — waits for nothing and must not take a slot from an issue
-		// that does.
+		// The issue must belong to a running, non-lingering tree and remain in the workflow.
+		// It must also keep a row where it stands (LineFacts.KeepsSlot), unless it awaits its
+		// first admission. A start its phase has moved past waits for nothing: the repair pass
+		// finishes that row (admit's finishFencedStarts), rather than taking another issue's slot.
 		root, recorded := byKey[issue.Tree]
 		_, running := live[issue.Tree]
 		owed, owes := facts.Owed[issue.Key]
 		acceptingAt, acceptingAdmission := facts.AcceptingAdmissions[issue.Key]
 		firstAdmission := owed.FirstAdmission || acceptingAdmission
 		if !recorded || !running || root.Lingers() || !InWorkflow(issue) ||
-			(!facts.NeedsSlot(issue, root, running) && !firstAdmission) {
+			(!facts.KeepsSlot(issue) && !firstAdmission) {
 			hold(issue)
 			continue
 		}

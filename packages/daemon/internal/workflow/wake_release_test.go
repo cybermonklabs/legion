@@ -42,7 +42,7 @@ func markRelease(t *testing.T, st *store.Store) int64 {
 	t.Helper()
 	ctx := context.Background()
 	project := wakeProjectToken(t)
-	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", func(pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", record.OutOfWorkflowStatuses, func(pods.IdleView) (store.IdleReleaseMark, error) {
 		return store.IdleReleaseMark{Generation: wakeIssueGeneration, Role: claim.RoleImplementer, Rows: []store.IdleReleaseRow{
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":7}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":7,"treeGeneration":7}`)},
@@ -66,7 +66,7 @@ func markTwoRoleRelease(t *testing.T, st *store.Store) (implementer, architect, 
 	t.Helper()
 	ctx := context.Background()
 	project := wakeProjectToken(t)
-	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", func(pods.IdleView) (store.IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, project, "LEGION-208", record.OutOfWorkflowStatuses, func(pods.IdleView) (store.IdleReleaseMark, error) {
 		return store.IdleReleaseMark{Generation: wakeIssueGeneration, Role: claim.RoleImplementer, Rows: []store.IdleReleaseRow{
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":7}`), Boundary: true},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"architect","generation":7}`)},
@@ -417,7 +417,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			store.ReleaseCancelPause{At: time.Now()}); err == nil {
 			t.Fatal("the first attempt's DeclineIssueRelease under an ended context = nil, want it to fail")
 		}
-		stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", boundary)
+		stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", boundary, record.OutOfWorkflowStatuses)
 		if err != nil || stop.Act != store.ReleaseActs {
 			t.Fatalf("the implementer's stop after the check's failed attempt = %s for %s, %v; want it to act: the mark stands",
 				stop.Act, stop.Cause, err)
@@ -495,14 +495,14 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 
 				detail := wake.take(t, rig)
 
-				stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", architect)
+				stop, err := st.IssueReleaseStop(ctx, project, "LEGION-208", architect, record.OutOfWorkflowStatuses)
 				if err != nil || stop.Act != store.ReleaseActs {
 					t.Fatalf("the architect's stop after the wake = %s for %s, %v; want it to act: the wake is of a role the release recorded",
 						stop.Act, stop.Cause, err)
 				}
 				stoppedByTheRelease(t, rig.pool, st, claim.RoleArchitect, architect)
 				decision, err := st.IssueRelease(ctx, project, store.IssueReleased{Issue: "LEGION-208", Tree: "LEGION-208",
-					IssueGeneration: wakeIssueGeneration, TreeGeneration: wakeIssueGeneration, Row: teardown}, record.OutOfWorkflow)
+					IssueGeneration: wakeIssueGeneration, TreeGeneration: wakeIssueGeneration, Row: teardown}, record.OutOfWorkflowStatuses)
 				if err != nil || decision.Act != store.ReleaseActs {
 					t.Fatalf("the teardown after the wake = %s for %s, %v; want it to act: the wake is of a role the release recorded",
 						decision.Act, decision.Cause, err)

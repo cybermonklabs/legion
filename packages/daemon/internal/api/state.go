@@ -693,8 +693,8 @@ type Admission struct {
 	P0Holders *int         `json:"p0Holders,omitempty"`
 	P0Bound   *P0BoundView `json:"p0Bound,omitempty"`
 	// LegacyP0BoundLive is the live value the project's newest stored change of the retired P0
-	// bound left standing (LegacyP0BoundLiveTx), nil where none stands: what the stand-in serves a
-	// caller below retiredP0BoundContract as `p0Bound.live`, read as that caller's daemon read it.
+	// bound left standing (store.LegacyP0BoundLiveTx and LegacyP0BoundLiveViewOf), nil where none
+	// stands: what the stand-in serves a caller below retiredP0BoundContract as `p0Bound.live`.
 	// It is no key of any body.
 	LegacyP0BoundLive *P0BoundLiveView `json:"-"`
 	// Active is every issue holding an admission slot, a child as much as a root. The cap counts

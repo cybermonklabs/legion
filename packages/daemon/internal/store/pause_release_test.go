@@ -89,7 +89,7 @@ func TestAReleaseIsMarkedNothingWhileTheProjectIsPaused(t *testing.T) {
 		}}, nil
 	}
 
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, decide)
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, decide)
 	if err != nil || marked {
 		t.Fatalf("ReleaseIdleIssue while paused = %t, %v; want nothing marked", marked, err)
 	}
@@ -104,7 +104,7 @@ func TestAReleaseIsMarkedNothingWhileTheProjectIsPaused(t *testing.T) {
 	if _, err := st.EndPausePodHold(ctx, "LEGION", rootIssue, PausePodHoldReady, pausedAt.Add(time.Hour)); err != nil {
 		t.Fatalf("end the pod's hold: %v", err)
 	}
-	marked, err = st.ReleaseIdleIssue(ctx, "legion", rootIssue, decide)
+	marked, err = st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, decide)
 	if err != nil || !marked || seen.Paused || seen.PauseHeld {
 		t.Fatalf("ReleaseIdleIssue after the resume = %t, %v (paused %t, held %t); want the release marked",
 			marked, err, seen.Paused, seen.PauseHeld)
@@ -131,7 +131,7 @@ func TestAReleaseCheckIsCancelledWhileTheProjectIsPaused(t *testing.T) {
 	if err != nil || paused.Act != ReleaseCancel || paused.Cause != ReleaseCausePaused {
 		t.Fatalf("the check while paused = %s for %s, %v; want %s for %s", paused.Act, paused.Cause, err, ReleaseCancel, ReleaseCausePaused)
 	}
-	if stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary); err != nil || stop.Act != ReleaseActs {
+	if stop, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses); err != nil || stop.Act != ReleaseActs {
 		t.Fatalf("the role stop while paused = %s, %v; want it to act: a release whose check ran finishes", stop.Act, err)
 	}
 }

@@ -90,16 +90,20 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // release never disagree. The teardown passes over one start of this predicate: a wake's own
 // start of a role the release recorded, with a wake since the mark (wakeStartRow, IssueRelease).
 // That start waits for the teardown and starts the role in the pod that comes back.
-var idleWaitingRow = `kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
-	and not (` + slotWaitingStart + `)
+func idleWaitingRow(outOfWorkflowParam string) string {
+	return `kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
+	and not (` + slotWaitingStart(outOfWorkflowParam) + `)
 	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox")
+}
 
 // slotWaitingStart is the shared outbox wait read by the idle rule and backstop. A marked
 // worker task waits for its counted row. A taskless accepting-role resume of a new tree run
 // waits for first-admission permission, including under a rule that keeps no acceptance row.
-const slotWaitingStart = `((kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
+func slotWaitingStart(outOfWorkflowParam string) string {
+	return `((kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
 	and not exists (select 1 from slots where slots.issue = outbox.issue))
-	or (` + pods.FirstAdmissionWaitSQL + `))`
+	or (` + pods.FirstAdmissionWaitSQL(outOfWorkflowParam) + `))`
+}
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
 // `outbox`, of a kept role message with no claim on the issue that runs, is starting, or was
@@ -427,7 +431,7 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 // written, as a fault of the rule that decided it rather than of the database: the check of the
 // workspace is read through the role the mark names, so a release without one and without the
 // second rule's kind is a release nobody can carry out.
-func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, decide func(pods.IdleView) (IdleReleaseMark, error)) (bool, error) {
+func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, outOfWorkflow []string, decide func(pods.IdleView) (IdleReleaseMark, error)) (bool, error) {
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
@@ -436,7 +440,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		view, err := readIdleView(ctx, tx, project, issue, s.idleRecordsOf())
+		view, err := readIdleView(ctx, tx, project, issue, outOfWorkflow, s.idleRecordsOf())
 		if err != nil {
 			return err
 		}
@@ -992,7 +996,7 @@ var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status,
 // (record.IssueStanding). The issue's phases rows are read beside its claims (phasesOf), so a
 // reader of the view reads the claim that works each role's step as the record gives it
 // (pods.IdleView.Phases).
-func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
+func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, outOfWorkflow []string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
 	var issuePhase, rootPhase, heldFrom string
@@ -1083,13 +1087,13 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// pod's close queues before any stop (the outbox kind keeps the name of the release's save,
 	// record.OutboxKindIssueBundle).
 	if err := tx.QueryRow(ctx, `select
-		exists (select 1 from outbox where issue = $1 and `+idleWaitingRow+`),
+		exists (select 1 from outbox where issue = $1 and `+idleWaitingRow("$3")+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
 			and payload->>'op' in ('suspend', 'issue_close', 'tree_close', 'release')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
 		exists (select 1 from outbox where issue = $1 and kind = 'check_look'),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_bundle')`,
-		issue, idleWaitingKinds).Scan(&view.Waiting, &view.RoleStopQueued,
+		issue, idleWaitingKinds, outOfWorkflow).Scan(&view.Waiting, &view.RoleStopQueued,
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}

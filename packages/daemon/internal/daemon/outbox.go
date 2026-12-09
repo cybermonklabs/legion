@@ -328,9 +328,9 @@ type outboxNotices interface {
 type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
-	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
+	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow []string) (store.ReleaseDecision, error)
+	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow []string) (store.ReleaseDecision, error)
+	IssueReleaseStop(ctx context.Context, project, issue string, row int64, outOfWorkflow []string) (store.ReleaseDecision, error)
 	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	ReleaseSuspendedClaim(ctx context.Context, project, issue string, token claim.Token, row int64) error
 	CancelIssueRelease(ctx context.Context, project, issue string, woken store.ReleaseWokenRow, outOfWorkflow func(status string) bool,
@@ -341,7 +341,7 @@ type outboxTrees interface {
 	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	DeclineLeftPodClose(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (bool, error)
 	LeftPodTurned(ctx context.Context, project, issue string, turnStart time.Time) (bool, error)
-	ReleaseIdleIssue(ctx context.Context, project, issue string, decide store.IdleReleaseDecide) (bool, error)
+	ReleaseIdleIssue(ctx context.Context, project, issue string, outOfWorkflow []string, decide store.IdleReleaseDecide) (bool, error)
 	ClearIssueRelease(ctx context.Context, project, issue string) error
 	DeleteIssuePodDisks(ctx context.Context, issue string) error
 	NoteReleaseTeardown(ctx context.Context, project, issue string, release int64, teardown store.ReleaseTeardown) error
@@ -4374,7 +4374,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// answers a delivery queued around the mark, and a boundary whose own claim has failed,
 		// retired or lost its machine would otherwise return with that delivery unanswered,
 		// leaving the release to run on and the pod to be taken for a wake to bring back.
-		decision, err := r.trees.IssueReleaseStop(ctx, r.project, row.Issue, row.ID)
+		decision, err := r.trees.IssueReleaseStop(ctx, r.project, row.Issue, row.ID, record.OutOfWorkflowStatuses)
 		if err != nil {
 			return err
 		}
@@ -5107,7 +5107,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	}
 	releasing := store.IssueReleased{Issue: row.Issue, Tree: payload.Tree, IssueGeneration: payload.Generation,
 		TreeGeneration: payload.TreeGeneration, Row: row.ID}
-	first, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflow)
+	first, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflowStatuses)
 	if err != nil {
 		return err
 	}
@@ -5143,7 +5143,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		if gone {
 			read = r.trees.IssueRelease
 		}
-		inner, err := read(ctx, r.project, releasing, record.OutOfWorkflow)
+		inner, err := read(ctx, r.project, releasing, record.OutOfWorkflowStatuses)
 		if err != nil {
 			return false, err
 		}

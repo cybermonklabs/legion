@@ -246,7 +246,7 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	var marked bool
 	err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		marked, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		marked, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 			view.PodUID = podUID
 			decision = workflow.IdleRelease(view, now, w.idlePeriod, image, repositoryDrifted)
 			since, found := view.QuietSince()
@@ -409,7 +409,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	var marked bool
 	err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		marked, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		marked, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 			// The read above, before the transaction, found the Sandbox, and the rule is asked first
 			// on that answer, as it is on the pod a decline on record is read against.
 			view.PodUID = podUID
@@ -601,7 +601,7 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	var closed, gone bool
 	err := store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		closed, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		closed, err = w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 			view.PodUID = podUID
 			decision = workflow.LeftPodClose(view, now, w.idlePeriod)
 			since, found := view.QuietSince()
