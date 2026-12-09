@@ -45,8 +45,8 @@ func (b *lockedBuffer) String() string {
 }
 
 // Every transpile of the run, the baseline's and two faults' at once, talks to one Apalache
-// server, which the run starts once with the launcher quint would run, on a port it picked; TLC
-// runs on the transpiled file without one.
+// server, which the run starts once with the launcher quint would run and --port=0, on the port
+// the server's own process owns; TLC runs on the transpiled file without one.
 func TestConcurrentTranspilesShareTheRunsOneApalacheServer(t *testing.T) {
 	s, m := searchFixture(t)
 	servers := withFakeServers(t, s)
@@ -111,36 +111,13 @@ func TestConcurrentTranspilesShareTheRunsOneApalacheServer(t *testing.T) {
 	if len(started) != 1 {
 		t.Fatalf("%d servers started, want one for the run", len(started))
 	}
-	port := strconv.Itoa(started[0].port)
-	if hold != port || !slices.Equal(ports, []string{port, port}) || port == "8822" {
-		t.Fatalf("transpiles on ports %s and %v, want each on the run's server's port %s, which is not Apalache's default", hold, ports, port)
+	port := strconv.Itoa(started[0].Port())
+	if hold != port || !slices.Equal(ports, []string{port, port}) || port == "0" || port == "8822" {
+		t.Fatalf("transpiles on ports %s and %v, want each on the run's server's owned port %s, neither 0 nor Apalache's default", hold, ports, port)
 	}
 	c := servers.commands[0]
-	if want := []string{"/quint-home/apalache-dist-0.62.4/apalache/bin/apalache-mc", "server", "--port=" + port}; !slices.Equal(c.Args, want) || filepath.Dir(c.Dir) != s.work {
+	if want := []string{"/quint-home/apalache-dist-0.62.4/apalache/bin/apalache-mc", "server", "--port=0"}; !slices.Equal(c.Args, want) || filepath.Dir(c.Dir) != s.work {
 		t.Fatalf("server command %v in %s, want %v in the run's work directory", c.Args, c.Dir, want)
-	}
-}
-
-func TestTLCReservationRetriesProbeAndReleasesBothPorts(t *testing.T) {
-	var ports = []int{12345, 12345, 12346}
-	e := endpoints{probe: func() (int, error) { n := ports[0]; ports = ports[1:]; return n, nil }}
-	func() {
-		first, releaseFirst, err := e.reserve(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer releaseFirst()
-		second, releaseSecond, err := e.reserve(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer releaseSecond()
-		if first != 12345 || second != 12346 || len(e.held) != 2 || len(ports) != 0 {
-			t.Fatalf("%d %d %v", first, second, e.held)
-		}
-	}()
-	if len(e.held) != 0 {
-		t.Fatal(e.held)
 	}
 }
 
@@ -208,6 +185,7 @@ func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 	for _, tc := range []struct{ name, how string }{
 		{"exits", "exited (signal: killed)"},
 		{"refuses connections", "stopped accepting connections"},
+		{"loses its listening socket", "no longer owns a listening socket on its port"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m, servers, log := twoTranspiles(t)
@@ -217,16 +195,19 @@ func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 					t.Fatalf("checker ran without a transpiled module: %v", c.Args)
 				}
 				f := servers.first(t)
-				if tc.name == "exits" {
+				switch tc.name {
+				case "exits":
 					f.kill()
-				} else {
+				case "refuses connections":
 					f.refuse()
+				case "loses its listening socket":
+					f.disown()
 				}
 				return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
 			}
 			s.runSearchForTest(t, *m, []string{"exhaustive"})
 			f := servers.first(t)
-			name := fmt.Sprintf("the Apalache server on localhost:%d (pid 1000)", f.port)
+			name := fmt.Sprintf("the Apalache server on localhost:%d (pid 1000)", f.Port())
 			rows := s.results.Rows
 			if len(rows) != 1 || rows[0].Verdict.Status != verdict.NoResult || !strings.Contains(rows[0].Verdict.Detail, name) || !strings.Contains(rows[0].Verdict.Detail, tc.how) {
 				t.Fatalf("rows %+v, want one NORESULT that names %s and says it %s", rows, name, tc.how)
@@ -490,21 +471,21 @@ func TestFailedTranspileTakesNoFreeLockAfterItsDeadline(t *testing.T) {
 	})
 }
 
-// A start whose context has ended starts no launcher: its probe of the port, which the context cut
-// short, tells nothing of the port. A launcher it started would name its pid in the error.
+// A start whose context has ended starts no launcher. A launcher it started would name its pid in
+// the error.
 func TestStartApalacheStartsNothingAfterItsDeadline(t *testing.T) {
 	dir := t.TempDir()
 	file(t, dir, "apalache-mc", "#!/bin/sh\nexec sleep 600\n")
 	ended, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	proc, err := startApalache(ended, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=1"}, Dir: dir}, 1)
+	proc, err := startApalache(ended, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=0"}, Dir: dir}, 0)
 	if proc != nil || err == nil || err.Error() != "started nothing: context deadline exceeded" {
 		t.Fatalf("start after the deadline: %v, %v; want no process and %q", proc, err, "started nothing: context deadline exceeded")
 	}
 }
 
-// The probe of a real server dials within its context: one whose context has ended connects to
-// nothing, though the port accepts, so the start's probes and a failed transpile's end with the
+// The dial of a real server runs within its context: one whose context has ended connects to
+// nothing, though the port accepts, so the start's looks and a failed transpile's end with the
 // transpile's bound.
 func TestApalacheProbeDialsWithinItsContext(t *testing.T) {
 	l, err := net.Listen("tcp", "localhost:0")
@@ -512,14 +493,13 @@ func TestApalacheProbeDialsWithinItsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	p := apalacheProcess{addr: l.Addr().String()}
-	if !p.Accepts(t.Context()) {
-		t.Fatal("a probe within a live context did not connect to a port that accepts")
+	if err := dialTCP(t.Context(), l.Addr().String()); err != nil {
+		t.Fatalf("a dial within a live context did not connect to a port that accepts: %v", err)
 	}
 	ended, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	if p.Accepts(ended) {
-		t.Fatal("a probe whose deadline had passed connected")
+	if err := dialTCP(ended, l.Addr().String()); err == nil {
+		t.Fatal("a dial whose deadline had passed connected")
 	}
 }
 
@@ -591,46 +571,34 @@ func onlyNoResult(t *testing.T, s *session, want string) {
 	}
 }
 
-// A port another process has taken, and a server that cannot listen on its port, are NORESULT
-// naming the server, and the run holds no port after.
-func TestApalacheServerOnATakenPortIsNoResult(t *testing.T) {
-	t.Run("taken before the start", func(t *testing.T) {
-		s, m, _ := launcherFixture(t, "touch \"$0.ran\"\nexec sleep 600\n")
-		taken, err := net.Listen("tcp", "localhost:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer taken.Close()
-		port := taken.Addr().(*net.TCPAddr).Port
-		defer func(probe func() (int, error)) { tlcPorts.probe = probe }(tlcPorts.probe)
-		tlcPorts.probe = func() (int, error) { return port, nil }
-		s.runSearchForTest(t, *m, []string{"exhaustive"})
-		onlyNoResult(t, s, fmt.Sprintf("quint compile --target=tlaplus main: the Apalache server on localhost:%d: another process accepts connections there", port))
-		if manifest.RegularFile(filepath.Join(s.env["QUINT_HOME"], "apalache-dist-0.62.4/apalache/bin/apalache-mc.ran")) || len(tlcPorts.held) != 0 {
-			t.Fatalf("the launcher ran, or ports stay held: %v", tlcPorts.held)
-		}
-	})
-	t.Run("bind fails", func(t *testing.T) {
-		s, m, _ := launcherFixture(t, "echo 'Exception in thread \"main\" java.net.BindException: Address already in use' >&2\nexit 1\n")
-		s.runSearchForTest(t, *m, []string{"exhaustive"})
-		onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server on localhost:")
-		if detail := s.results.Rows[0].Verdict.Detail; !strings.HasSuffix(detail, `exited (exit status 1) before it accepted a connection: Exception in thread "main" java.net.BindException: Address already in use`) || len(tlcPorts.held) != 0 {
-			t.Fatalf("detail %q, held %v", detail, tlcPorts.held)
-		}
-	})
+// A server that exits before it listens on an owned port is NORESULT naming the server, its pid,
+// its requested port 0, and its exit output.
+func TestApalacheServerThatExitsBeforeServingIsNoResult(t *testing.T) {
+	s, m, log := launcherFixture(t, "echo 'Exception in thread \"main\" java.net.BindException: Address already in use' >&2\nexit 1\n")
+	s.runSearchForTest(t, *m, []string{"exhaustive"})
+	onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server started with --port=0: pid ")
+	detail := s.results.Rows[0].Verdict.Detail
+	if !strings.Contains(detail, "(started with --port=0) exited (exit status 1) before it served") ||
+		!strings.Contains(detail, `Exception in thread "main" java.net.BindException: Address already in use`) {
+		t.Fatalf("detail %q", detail)
+	}
+	if !strings.Contains(log.String(), "started with --port=0") {
+		t.Fatalf("stderr did not log failed start:\n%s", log)
+	}
 }
 
-// A server that never accepts a connection reaches the transpile's own bound, which names the
-// field that raises it: on the fake clock, the start's context ends at the bound.
+// A server that never serves reaches the transpile's own bound, which names the server, its pid,
+// its requested port 0, what its start observed, and the field that raises the bound: on the fake
+// clock, the start's context ends at the bound.
 func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "1s"
 	var waited time.Duration
-	s.StartServer = func(ctx context.Context, _ checker.Command, _ int) (Server, error) {
+	s.StartServer = func(ctx context.Context, _ checker.Command, port int) (Server, error) {
 		began := time.Now()
 		<-ctx.Done()
 		waited = time.Since(began)
-		return nil, fmt.Errorf("pid 1000 did not accept a connection: %w", ctx.Err())
+		return nil, fmt.Errorf("pid 1000 (started with --port=%d) did not serve: %w; observed: no socket", port, ctx.Err())
 	}
 	synctest.Test(t, func(t *testing.T) {
 		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
@@ -639,29 +607,25 @@ func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 		}
 		s.runSearchForTest(t, *m, []string{"exhaustive"})
 	})
-	onlyNoResult(t, s, "quint compile --target=tlaplus main: the Apalache server on localhost:")
-	if detail := s.results.Rows[0].Verdict.Detail; !strings.HasSuffix(detail, " did not accept a connection within the transpile bound of 1s; raise depths.ci.exhaustive.timeouts.transpile") ||
-		waited != time.Second || len(tlcPorts.held) != 0 {
-		t.Fatalf("detail %q, start waited %v, ports held %v", detail, waited, tlcPorts.held)
+	const want = "quint compile --target=tlaplus main: the Apalache server started with --port=0 did not serve within the transpile bound of 1s: pid 1000 (started with --port=0) did not serve: context deadline exceeded; observed: no socket; raise depths.ci.exhaustive.timeouts.transpile"
+	onlyNoResult(t, s, want)
+	if detail := s.results.Rows[0].Verdict.Detail; detail != want || waited != time.Second {
+		t.Fatalf("detail %q (want %q), start waited %v", detail, want, waited)
 	}
 }
 
-// The real start stops a launcher that has not accepted a connection when its context ends. The
-// test ends the context only once the launcher has written its pid, its own start signal, so no
-// clock decides whether the launcher ran before the start gave up on it.
+// The real start stops a launcher that has not served when its context ends. The test ends the
+// context only once the launcher has written its pid, its own start signal, so no clock decides
+// whether the launcher ran before the start gave up on it.
 func TestStartApalacheStopsALauncherThatNeverAccepts(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "pid")
 	file(t, dir, "apalache-mc", "#!/bin/sh\necho $$ > '"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\nexec sleep 600\n")
-	port, err := probePort()
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := startApalache(ctx, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc")}, Dir: dir}, port)
+		_, err := startApalache(ctx, checker.Command{Args: []string{filepath.Join(dir, "apalache-mc"), "server", "--port=0"}, Dir: dir}, 0)
 		result <- err
 	}()
 	for !manifest.RegularFile(pidFile) {
@@ -672,11 +636,12 @@ func TestStartApalacheStopsALauncherThatNeverAccepts(t *testing.T) {
 		}
 	}
 	cancel()
-	err = <-result
+	err := <-result
 	data, readErr := os.ReadFile(pidFile)
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err == nil || !strings.HasSuffix(err.Error(), " did not accept a connection: context canceled") || readErr != nil || pid == 0 {
-		t.Fatalf("start: %v; pid file %q (%v)", err, data, readErr)
+	wantPrefix := fmt.Sprintf("pid %d (started with --port=0) did not serve: context canceled; observed:", pid)
+	if err == nil || !strings.HasPrefix(err.Error(), wantPrefix) || readErr != nil || pid == 0 {
+		t.Fatalf("start: %v (want prefix %q); pid file %q (%v)", err, wantPrefix, data, readErr)
 	}
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("launcher pid %d still exists (%v)", pid, err)
@@ -721,8 +686,8 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 					t.Fatal(err)
 				}
 				started := servers.all()
-				if len(started) != 1 || !started[0].wasStopped() || tlcPorts.held[started[0].port] {
-					t.Fatalf("servers %d, stopped %t, ports held %v", len(started), len(started) == 1 && started[0].wasStopped(), tlcPorts.held)
+				if len(started) != 1 || !started[0].wasStopped() {
+					t.Fatalf("servers %d, stopped %t", len(started), len(started) == 1 && started[0].wasStopped())
 				}
 			})
 		})
@@ -797,8 +762,12 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 		t.Fatal("UNKNOWN: the manifest gave no exhaustive entry at ci to compare")
 	}
 	for i, e := range entries {
-		port, release, err := tlcPorts.reserve(ctx)
+		listener, err := net.Listen("tcp", "localhost:0")
 		if err != nil {
+			t.Fatal(err)
+		}
+		port := listener.Addr().(*net.TCPAddr).Port
+		if err := listener.Close(); err != nil {
 			t.Fatal(err)
 		}
 		// The command the runner ran before it kept a server: quint finds none on the port and
@@ -806,7 +775,6 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module,
 			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", e.file},
 			Dir: e.dir, Env: env, Timeout: bound, SplitStderr: true})
-		release()
 		if out.Problem != "" || out.Code != 0 || !strings.HasPrefix(out.Text, "----") {
 			t.Fatalf("%s on a server of its own: %+v", e.name, out)
 		}
