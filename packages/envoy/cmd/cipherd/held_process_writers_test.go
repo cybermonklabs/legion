@@ -591,7 +591,15 @@ func heldWriter(t *testing.T, root, inputs, name string, e *heldEvidence) {
 		if wantForbidden {
 			responseOK = responseOK && answer.Complete && answer.Status == http.StatusForbidden && answer.Code == "NOT_YOURS"
 		} else {
-			responseOK = responseOK && heldMatchesStored(answer, row, final.Status, s.receiver.public)
+			// A terminal request's answer arrived before the before rows were read and before the
+			// writer started, so its Status read saw the before row, as the wake row also judges.
+			// The writer may still change that row (judge_terminal clears a stale deadline);
+			// row.State above holds the stored row after it.
+			answered := row
+			if terminal {
+				answered = before[priorIndex[row.ID]]
+			}
+			responseOK = responseOK && heldMatchesStored(answer, answered, final.Status, s.receiver.public)
 		}
 		rows := s.receiverDB.count(row.ID)
 		budgetOK = budgetOK && len(rows) <= wait/5+2
