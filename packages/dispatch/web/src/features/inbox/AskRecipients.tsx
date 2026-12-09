@@ -463,9 +463,19 @@ export function AskRecipients({
           {issueRows.length === 0 ? null : (
             <ul aria-label="Via claim or route" className="mt-1 flex flex-wrap gap-2">
               {issueRows.map((row) => (
-                <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
+                // The chip's groups, in this order: the session or the route, its via label, and
+                // the route's marker. In a list narrower than all three, a whole group moves to the
+                // chip's next line rather than past its edge, since the marker of a route nobody
+                // holds does not shrink beside the others (`UnreachableRouteMarker`).
+                <li
+                  className={`${sessionChipClassName} min-w-0 max-w-full flex-wrap`}
+                  key={`${row.via}:${row.id}`}
+                >
                   {row.reaches ? (
-                    <span title={tooltips ? row.id : undefined}>
+                    <span
+                      className="min-w-0 max-w-full [overflow-wrap:anywhere]"
+                      title={tooltips ? row.id : undefined}
+                    >
                       <AgentName
                         sessionId={row.id}
                         storedTitle={undefined}
@@ -473,9 +483,14 @@ export function AskRecipients({
                       />
                     </span>
                   ) : (
-                    <span title={tooltips ? row.id : undefined}>{row.id}</span>
+                    <span
+                      className="min-w-0 max-w-full [overflow-wrap:anywhere]"
+                      title={tooltips ? row.id : undefined}
+                    >
+                      {row.id}
+                    </span>
                   )}
-                  <span className="text-xs italic">{row.via}</span>
+                  <span className="min-w-0 text-xs italic [overflow-wrap:anywhere]">{row.via}</span>
                   {row.reachUnknown ? (
                     <RouteReachUnknownMarker />
                   ) : row.reaches ? null : (

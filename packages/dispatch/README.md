@@ -23,6 +23,7 @@ An issue in an ungated project shows its primary document's approval state witho
 Compact-row keys and Medium/Low urgency words use the stronger muted shade on both resting and selected rows.
 Gated documents keep the order the project publishes.
 The focused row's facts show Recipients open; an ask card keeps that list behind its control.
+Recipient entries wrap their route and reachability mark within the available width.
 A decision block names who asked and when above its question, including after the issue closes.
 At 760 px and below, "Referenced by" follows the issue's properties.
 
