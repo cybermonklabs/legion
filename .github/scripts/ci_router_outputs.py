@@ -111,6 +111,11 @@ from that list.
 job hands ci-ok.sh evaluates to, the expression read off the file as it writes it, on a run of
 --event whose changes job succeeded and wrote the outputs --changes-outputs gives (a JSON object,
 `{}` by default): it reads `github.event_name` and needs.changes alone.
+The defaults above (--sha, --run-id, --base, runner.temp) are this command line's alone:
+github_context, changes_context, run_steps and output_values build the context and read the
+outputs from the facts their caller gives, and bazel/bazel-select.sh's effective verb calls them
+with the run's facts only, so a fact it lacks leaves an expression refused rather than read as a
+default.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
@@ -483,7 +488,7 @@ def payload(context):
     changes job reads (bazel/bazel-select.sh event-fields): the pull request's number, draft, base
     and labels on pull_request and pull_request_review, the group's base and head on merge_group,
     and on workflow_dispatch the ref and every input this workflow declares, each as text, as
-    GitHub writes them there."""
+    GitHub writes them there. A ref or commit the context does not hold is written as null."""
     github = context["github"]
     event = github["event_name"]
     pull_request = github["event"]["pull_request"]
@@ -492,9 +497,9 @@ def payload(context):
         body["pull_request"] = {"number": pull_request["number"], "draft": False,
                                 "base": {"sha": pull_request["base"]["sha"]}, "labels": pull_request["labels"]}
     if event == "merge_group":
-        body["merge_group"] = {"base_sha": github["event"]["merge_group"]["base_sha"], "head_sha": github["sha"]}
+        body["merge_group"] = {"base_sha": github["event"]["merge_group"]["base_sha"], "head_sha": github.get("sha")}
     if event == "workflow_dispatch":
-        body["ref"] = github["ref"]
+        body["ref"] = github.get("ref")
         body["inputs"] = {name: text_of(value) for name, value in context["inputs"].items()}
     return body
 
@@ -503,10 +508,12 @@ def run_step(step, env, context):
     """A `run:` step's outputs: the script run by bash -e from the repository's root, as the
     runner's default shell runs it, with `env`, its `env:` as evaluated when it started, the
     run's payload at GITHUB_EVENT_PATH and a RUNNER_TEMP of its own, and the `name=value` lines it
-    wrote to GITHUB_OUTPUT."""
+    wrote to GITHUB_OUTPUT. GITHUB_REF and GITHUB_SHA are set only where the context holds the
+    run's ref and commit."""
     github = context["github"]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": github["event_name"],
-           "GITHUB_REF": github["ref"], "GITHUB_SHA": github["sha"], **env}
+           **{name: github[key] for name, key in (("GITHUB_REF", "ref"), ("GITHUB_SHA", "sha")) if key in github},
+           **env}
     with tempfile.TemporaryDirectory() as scratch:
         env["GITHUB_OUTPUT"] = os.path.join(scratch, "output")
         open(env["GITHUB_OUTPUT"], "w").close()
@@ -700,6 +707,56 @@ def held_back(document, read):
             if name not in pr_only and LABELS_READ in str(expression)]
 
 
+def step_ids(job):
+    """Every step of the job that has an id."""
+    return {str(step["id"]) for step in job.get("steps") or [] if isinstance(step, dict) and step.get("id")}
+
+
+def github_context(event, facts, pull_request=None, labels=(), group_base=None):
+    """The github context of a run of the event: its name, the run's facts (any of ref, sha,
+    run_id and run_attempt, each only where the caller knows it, so an expression that reads one
+    left out is refused rather than read as a default), the pull request's number, draft and base
+    commit on pull_request and pull_request_review, and the merge group's base commit on
+    merge_group, each null on an event that carries none, as GitHub reads them. `pull_request`
+    holds number, draft and base_sha; `labels` are the pull request's label names, which payload()
+    writes and no expression may read."""
+    carries = event in ("pull_request", "pull_request_review")
+    pull_request = pull_request or {}
+    return {"event_name": event, **facts,
+            "event": {"pull_request": {"number": pull_request.get("number") if carries else None,
+                                       "draft": pull_request.get("draft") if carries else None,
+                                       "labels": [{"name": label} for label in labels],
+                                       "base": {"sha": pull_request.get("base_sha") if carries else None}},
+                      "merge_group": {"base_sha": group_base if event == "merge_group" else None}}}
+
+
+def changes_context(document, github, inputs=(), runner=None):
+    """The context the changes job's steps and outputs are read in: `github` (github_context), the
+    workflow_dispatch inputs the workflow declares with `inputs` (`<name>=<value>` words) given,
+    every step of the changes job that has an id with no outputs yet, and `runner` only where the
+    caller gives it."""
+    context = {} if runner is None else {"runner": runner}
+    context.update(github=github, inputs=dispatch_inputs(document, github["event_name"], inputs),
+                   steps={step_id: {"outputs": {}, "outcome": None} for step_id in step_ids(document["jobs"]["changes"])})
+    return context
+
+
+def output_values(document, context):
+    """Each output of the changes job, its expression read over the context once run_steps has
+    run the job's steps in it. Refused, naming the output, for one that is no expression or that
+    reads what the context does not hold."""
+    values = {}
+    for name, expression in document["jobs"]["changes"]["outputs"].items():
+        text = expression_of(expression)
+        if text is None:
+            raise Refused(f"output {name} is no expression: {str(expression).strip()}")
+        try:
+            values[name] = text_of(Evaluator(context).evaluate(text))
+        except Refused as refusal:
+            raise Refused(f"output {name}: {refusal}") from refusal
+    return values
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("workflow")
@@ -760,8 +817,7 @@ def main():
             return 2
         answer[name] = value
     changes = document["jobs"]["changes"]
-    # Every step of the changes job that has an id, its outputs empty until a step writes one.
-    ids = {str(step["id"]) for step in changes.get("steps") or [] if isinstance(step, dict) and step.get("id")}
+    ids = step_ids(changes)
     given = {}
     for pair in args.step_outputs:
         step_id, _, path = pair.partition("=")
@@ -781,18 +837,10 @@ def main():
     ref = args.ref or ("refs/pull/1/merge" if pull_request else
                        {"merge_group": f"refs/heads/gh-readonly-queue/main/pr-1-{args.sha}"}.get(args.event, "refs/heads/main"))
     try:
-        context = {
-            "runner": {"temp": "/home/runner/work/_temp"},
-            "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": args.run_id,
-                       "run_attempt": args.run_attempt,
-                       "event": {"pull_request": {"number": 1 if pull_request else None,
-                                                  "draft": False if pull_request else None,
-                                                  "labels": [{"name": label} for label in args.label],
-                                                  "base": {"sha": (args.pull_base or args.base) if pull_request else None}},
-                                 "merge_group": {"base_sha": (args.group_base or args.base) if args.event == "merge_group" else None}}},
-            "inputs": dispatch_inputs(document, args.event, args.input),
-            "steps": {step_id: {"outputs": {}, "outcome": None} for step_id in ids},
-        }
+        github = github_context(args.event, {"ref": ref, "sha": args.sha, "run_id": args.run_id, "run_attempt": args.run_attempt},
+                                {"number": 1, "draft": False, "base_sha": args.pull_base or args.base},
+                                args.label, args.group_base or args.base)
+        context = changes_context(document, github, args.input, runner={"temp": "/home/runner/work/_temp"})
         evaluator = Evaluator(context)
         if args.concurrency:
             concurrency = document.get("concurrency") or {}
@@ -803,20 +851,10 @@ def main():
         if args.step_env:
             print(json.dumps(step_env(started, lambda s: s.get("name") == args.step_env, f"step named {args.step_env!r}")))
             return 0
+        values = output_values(document, context)
     except Refused as refusal:
         print(f"ci_router_outputs: {refusal}", file=sys.stderr)
         return 2
-    values = {}
-    for name, expression in outputs.items():
-        text = expression_of(expression)
-        if text is None:
-            print(f"ci_router_outputs: output {name} is no expression: {str(expression).strip()}", file=sys.stderr)
-            return 2
-        try:
-            values[name] = text_of(evaluator.evaluate(text))
-        except Refused as refusal:
-            print(f"ci_router_outputs: output {name}: {refusal}", file=sys.stderr)
-            return 2
     if args.steps:
         try:
             for name, running in steps_of(args.workflow, document, args.steps, values, context, args.changes_result):

@@ -1,4 +1,5 @@
-"""Bazel target patterns, read as Bazel's command line reads them, and `bazel query`.
+"""Bazel target patterns, read as Bazel's command line reads them, the pattern sets of
+.github/ci/configurations.json, and `bazel query`.
 
 A unit's patterns (BAZEL_TARGETS, whitespace-separated, a leading - subtracting:
 .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel) are read left to
@@ -8,14 +9,87 @@ otherwise than Bazel and the first job do: bazel/bazel-select.sh, bazel/coverage
 .github/scripts/go_name_lists.py and .github/scripts/ci-bazel-jobs.test.sh.
 .github/scripts/check-image-trigger-paths.sh takes only its query and path_of, and
 packages/envoy/scripts/database-skips-targets.py only its query and flag_value.
+bazel/bazel-select.sh's effective verb reads the configurations file's pattern sets through
+catalog_sets, as JSON: the Go reader (tools/bazelci/configurations) is the strict one, and it also
+needs the workflow's shard job.
 
 BAZEL names the Bazel command (default: bazel).
 """
 
 import json
 import os
+import re
 import subprocess
 import tempfile
+from typing import NamedTuple
+
+# The required build and test configurations of ci.yaml, from the root of a checkout.
+CONFIGURATIONS = ".github/ci/configurations.json"
+# A pattern set's `from`: the job and the unit it names, `<job>/<unit>`.
+SOURCE = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)")
+
+
+class ConfigurationsFailed(Exception):
+    """The pattern sets of a checkout's .github/ci/configurations.json cannot be read."""
+
+
+class CatalogSet(NamedTuple):
+    """One pattern set of the configurations file. Its identity is (configuration, ordinal)."""
+
+    # The name of the configuration that holds the set.
+    configuration: str
+    # The set's index among that configuration's pattern_sets, from 0, in the file's order.
+    ordinal: int
+    # The set's `from`, `<job>/<unit>`: where the set came from, a hint and no claim that the unit
+    # still holds it.
+    source: str
+    patterns: list
+    # The set's `quality` mark, a JSON boolean; a set without one is false.
+    quality: bool
+    # The configuration's command, startup_flags, flags and run_under, each absent one as Go reads
+    # it (no startup flags, no flags, no run_under).
+    invocation: dict
+
+
+def catalog_sets(root):
+    """Every pattern set of the configurations file under root, in the file's order, as a
+    CatalogSet; None where root holds no such file. ConfigurationsFailed where the file cannot be
+    read, or where a set's from is no `<job>/<unit>`, its patterns name no target or its quality
+    is no JSON boolean, with every such set named."""
+    path = os.path.join(root, CONFIGURATIONS)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            configurations = json.load(handle)["configurations"]
+        configurations = [(str(c["name"]), c, list(c.get("pattern_sets") or [])) for c in configurations]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ConfigurationsFailed(f"{CONFIGURATIONS} cannot be read: {error}") from error
+    found, problems = [], []
+    for name, configuration, sets in configurations:
+        invocation = {"command": configuration.get("command"),
+                      "startup_flags": list(configuration.get("startup_flags") or []),
+                      "flags": list(configuration.get("flags") or []),
+                      "run_under": configuration.get("run_under") or ""}
+        for ordinal, pattern_set in enumerate(sets):
+            if not isinstance(pattern_set, dict):
+                problems.append(f"configuration {name!r} pattern set {ordinal}: it is no object")
+                continue
+            source = str(pattern_set.get("from", ""))
+            where = f"configuration {name!r} pattern set {ordinal} from {source!r}"
+            patterns = [str(pattern) for pattern in pattern_set.get("patterns") or []]
+            quality = pattern_set.get("quality", False)
+            if not SOURCE.fullmatch(source):
+                problems.append(f"{where}: its from is no <job>/<unit>")
+            elif not patterns or patterns[0].startswith("-"):
+                problems.append(f"{where}: its patterns name no target")
+            elif not isinstance(quality, bool):
+                problems.append(f"{where}: its quality is {quality!r}, which is no JSON boolean")
+            else:
+                found.append(CatalogSet(name, ordinal, source, patterns, quality, invocation))
+    if problems:
+        raise ConfigurationsFailed(f"{CONFIGURATIONS}: " + "; ".join(problems))
+    return found
 
 
 class QueryFailed(Exception):

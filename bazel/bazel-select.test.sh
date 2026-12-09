@@ -15,7 +15,9 @@
 # and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,
 # each changing one file. Bazel is a stand-in that answers `bazel query` over the test targets
 # the real query listed at that commit (bazel/testdata/select/tests.txt, and the two binaries
-# this file names), and logs each query, so a row can say that no query ran.
+# this file names), and logs each query, so a row can say that no query ran. The effective rows
+# build a router of their own (write_effective_router), whose changes job's event step runs this
+# checkout's event-fields, as ci_router_outputs.py runs ci.yaml's.
 #
 # No case reaches the network, starts a server or runs Bazel.
 #
@@ -349,14 +351,17 @@ payload() {
 
 # run_select <root> <event> <payload json> <change fixture or -> [env...]: the three verbs a
 # run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE,
-# OUTCOMES and STUB_FAIL may be given as env words, and BASE, the plan's base, which is the
-# repository's `base` tag otherwise. Sets `out` (both verbs' output), `outputs`
+# OUTCOMES, NO_BASE_REASON and STUB_FAIL may be given as env words, and BASE, the plan's base, which is the
+# repository's `base` tag otherwise. The event `local` takes its fields from `event-fields --local`,
+# with the payload and GitHub's variables still set. Sets `out` (both verbs' output), `outputs`
 # (the answer's name=value lines), `event_out` (the event-fields verb's), `status`, `queries` (how
 # many Bazel calls the stand-in logged) and `reached` (the bazel-reached directory).
 run_select() {
   local root=$1 event=$2 json=$3 fixture=$4
   shift 4
   local run="$root.run"
+  local local_flag=()
+  [ "$event" != local ] || local_flag=(--local)
   rm -rf "$run"
   mkdir -p "$run/affected"
   payload "$run/event.json" "$event" "$json"
@@ -369,7 +374,7 @@ run_select() {
   out=$(
     cd "$root" &&
       export GITHUB_EVENT_PATH="$run/event.json" GITHUB_EVENT_NAME="$event" GITHUB_REF=refs/heads/x GITHUB_SHA="$(git rev-parse head)" &&
-      GITHUB_OUTPUT="$run/event.out" "$select_script" event-fields > "$run/event-fields.json" &&
+      GITHUB_OUTPUT="$run/event.out" "$select_script" event-fields ${local_flag[@]+"${local_flag[@]}"} > "$run/event-fields.json" &&
       env BASE="$(git rev-parse base)" "$@" EVENT_FIELDS="$run/event-fields.json" HEAD="$(git rev-parse head)" \
         BAZEL="$work/bazel" STUB_LOG="$run/queries.log" STUB_TESTS="$testdata/tests.txt" \
         BAZEL_SELECT_DIR="$run/select" BAZEL_REACHED_DIR="$run/reached" BAZEL_AFFECTED_DIR="$run/affected" \
@@ -393,6 +398,24 @@ value() { sed -n "s/^$1=//p" <<<"$outputs"; }
 plan_value() { sed -n "s/^$1=//p" <<<"$plan_out"; }
 units() { value bazel_units; }
 file_is() { [ -f "$1" ] && [ "$(cat "$1")" = "$2" ] && echo true || echo false; }
+
+# answer_again <root> [env...]: the answer verb again, after run_select, in that run's directories,
+# with OUTCOMES all success unless given, into a fresh bazel-reached; sets `outputs` and `queries`
+# as run_select does.
+answer_again() {
+  local root=$1
+  shift
+  rm -rf "$root.run/reached"
+  : > "$root.run/answer.out"
+  (
+    cd "$root" && env OUTCOMES="plan=success setup=success affected=success" "$@" \
+      BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
+      BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached" BAZEL_AFFECTED_DIR="$root.run/affected" \
+      GITHUB_OUTPUT="$root.run/answer.out" "$select_script" answer > "$root.run/answer-again.log" 2>&1
+  )
+  outputs=$(cat "$root.run/answer.out")
+  queries=$(wc -l < "$root.run/queries.log")
+}
 
 ALL_TRUE="daemon_go_tests=true text_checks=true pi_shared=true envoy_go_build=true envoy_go_checks=true tool_fallback=true worker_image=true dispatch_browser=true preview=true dispatch_two_builds=true dispatch_two_builds_go=true formal_models=true go_notices=true"
 every_output_true() {
@@ -705,6 +728,64 @@ check "every output is true" "$(every_output_true)"
 check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
 check "calls no Bazel: the stand-in's log is empty, so its units come from the workflows as written" "$(is "$queries" 0)"
 check "and selector_failed is false" "$(is "$(value selector_failed)" false)"
+
+echo "case: event-fields --local prints the fixed local event, whatever GitHub's and CI's variables say"
+LOCAL_FIELDS='{"event_name":"local","ref":"","sha":"","merge_group":null,"pull_request":null,"selects_as_pull_request":false,"inputs":null}'
+printf '%s\n' '{"pull_request": {"number": 7, "draft": false, "base": {"sha": "BASE"}, "labels": [{"name": "lane:envoy_go"}]}}' > "$work/local-pr.json"
+printf '%s\n' "$MERGE_GROUP" > "$work/local-mg.json"
+: > "$work/local.out"
+local_plain=$(env -u GITHUB_EVENT_NAME -u GITHUB_ACTIONS -u CI -u GITHUB_EVENT_PATH -u GITHUB_OUTPUT -u GITHUB_REF -u GITHUB_SHA \
+  "$select_script" event-fields --local)
+local_pr=$(env GITHUB_EVENT_NAME=pull_request GITHUB_ACTIONS=true CI=true GITHUB_EVENT_PATH="$work/local-pr.json" \
+  GITHUB_REF=refs/pull/7/merge GITHUB_SHA=abc GITHUB_OUTPUT="$work/local.out" "$select_script" event-fields --local)
+local_mg=$(env GITHUB_EVENT_NAME=merge_group GITHUB_ACTIONS=true CI=true GITHUB_EVENT_PATH="$work/local-mg.json" \
+  GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-7-abc GITHUB_SHA=abc GITHUB_OUTPUT="$work/local.out" "$select_script" event-fields --local)
+check "with none of those variables set it prints the local event" "$(is "$local_plain" "$LOCAL_FIELDS")"
+check "  the same under a pull_request's GITHUB_EVENT_NAME, GITHUB_ACTIONS, CI and GITHUB_EVENT_PATH" "$(is "$local_pr" "$local_plain")"
+check "  the same under a merge_group's" "$(is "$local_mg" "$local_plain")"
+check "  and it writes no step output" "$([ ! -s "$work/local.out" ] && echo true || echo false)"
+check "control: event-fields without --local reads those variables, and selects as that pull request" \
+  "$(is "$(GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$work/local-pr.json" GITHUB_REF=refs/pull/7/merge GITHUB_SHA=abc \
+    GITHUB_OUTPUT= "$select_script" event-fields | jq -c '[.event_name, .selects_as_pull_request]')" '["pull_request",true]')"
+local_status=0
+"$select_script" event-fields --local extra > /dev/null 2>&1 || local_status=$?
+check "a word after --local is refused with the usage" "$(is "$local_status" 2)"
+
+echo "case: a local run with no base: no-base, every job whole, no query, and the caller's reason kept as it is given"
+root=$(repo local-no-base)
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+run_select "$root" local '{}' go-leaf BASE= NO_BASE_REASON="no default branch was fetched" OUTCOMES="plan=success setup=skipped affected=skipped"
+check "exits 0" "$(is "$status" 0)"
+check "the fields are the local event's, and no step output is written" \
+  "$(is "$(jq -r .event_name "$root.run/event-fields.json")/$event_out" local/)"
+check "plans no-base, with no query and no base" "$(is "$(plan_value mode)/$(plan_value query)/$(plan_value base)" no-base//)"
+check "plan.json's base is null, its base_fact the reason word for word, and its head the head" \
+  "$(is "$(jq -c --arg head "$(git -C "$root" rev-parse head)" '[.base, .base_fact, .head == $head]' "$root.run/select/plan.json")" \
+    '[null,"no default branch was fetched",true]')"
+check "every output is true" "$(every_output_true)"
+check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
+check "a whole leg's file is the line whole and the unit's patterns" "$(file_is "$reached/daemon-go/legs.2.txt" "$DAEMON_LEGS_WHOLE")"
+check "calls no Bazel" "$(is "$queries" 0)"
+check "and selector_failed is false" "$(is "$(value selector_failed)" false)"
+run_select "$root" local '{}' go-leaf BASE= NO_BASE_REASON=
+check "with no NO_BASE_REASON the plan refuses, naming it, and writes no plan" \
+  "$(is "$status/$(contains "$out" '::error::bazel-select plan: .*NO_BASE_REASON')/$([ -e "$root.run/select/plan.json" ] && echo plan || echo none)" 1/true/none)"
+
+echo "case: a pull_request or a merge_group with no base still fails the plan, and the answer fails open"
+root=$(repo ci-no-base)
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+for row in "pull_request|$PULL_REQUEST" "merge_group|$MERGE_GROUP"; do
+  event=${row%%|*}
+  run_select "$root" "$event" "${row#*|}" go-leaf BASE= NO_BASE_REASON="no default branch was fetched"
+  check "$event: the plan exits 1, naming no base" \
+    "$(is "$status/$(contains "$out" "::error::bazel-select plan: this $event run names no base")" 1/true)"
+  check "$event:   and writes no plan: the local reason makes no no-base run of it" \
+    "$([ ! -e "$root.run/select/plan.json" ] && echo true || echo false)"
+  answer_again "$root" OUTCOMES=plan=failure
+  check "$event: the answer fails open: every output true, every unit whole, and selector_failed" \
+    "$(is "$(every_output_true)/$(units)/$(value selector_failed)" "true/$WHOLE_UNITS/true")"
+  check "$event:   with no query" "$(is "$queries" 0)"
+done
 
 echo "case: a change to .bazelversion: every job, whole, no query, no selector_failed; a change to another file still queries"
 # bazel-diff would hash the base with the base's Bazel, and setup-bazel verified the head's alone, so
@@ -1243,6 +1324,262 @@ run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "fallback runs after the two whole-graph queries for an unmatched pattern" \
   "$(is "$(grep -c 'no_such_target' "$root.run/queries.log")" 2)"
 
+# The router of the effective rows, in place of write_router's: its changes job runs the real event
+# step (ci_router_outputs runs it from this checkout, as it runs ci.yaml's own) and answers from
+# steps.select; each job calls a workflow of its own that hands its bazel-test step
+# toJSON(needs.changes), as ci.yaml's do.
+#   lint             no output gates it (always run), and its unit's step has no if:
+#   text-checks      gated on its own output alone
+#   envoy-go-checks  a slow suite a pull request holds back without its lane label
+#   dispatch-memory  a step whose flags and env read the outputs of a step only CI runs
+write_effective_router() {
+  local root=$1
+  rm -f "$root"/.github/workflows/*.yaml
+  cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: CI
+on: [pull_request, merge_group, workflow_dispatch, schedule]
+jobs:
+  changes:
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      text_checks: ${{ steps.select.outputs.text_checks }}
+      envoy_go_checks: ${{ (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_checks')) && steps.select.outputs.envoy_go_checks || 'false' }}
+      dispatch_memory: ${{ steps.select.outputs.dispatch_memory }}
+      bazel_units: ${{ steps.select.outputs.bazel_units }}
+      selector_failed: ${{ steps.select.outputs.selector_failed }}
+      pull_request: ${{ steps.event.outputs.pull_request }}
+    steps:
+      - id: event
+        run: mkdir -p "$RUNNER_TEMP/event-fields" && bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
+      - id: select
+        run: bazel/bazel-select.sh answer
+  lint:
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    uses: ./.github/workflows/ci-job-lint.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+  text-checks:
+    needs: changes
+    if: needs.changes.outputs.text_checks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-text-checks.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+  envoy-go-checks:
+    needs: changes
+    if: needs.changes.outputs.envoy_go_checks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-envoy-go-checks.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+  dispatch-memory:
+    needs: changes
+    if: needs.changes.outputs.dispatch_memory == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/ci-job-dispatch-memory.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+YAML
+  effective_called "$root" lint lint //tools/... <<'YAML'
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: lint
+          export-go-env: 'true'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: lint
+          unit: lint
+          changes: ${{ inputs.ci-ok-changes }}
+YAML
+  effective_called "$root" text-checks text-checks //packages/daemon/internal/textcheck:textcheck_test <<'YAML'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: text-checks
+          unit: text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+YAML
+  effective_called "$root" envoy-go-checks envoy-go-checks "//.github/ci/jobs:envoy-go-checks_steps //packages/envoy/scripts/..." <<'YAML'
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-checks
+          unit: envoy-go-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          flags: --test_timeout=900
+YAML
+  effective_called "$root" dispatch-memory dispatch-memory //packages/envoy/cmd/dispatch:dispatch_test <<'YAML'
+      - id: tagged-tests
+        run: echo "filter=TestMemory" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/bazel-test
+        env:
+          DISPATCH_TEST_DATABASE_URL: ${{ steps.service-address.outputs.url }}
+        with:
+          job: dispatch-memory
+          unit: dispatch-memory
+          changes: ${{ inputs.ci-ok-changes }}
+          flags: --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_env=DISPATCH_TEST_DATABASE_URL --test_env=HOME
+YAML
+}
+
+# effective_called <root> <job> <unit> <targets>: .github/workflows/ci-job-<job>.yaml, called with
+# ci-ok-changes, one sub-job of that job's name writing the unit, and the steps on stdin.
+effective_called() {
+  {
+    printf 'on:\n  workflow_call:\n    inputs:\n      ci-ok-changes:\n        type: string\njobs:\n'
+    printf '  %s:\n    runs-on: ubuntu-24.04\n    env:\n      BAZEL_UNIT: %s/%s\n      BAZEL_TARGETS: %s\n    steps:\n' "$2" "$2" "$3" "$4"
+    cat
+  } > "$1/.github/workflows/ci-job-$2.yaml"
+}
+
+# effective_repo <name>: a repository (repo) whose base commit holds the effective rows' router.
+effective_repo() {
+  local root
+  root=$(repo "$1")
+  write_effective_router "$root"
+  git -C "$root" add -A && git -C "$root" commit -qm 'the effective router' && git -C "$root" tag -f base >/dev/null
+  echo "$root"
+}
+
+# run_effective <root> [env...]: the effective verb after run_select (and answer_again), with the
+# inputs plan and answer read, the stand-in Bazel, and no GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT but as
+# given. Sets effective_status, effective_out (its output) and effective (effective.json's path).
+run_effective() {
+  local root=$1
+  shift
+  effective_status=0
+  effective_out=$(cd "$root" && env -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT BASE="$(git rev-parse base)" "$@" \
+    EVENT_FIELDS="$root.run/event-fields.json" BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" \
+    STUB_TESTS="$testdata/tests.txt" BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached" \
+    "$select_script" effective 2>&1) || effective_status=$?
+  effective="$root.run/select/effective.json"
+}
+# pair <job>: that job's one pair in effective.json.
+pair() { jq -c --arg job "$1" '.pairs[] | select(.job == $job)' "$effective"; }
+# expected_labels <file content>: the targets the leg verb gives leg 1 of 1 of a whole file.
+expected_labels() {
+  printf '%s\n' "$1" > "$work/expected-whole.txt"
+  BAZEL="$work/bazel" STUB_LOG="$work/expected-queries.log" STUB_TESTS="$testdata/tests.txt" \
+    "$select_script" leg "$work/expected-whole.txt" 1 1 test
+}
+
+echo "case: effective on an empty affected answer: the always-run job's unconditional unit is admitted and runs whole as no leg file lists it; a job its output leaves false is not admitted"
+root=$(effective_repo effective-empty)
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+run_select "$root" local '{}' go-leaf
+check "plans the query" "$(is "$status/$(plan_value mode)" 0/query)"
+: > "$root.run/affected/reached.txt"
+: > "$root.run/affected/bazel-diff.txt"
+answer_again "$root"
+check "the answer lists no unit" "$(is "$(units)/$(value text_checks)" '{}/false')"
+run_effective "$root"
+check "effective exits 0, and writes schema 1" "$(is "$effective_status/$(jq .schema "$effective")" 0/1)"
+check "lint's one pair is admitted on leg 1, from no leg file: the unit whole, for the action's own reason" \
+  "$(is "$(pair lint | jq -c '[.admitted, .leg, .source, .why]')" '[true,1,"whole-unlisted","the artifact bazel-reached holds no lint/lint.1.txt"]')"
+check "  its labels are every test of the unit's patterns" \
+  "$(is "$(pair lint | jq -r '.labels[]')" "$(grep '^//tools[/:]' "$testdata/tests.txt" | LC_ALL=C sort)")"
+check "  which resolve-leg gives that leg" \
+  "$(is "$(pair lint | jq -c .labels)" "$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
+    "$select_script" resolve-leg "$root.run/reached" lint lint 1 test success success | jq -c .labels)")"
+check "  its inputs are the invocation verb's, at the action's defaults" \
+  "$(is "$(pair lint | jq -c .inputs)" '{"command":"test","flags":[],"go-cpu-exec":"","startup-flags":[]}')"
+check "  it reads no fact only CI holds, so it is complete" "$(is "$(pair lint | jq -c '[.unresolved, .complete]')" '[[],true]')"
+check "  and its setup call exports the Go environment" "$(is "$(pair lint | jq -c '.setup_bazel_calls | map(.export_go_env)')" '[true]')"
+check "the job is always run in ci-ok's classes, and admitted" \
+  "$(is "$(jq -c '.jobs.lint | [.class, .admitted]' "$effective")" '["always_run",true]')"
+check "text-checks, whose output the answer left false, is not admitted, and its pair requests nothing" \
+  "$(is "$(jq -c '.jobs["text-checks"] | [.class, .admitted]' "$effective")/$(pair text-checks | jq -c '[.admitted, .labels, .source]')" \
+    '["selected_by:text_checks",false]/[false,[],null]')"
+check "the decision holds the plan's base, the answer and the changes outputs" \
+  "$(is "$(jq -c '.decision | [.event, .mode, .selector_failed, .base == .plan.base, .base_fact, .changes_outputs.text_checks, .changes_unresolved]' "$effective")" \
+    '["local","query",false,true,null,"false",null]')"
+check "with no catalog file, catalog.present is false and no pair claims quality" \
+  "$(is "$(jq -c '[.catalog.present, ([.pairs[].quality | length] | add)]' "$effective")" '[false,0]')"
+
+echo "case: effective's quality overlay marks labels and changes nothing else: every mark true and every mark false give the same decision, jobs and pairs' labels, admission and inputs"
+mkdir -p "$root/.github/ci"
+cat > "$work/catalog.json" <<'JSON'
+{"configurations": [
+  {"name": "x86-64-lint", "architecture": "x86-64", "job": "shard", "command": "test", "flags": ["--test_timeout=60"],
+   "pattern_sets": [
+     {"from": "lint/lint", "patterns": ["//tools/quality/..."], "quality": true},
+     {"from": "lint/lint", "patterns": ["//tools/...", "-//tools/quality/..."]},
+     {"from": "retired-job/retired-unit", "patterns": ["//tools/models/..."], "quality": true}]},
+  {"name": "x86-64-text", "architecture": "x86-64", "job": "shard", "command": "test", "flags": [],
+   "pattern_sets": [{"from": "lint/lint", "patterns": ["//tools/...", "//packages/pi-shared:bun_test"]}]}]}
+JSON
+invariant='{decision, jobs, pairs: [.pairs[] | {labels, admitted, inputs}]}'
+cp "$work/catalog.json" "$root/.github/ci/configurations.json"
+run_effective "$root"
+check "exits 0, and the catalog is read" "$(is "$effective_status/$(jq -c '[.catalog.present, .catalog.error]' "$effective")" '0/[true,null]')"
+check "each set has its identity, and unit_found says whether its from names a unit" \
+  "$(is "$(jq -c '[.catalog.sets[] | [.configuration, .set, .quality, .unit_found]]' "$effective")" \
+    '[["x86-64-lint",0,true,true],["x86-64-lint",1,false,true],["x86-64-lint",2,true,false],["x86-64-text",0,false,true]]')"
+check "  outside_unit holds a member the unit's own patterns do not, and differs the catalog field that differs from the unit's inputs" \
+  "$(is "$(jq -c '[.catalog.sets[] | [.outside_unit, .differs]]' "$effective")" \
+    '[[[],["flags"]],[[],["flags"]],[[],[]],[["//packages/pi-shared:bun_test"],[]]]')"
+check "a label keeps every set that holds it, a quality set beside a set of no quality" \
+  "$(is "$(pair lint | jq -c '[.quality["//tools/models/cmd/models:models_test"], .quality["//tools/quality/cmd/quality:quality_test"]] | map(map([.configuration, .set, .quality]))')" \
+    '[[["x86-64-lint",1,false],["x86-64-lint",2,true],["x86-64-text",0,false]],[["x86-64-lint",0,true],["x86-64-text",0,false]]]')"
+jq -S "$invariant" "$effective" > "$work/as-written.json"
+jq '.configurations[].pattern_sets[].quality = true' "$work/catalog.json" > "$root/.github/ci/configurations.json"
+run_effective "$root"
+jq -S "$invariant" "$effective" > "$work/all-quality.json"
+all_quality_sets=$(jq -c '[.catalog.sets[].quality]' "$effective")
+jq '.configurations[].pattern_sets[].quality = false' "$work/catalog.json" > "$root/.github/ci/configurations.json"
+run_effective "$root"
+jq -S "$invariant" "$effective" > "$work/no-quality.json"
+check "the flips take: every set is marked, then none" \
+  "$(is "$all_quality_sets/$(jq -c '[.catalog.sets[].quality]' "$effective")" '[true,true,true,true]/[false,false,false,false]')"
+check "  and decision, jobs and every pair's labels, admitted and inputs are byte for byte the same in all three" \
+  "$(cmp -s "$work/as-written.json" "$work/all-quality.json" && cmp -s "$work/as-written.json" "$work/no-quality.json" && echo true || echo false)"
+jq '.configurations[0].pattern_sets[0].quality = "yes"' "$work/catalog.json" > "$root/.github/ci/configurations.json"
+run_effective "$root"
+check "a quality that is no JSON boolean is refused in the catalog section alone, naming the set" \
+  "$(is "$effective_status/$(jq -c '[.catalog.present, .catalog.sets]' "$effective")/$(jq -r .catalog.error "$effective" | grep -c "configuration 'x86-64-lint' pattern set 0 from 'lint/lint': its quality is 'yes', which is no JSON boolean")" '0/[true,[]]/1')"
+check "  and every pair is written as before" "$(jq -S "$invariant" "$effective" | cmp -s - "$work/as-written.json" && echo true || echo false)"
+rm "$root/.github/ci/configurations.json"
+
+echo "case: effective on a held-back lane: a pull request without its label does not admit it, one with the label does, and so does a local run"
+root=$(effective_repo effective-lane)
+change "$root" .github/workflows/ci.yaml
+# lane: the job's admitted, its pair's, and the changes output after the label term.
+lane() { jq -c '[.jobs["envoy-go-checks"].admitted, (.pairs[] | select(.job == "envoy-go-checks") | .admitted), .decision.changes_outputs.envoy_go_checks]' "$effective"; }
+run_select "$root" pull_request "$PULL_REQUEST" go-leaf OUTCOMES="plan=success setup=skipped affected=skipped"
+check "plans the workflow mode: ci.yaml changed, so the answer selects every job" \
+  "$(is "$status/$(plan_value mode)/$(value envoy_go_checks)" 0/workflow/true)"
+run_effective "$root" GITHUB_RUN_ATTEMPT=1
+check "a pull request with no lane label: the label term holds the suite back, and it is not admitted" \
+  "$(is "$effective_status/$(lane)" '0/[false,false,"false"]')"
+run_effective "$root"
+check "the same pull request with no GITHUB_RUN_ATTEMPT: each job's if: reads the attempt, so its admission stays null" \
+  "$(is "$(lane)/$(jq -c '.jobs.lint.admitted' "$effective")" '[null,null,"false"]/null')"
+run_select "$root" pull_request '{"pull_request": {"number": 7, "draft": false, "base": {"sha": "BASE"}, "labels": [{"name": "lane:envoy_go_checks"}]}}' go-leaf \
+  OUTCOMES="plan=success setup=skipped affected=skipped"
+run_effective "$root" GITHUB_RUN_ATTEMPT=1
+check "the pull request with the lane label admits it" "$(is "$(lane)/$(jq -c .decision.labels "$effective")" '[true,true,"true"]/["lane:envoy_go_checks"]')"
+check "  on the answer's whole file, for the answer's reason, with the step's own flags" \
+  "$(is "$(pair envoy-go-checks | jq -c '[.source, .why, .inputs.flags]')" '["whole","this change edits .github/workflows/ci.yaml",["--test_timeout=900"]]')"
+check "  its labels the leg split of that whole file" \
+  "$(is "$(pair envoy-go-checks | jq -r '.labels[]')" "$(expected_labels $'whole\n//.github/ci/jobs:envoy-go-checks_steps\n//packages/envoy/scripts/...')")"
+run_select "$root" local '{}' go-leaf OUTCOMES="plan=success setup=skipped affected=skipped"
+run_effective "$root"
+check "a local run selects as no pull request, so no label term holds the suite back: admitted" \
+  "$(is "$effective_status/$(lane)/$(jq -c '[.decision.selects_as_pull_request, .decision.labels]' "$effective")" '0/[true,true,"true"]/[false,[]]')"
+cp "$effective" "$work/effective-local.json"
+run_effective "$root" GITHUB_EVENT_NAME=pull_request GITHUB_ACTIONS=true CI=true GITHUB_RUN_ATTEMPT=2 GITHUB_RUN_ID=99 \
+  GITHUB_REF=refs/pull/7/merge GITHUB_SHA=abc
+check "  and the local export is the same byte for byte under a pull request's GitHub and CI variables" \
+  "$(cmp -s "$work/effective-local.json" "$effective" && echo true || echo false)"
+
+echo "case: effective on a step whose flag and env read another step's outputs: they stay unresolved, and the pair is not claimed complete"
+memory=$(jq -c '.pairs[] | select(.job == "dispatch-memory")' "$work/effective-local.json")
+check "the pair is admitted, and its labels are known" \
+  "$(is "$(jq -c '[.admitted, .source, .labels]' <<<"$memory")" '[true,"whole",["//packages/envoy/cmd/dispatch:dispatch_test"]]')"
+check "  its flag keeps the expression intact, and flags is unresolved" \
+  "$(is "$(jq -c '[.inputs.flags[0], (.unresolved | index("flags") != null)]' <<<"$memory")" '["--test_filter=${{ steps.tagged-tests.outputs.filter }}",true]')"
+check "  its env reads steps.service-address: null and unresolved, so its forward is unresolved; HOME's is inherited" \
+  "$(is "$(jq -c '[.env.step.DISPATCH_TEST_DATABASE_URL, (.unresolved | index("env.step.DISPATCH_TEST_DATABASE_URL") != null), .forwarded]' <<<"$memory")" \
+    '[null,true,{"DISPATCH_TEST_DATABASE_URL":"unresolved","HOME":"inherited"}]')"
+check "  so it is not complete, while lint's pair, which reads no such fact, is" \
+  "$(is "$(jq -c .complete <<<"$memory")/$(jq -c '.pairs[] | select(.job == "lint") | .complete' "$work/effective-local.json")" false/true)"
+
 echo "case: the bazel-test action's step runs its unit whole when changes did not succeed or left the leg no file, and fails a leg whose download failed while changes succeeded"
 # .github/actions/bazel-test's run step, as the runner runs it (bash -eo pipefail), in a repository
 # the rows above build, with GITHUB_ACTION_PATH at the action itself, so it calls this
@@ -1402,5 +1739,40 @@ run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
+
+echo "case: resolve-leg is the action's rule: for a leg file, a whole file and no file, its labels and reason are what the action's step runs and says"
+run="$work/action-parity"
+mkdir -p "$run/bazel-reached/daemon-go"
+# resolved_leg <leg> [<changes result> <download outcome>]: the resolver's answer for that leg of
+# daemon-go/legs, over this run's bazel-reached, as the step above hands it the same inputs.
+resolved_leg() {
+  (cd "$action_root" && BAZEL="$work/bazel" STUB_LOG="$run/queries.log" STUB_TESTS="$testdata/tests.txt" \
+    "$select_script" resolve-leg "$run/bazel-reached" daemon-go legs "$1" test "${2:-success}" "${3:-success}")
+}
+printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
+run_action_step "$run" "$SUCCEEDED" 1
+resolved=$(resolved_leg 1)
+check "a leg file: listed, no reason, and the labels the step ran" \
+  "$(is "$(jq -c '[.source, .why]' <<<"$resolved")/$(jq -r '.labels[]' <<<"$resolved")" "[\"listed\",null]/$ran")"
+check "  and the step runs the leg as listed, with no warning" "$(is "$action_status/$(contains "$action_out" '::warning::')" 0/false)"
+for n in 1 2 3; do printf '%s\n' "$DAEMON_LEGS_WHOLE" > "$run/bazel-reached/daemon-go/legs.$n.txt"; done
+run_action_step "$run" "$SUCCEEDED" 2
+resolved=$(resolved_leg 2)
+check "a whole file: whole, no reason, over the unit's 3 leg files, and the labels the step ran" \
+  "$(is "$(jq -c '[.source, .why, .legs]' <<<"$resolved")/$(jq -r '.labels[]' <<<"$resolved")" "[\"whole\",null,3]/$ran")"
+check "  which are leg 2's share as the leg verb splits the unit" "$(is "$ran" "$(whole_share 2)")"
+rm "$run/bazel-reached/daemon-go/legs.3.txt"
+run_action_step "$run" "$SUCCEEDED" 3
+resolved=$(resolved_leg 3)
+check "no file for the leg: whole-unlisted, over the unit's 3 legs, and the labels the step ran" \
+  "$(is "$(jq -c '[.source, .legs]' <<<"$resolved")/$(jq -r '.labels[]' <<<"$resolved")" "[\"whole-unlisted\",3]/$ran")"
+check "  its reason the one the step's warning gives" \
+  "$(is "$(jq -r .why <<<"$resolved")/$(contains "$action_out" "::warning::bazel-test: $(jq -r .why <<<"$resolved"), so daemon-go/legs runs whole: leg 3 takes its share of the unit's 3 leg(s)")" \
+    "the artifact bazel-reached holds no daemon-go/legs.3.txt/true")"
+run_action_step "$run" "$SUCCEEDED" 1 false failure
+resolved_status=0
+resolved_err=$(resolved_leg 1 success failure 2>&1 >/dev/null) || resolved_status=$?
+check "a failed download while changes succeeded: the resolver refuses, exit 1, with the step's own error line" \
+  "$(is "$resolved_status/$action_status/$(grep -cxF -- "$resolved_err" <<<"$action_out")" 1/1/1)"
 
 summary "bazel/bazel-select.sh"
