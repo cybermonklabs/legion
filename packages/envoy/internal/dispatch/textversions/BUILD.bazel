@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = [
     "TestAStandbyTakesAFreeHoldWithNoNotification",
@@ -100,4 +100,12 @@ go_test_part(
         "-test.parallel=1",
     ],
     tags = ["exclusive"],
+)
+
+# Captured event payloads read by api_test's events fixture.
+# keep
+filegroup(
+    name = "files_testdata_payloads_any_json",
+    srcs = glob(["testdata/payloads/*.json"]),
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )

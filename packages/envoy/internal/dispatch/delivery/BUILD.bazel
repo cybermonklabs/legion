@@ -287,7 +287,7 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (the envoy-go-alone job), by
+# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
 # their prefix, so a row added later lands here.
 # keep
 go_test_part(

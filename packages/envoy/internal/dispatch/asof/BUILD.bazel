@@ -59,3 +59,11 @@ exports_files(
     ["testdata/absent-fields.json"],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
+
+# Captured event payloads read by api_test's events fixture.
+# keep
+filegroup(
+    name = "files_testdata_payloads_any_json",
+    srcs = glob(["testdata/payloads/*.json"]),
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)

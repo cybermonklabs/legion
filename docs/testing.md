@@ -7,6 +7,10 @@ Add a testing rule in a new file under [`docs/testing/`](testing/), rather than 
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 
+## Running tests with Bazel
+
+Moved to [`docs/testing/running-tests-with-bazel.md`](testing/running-tests-with-bazel.md#running-tests-with-bazel).
+
 ## The fixtures a test takes rather than copies
 
 Moved to [`docs/testing/the-fixtures-a-test-takes-rather-than-copies.md`](testing/the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies).
@@ -98,16 +102,6 @@ Moved to [`docs/testing/the-server-legion_test_pg_dsn-names.md`](testing/the-ser
 ## A database a Go test creates
 
 Moved to [`docs/testing/a-database-a-go-test-creates.md`](testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates).
-
-A test that calls `storetest.Restore` (`packages/envoy/internal/dispatch/store/storetest/restore.go`) needs `pg_dump` and `pg_restore` of the server's PostgreSQL major.
-Restore dumps the test's database with `pg_dump` and restores the dump into a new database with `pg_restore`, and it fails the test, never skips it, when either tool does not run or its major is not the server's.
-It runs the tools from `PATH`, or, where `DISPATCH_TEST_PG_TOOLS` (`storetest.PGToolsEnv`) is set, through the command prefix it names, split on spaces.
-Wherever that prefix runs them, the tools dial the host and port of the URL in `DISPATCH_TEST_DATABASE_URL`, with the password in `PGPASSWORD`, so a prefix works only where that host and port reach the server.
-CI's race jobs (`.github/workflows/ci-job-envoy-go-race.yaml` and `ci-job-envoy-go-race-api.yaml`) set the prefix to `docker exec -i -e PGPASSWORD <the service container>` to run the server's major-18 tools inside that container.
-Leg 2 of the API race job installs `postgresql-client-18`, but `PATH` still selects version 16 there.
-The service publishes its port 5432 as the runner's 5432, so the URL's `localhost:5432` reaches the server inside the container too.
-That prefix does not reach the development database: `packages/envoy/scripts/dev-postgres.sh` runs the container `dispatch-pg` with its port 5432 published as the host's `127.0.0.1:55432`, the address of the URL it prints, and inside the container nothing listens at 55432.
-With `dispatch-pg`, install the PostgreSQL 18 client tools on the host and leave `DISPATCH_TEST_PG_TOOLS` unset, or set it to a prefix that runs the tools on the host's network.
 
 ## A test reads a lock wait from pg_locks
 
