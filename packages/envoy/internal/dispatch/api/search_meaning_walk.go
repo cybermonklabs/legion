@@ -122,16 +122,16 @@ func (s *server) meaningWalkNow(ctx context.Context) meaningWalk {
 // window's vector out of TOAST to do so. name_rescored reads each kept window's vector again, by
 // its address, which stays valid for the statement's snapshot, so the rescore probes no index of
 // embeddings to find the row, and its read of the vector's TOAST finds the pages the walk read;
-// it scores every one of them by exact cosine. The candidates are the depth nearest of them by
-// that cosine, so the floor, the item fold and the arm's rank read the cosine as the float walk
-// gave it. The pool is wider than the depth because the binary key's order is not the cosine's:
-// store.MeaningGraphPool gives the recall each pool measured, and the fixed real-model recall test
-// holds it (TestMeaningRecallOnFixedRealModelVectors).
+// it scores every one of them by exact cosine and keeps the depth nearest by that cosine, the
+// candidates of a full walk, so the floor, the item fold and the arm's rank read the cosine as the
+// float walk gave it. The pool is wider than the depth because the binary key's order is not the
+// cosine's: store.MeaningGraphPool gives the recall each pool measured, and the fixed real-model
+// recall test holds it (TestMeaningRecallOnFixedRealModelVectors).
 //
 // A walk can stop short of the pool, and then gives its place to an exact sort of the same eligible
-// windows by cosine (searchMeaningShortWalkFallback, which counts the walk once and gates both the
-// rescored windows and the exact sort on that count), so a full walk reads nothing of the exact
-// branch and a short one rescores nothing (TestMeaningFullBinaryWalkRescoresByExactCosine).
+// windows by cosine (searchMeaningShortWalk, which counts the walk once and gates both the rescored
+// windows and the exact sort on that count), so a full walk reads nothing of the exact branch and a
+// short one rescores nothing (TestMeaningFullBinaryWalkRescoresByExactCosine).
 func searchMeaningBinaryCandidates(name, columns, source string, pool, depth int, vector string) string {
 	walk, rescored := name+"_walk", name+"_rescored"
 	kept := strconv.Itoa(depth)
@@ -143,9 +143,15 @@ func searchMeaningBinaryCandidates(name, columns, source string, pool, depth int
 ` + rescored + ` as materialized (
   select w.*, (select v.embedding <=> ` + vector + ` from embeddings v where v.ctid = w.embedding_row) as distance
     from ` + walk + ` w
+   order by distance
+   limit ` + kept + `
 ),
-` + searchMeaningShortWalkFallback(name, strconv.Itoa(pool),
-		` (select * from `+rescored+` where `+searchMeaningWalkComplete(name)+` order by distance + 0 limit `+kept+`)`,
-		`select `+columns+`, e.ctid as embedding_row, e.embedding <=> `+vector+` as distance`+source,
-		`e.embedding <=> `+vector, kept)
+` + searchMeaningShortWalk{
+		name:     name,
+		walked:   strconv.Itoa(pool),
+		full:     rescored,
+		exact:    `select ` + columns + `, e.ctid as embedding_row, e.embedding <=> ` + vector + ` as distance` + source,
+		distance: `e.embedding <=> ` + vector,
+		depth:    kept,
+	}.ctes()
 }

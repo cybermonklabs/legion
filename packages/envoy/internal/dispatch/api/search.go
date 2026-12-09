@@ -1553,45 +1553,53 @@ func searchMeaningWindowDocument(scope meaningProjectScope, window searchWindow,
 // searchMeaningCandidates keeps a per-kind HNSW walk's fast path without losing candidate
 // reach when near-duplicate vectors or filters exhaust the graph before its limit: the walk of
 // selection by distance, depth rows of it, materialized, and then its count and its exact fallback
-// (searchMeaningShortWalkFallback), where a full walk supplies the candidates.
+// (searchMeaningShortWalk), where a full walk supplies the candidates.
 func searchMeaningCandidates(name, selection, distance, depth string) string {
-	walk := name + "_walk"
-	return walk + ` as materialized (` + selection + `
+	return name + `_walk as materialized (` + selection + `
    order by ` + distance + `
    limit ` + depth + `
 ),
-` + searchMeaningShortWalkFallback(name, depth, `  select * from `+walk+` where `+searchMeaningWalkComplete(name), selection, distance, depth)
+` + searchMeaningShortWalk{name: name, walked: depth, full: name + "_walk", exact: selection, distance: distance, depth: depth}.ctes()
 }
 
-// searchMeaningShortWalkFallback is the CTEs that follow a meaning arm's materialized walk,
-// name_walk, which asked for walked rows, ending in name_candidates, the arm's candidates. A walk
-// can stop short of its limit: filters reject rows as it reads, and near-duplicate vectors, or
-// binary keys whose bits are equal, can leave the graph's walk exhausted before it.
-// name_walk_full counts the walk once (searchMeaningWalkComplete). Where the walk was full the
-// candidates are full, the walk's own, a select gated by that count; where it stopped short they
-// are an exact sort of exact, a select of the same eligible rows with their distance and without
-// an order, by distance, depth of them, `+ 0` keeping any index from serving that sort through
-// the same short walk. Each branch is gated by the count, an uncorrelated subquery Postgres runs
-// once, so a full walk reads nothing of the exact branch.
-func searchMeaningShortWalkFallback(name, walked, full, exact, distance, depth string) string {
-	return name + `_walk_full as materialized (
-  select count(*) = ` + walked + ` as complete from ` + name + `_walk
+// searchMeaningShortWalk is what follows a meaning arm's materialized walk, name_walk, up to the
+// arm's candidates, name_candidates (ctes). A walk can stop short of its limit: filters reject rows
+// as it reads, and near-duplicate vectors, or binary keys whose bits are equal, can leave the
+// graph's walk exhausted before it.
+type searchMeaningShortWalk struct {
+	// name is the arm's: its walk is name_walk, and the CTEs end in name_candidates.
+	name string
+	// walked is how many rows the walk asked for, which a full walk holds.
+	walked string
+	// full is the relation a full walk's candidates are read from whole: the walk itself, or the
+	// windows a binary walk kept by exact cosine (searchMeaningBinaryCandidates).
+	full string
+	// exact is a select of the same eligible rows as the walk with their distance, its last clause
+	// its WHERE, which the exact branch continues, and no order.
+	exact string
+	// distance is the exact branch's distance, and depth how many rows of it it keeps.
+	distance, depth string
+}
+
+// ctes is name_walk_full, which counts the walk once, and name_candidates: the rows of full where
+// the walk was full, and else an exact sort of exact by distance, depth of them, `+ 0` keeping any
+// index from serving that sort through the same short walk. It gates both branches on the count,
+// an uncorrelated subquery Postgres runs once, so a full walk reads nothing of the exact branch and
+// a short one nothing of full, which a binary walk's rescore is.
+func (walk searchMeaningShortWalk) ctes() string {
+	complete := "(select complete from " + walk.name + "_walk_full)"
+	return walk.name + `_walk_full as materialized (
+  select count(*) = ` + walk.walked + ` as complete from ` + walk.name + `_walk
 ),
-` + name + `_candidates as (
-` + full + `
+` + walk.name + `_candidates as (
+  select * from ` + walk.full + ` where ` + complete + `
   union all
-(` + exact + `
-     and not ` + searchMeaningWalkComplete(name) + `
-   order by (` + distance + `) + 0
-   limit ` + depth + `)
+(` + walk.exact + `
+     and not ` + complete + `
+   order by (` + walk.distance + `) + 0
+   limit ` + walk.depth + `)
 ),
 `
-}
-
-// searchMeaningWalkComplete is whether the walk of name took every row it asked for, the gate of
-// searchMeaningShortWalkFallback's branches.
-func searchMeaningWalkComplete(name string) string {
-	return "(select complete from " + name + "_walk_full)"
 }
 
 // searchMeaningWindowCandidates is the candidate CTEs, ending in name_candidates, of a comment or
