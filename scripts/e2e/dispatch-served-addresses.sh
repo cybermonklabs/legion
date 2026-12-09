@@ -192,13 +192,19 @@ log=$work/go-test.log
 status=0
 # TMPDIR is the work directory's, so every temporary file of the tests (the servers' homes, the
 # issuer's secret files, the CA the dispatch command trusts) goes with it.
-env DISPATCH_TEST_DATABASE_URL="$dsn" \
-  SERVED_ADDRESSES_E2E_DISPATCH_BIN="$dispatch_bin" \
-  SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
-  SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
-  SERVED_ADDRESSES_E2E_DISPATCH_CLI="$dispatch_cli" \
-  TMPDIR="$work/tmp" \
-  go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch 2>&1 | tee "$log" || status=$?
+# The settings reach go test through the environment of the subshell that execs it, and through
+# no process's arguments, which every user of the machine reads while it runs: the DSN can carry a
+# password. go test keeps the rest of this shell's environment, which go reads (HOME, GOCACHE,
+# GOPATH), as dispatch-broker.sh's go test does; exec_with_env would give it the settings alone.
+(
+  export DISPATCH_TEST_DATABASE_URL="$dsn" \
+    SERVED_ADDRESSES_E2E_DISPATCH_BIN="$dispatch_bin" \
+    SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
+    SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
+    SERVED_ADDRESSES_E2E_DISPATCH_CLI="$dispatch_cli" \
+    TMPDIR="$work/tmp"
+  exec go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch
+) 2>&1 | tee "$log" || status=$?
 # The verdict is the tests' own lines: a subtest that failed or was skipped is named, and a run
 # whose two tests did not each print `--- PASS` fails whatever go test exited with.
 failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)

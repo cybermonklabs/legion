@@ -320,13 +320,10 @@ older_bucket_max_age_shown=5m0s
 # counts as orphaned — which under a supervisor it already does — so a plain `kill -STOP` would kill
 # this script and un-stall the very session it meant to stall. The pid comes back through a file
 # because `setsid --fork` returns at once and `$!` is the pid of a process that has already gone.
-# own_session_argv is that command's words before PIDFILE: claude_start, whose settings reach its
-# program through exec_with_env, execs them in place of own_session's call of them.
-own_session_argv=(setsid --fork sh -c "$record_pid_sh" record-pid)
 own_session() {
   local pidfile=$1
   shift
-  "${own_session_argv[@]}" "$pidfile" "$@"
+  setsid --fork sh -c "$record_pid_sh" record-pid "$pidfile" "$@"
 }
 
 # agent_pid PIDFILE VAR waits for the pid and start the new session wrote, assigns the pid to VAR and
@@ -1091,7 +1088,7 @@ claude_start() { # claude_start SESSION [--resume]
     ENVOY_MACHINE_ID="envoy-session-states-$$")
   read_exec_env
   (exec_with_env "${claude_settings[@]}" -- \
-    "${own_session_argv[@]}" "$work/claude.pid" \
+    setsid --fork sh -c "$record_pid_sh" record-pid "$work/claude.pid" \
     "$claude_bin" -p --input-format stream-json --output-format stream-json --verbose \
     --permission-mode bypassPermissions --strict-mcp-config --mcp-config "$work/claude-mcp.json" \
     --plugin-dir "$work/claude-envoy" --plugin-dir "$work/claude-envoy/legion" "$flag" "$session") \

@@ -40,6 +40,7 @@ Each item below names a function, then what it does.
   starts CMD as the service NAME through `start_process`, with exactly the settings it names as its environment and nothing else of the caller's, so a password, a token or a key is in no process's `/proc/<pid>/cmdline`, which every user of the machine reads for as long as the process runs.
   `start_process` runs `exec_with_env` (`packages/envoy/scripts/lib/exec-env.sh`) in the subshell it forks, so the settings are that function's arguments, which no `/proc/<pid>/cmdline` holds, and `exec_with_env` exports them and execs CMD in place: `NAME_pid` is CMD's own pid.
   PATH is not given for free: a CMD that needs one names it among the settings.
+  `exec_with_env` refuses a setting that is no `NAME=value` with `NAME` a variable's name, naming its place among the settings and never its text, and runs nothing.
   A tree that holds no `exec-env.sh` fails the first start that needs it, naming the file; the rig reads it at that start and not when it is sourced, so a caller from a tree of scripts/e2e alone still has every other helper
 
 - `read_exec_env`
@@ -60,6 +61,8 @@ Each item below names a function, then what it does.
   It waits, bounded, for the helper's port file and sets PORT_VAR before CMD runs; `NAME_pid` is CMD's own pid.
   Each `--setting K=V` is CMD's environment and nothing else's: the helper runs with exactly the settings (`exec_with_env`) and hands CMD the names it is given with `--pass`, so each value is in the environment of the helper and of CMD and in no process's arguments, and the names alone are.
   A start that names one needs no `env -i` of its own, and a CMD that keeps a program on PATH names PATH among them.
+  A `--setting` word that is no `K=V` with `K` a variable's name is refused, naming the caller, the service and the word's position among the caller's arguments, and never the word or any part of it, which may hold a secret.
+  With settings, the helper's interpreter is the absolute path `python3` on the caller's `PATH` reports as `sys.executable`, read before `exec_with_env` clears the environment, since a version manager's shim of `python3` reads `HOME`, and the settings give the service a `HOME` of its own, such as `/nonexistent`.
   Each `--env K=V` is an argument of `held-port.py`, for a value that holds the port, and so is on a command line: no secret goes there
 
 - `keep_port NAME PORT_VAR`

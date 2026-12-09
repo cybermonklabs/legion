@@ -227,37 +227,48 @@ start_held() {
 # _held_exec CALLER NAME FD_ENV SOURCE_FLAG SOURCE_VALUE [--setting K=V]... [--env K=V]... --
 # COMMAND... starts held-port.py exec as the service NAME, its socket from SOURCE_FLAG
 # SOURCE_VALUE (--port-file, a fresh one whose port it writes there, removed first; --from, a
-# keeper's), handed over as FD_ENV. A missing COMMAND is refused naming CALLER.
+# keeper's), handed over as FD_ENV. A missing COMMAND is refused naming CALLER. A --setting word
+# that is no K=V with K a variable's name is refused naming CALLER, NAME and the word's position
+# among CALLER's arguments, and never the word or any part of it, which may hold a secret.
 _held_exec() {
-  local _caller=$1 _name=$2 _fd_env=$3 _flag=$4 _value=$5 _options=() _settings=() _with=() passed=()
+  local _caller=$1 _name=$2 _fd_env=$3 _flag=$4 _value=$5 _options=() _settings=() passed=()
+  local _run=(python3) _python _at=4
   shift 5
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
     if [ "$1" = --setting ]; then
       [ $# -gt 1 ] || fail "$_caller $_name: --setting takes K=V"
-      case $2 in
-        *=*) ;;
-        *) fail "$_caller $_name: --setting takes K=V, not $2" ;;
-      esac
+      if [[ $2 != *=* || ! ${2%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        fail "$_caller $_name: argument $((_at + 1)), after --setting, is no K=V whose K is a variable's name (not shown: a setting may hold a secret)"
+      fi
       _settings+=("$2")
+      passed+=(--pass "${2%%=*}")
       shift 2
+      _at=$((_at + 2))
       continue
     fi
     _options+=("$1")
     shift
+    _at=$((_at + 1))
   done
   [ $# -gt 1 ] || fail "$_caller $_name: no command after --"
   shift
   [ "$_flag" != --port-file ] || rm -f "$_value"
-  # With settings, python3 itself runs with exactly them, since the first python3 on PATH can be a
-  # version manager's shim that reads HOME and PATH, and the helper hands COMMAND the ones --pass
-  # names, and nothing Python added to its own environment.
-  # pass_flags (lib/port-file.sh) sets this function's own `passed`, the local above.
+  # _run is what runs the helper: python3 from PATH, or with settings exec_with_env and the
+  # interpreter, so held-port.py runs with exactly them and hands COMMAND the ones --pass names, and
+  # nothing Python added to its own environment. That interpreter is found here, in this shell's
+  # environment, before exec_with_env clears it, and run by the absolute path it reports
+  # (sys.executable): the first python3 on PATH can be a version manager's shim that reads HOME,
+  # and HOME among the settings is the service's (HOME=/nonexistent). first_native
+  # (lib/process-tree.sh) passes such a shim over for the next python3 on PATH that is the program
+  # itself, which need not be the one the shim runs.
   if [ "${#_settings[@]}" -gt 0 ]; then
+    if ! _python=$(python3 -I -c 'import sys; print(sys.executable)') || [[ $_python != /* ]]; then
+      fail "$_caller $_name: held-port.py runs under python3, and python3 on this shell's PATH named no interpreter by its absolute path (sys.executable): ${_python:-it printed nothing}"
+    fi
     read_exec_env
-    _with=(exec_with_env "${_settings[@]}" --)
-    pass_flags "${_settings[@]}"
+    _run=(exec_with_env "${_settings[@]}" -- "$_python")
   fi
-  start_process "$_name" "${_with[@]}" python3 "$root/scripts/e2e/lib/held-port.py" exec "$_flag" "$_value" \
+  start_process "$_name" "${_run[@]}" "$root/scripts/e2e/lib/held-port.py" exec "$_flag" "$_value" \
     --fd-env "$_fd_env" "${_options[@]}" "${passed[@]}" -- "$@"
 }
 

@@ -21,7 +21,8 @@
  *  runs. That is every program these starts run, but not every program a start could run: a
  *  start that handed its settings to some other program's arguments, a long-lived `bash -c`
  *  among them, would leak where these rows do not look. The scan does not see it either: it reads
- *  the starts it knows by name, the rig's wrappers, `held-port.py exec`, `docker run` and `env -i`.
+ *  the starts it knows by name, the rig's wrappers, `held-port.py exec`, `docker run`, `env -i` and
+ *  `env NAME=value`.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -43,7 +44,10 @@ const sentinel = "not-a-secret-7Qp2xV9mKd4LsTw8";
 const databaseEntry = `DATABASE_URL=postgres://dispatch:${sentinel}@127.0.0.1:5999/dispatch`;
 
 /** A program first on PATH that appends its own arguments to `record` and then execs the real
- *  `name`, so the chain runs as it would and what each step was given is kept. */
+ *  `name`, so the chain runs as it would and what each step was given is kept. A held start with
+ *  settings runs the interpreter `python3` reports as sys.executable (lib/rig.sh), which under
+ *  `exec -a "$0"` is this recorder's own path, so the recorder still reads held-port.py's
+ *  arguments. */
 function recorder(bin: string, name: string, real: string, record: string): void {
   const path = join(bin, name);
   writeFileSync(
@@ -256,13 +260,17 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
   });
 });
 
-/** A start that hands a command its settings: the rig's wrappers, held-port.py's exec, or `env`
- *  clearing the environment. Each gives them as arguments unless they are --setting or --pass. */
+/** A start that hands a command its settings: the rig's wrappers, held-port.py's exec, or `env`,
+ *  clearing the environment (`env -i`) or adding to it (`env NAME=value command`). Each gives them
+ *  as arguments unless they are a wrapper's own --setting (settingsHeld). */
 const startsACommand =
-  /(?<![\w-])(?:start_held|start_kept|start_process)\s|held-port\.py["']?\s+exec\b|\$\{?(?:HELD_PORT|held_port)\}?["']?\s+exec\b|(?<![\w-])env\s+-i\b/;
-/** Every setting written as an argument, with the flag before it where there is one: --setting
- *  and --pass give the name alone, so the value is in no argument and this scan passes them. */
-const assignment = /(?:^|\s)(--env|--setting|--pass)?\s*["']?([A-Z][A-Z0-9_]*)=/g;
+  /(?<![\w-])(?:start_held|start_kept|start_process)\s|held-port\.py["']?\s+exec\b|\$\{?(?:HELD_PORT|held_port)\}?["']?\s+exec\b|(?<![\w-])env\s+(?:-i\b|(?=["']?[A-Za-z_][A-Za-z0-9_]*=))/;
+/** The rig's wrappers that take --setting among their own options. */
+const settingWrapper = /^start_(?:held|kept)\s/;
+/** Every setting written as an argument, with the --setting before it where there is one, and its
+ *  value up to the next blank. A `--pass NAME` gives the name alone and is none; a
+ *  `--pass NAME=value` gives the value. */
+const assignment = /(?:^|\s)(--setting)?\s*["']?([A-Z][A-Z0-9_]*)=(\S*)/g;
 /** A name whose value is a credential: a URL carrying a password, a bearer, a key or a seed. A
  *  name ending in _FILE is a path to one, which is why the scripts hand those. */
 const secretName = /(?:DATABASE_URL|DSN|TOKEN|PASSWORD|SECRET|PEM|PEM_B64|SEED|_KEY)$/;
@@ -275,8 +283,8 @@ const dockerStart = /(?<![\w-])docker\s+(?:container\s+)?(?:run|create)\b/;
 const dockerSetting = /(?:^|\s)(?:-e|--env)(?:\s+|=)["']?([A-Z][A-Z0-9_]*)=(\S*)/g;
 
 /** The secret-named settings one logical line gives a command as its arguments, in order. A value
- *  docker is given whole in the script's text is in the repository already, so only one the shell
- *  expands is counted there. */
+ *  written whole in the script's text is in the repository already, so only one the shell expands
+ *  is counted. */
 function secretArgumentNames(text: string): string[] {
   if (text.trimStart().startsWith("#")) return [];
   const names: string[] = [];
@@ -287,22 +295,36 @@ function secretArgumentNames(text: string): string[] {
       if (secretName.test(name) && /[$`]/.test(hit[2] ?? "")) names.push(name);
     }
   const match = startsACommand.exec(text);
-  if (match !== null) names.push(...settingsHeld(text.slice(match.index + match[0].length)));
+  if (match !== null) {
+    const rest = text.slice(match.index + match[0].length);
+    names.push(...settingsHeld(rest, settingWrapper.test(match[0]) ? optionsEnd(rest) : 0));
+  }
   return [...new Set(names)];
 }
 
-/** The secret-named settings `text` gives as `NAME=value`, but for the names --setting and --pass
- *  give alone. */
-function settingsHeld(text: string): string[] {
+/** Where a wrapper's own options end in `text`, the words after its name: at the first standalone
+ *  `--`, after which every word is the service's own argument, or at the end where none is. */
+function optionsEnd(text: string): number {
+  const dashes = /(?:^|\s)--(?=\s|$)/.exec(text);
+  return dashes === null ? text.length : dashes.index;
+}
+
+/** The secret-named settings `text` gives as `NAME=value`, but for each --setting that stands
+ *  before `exemptBefore`, among a wrapper's own options, which gives its value through the
+ *  environment, and for each value written whole in the script's text, with no quote, expansion
+ *  or escape, which the repository holds already (`JJ_RANDOMNESS_SEED=100`). */
+function settingsHeld(text: string, exemptBefore: number): string[] {
   return [...text.matchAll(assignment)]
-    .filter((hit) => hit[1] !== "--setting" && hit[1] !== "--pass")
+    .filter((hit) => hit[1] !== "--setting" || (hit.index ?? 0) >= exemptBefore)
+    .filter((hit) => /["'$`\\]/.test(hit[3] ?? ""))
     .map((hit) => hit[2] ?? "")
     .filter((name) => secretName.test(name));
 }
 
 /** Each array a script assigns (`name=(…)`, `name+=(…)`) whose text holds a secret-named setting
- *  other than a --setting or --pass, with those settings: a start that splices `"${name[@]}"` gives
- *  each of them as an argument, though its own line names none. */
+ *  other than a --setting, with those settings: a start that splices `"${name[@]}"` gives each of
+ *  them as an argument, though its own line names none. A --setting in an array is read as one
+ *  for a wrapper's own options. */
 function secretArrays(lines: string[]): Map<string, string[]> {
   const arrays = new Map<string, string[]>();
   for (let index = 0; index < lines.length; index++) {
@@ -313,7 +335,7 @@ function secretArrays(lines: string[]): Map<string, string[]> {
         text
       );
     if (opened === null) continue;
-    const held = settingsHeld(opened[2] ?? "");
+    const held = settingsHeld(opened[2] ?? "", Number.POSITIVE_INFINITY);
     if (held.length > 0)
       arrays.set(opened[1] ?? "", [...(arrays.get(opened[1] ?? "") ?? []), ...held]);
   }
@@ -585,6 +607,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         'docker run -d --name "$pg" -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/pw")" "$image"',
         'docker run -d --env DATABASE_URL="$url" "$image"',
         'docker create --env=DISPATCH_TOKEN="$token" "$image"',
+        // After a wrapper's first standalone --, a --setting is the service's own argument.
+        'start_held dispatch port DISPATCH_LISTEN_FD -- "$bin" --setting DATABASE_URL="$url"',
+        // A --pass that gives a value hands it to held-port.py as its own argument.
+        'python3 "$held_port" exec --fd-env LISTEN_FD --pass DISPATCH_TOKEN="$t" -- "$bin"',
+        // env without -i keeps the rest of its environment and takes each setting as its argument.
+        'env DISPATCH_TEST_DATABASE_URL="$dsn" TMPDIR="$work/tmp" go test ./cmd/dispatch',
       ].map((line) => secretArgumentNames(line))
     ).toEqual([
       ["DATABASE_URL"],
@@ -595,11 +623,20 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       ["POSTGRES_PASSWORD"],
       ["DATABASE_URL"],
       ["DISPATCH_TOKEN"],
+      ["DATABASE_URL"],
+      ["DISPATCH_TOKEN"],
+      ["DISPATCH_TEST_DATABASE_URL"],
     ]);
     expect(
       [
         // The names alone, which is what the fix gives held-port.py.
         'start_held dispatch port DISPATCH_LISTEN_FD --setting DATABASE_URL="$url" -- "$bin"',
+        // The name alone, which held-port.py hands on from its own environment.
+        'python3 "$held_port" exec --fd-env LISTEN_FD --pass DATABASE_URL -- "$bin"',
+        // An env setting whose name is no secret's.
+        'env LC_ALL=C sort "$file"',
+        // A value written whole in the script, which the repository holds already.
+        'env JJ_RANDOMNESS_SEED=100 "$jj" op log',
         // A path to a credential, not the credential.
         'env -i PATH="$PATH" ENVOY_TOKEN_FILE="$work/envoy-token" "$bin"',
         // A comment naming the shape.
@@ -611,7 +648,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         // A value given to the container's command, not to docker's -e.
         'docker run --rm "$image" sh -c "echo $HOME"',
       ].map((line) => secretArgumentNames(line))
-    ).toEqual([[], [], [], [], [], []]);
+    ).toEqual([[], [], [], [], [], [], [], [], []]);
   });
 
   // A settings array spliced into a start gives the start every setting it holds as arguments,
