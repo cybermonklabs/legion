@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,7 +36,6 @@ const privateProjectsTagLines = "# this hub is rendered with privateProjects: na
 // two lines.
 func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
 	t.Parallel()
-
 	private, err := privateOnly().Render(header)
 	require.NoError(t, err)
 	requireSameText(t, golden(t, "authorization-callout-private.golden"), private)
