@@ -11,6 +11,7 @@ import (
 // listener connections (listenerConnections): a pool added to the sum and not here would open at
 // production's size in a test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
+	t.Parallel()
 	if got := productionPoolSizes.total() + healthPoolSize + registryPoolSize + listenerConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
@@ -22,9 +23,9 @@ func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 // the minimum its own argument names (minimumPoolSizes), the four connections the lease pool needs
 // for three intake take-overs at once among them, and gives the one connection left over to the
 // shared pool, which gives up the most of production's size. The sizes are written out, so a
-// minimum lowered below its argument fails here and not only in the budget row on the smallest
-// server (cmd/dispatch's TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget).
+// minimum lowered below its argument fails here.
 func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
+	t.Parallel()
 	production := ConnectionsPerTestProcess
 	for budget := MinBudget(); budget <= production+10; budget++ {
 		sizes, err := ScaledPoolSizes(budget)
@@ -53,10 +54,11 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 }
 
-// OpenWithin opens the shared pool and every separate pool at the sizes its budget gives, and the
-// lease pool's callers are still held to LeasePoolSize, the wiring a deployment runs, whatever
-// connections the budget left them.
+// OpenWithin opens each pool PoolSizes names at the size its budget gives, and the lease pool's
+// callers are still held to LeasePoolSize, the wiring a deployment runs, whatever connections the
+// budget left them.
 func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
+	t.Parallel()
 	const budget = 20
 	want, err := ScaledPoolSizes(budget)
 	if err != nil {

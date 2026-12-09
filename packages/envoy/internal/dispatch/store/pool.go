@@ -244,10 +244,7 @@ type Pool struct {
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
-	// sizes is how many connections the shared pool and each separate pool may hold:
-	// productionPoolSizes in every deployment, smaller only in a test process given a connection
-	// budget (OpenWithin). A Pool NewPool wraps, Outbox's and TextTrees' among them, carries
-	// productionPoolSizes whatever the pool it wraps holds, so its Shared is not that pool's size.
+	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
@@ -261,10 +258,10 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{pool: pool, sizes: productionPoolSizes}
 }
 
-// Sizes is how many connections the shared pool and each separate pool may hold: production's,
-// unless a test process's connection budget scaled them (OpenWithin). On a Pool NewPool wraps,
-// Outbox's and TextTrees' among them, it is productionPoolSizes whatever the wrapped pool holds,
-// even in a process whose budget scaled that pool, so it states no wrapper's own limit.
+// Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
+// process's connection budget scaled them (OpenWithin). On a Pool NewPool wraps, Outbox's and
+// TextTrees' among them, it is productionPoolSizes whatever the wrapped pool holds, so it states no
+// wrapper's own limit.
 func (p *Pool) Sizes() PoolSizes { return p.sizes }
 
 // sharedPoolSize bounds the shared pool, deliberately and in code. pgx's default,
@@ -536,7 +533,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // (api.RunMaintenanceSweep, which keeps the lease name suggestion-outcomes the suggestion sweep
 // carried that work under), the reference-excerpt reconciliation, the block-index reconciliation,
 // the reference forms drain (docs.RefsFormsLease, beside the block index on a goroutine of its
-// own, one lease for its three queues), the term-statistics refresh, the GitHub webhook
+// own, one lease for its four queues), the term-statistics refresh, the GitHub webhook
 // redelivery sweep, the CI reconcile pass
 // (cireconcile.Lease), the CI verify loop (cireconcile.VerifyLease, taken only by a pass with a
 // verify request to answer, beside a reconcile pass that holds its own for minutes), the
@@ -600,7 +597,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
-// (LeaseCallers.For, cmd/dispatch/main.go), and the server refuses to serve unless the
+// (LeaseCallers.For, cmd/dispatch/startup_leases.go), and the server refuses to serve unless the
 // reservations are exactly LeasePoolSize (LeaseCallers.Complete). So a leased loop or a hold
 // added without a connection here, and a connection added here without a caller, stops the
 // process at its start rather than leaving a renewal to wait behind a pass that runs for
@@ -816,12 +813,11 @@ const listenerConnections = 5
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
-// pool and the separate pools Pool opens on demand. Every deployment runs productionPoolSizes, the
-// constants above. Only a test process given a connection budget runs smaller ones (OpenWithin,
-// ScaledPoolSizes), so that the Dispatch processes a test suite starts fit a test server too small
-// for production's. The health probe's and the registry's pools, one connection each, and the
-// listener connections (listenerConnections) are the same in every process, so none of them is
-// here.
+// pool and the separate pools Pool opens on demand. Only a test process given a connection budget
+// runs smaller sizes than productionPoolSizes (OpenWithin, ScaledPoolSizes), so that the Dispatch
+// processes a test suite starts fit a test server too small for production's. The health probe's
+// and the registry's pools and the listener connections are the same whatever the budget
+// (unscaledConnections), so none of them is here.
 type PoolSizes struct {
 	Shared      int32
 	Rooms       int32
@@ -841,8 +837,7 @@ var productionPoolSizes = PoolSizes{
 }
 
 // minimumPoolSizes is the smallest size at which each pool still serves every caller without a
-// deadlock, the floor ScaledPoolSizes keeps it at. Each is the argument the pool's own constant
-// makes:
+// deadlock, the floor ScaledPoolSizes keeps it at:
 //
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
 //     (ErrNestedAcquire), except the decisions step, which holds one for its session lock while
@@ -871,10 +866,9 @@ const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
-// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. The
-// memory harness starts its processes without the hooks, so for them it is one more than they
-// open, an upper bound. It is the smallest connection budget that keeps production's sizes
-// (ScaledPoolSizes), and what internal/dispatch/testlimits sizes a test server by.
+// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. For a
+// process started without the hooks it is one more than it opens, an upper bound. It is the
+// smallest connection budget that keeps production's sizes (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // unscaledConnections is what a process given a connection budget opens outside PoolSizes,
@@ -1402,7 +1396,10 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // writes none of the request's own work: the document rooms' conditional-edit queue takes its
 // bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
 // the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made.
+// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
+// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
+// of the request's write and no part of that write, so its transaction must not take the step
+// that marks the request's key committed.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }

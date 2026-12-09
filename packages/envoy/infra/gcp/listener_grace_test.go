@@ -30,6 +30,7 @@ import (
 // creations, policy corrections or subscribes of the durable have failed, after which a lease
 // holder gives the lease up.
 func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
+	t.Parallel()
 	hub := runClusteredHub(t, clusteredArgs())
 	dispatch, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)

@@ -89,9 +89,9 @@ type taskRelayed struct {
 // holds or keep one the bucket dropped.
 //
 // It relays from the listener that relays the holder's own consumer (sessionRelays.wanted): the
-// one whose machine id the session's entry names, holding its machine's durable binding, for a
-// session on consumer delivery. Every other listener watches the same bucket and relays nothing to
-// that session. It relays a key's record when the watch delivers a newer one (each put and delete,
+// one whose machine id the session's entry names, elected to serve its machine's receive term,
+// for a session on consumer delivery. Every other listener watches the same bucket and relays nothing
+// to that session. It relays a key's record when the watch delivers a newer one (each put and delete,
 // and every key of a first read), and the key's current record when the role's entry changes in the
 // role claim copy (store.Registry.OnRoleHolderChange) and the claim record then names a holder it
 // has not relayed that record to, so a role claimed after its value was written gets the value
@@ -380,8 +380,8 @@ func (r *taskRelay) relayPending() {
 // of key, role key's claim record names a holder this listener relays (sessionRelays.wanted), and
 // that record has not already been relayed to that holder. The claim is read from the role bucket
 // within listenerClaimReadTimeout (roleLaneClaims.RoleClaim), only for a key the bucket holds and
-// only while this listener holds its machine's durable binding, without which it relays no
-// session. A claim that could not be read, or a frame that could not be published, is relayed
+// only while this listener is elected to serve its machine's receive term, without which it relays
+// no session. A claim that could not be read, or a frame that could not be published, is relayed
 // again at the key's next record or the role's next change in the copy (a renewal, or the copy's
 // repair).
 func (r *taskRelay) relayKey(key string) {

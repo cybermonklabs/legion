@@ -461,7 +461,7 @@ These concern the pods of one machine id:
 
 Recreating `listener-<machine id>` (to drop a setting NATS cannot change in place, as `subscribe
 refused, shutting down` names) keeps its cursor only while no pod of the machine runs: stop every pod of the machine id first, active and standby.
-A lease holder that finds the durable missing creates it at deliver policy `all`, which replays every retained message, and a standby takes the lease and does the same when the active pod stops.
+A lease holder that finds the durable missing creates it at deliver policy `new`, which skips every message stored before the create, and a standby takes the lease and does the same when the active pod stops.
 Then recreate it as `packages/envoy/deploy/README.md` ("Recreating a listener's durable") shows and start the pods;
 the lease holder stamps the rest of the policy onto it and subscribes.
 
@@ -469,10 +469,9 @@ the lease holder stamps the rest of the policy onto it and subscribes.
 
 The two-process and two-build tests start real listener binaries against one in-process NATS server, each behind a relay that can cut, freeze or delay its link.
 They carry the build tag `multiprocess`, and CI runs them in the `listener-multiprocess` job of `.github/workflows/ci.yaml`, whose steps are in `.github/workflows/ci-job-broker-multiprocess.yaml`.
-The job runs only when a file its `listener_multiprocess` filter selects changes, and on a pull request only when the pull request also carries the label `full-ci` or `lane:listener_multiprocess`.
-No file of the repository holds that filter: ci.yaml's `changes` job generates it at each run with `.github/scripts/check-ci-filters.sh generate` (through `.github/scripts/ci-filters-generate.sh`), from what `.github/ci-gates/listener-multiprocess.py` declares the job reads.
-The generation lists the packages the job's go commands compile (`go list`), so a new import needs no edit; a test that comes to read a file outside its package through `..`, or to start a go command, adds a `//ci:` line for it at the top of its test file, which the generation reads too.
-The job's test step runs this command:
+The job runs when Bazel's dependency graph (`bazel/affected.sh`) reaches unit `listener-multiprocess` (`//packages/envoy/cmd/listener:listener_test`), and on a pull request only when the pull request carries `lane:listener_multiprocess` (or on an approval's `pull_request_review` run).
+The job runs `//packages/envoy/cmd/listener:listener_test` with `--config=multiprocess` and the `--test_filter` printed by `.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/listener`.
+To run the same suite locally with `go test`:
 
 ```bash
 cd packages/envoy

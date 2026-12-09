@@ -1,0 +1,56 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "aws",
+    srcs = [
+        "fargate.go",
+        "metricfilter.go",
+        "natsservice.go",
+        "seeds.go",
+        "webhooklistener.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/aws",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/aws/rendering",
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/providers",
+        "//packages/envoy/infra/nats",
+        "//packages/envoy/internal/bus",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cloudwatch",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ec2",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ecs",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/efs",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/iam",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/servicediscovery",
+        "@com_github_pulumi_pulumi_go_provider//infer",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+    ],
+)
+
+go_test(
+    name = "aws_test",
+    srcs = [
+        "export_test.go",
+        "natsservice_callout_test.go",
+        "natsservice_test.go",
+        "seeds_test.go",
+        "webhooklistener_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":aws"],
+    deps = [
+        "//packages/envoy/infra/aws/rendering",
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/infra/nats",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
+        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
+        "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
+        "@com_github_stretchr_testify//require",
+    ],
+)

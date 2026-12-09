@@ -52,11 +52,12 @@ type listenerDeps struct {
 	// clock is what the bounds this listener holds in its own process are measured on: the
 	// budget each /v1 route gives its bus work (sendRequestBudget and the read timeouts beside
 	// it), and the healthzBudget /healthz and /readyz give their bus checks. It is nil in
-	// production and in every test that does not drive time, and clk reads it as clock.Real then;
-	// a test that asserts one of those bounds hands a clocktest.Fake here, reads the bound armed on
-	// it (clocktest.Fake.Armed, or SetWhen, which reads and moves under one hold of the fake's
-	// lock) and moves the fake past it, rather than waiting the bound out on the machine's own
-	// clock. What nats.go and the server time for themselves is not here.
+	// production, and clk reads it as clock.Real then. A test that asserts one of those bounds hands
+	// a clocktest.Fake here, reads the bound armed on it (clocktest.Fake.Armed, or SetWhen, which
+	// reads and moves under one hold of the fake's lock) and moves the fake past it, rather than
+	// waiting the bound out on the machine's own clock; a rig whose rows move no bound holds them all
+	// on a fake nothing moves (holdRouteBounds, onStillClock), and a test that builds the deps with
+	// neither leaves it nil. What nats.go and the server time for themselves is not here.
 	clock clock.Clock
 	// known is the store of every session that registered in the last 30 days
 	// (session.KnownSessions). It keeps a cache of its own outside caches below, so the
@@ -148,14 +149,24 @@ func (d *listenerDeps) registrationBudgetOr() time.Duration {
 	return d.registrationBudget
 }
 
-// clk is the clock d's own bounds are measured on: the one a test gave it, and clock.Real for a
-// deps built without one, which every production build and every test that does not drive time
-// is.
+// clk is the clock d's own bounds are measured on: the one a test gave it - a fake it moves past a
+// bound it asserts, or one whose bounds nothing moves (holdRouteBounds) - and clock.Real for a
+// deps built without one, which every production build is.
 func (d *listenerDeps) clk() clock.Clock {
 	if d.clock == nil {
 		return clock.Real()
 	}
 	return d.clock
+}
+
+// routesTimeouts is d's routes' clock (clk) read at each call, for a handler that takes its clock
+// when the routes are registered (adminInterestsHandler): a rig that holds its routes' bounds
+// after it registered them (holdRouteBounds) holds that handler's bounds too. In production it is
+// clock.Real, as clk is.
+type routesTimeouts struct{ d *listenerDeps }
+
+func (c routesTimeouts) WithTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return c.d.clk().WithTimeout(ctx, timeout)
 }
 
 // kvCache is what the listener asks of each KV-backed cache it keeps.
@@ -282,7 +293,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // 30-minute -timeout for cmd/listener, the job that runs its untagged tests
 // (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
 // (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
-// that leave cmd/listener to the race lane (.github/go-legs.yaml); a guard raised past it moves it.
+// that leave cmd/listener to the race lane (their BAZEL_TARGETS subtract it); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
 // Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,

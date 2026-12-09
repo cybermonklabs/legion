@@ -8,12 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A server that allows FullSizeServerConnections beyond its reserve gives no budget, so every
-// process runs production's pool sizes; a smaller one gives each of MaxProcessesAtOnce processes its
-// share beside SuiteHeadroom, rounded down; and one whose share is below the smallest pools is
-// refused, naming the max_connections it needs. A Postgres at its default of 100, with the default
-// reserve of 3, would leave each process (100 - 3 - 20) / 8 = 9, below store.MinBudget, so it is
-// refused too.
+// A server that allows FullSizeServerConnections beyond its reserve gives no budget; a smaller one
+// gives each of MaxProcessesAtOnce processes its share beside SuiteHeadroom, rounded down; and one
+// whose share is below the smallest pools is refused, naming the max_connections it needs. A
+// Postgres at its default of 100, with the default reserve of 3, would leave each process
+// (100 - 3 - 20) / 8 = 9, below store.MinBudget, so it is refused too.
 func TestPoolBudgetIsEachProcessesShareOfTheServer(t *testing.T) {
 	const reserve = postgresSuperuserReserve
 	for _, row := range []struct {
@@ -82,11 +81,11 @@ func processConnections(budget int) int {
 
 // A pod's test server - legion-testpg's max_connections, ServerConnections plus Postgres's
 // default superuser reserve of 3 - is one connection per process short of production's sizes, the
-// test hooks' listener counted, so PoolBudget scales each process there by that one connection:
-// MaxProcessesAtOnce processes at the budget it gives, beside SuiteHeadroom and the reserve, fit
-// the server. A CI lane's server, at the size .github/scripts/pg-connection-ceiling.sh computes
-// (FullSizeServerConnections, which internal/dispatch/store/cmd/connections prints, plus the
-// server's reserve), runs every process at production's sizes: PoolBudget answers 0 there.
+// test hooks' listener counted, so PoolBudget answers one connection under
+// store.ConnectionsPerTestProcess there, and MaxProcessesAtOnce processes at that budget, beside
+// SuiteHeadroom and the reserve, fit the server. PoolBudget answers 0 at
+// FullSizeServerConnections plus the reserve, the least .github/scripts/pg-connection-ceiling.sh
+// lets a CI lane's server allow.
 //
 // A threshold that did not count the hooks' listener would answer 0 at 1015, and eight processes
 // at production's sizes, 125 connections each with that listener, and the suite's 20 would need
@@ -108,6 +107,6 @@ func TestAPodsTestServerScalesEachProcessByTheHooksListener(t *testing.T) {
 	}
 	ci := FullSizeServerConnections + reserve
 	if budget, err := PoolBudget(ci, reserve); err != nil || budget != 0 {
-		t.Errorf("max_connections=%d, the CI lanes' size with reserve %d: PoolBudget = %d, %v; want 0, production's pool sizes", ci, reserve, budget, err)
+		t.Errorf("max_connections=%d, the least a CI lane's server may allow with reserve %d: PoolBudget = %d, %v; want 0, production's pool sizes", ci, reserve, budget, err)
 	}
 }

@@ -67,8 +67,8 @@ const (
 
 // sessionConsumerCallTimeout bounds the consumer calls that no client waits for: the calls of one
 // relay restart, timed from when it holds its turn and the session's lock (sessionRelays.restart),
-// the relays' list of every session consumer when this listener gains the durable binding
-// (sessionRelays.listConsumers), the sweep's list (sessionConsumerSweep.pass), and the delete a
+// the relays' list of every session consumer when this listener is elected to serve the receive
+// term (sessionRelays.listConsumers), the sweep's list (sessionConsumerSweep.pass), and the delete a
 // reaped session's record, a deregistration or the sweep asks for, with the bucket read before it
 // and the repair after it, timed from when it holds the session's lock (deleteConsumer). It also
 // bounds the loop of a fenced filter write (storedFilterWrite), inside any earlier deadline of its
@@ -203,11 +203,13 @@ type sessionDelivery struct {
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.
 	now func() time.Time
-	// clock bounds a registration's consumer calls (consumerFor), a fenced filter write
-	// (storedFilterWrite), and a consumer delete after it has the lock (deleteConsumer).
-	// It also measures the time left for the shutdown drain (drain). Tests that set both
-	// listenerDeps.clock and this clock give them the same clock so the bounds agree.
-	// In production clk uses the wall clock.
+	// clock is what this delivery's own consumer calls are bounded on: a registration's
+	// (registrationCallBudgetOr in consumerFor), a session's delete (deleteConsumer) and a fenced
+	// filter write (storedFilterWrite), each sessionConsumerCallTimeout unless a test set a
+	// registration's, and it measures the time left for the shutdown drain (drain). It is nil in
+	// production and clk reads it as clock.Real then; a test hands a clocktest.Fake here
+	// (holdRouteBounds, or a rig's own), so how long a loaded machine takes over those calls is not
+	// what answers them.
 	clock clock.Clock
 	// beforeRegister runs at the top of each register call, before the session's lock is taken and
 	// the consumer's filter set; nil unless a test sets it. The window between a registration's
@@ -422,7 +424,8 @@ func (m *sessionDelivery) close() {
 	}
 }
 
-// clk returns the delivery's clock, or the wall clock if none was set.
+// clk is the clock this delivery's own consumer calls are bounded on (the clock field says which):
+// the one a test gave m, and clock.Real otherwise, which every production listener is.
 func (m *sessionDelivery) clk() clock.Clock {
 	if m.clock == nil {
 		return clock.Real()
@@ -932,7 +935,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	if m.grantRefused() {
 		return sessionDeliveryOutcome{}, noGrantRefusal(body.SessionID), noUnlock
 	}
-	ctx, cancel := m.clk().WithTimeout(ctx, m.registrationCallBudgetOr())
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
 	streamID, err := m.consumers.StreamID(ctx)
 	if err != nil {
@@ -1125,7 +1128,7 @@ func (m *sessionDelivery) granted() {
 
 // markConsumerGrantHeld records that a session consumer call of this listener succeeded: granted's
 // record of a registration's, a delete's or a grant probe's call (holdsConsumerGrant), and the list
-// of the session consumers that gaining the durable binding reads (sessionRelays.listConsumers),
+// of the session consumers that election to serve the receive term reads (sessionRelays.listConsumers),
 // which ends no refusal episode of the creates, since a grant may allow the list and refuse them.
 // Any of them says the NATS user holds the session consumers' calls, which only the grant of a
 // listener that gives its sessions consumer delivery holds (natsgrant.Listener and

@@ -44,6 +44,17 @@ const (
 	// its wait for the durable this one holds. A longer grace costs nothing on a normal stop,
 	// because the kubelet proceeds as soon as the container exits.
 	clusteredHubListenerGraceSeconds = clusteredHubListenerPreStopSeconds + clusteredHubListenerShutdownSeconds + 7
+
+	// clusteredHubListenerSeedMode is the mode of the seed file the listener's Secret volume holds
+	// in the seeded mode, 0440, which the pod's fsGroup, clusteredHubTailnetUID, comes with: the
+	// kubelet gives the file to root and to that group, the one the listener runs as, and adds
+	// read for owner and group to the mode of a file of a read-only volume, which 0440 already
+	// holds. So the file is root's, read by its owner and by the listener through its group alone,
+	// and closed to group write and to others: the seed policy a reader that checks a seed file's
+	// mode holds a root-owned file of a non-root reader to, the mask 0o027, accepts it, as
+	// config.ReadGroupSecretPointer in packages/daemon/internal/config/files.go does. The listener
+	// itself only reads the file.
+	clusteredHubListenerSeedMode = 0o440
 )
 
 // clusteredHubListenerEnv is the listener container's environment: the resolver's rendering of
@@ -73,8 +84,9 @@ func clusteredHubListenerEnv(l *clusteredHubListener, natsCredential corev1.EnvV
 // clusteredHubListenerNATSCredential is the listener's one NATS credential: the variable naming its
 // file, which clusteredHubListenerEnv renders, the container's read-only mount of it at
 // natsCredentialDir, and the pod's volume holding it. In the seeded mode that is the seed from the
-// operator's Secret, by reference, and in the token mode a projected token of the pod's own
-// ServiceAccount for natsAudience, which the kubelet keeps fresh (natsTokenCredential).
+// operator's Secret, by reference, with the file's mode clusteredHubListenerSeedMode, and in the
+// token mode a projected token of the pod's own ServiceAccount for natsAudience, which the kubelet
+// keeps fresh (natsTokenCredential).
 func clusteredHubListenerNATSCredential(l *clusteredHubListener) (corev1.EnvVarArgs, corev1.VolumeMountArgs, corev1.VolumeArgs) {
 	var env corev1.EnvVarArgs
 	var volume corev1.VolumeArgs
@@ -83,7 +95,8 @@ func clusteredHubListenerNATSCredential(l *clusteredHubListener) (corev1.EnvVarA
 	} else {
 		env = natsSeedEnv()
 		volume = corev1.VolumeArgs{Name: pulumi.String(natsSeedFile), Secret: &corev1.SecretVolumeSourceArgs{
-			SecretName: pulumi.String(l.seedSecretName),
+			SecretName:  pulumi.String(l.seedSecretName),
+			DefaultMode: pulumi.Int(clusteredHubListenerSeedMode),
 			Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{
 				Key: pulumi.String(l.seedSecretKey), Path: pulumi.String(natsSeedFile),
 			}},
@@ -112,25 +125,27 @@ func clusteredHubListenerName(release string) string {
 	return release + "-listener"
 }
 
-// clusteredHubListenerPod is the session listener's pod: the listener container alone, with its
-// one NATS credential mounted read-only (clusteredHubListenerNATSCredential): the seed from the
-// operator's Secret by reference in the seeded mode, and in the token mode a projected token of the
-// pod's own ServiceAccount for natsAudience, with no Secret at all. It runs as
-// clusteredHubTailnetUID, the uid its image's own user has, and stops inside
-// clusteredHubListenerGraceSeconds, which holds the preStop wait and the listener's own stop. Its
-// three probes read two routes. Startup and liveness are answersProbe, curl -sS of /livez, which
-// the listener answers 204 from its first answer on without touching NATS: they are status-blind,
-// so only a listener that answers nothing at all is restarted. A listener whose NATS does not
-// answer, answers from its cluster's state or refuses a grant at its start stays up and not ready
-// for as long as that lasts (packages/envoy/cmd/listener/README.md, "Start: what ends it and what
-// it waits out"), and these probes leave it running, with no restart and no restart backoff, so it
-// serves the moment its NATS lets it; one whose bus goes down later keeps its warm caches and
-// repairs itself. Readiness is readyProbe, curl -fsS of /healthz, which reads the HTTP status and
-// never the body, and is the pod's gate into its Service: the listener answers /healthz 503
-// "starting" until its /v1 gate is open, its receive loop has started and its interest copy has
-// completed its first read (listenerHealth and interestCopyRead,
-// packages/envoy/cmd/listener/main.go). So a new pod stays out of its Service until its /v1 serves
-// its interest list, and the rolling update
+// clusteredHubListenerPod is the session listener's pod: the listener container, with its one NATS
+// credential mounted read-only (clusteredHubListenerNATSCredential): the seed from the operator's
+// Secret by reference in the seeded mode, and in the token mode a projected token of the pod's own
+// ServiceAccount for natsAudience, with no Secret at all. It runs as clusteredHubTailnetUID, the
+// uid its image's own user has, and stops inside clusteredHubListenerGraceSeconds, which holds the
+// preStop wait and the listener's own stop. In the seeded mode the pod's fsGroup is that uid too,
+// which the Secret's file takes as its group (clusteredHubListenerSeedMode), and seed-stat runs
+// before the listener (seedStatContainer), so the pod's log shows the seed file's attributes as
+// the listener finds them. Its three probes read two routes. Startup and liveness are
+// answersProbe, curl -sS of /livez, which the listener answers 204 from its first answer on without
+// touching NATS: they are status-blind, so only a listener that answers nothing at all is
+// restarted. A listener whose NATS does not answer, answers from its cluster's state or refuses a
+// grant at its start stays up and not ready for as long as that lasts
+// (packages/envoy/cmd/listener/README.md, "Start: what ends it and what it waits out"), and these
+// probes leave it running, with no restart and no restart backoff, so it serves the moment its
+// NATS lets it; one whose bus goes down later keeps its warm caches and repairs itself. Readiness
+// is readyProbe, curl -fsS of /healthz, which reads the HTTP status and never the body, and is the
+// pod's gate into its Service: the listener answers /healthz 503 "starting" until its /v1 gate is
+// open, its receive loop has started and its interest copy has completed its first read
+// (listenerHealth and interestCopyRead, packages/envoy/cmd/listener/main.go). So a new pod stays
+// out of its Service until its /v1 serves its interest list, and the rolling update
 // newClusteredHubListener sets while replaceUnderHold is unset or false (maxSurge 1,
 // maxUnavailable 0) keeps the old pod serving until the new one is Ready, which the Deployment
 // controller holds. The new pod opens /v1 without waiting for the delivery lease the old pod
@@ -142,28 +157,34 @@ func clusteredHubListenerName(release string) string {
 func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	l := s.listener
 	natsCredential, mount, volume := clusteredHubListenerNATSCredential(l)
+	container := corev1.ContainerArgs{
+		Name: pulumi.String("listener"), Image: pulumi.String(l.image),
+		Env:          clusteredHubListenerEnv(l, natsCredential),
+		Resources:    resources(l.cpu, l.memory),
+		VolumeMounts: corev1.VolumeMountArray{mount},
+		// The pod keeps answering while its removal from the Service reaches every node's
+		// proxy, then stops on its SIGTERM; the image (debian:bookworm-slim) carries
+		// /bin/sleep.
+		Lifecycle: sleepPreStop(clusteredHubListenerPreStopSeconds),
+		// Up to two minutes for the first answer, then one minute of no answer at all
+		// restarts it (answersProbe says why any answer is alive).
+		StartupProbe:    answersProbe(core.DefaultListenerPort, 5, 24),
+		LivenessProbe:   answersProbe(core.DefaultListenerPort, 10, 6),
+		ReadinessProbe:  readyProbe(core.DefaultListenerPort, 5, 6, 2),
+		SecurityContext: restrictedContainerSecurity(),
+	}
+	security := restrictedPodSecurity(clusteredHubTailnetUID)
 	pod := corev1.PodSpecArgs{
 		ServiceAccountName:            pulumi.String(clusteredHubListenerName(s.name)),
 		EnableServiceLinks:            pulumi.Bool(false),
 		TerminationGracePeriodSeconds: pulumi.Int(clusteredHubListenerGraceSeconds),
-		SecurityContext:               restrictedPodSecurity(clusteredHubTailnetUID),
-		Containers: corev1.ContainerArray{corev1.ContainerArgs{
-			Name: pulumi.String("listener"), Image: pulumi.String(l.image),
-			Env:          clusteredHubListenerEnv(l, natsCredential),
-			Resources:    resources(l.cpu, l.memory),
-			VolumeMounts: corev1.VolumeMountArray{mount},
-			// The pod keeps answering while its removal from the Service reaches every node's
-			// proxy, then stops on its SIGTERM; the image (debian:bookworm-slim) carries
-			// /bin/sleep.
-			Lifecycle: sleepPreStop(clusteredHubListenerPreStopSeconds),
-			// Up to two minutes for the first answer, then one minute of no answer at all
-			// restarts it (answersProbe says why any answer is alive).
-			StartupProbe:    answersProbe(core.DefaultListenerPort, 5, 24),
-			LivenessProbe:   answersProbe(core.DefaultListenerPort, 10, 6),
-			ReadinessProbe:  readyProbe(core.DefaultListenerPort, 5, 6, 2),
-			SecurityContext: restrictedContainerSecurity(),
-		}},
-		Volumes: corev1.VolumeArray{volume},
+		SecurityContext:               security,
+		Containers:                    corev1.ContainerArray{container},
+		Volumes:                       corev1.VolumeArray{volume},
+	}
+	if l.natsAudience == "" {
+		security.FsGroup = pulumi.Int(clusteredHubTailnetUID)
+		pod.InitContainers = corev1.ContainerArray{seedStatContainer(container, mount)}
 	}
 	// One pod, so there is nothing to spread: no topology spread constraint and no affinity.
 	if s.priorityClassName != "" {
