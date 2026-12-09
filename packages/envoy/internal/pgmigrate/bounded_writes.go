@@ -407,6 +407,7 @@ var statementKinds = map[string]string{
 	"AlterTableStmt":     "alter table",
 	"CopyStmt":           "copy",
 	"CreateFunctionStmt": "create function",
+	"CreatePolicyStmt":   "create policy",
 	"CreateStmt":         "create table",
 	"CreateTrigStmt":     "create trigger",
 	"DeleteStmt":         "delete",

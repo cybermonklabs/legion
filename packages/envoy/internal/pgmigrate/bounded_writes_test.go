@@ -1258,18 +1258,18 @@ func TestCensusRefusesASafeTupleInsertBesideAWriteOfARelationThatIsNoOrdinaryTab
 //     of census_notes enabled, and a view over census_notes;
 //   - a statement other than an insert or an update the proof reads whole that names census_notes,
 //     which the migration then writes: a trigger, a default set on a column or given to an added
-//     one, a check, and a foreign key of census_other that references it ON UPDATE CASCADE, the
-//     default and the check calling census_flag, which the setup creates to insert a copied_from
-//     tuple to an ask;
+//     one, a check, a policy, and a foreign key of census_other that references it ON UPDATE CASCADE,
+//     the default, the check and the policy calling census_flag, which the setup creates to insert
+//     a copied_from tuple to an ask;
 //   - an insert into census_keyed whose rows a query gives, which the migration then writes too,
 //     refused as an insert of the migration's own is;
 //   - a check calling census_flag added to census_refs, which the migration does not name, and
 //     whose foreign keys reference census_keys ON UPDATE CASCADE, then an update of census_keys
 //     that sets its primary key or the unique column the other key references: the update would
 //     run the check on census_refs, and the refusal names it, as no bounded update of census_keys;
-//   - and a rule, an event trigger, a policy of census_notes and a check added to census_flags, the
-//     domain of a column of census_domained, after each of which the census admits no bounded
-//     write at all, and whose refusal names the earlier migration and what it does.
+//   - and a rule, an event trigger and a check added to census_flags, the domain of a column of
+//     census_domained, after each of which the census admits no bounded write at all, and whose
+//     refusal names the earlier migration and what it does.
 func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1357,7 +1357,7 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 			"insert into census_notes (id, flag) values (1, 1)", voided("holds a statement that is off the list of statements that keep the catalog reads on")},
 		{"an event trigger", "create event trigger census_ddl on ddl_command_start execute function census_noop()", "", voided("creates or alters an event trigger")},
 		{"a policy of an ordinary table, then an update of it", "create policy census_notes_fires on census_notes using (census_flag() = 1)",
-			"update census_notes set flag = 2 where id = 1", voided("holds a statement that is off the list of statements that keep the catalog reads on")},
+			"update census_notes set flag = 2 where id = 1", notesNamed("create policy is not one")},
 		{"a check added to the domain of an ordinary table's column, then an insert into the table", "alter domain census_flags add constraint census_flags_fire check (value = census_flag())",
 			"insert into census_domained (id, flag) values (1, 1)", voided("holds a statement that is off the list of statements that keep the catalog reads on")},
 	} {

@@ -244,11 +244,12 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 		broker := ciphertokentest.NewStubBroker(t)
 		caller := ciphertokentest.NewCaller(t)
 		listener := apiAuth(listenerAPIAuth{
-			token:    rigSharedToken,
-			verifier: issuer.verifier,
-			accounts: []string{rigDispatchPrincipal, listenerListedSubject},
-			brokers:  listenerBrokerTokens(t, broker),
-			logger:   listenerRigLogger(t, "listener auth"),
+			token:           rigSharedToken,
+			verifier:        issuer.verifier,
+			accounts:        []string{rigDispatchPrincipal, listenerListedSubject},
+			brokers:         listenerBrokerTokens(t, broker),
+			privateProjects: rig.harness.config.privateProjects,
+			logger:          listenerRigLogger(t, "listener auth"),
 		}, rig.mux)
 		send := func(t *testing.T, request *http.Request) limitedAnswer {
 			t.Helper()
