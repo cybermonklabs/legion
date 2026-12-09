@@ -223,8 +223,10 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 		t.Fatalf("the alert topic took %v, want the failed nightly run's alert once", taken)
 	}
 	wantPublished := map[string]string{"origin": "agent-infra", "program": "Legion daemon of CAPTURE",
-		"key": "legion/CAPTURE/run/acme/gadgets/41000000001/1", "state": "firing",
-		"summary": WorkflowRunFailed + " on CAPTURE", "instructions": text}
+		"subject": "Legion daemon of CAPTURE: " + WorkflowRunFailed + " on CAPTURE: acme/gadgets/nightly.yaml",
+		"url":     "https://github.com/acme/gadgets/actions/runs/41000000001",
+		"key":     "legion/CAPTURE/run/acme/gadgets/41000000001/1", "state": "firing",
+		"summary": WorkflowRunFailed + " on CAPTURE: acme/gadgets/nightly.yaml", "instructions": text}
 	for key, value := range wantPublished {
 		if taken[0][key] != value {
 			t.Errorf("the published alert's %s is %q, want %q", key, taken[0][key], value)
@@ -463,5 +465,39 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 	}}
 	if _, alerts := watchedRunAlert(context.Background(), spec, failure); !alerts {
 		t.Error("a run that ended failure does not alert")
+	}
+}
+
+// A failed watched run's notification names the repository and workflow in its subject and uses
+// the run's GitHub URL as its link when the event carries a run number, or the Alerts docs page
+// when the event gives no run number.
+func TestAWatchedRunsNotificationNamesTheWorkflowAndRunLink(t *testing.T) {
+	t.Parallel()
+	topic := &alertTopic{}
+	server := httptest.NewServer(topic)
+	defer server.Close()
+	route, err := alertline.NewRoute(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), "INFRA",
+		"projects/scratch-project/topics/alerts-to-slack", option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatalf("NewRoute: %v", err)
+	}
+	wf := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
+	withID := WatchedRun{Workflow: wf, Event: "schedule", Conclusion: "failure", RunID: 99, Attempt: 1, EventID: "ev-1"}
+	withoutID := WatchedRun{Workflow: wf, Event: "schedule", Conclusion: "failure", EventID: "ev-2"}
+	for _, run := range []WatchedRun{withID, withoutID} {
+		if err := route.Deliver(context.Background(), run.alert("INFRA", "")); err != nil {
+			t.Fatalf("Deliver: %v", err)
+		}
+	}
+	_, taken := topic.state()
+	if len(taken) != 2 {
+		t.Fatalf("published %d notifications, want 2", len(taken))
+	}
+	const wantSubject = "Legion daemon of INFRA: " + WorkflowRunFailed + " on INFRA: acme/gadgets/nightly.yaml"
+	if taken[0]["subject"] != wantSubject || taken[0]["url"] != "https://github.com/acme/gadgets/actions/runs/99" {
+		t.Errorf("with run_id: got subject=%q url=%q, want %q and run URL", taken[0]["subject"], taken[0]["url"], wantSubject)
+	}
+	if taken[1]["subject"] != wantSubject || taken[1]["url"] != "https://cybermonklabs.github.io/legion/legion/running-legion/#alerts" {
+		t.Errorf("without run_id: got subject=%q url=%q, want %q and alerts docs URL", taken[1]["subject"], taken[1]["url"], wantSubject)
 	}
 }

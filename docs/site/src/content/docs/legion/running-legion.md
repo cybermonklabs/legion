@@ -2285,11 +2285,13 @@ alert to that topic as a program notification, the message an alert sink posts t
 line for each key and UTC day. The message is a JSON object of nine strings (`programNotification`,
 `packages/daemon/internal/alertline/alertline.go`): `origin`, `agent-infra`, the origin the alert
 sink reads from a program that publishes to its route; `level`, `notification`; `subject`, the
-line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the line's link, this part of this
-page; `program`, `Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`;
-`summary`, `<kind> on <issue>`, then `, role <role>` where the alert names a role; and
-`instructions`, the whole text. The line names the alert's subject and this page, so read its
-whole text in the alert line of the daemon's log.
+line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the alert's own link where it has
+one (a failed watched run's GitHub URL), else this part of this page; `program`,
+`Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
+`<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
+named (such as `<owner>/<repo>/<file>` for a watched workflow); and `instructions`, the whole text.
+The line names the alert's subject and link; read the whole text in the alert line of the daemon's
+log.
 
 The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value

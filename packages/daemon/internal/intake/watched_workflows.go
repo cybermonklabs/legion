@@ -168,10 +168,13 @@ func (w watchedRuns) failedRun(subject string, data []byte) (WatchedRun, bool) {
 // event gives no number of, by its envelope.
 func (r WatchedRun) alert(project, note string) alertline.Alert {
 	repository := r.Workflow.Repository.String()
-	text := fmt.Sprintf("%s/%s: a %s run on the repository's default branch ended %s", repository, r.Workflow.File, r.Event, r.Conclusion)
+	detail := repository + "/" + r.Workflow.File
+	text := fmt.Sprintf("%s: a %s run on the repository's default branch ended %s", detail, r.Event, r.Conclusion)
 	key := "event/" + r.EventID
+	var runURL string
 	if r.RunID > 0 {
-		text += ": https://github.com/" + repository + "/actions/runs/" + strconv.Itoa(r.RunID)
+		runURL = "https://github.com/" + repository + "/actions/runs/" + strconv.Itoa(r.RunID)
+		text += ": " + runURL
 		key = "run/" + repository + "/" + strconv.Itoa(r.RunID) + "/" + strconv.Itoa(r.Attempt)
 	} else {
 		text += "; the event gives no run number"
@@ -179,7 +182,7 @@ func (r WatchedRun) alert(project, note string) alertline.Alert {
 	if note != "" {
 		text += "; " + note
 	}
-	return alertline.Alert{Project: project, Kind: WorkflowRunFailed, Issue: project, Key: key, Text: text}
+	return alertline.Alert{Project: project, Kind: WorkflowRunFailed, Issue: project, Detail: detail, URL: runURL, Key: key, Text: text}
 }
 
 // watchedRunAlert is the alert run is, and whether it alerts at all. A cancelled run is quiet when

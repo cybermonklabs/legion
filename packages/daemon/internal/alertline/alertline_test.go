@@ -111,8 +111,9 @@ func routeTo(t *testing.T, logged *bytes.Buffer, server *httptest.Server, topic 
 // A route with a topic writes the alert line and publishes the alert to the topic once, in the
 // shape agent-infra's alert sink reads from a program (origin agent-infra, level notification, a
 // subject and a link, which the sink needs before it posts a line), with the daemon as the program,
-// the key under the project, state firing, the kind, issue and role as the summary, and the whole
-// text as the instructions. An alert of no role names none.
+// the key under the project, state firing, the kind, issue, role and detail as the summary, and
+// the whole text as the instructions. An alert with a URL uses it as the link; one without uses
+// alertsPage. An alert of no role names none.
 func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testing.T) {
 	t.Parallel()
 	topics := &fakeTopics{}
@@ -120,9 +121,10 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 	defer server.Close()
 	var logged bytes.Buffer
 	route := routeTo(t, &logged, server, "projects/scratch-project/topics/alerts-to-slack")
-	text := "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: https://github.com/acme/gadgets/actions/runs/41"
+	const runURL = "https://github.com/acme/gadgets/actions/runs/41"
+	text := "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: " + runURL
 	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "workflow-run-failed", Issue: "LEGION",
-		Key: "run/acme/gadgets/41/1", Text: text}); err != nil {
+		Detail: "acme/gadgets/nightly.yaml", URL: runURL, Key: "run/acme/gadgets/41/1", Text: text}); err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
 	if err := route.Deliver(context.Background(), Alert{Project: "LEGION", Kind: "provider-errors", Issue: "LEGION-208",
@@ -134,9 +136,9 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 		t.Fatalf("the route sent %v, want two publishes, each %s", paths, want)
 	}
 	for i, want := range []map[string]string{
-		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: workflow-run-failed on LEGION",
-			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/run/acme/gadgets/41/1",
-			"state": "firing", "summary": "workflow-run-failed on LEGION", "instructions": text},
+		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: workflow-run-failed on LEGION: acme/gadgets/nightly.yaml",
+			"url": runURL, "program": "Legion daemon of LEGION", "key": "legion/LEGION/run/acme/gadgets/41/1",
+			"state": "firing", "summary": "workflow-run-failed on LEGION: acme/gadgets/nightly.yaml", "instructions": text},
 		{"origin": "agent-infra", "level": "notification", "subject": "Legion daemon of LEGION: provider-errors on LEGION-208, role planner",
 			"url": alertsPage, "program": "Legion daemon of LEGION", "key": "legion/LEGION/outbox/7",
 			"state": "firing", "summary": "provider-errors on LEGION-208, role planner", "instructions": "the model answered 529 six turns in a row"},
