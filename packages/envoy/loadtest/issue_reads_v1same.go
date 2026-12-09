@@ -29,11 +29,11 @@ import (
 // served). The reads pair by key.
 //
 // A read missing from one side fails. A read whose entry expects success must answer 200 on both
-// sides; a read that expects a refusal (a read at a cut of a route that refuses one) must answer
-// the one refusal the plan sends for, an as_of to a route that holds no history, 400
-// AS_OF_NOT_SERVED (asOfGate answers it before the route's scopes and its handler run), on both
-// sides: any other status or code fails, the same on both sides included, and so does a body
-// that names no code. Both sides' Content-Types must be the same, and so must both sides' bodies,
+// sides; a read that expects refusal must answer 400 AS_OF_NOT_SERVED on both sides. A read that
+// expects query-refusal is a decoded route's undeclared as_of: both sides must answer 400
+// QUERY_KEY_UNKNOWN naming key=as_of. Any other status, code or refused key fails, the same on
+// both sides included, and so does a body that names no code.
+// Both sides' Content-Types must be the same, and so must both sides' bodies,
 // byte for byte: a refusal's as a success's, the top-level referenced_by_count number of the
 // answers of GET /api/v1/issues/{key} alone masked (R4's one exception). It prints the count of
 // identical bodies, the count of equal refusals and each difference (key, entry, variant,
@@ -86,8 +86,8 @@ func readV1SameSide(dir string) (*v1SameSide, error) {
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			return nil, fmt.Errorf("%s line %d: %w", f.Name(), n, err)
 		}
-		if r.Key == "" || (r.Expect != "success" && r.Expect != "refusal") {
-			return nil, fmt.Errorf("%s line %d: a read needs its key and an expect of success or refusal", f.Name(), n)
+		if r.Key == "" || (r.Expect != "success" && r.Expect != "refusal" && r.Expect != "query-refusal") {
+			return nil, fmt.Errorf("%s line %d: a read needs its key and an expect of success, refusal or query-refusal", f.Name(), n)
 		}
 		if _, twice := side.reads[r.Key]; twice {
 			return nil, fmt.Errorf("%s line %d: key %s read twice", f.Name(), n, r.Key)
@@ -151,11 +151,21 @@ func compareV1Same(base, head *v1SameSide) (v1SameResult, error) {
 		if err != nil {
 			return res, fmt.Errorf("head %w", err)
 		}
-		refusal := b.Expect == "refusal"
-		if refusal {
+		refusal := b.Expect == "refusal" || b.Expect == "query-refusal"
+		if b.Expect == "refusal" {
 			bc, hc := errorCodeOf(bb), errorCodeOf(hb)
 			if bs != http.StatusBadRequest || hs != http.StatusBadRequest || bc != contracts.DispatchAsOfNotServed || hc != contracts.DispatchAsOfNotServed {
 				differ(b, "a refusal %d %s expected, and the base answered %d %q, the head %d %q", http.StatusBadRequest, contracts.DispatchAsOfNotServed, bs, bc, hs, hc)
+				continue
+			}
+		} else if b.Expect == "query-refusal" {
+			// captureRefusal names a key only for a 400 QUERY_KEY_UNKNOWN that refuses a key the
+			// query gave; the codes are read again only to name a failure.
+			_, query, _ := strings.Cut(b.Path, "?")
+			bk, _ := captureRefusal(bs, bb, query)
+			hk, _ := captureRefusal(hs, hb, query)
+			if bk != "as_of" || hk != "as_of" {
+				differ(b, "a refusal of query key %q expected (%d QUERY_KEY_UNKNOWN), and the base answered %d %q, the head %d %q", "as_of", http.StatusBadRequest, bs, errorCodeOf(bb), hs, errorCodeOf(hb))
 				continue
 			}
 		} else if bs != 200 || hs != 200 {

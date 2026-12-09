@@ -4031,13 +4031,18 @@ by it (listed).
 `index.jsonl`, and each read's `<key>.status` and `<key>.body`) and pairs the reads by key.
 A read missing on one side fails.
 An expected success must answer exactly 200 on both sides.
-An expected refusal is only an unsupported `as_of`: both sides must answer 400
-`AS_OF_NOT_SERVED`, not any matching error status or code.
+An expected `refusal` requires 400 `AS_OF_NOT_SERVED` on both sides.
+A decoded route whose query declares no `as_of` uses `as_of=undeclared` in the inventory and
+`expect=query-refusal` in the capture: both sides must answer 400 `QUERY_KEY_UNKNOWN` naming
+`key=as_of`.
+Neither refusal class accepts any other matching error status, code or refused key.
+Unknown expectations and mismatched read metadata fail.
 Every pair must have identical Content-Types and body bytes, refusals included.
 The only byte exception is the top-level `referenced_by_count` number of a successful
 `GET /api/v1/issues/{key}`.
 The comparison prints separate counts of identical successful bodies and equal refusals and
 identifies each difference.
+Refused cuts remain extra probes; neither refusal class supplies a required successful coverage cell.
 
 The seed and its tools run in this order: `issue-reads-shapes` (the shapes and the map), then
 `issue-reads-skeleton capture` (`skeletons.json`), then `issue-reads-capture-writes`

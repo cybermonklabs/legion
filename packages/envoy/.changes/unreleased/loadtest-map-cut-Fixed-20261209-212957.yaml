@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The issue-read compatibility comparison distinguishes unsupported as_of cuts from decoded
+  routes that do not declare the query key. The latter require 400 QUERY_KEY_UNKNOWN naming
+  as_of; other refused cuts still require 400 AS_OF_NOT_SERVED. Both refusal classes retain
+  exact Content-Type and body-byte comparisons and supply no successful-read coverage.
+time: 2026-12-09T21:29:57Z
+custom:
+    Issue: loadtest-map-cut

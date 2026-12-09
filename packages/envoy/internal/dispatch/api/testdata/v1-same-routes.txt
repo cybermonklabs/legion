@@ -4,14 +4,16 @@
 #
 # Line format (fields separated by `|`; blank lines and `#` comments are ignored):
 #
-#   GET <pattern> | trees=0,1 | as_of=answers|refuses | forms=<csv> [| versions=<csv> | kinds=<csv>]
+#   GET <pattern> | trees=0,1 | as_of=answers|refuses|undeclared | forms=<csv> [| versions=<csv> | kinds=<csv>]
 #   exclude | GET <pattern> | <reason>
 #
 # Field meanings:
 #   trees    0 = without Dispatch-Trees: 1; 1 = with Dispatch-Trees: 1.
-#   as_of    answers = route.Read.AsOf is asOfAnswers (read at a cut and compared on its answer);
-#            refuses = any other readEntry.AsOf kind (read at a cut too, where both builds must answer
-#            the same 400 AS_OF_NOT_SERVED, byte for byte).
+#   as_of    undeclared = route.decoded() reads the query and declares no as_of (both builds must answer
+#            400 QUERY_KEY_UNKNOWN naming key=as_of, byte for byte);
+#            answers = otherwise route.Read.AsOf is asOfAnswers (read at a cut and compared on its answer);
+#            refuses = otherwise any other readEntry.AsOf kind (both builds must answer
+#            400 AS_OF_NOT_SERVED, byte for byte).
 #   forms    plain = default query; blocks = with ?blocks=true; json = version JSON; download = with ?download=true;
 #            unlinked = with ?unlinked=true (the project document list alone).
 #   versions (version routes only) newest = latest version; older = a version older than latest.
@@ -56,7 +58,7 @@ GET /api/v1/issues/{key}/handoffs | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/handoffs/bodies | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/handoffs/{phase}/latest | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/legion | trees=0,1 | as_of=refuses | forms=plain
-GET /api/v1/issues/{key}/map | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/map | trees=0,1 | as_of=undeclared | forms=plain
 GET /api/v1/issues/{key}/messages | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/issues/{key}/messages/{id} | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/issues/{key}/proposed | trees=0,1 | as_of=refuses | forms=plain

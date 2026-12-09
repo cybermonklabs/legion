@@ -41,7 +41,7 @@ func isV1IssueOrDocumentRead(route apiRoute) bool {
 // parseV1SameRoutes parses testdata/v1-same-routes.txt. Blank lines and `#` comment lines are
 // ignored. Each non-comment line is either:
 //
-//	GET <pattern> | trees=0,1 | as_of=answers|refuses | forms=<csv> [| versions=<csv> | kinds=<csv>]
+//	GET <pattern> | trees=0,1 | as_of=answers|refuses|undeclared | forms=<csv> [| versions=<csv> | kinds=<csv>]
 //	exclude | GET <pattern> | <reason>
 func parseV1SameRoutes(t *testing.T, data []byte) map[string]v1SameRouteEntry {
 	t.Helper()
@@ -113,10 +113,10 @@ func splitCSV(value string) []string {
 // TestTheV1SameListNamesEveryV1IssueAndDocumentRead holds the inventory of R4's class (check
 // c-v1-same): every /api/v1 GET route whose pattern holds an issue {key} or reads an artifact
 // (/artifacts) must be named in testdata/v1-same-routes.txt, either with its comparison variants
-// (with and without Dispatch-Trees: 1, at a cut by readEntry.AsOf, for version routes its
-// JSON, download and blocks=true forms of newest and older versions of documents and files, and
-// for the project document list its plain and unlinked=true forms) or explicitly excluded with a
-// reason.
+// (with and without Dispatch-Trees: 1, at a cut by apiRoute.decoded and readEntry.AsOf, for
+// version routes its JSON, download and blocks=true forms of newest and older versions of
+// documents and files, and for the project document list its plain and unlinked=true forms)
+// or explicitly excluded with a reason.
 func TestTheV1SameListNamesEveryV1IssueAndDocumentRead(t *testing.T) {
 	t.Parallel()
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
@@ -168,11 +168,13 @@ func TestTheV1SameListNamesEveryV1IssueAndDocumentRead(t *testing.T) {
 			t.Errorf("route %s in %s has trees=%v, want [0 1] (without and with Dispatch-Trees: 1)", name, v1SameRoutesPath, entry.trees)
 		}
 		wantAsOf := "refuses"
-		if route.Read.AsOf == asOfAnswers {
+		if route.decoded() {
+			wantAsOf = "undeclared"
+		} else if route.Read.AsOf == asOfAnswers {
 			wantAsOf = "answers"
 		}
 		if entry.asOf != wantAsOf {
-			t.Errorf("route %s in %s has as_of=%q, want %q (route.Read.AsOf=%s)", name, v1SameRoutesPath, entry.asOf, wantAsOf, asOfKindName(route.Read.AsOf))
+			t.Errorf("route %s in %s has as_of=%q, want %q (route.decoded()=%t, route.Read.AsOf=%s)", name, v1SameRoutesPath, entry.asOf, wantAsOf, route.decoded(), asOfKindName(route.Read.AsOf))
 		}
 		if len(entry.forms) == 0 {
 			t.Errorf("route %s in %s names no forms", name, v1SameRoutesPath)
