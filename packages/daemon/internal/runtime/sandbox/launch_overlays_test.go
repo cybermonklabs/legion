@@ -109,24 +109,42 @@ func TestLaunchOverlaysOnlyReadsTheRetainedPod(t *testing.T) {
 	}))
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
-	before, err := g.r.view(loc.Sandbox.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before.pod = before.pod.DeepCopy()
 	start := lastStart(t, g, spec.Claim)
-	g.clearActions()
-	got, err := g.r.LaunchOverlays(g.ctx, spec.Claim, spec.Role, spec.Variants)
-	if err != nil || !slices.Equal(got, []string{sharedOverlay}) {
-		t.Fatalf("LaunchOverlays = %q, %v, want the recorded shared overlay", got, err)
-	}
-	after, err := g.r.view(loc.Sandbox.Name)
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Errorf("LaunchOverlays changed its informer view: before %+v, after %+v, error %v", before, after, err)
-	}
-	if actions := g.requests(); len(actions) != 0 {
-		t.Errorf("LaunchOverlays sent API requests: %+v", actions)
-	}
+	// The rig's controller and launchers can replace the claim's Sandbox or pod in the stores at any
+	// moment. A try during which either pointer changed cannot tell which object LaunchOverlays
+	// read, so it tries again. A try during which neither changed had LaunchOverlays read those very
+	// objects (the test holds them, so no replacement can take their address), and each must still
+	// equal its copy.
+	g.eventually("a LaunchOverlays call during which neither store replaced the claim's Sandbox or pod", func() bool {
+		object, err := g.r.storedObject(loc.Sandbox.Name)
+		pod := g.r.storedPod(loc.Sandbox.Name)
+		if err != nil || object == nil || pod == nil {
+			t.Fatalf("cached Sandbox = %+v, %v, pod = %+v, want both cached", object, err, pod)
+		}
+		objectCopy, podCopy := object.DeepCopy(), pod.DeepCopy()
+		g.clearActions()
+		got, err := g.r.LaunchOverlays(g.ctx, spec.Claim, spec.Role, spec.Variants)
+		if err != nil || !slices.Equal(got, []string{sharedOverlay}) {
+			t.Fatalf("LaunchOverlays = %q, %v, want the recorded shared overlay", got, err)
+		}
+		if actions := g.requests(); len(actions) != 0 {
+			t.Fatalf("LaunchOverlays sent API requests: %+v", actions)
+		}
+		objectNow, err := g.r.storedObject(loc.Sandbox.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if objectNow != object || g.r.storedPod(loc.Sandbox.Name) != pod {
+			return false
+		}
+		if !reflect.DeepEqual(objectCopy, object) {
+			t.Fatalf("LaunchOverlays changed its informer view of the Sandbox: before %+v, after %+v", objectCopy, object)
+		}
+		if !reflect.DeepEqual(podCopy, pod) {
+			t.Fatalf("LaunchOverlays changed its informer view of the pod: before %+v, after %+v", podCopy, pod)
+		}
+		return true
+	})
 	if next := lastStart(t, g, spec.Claim); !reflect.DeepEqual(start, next) {
 		t.Errorf("LaunchOverlays changed the launcher's start: before %+v, after %+v", start, next)
 	}
