@@ -369,7 +369,6 @@ func checkerWaitUnchanged(t *testing.T, r *idleWakeRig, before record.Production
 	}
 }
 
-// checkerWaitSameLifecycle compares the stored standing and the exact optional linger instant.
 func checkerWaitSameLifecycle(got, want *record.Issue) bool {
 	return got.Phase == want.Phase && got.Status == want.Status && got.Generation == want.Generation &&
 		sameInstant(got.LingerUntil, want.LingerUntil)

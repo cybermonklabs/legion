@@ -3577,11 +3577,7 @@ func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimStat
 // finishCheckerWake ends a rejected wake's unfinished resume without inventing a first turn.
 // Supervise rows share the issue's lifecycle lease, but retries run by next_at, not row id
 // (record's outboxInOrder). A later accepted start can therefore precede this obsolete row.
-// Its LastStartRow protects the resume once that start is accepted. A replacement wake may also
-// still be queued: a pause closes before retaking its owed wake (projectPause.stopTx), and a new
-// run's wake need not share the obsolete start's generation (workflow's wakeReleased).
-// Lock the unique open resume while reading its newer queued wake, so a concurrent replacement
-// cannot pass between that read and CloseRoleOpenResumeTx. Another claim of the role is untouched.
+// Its LastStartRow protects the resume once that start is accepted.
 func (r *outbox) finishCheckerWake(ctx context.Context, row record.OutboxRow, issue string, token claim.Token,
 	machine *supervise.Machine, reason string) error {
 	if machine != nil && machine.Claim().LastStartRow > row.ID {
@@ -3589,30 +3585,8 @@ func (r *outbox) finishCheckerWake(ctx context.Context, row record.OutboxRow, is
 			"row", row.ID, "issue", issue, "claim", token, "reason", reason)
 		return nil
 	}
-	// A row naming no claim names its role's own agent (SuperviseRequest.ClaimOf). Its role
-	// therefore equals this token's slot; a re-roled or numbered agent must be named explicitly.
-	slot, _ := token.Slot()
-	var kept bool
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `select exists (select 1 from outbox newer
-			where newer.issue = $2 and newer.kind = 'supervise' and newer.payload->>'op' = 'start' and newer.id > $4
-			and (coalesce(newer.payload->>'wakeKind', '') <> '' or newer.payload->>'releaseResume' = 'true')
-			and (newer.payload->>'claim' = $3 or (coalesce(newer.payload->>'claim', '') = '' and newer.payload->>'role' = $5)))
-			from pod_resumes resume where resume.project = $1 and resume.issue = $2 and resume.claim = $3
-			and resume.first_turn_at is null and resume.closed_at is null for update of resume`,
-			r.project, issue, string(token), row.ID, string(slot)).Scan(&kept)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read the unfinished resume of rejected checker wake row %d: %w", row.ID, err)
-		}
-		if kept {
-			return nil
-		}
-		_, err = store.CloseRoleOpenResumeTx(ctx, tx, r.project, issue, token, r.now().UTC())
-		return err
-	}); err != nil {
+	kept, err := store.FinishRejectedWakeResume(ctx, r.pool, r.project, issue, token, row.ID, r.now().UTC())
+	if err != nil {
 		return fmt.Errorf("finish rejected checker wake row %d of claim %s: %w", row.ID, token, err)
 	}
 	r.log.Info("outbox checker wake finished without acting", "row", row.ID, "issue", issue,
@@ -3685,15 +3659,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	}
-	var machine *supervise.Machine
-	var found bool
+	machine, found := r.supervisor.Machine(token)
 	switch {
 	case payload.CheckLook > 0:
 		if check, err = r.checkLookHolds(ctx, row, payload, issue); err != nil || check == nil {
 			return err
 		}
 	case checkWaitStart(payload):
-		machine, found = r.supervisor.Machine(token)
 		var waiting *record.ProductionCheck
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -3775,9 +3747,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
-	}
-	if !checkWaitStart(payload) {
-		machine, found = r.supervisor.Machine(token)
 	}
 	switch payload.Op {
 	case "start":

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A role's open resume is the resume of the claim its wake brought back (pod_resumes.claim), so
@@ -169,4 +170,76 @@ func TestAReRoledClaimStillReachesTheResumeItsWakeTook(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A rejected checker wake leaves each newer start's own resume open: an explicitly named wake
+// of a re-roled claim, and a cancelled-release resume with no wake kind or named claim. Once the
+// named wake finishes, rejecting the older row closes only its claim's resume, not the own
+// claim's; the remaining no-claim release resume belongs to that own claim alone.
+func TestARejectedWakeKeepsTheResumeOfANewerWakeOrReleaseResume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	keyed, own := rootToken(claim.RoleImplementer), rootToken(claim.RoleTester)
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	take := func(token claim.Token) int64 {
+		t.Helper()
+		if taken, err := st.TakePodWake(ctx, "legion", rootIssue, token, claim.RoleTester, pods.WakeAgentMessage, at, 0); err != nil || !taken {
+			t.Fatalf("take the wake of %s on the tester's step = %t, %v; want it taken", token, taken, err)
+		}
+		id, _, found, err := st.OpenPodResume(ctx, "legion", rootIssue, token)
+		if err != nil || !found {
+			t.Fatalf("the wake of %s left resume %d, open=%t, %v; want its own open resume", token, id, found, err)
+		}
+		return id
+	}
+	keyedResume, ownResume := take(keyed), take(own)
+	obsolete := record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleTester, Claim: keyed,
+		Generation: 1, CheckOpenedAt: at, WakeKind: pods.WakeAgentMessage}
+	rejected := queueSupervise(t, st, obsolete)
+	newer := obsolete
+	newer.Generation = 2
+	newerWake := queueSupervise(t, st, newer)
+	newer.Claim, newer.WakeKind, newer.ReleaseResume = "", "", true
+	releaseResume := queueSupervise(t, st, newer)
+
+	finish := func(token claim.Token, wantKept bool) {
+		t.Helper()
+		kept, err := FinishRejectedWakeResume(ctx, st.Pool(), "legion", rootIssue, token, rejected, at.Add(time.Minute))
+		if err != nil || kept != wantKept {
+			t.Fatalf("finish the rejected wake of %s: kept=%t, %v; want kept=%t", token, kept, err, wantKept)
+		}
+	}
+	requireResume := func(token claim.Token, id int64, wantOpen bool) {
+		t.Helper()
+		var stored claim.Token
+		var open, turned bool
+		if err := st.Pool().QueryRow(ctx, `select claim, closed_at is null, first_turn_at is not null
+			from pod_resumes where id = $1`, id).Scan(&stored, &open, &turned); err != nil {
+			t.Fatalf("read resume %d of %s: %v", id, token, err)
+		}
+		if stored != token || open != wantOpen || turned {
+			t.Fatalf("resume %d: claim=%s, open=%t, first turn=%t; want claim=%s, open=%t without a first turn",
+				id, stored, open, turned, token, wantOpen)
+		}
+	}
+
+	finish(keyed, true)
+	finish(own, true)
+	requireResume(keyed, keyedResume, true)
+	requireResume(own, ownResume, true)
+
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, newerWake); err != nil {
+		t.Fatalf("finish the newer named wake: %v", err)
+	}
+	finish(keyed, false)
+	requireResume(keyed, keyedResume, false)
+	requireResume(own, ownResume, true)
+
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, releaseResume); err != nil {
+		t.Fatalf("finish the cancelled release's resume: %v", err)
+	}
+	finish(own, false)
+	requireResume(keyed, keyedResume, false)
+	requireResume(own, ownResume, false)
 }

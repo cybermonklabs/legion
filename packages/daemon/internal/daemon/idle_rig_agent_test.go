@@ -338,7 +338,7 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 }
 
 // stopping records that a role process has begun a held stop: its session record is gone from the
-// listener, and holdStop waits out its plan's delay before run closes the reader and exits.
+// listener.
 func (a *idleRigAgents) stopping(w http.ResponseWriter, r *http.Request) {
 	var request struct{ Pod, Role string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -686,7 +686,6 @@ func (p *idleRigRoleProcess) run() error {
 // is gone: from then on a message sent to the session is stored for a session with no record,
 // while the release that sent this SIGTERM still waits for the process to exit.
 // Frame handling continues during the delay while the worker stream remains open.
-// After the delay run closes and joins the reader, then calls os.Exit with nothing else unregistered.
 func (p *idleRigRoleProcess) holdStop(delay time.Duration) {
 	if err := p.delete(p.envoy + "/v1/sessions/" + p.session); err != nil {
 		fmt.Fprintf(os.Stderr, "idle rig role process: delete the session record of %s: %v\n", p.session, err)
@@ -1009,7 +1008,6 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 // serve reads and records wire prompts independently of the serial frame handler. The queue
 // keeps reading even when a turn holds the handler, including past intervening control frames.
 // Neither recording a wire prompt nor queueing it acknowledges it or starts another turn.
-// run owns ctx and closes the connection and joins readDone when serving or the process ends.
 func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) error {
 	var mu sync.Mutex
 	ready := sync.NewCond(&mu)
