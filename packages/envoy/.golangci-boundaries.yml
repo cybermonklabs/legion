@@ -190,6 +190,7 @@ linters:
           list-mode: lax
           files:
             - '**/packages/envoy/cmd/dispatch/**.go'
+            - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
@@ -2070,6 +2071,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
+            - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
@@ -2214,6 +2216,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
+            - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'

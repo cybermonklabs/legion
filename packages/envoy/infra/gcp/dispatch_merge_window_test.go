@@ -238,7 +238,7 @@ func TestMergeWindowQueueCapsRender(t *testing.T) {
 // mergeBotModes renders DISPATCH_MERGE_BOT_MODES only where it names a mode: each repository's
 // `owner/name=<mode>`, in the order of their names, joined by commas. Each repository is one of
 // mergeWindowRepos, compared as Dispatch compares them, without case, named once, and each mode is
-// off or print; anything else is refused, as Dispatch would refuse to start on it.
+// off, print, stage or land; anything else is refused, as Dispatch would refuse to start on it.
 func TestMergeBotModesRender(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_MERGE_BOT_MODES"
@@ -249,6 +249,8 @@ func TestMergeBotModesRender(t *testing.T) {
 		wantValue string
 		wantError string
 	}{
+		{name: "stage", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "stage"}, wantValue: "owner-a/repo-a=stage"},
+		{name: "land", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "land"}, wantValue: "owner-a/repo-a=land"},
 		{name: "unset", repos: []string{"owner-a/repo-a"}},
 		{name: "empty", repos: []string{"owner-a/repo-a"}, modes: map[string]string{}},
 		{
@@ -265,7 +267,7 @@ func TestMergeBotModesRender(t *testing.T) {
 		},
 		{
 			name: "a mode the bot does not have", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "act"},
-			wantError: `mergeBotModes["owner-a/repo-a"] "act" must be off or print`,
+			wantError: `mergeBotModes["owner-a/repo-a"] "act" must be off, print, stage or land`,
 		},
 		{
 			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "print", "Owner-A/Repo-A": "off"},

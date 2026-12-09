@@ -232,6 +232,7 @@ go_test(
         "memory_shapes_test.go",
         "memory_snapshot_test.go",
         "memory_test.go",
+        "merge_bot_retry_test.go",
         "merge_bot_sizes_test.go",
         "merge_bot_test.go",
         "merge_group_cancel_github_test.go",

@@ -9,12 +9,12 @@ import (
 )
 
 // GroupSizes holds each repository's configured maximum group size N.
-// ParseGroupSizes requires an entry for every repository in print mode.
+// ParseGroupSizes requires an entry for every repository whose bot is enabled.
 type GroupSizes map[string]int
 
 // ParseGroupSizes reads comma-separated owner/name=<N> entries. Names are trimmed,
 // lowercased, in repos and unique; N is a whole number of at least 1. A blank
-// setting is allowed only when no repository is in print mode.
+// setting is allowed only when every repository's bot is off.
 func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error) {
 	var sizes GroupSizes
 	if strings.TrimSpace(raw) != "" {
@@ -40,8 +40,8 @@ func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error
 		}
 	}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {
-		if modes.Of(repo) == ModePrint && sizes[repo] == 0 {
-			return nil, fmt.Errorf("%s is in print mode but has no group size N", repo)
+		if mode := modes.Of(repo); mode != ModeOff && sizes[repo] == 0 {
+			return nil, fmt.Errorf("%s is in %s mode but has no group size N", repo, mode)
 		}
 	}
 	return sizes, nil

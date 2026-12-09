@@ -84,7 +84,7 @@ func dispatchMergeWindowQueueCaps(caps map[string]int) string {
 
 // refuseDispatchMergeBotModes refuses a mergeBotModes the app would refuse at startup: a
 // repository that is not one of repos, compared without case as the app compares them, a mode
-// other than off or print, or one repository named twice in two cases.
+// other than off, print, stage or land, or one repository named twice in two cases.
 func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {
@@ -92,8 +92,8 @@ func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error 
 		switch {
 		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
 			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
-		case modes[repo] != "off" && modes[repo] != "print":
-			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q] %q must be off or print", repo, modes[repo])
+		case modes[repo] != "off" && modes[repo] != "print" && modes[repo] != "stage" && modes[repo] != "land":
+			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q] %q must be off, print, stage or land", repo, modes[repo])
 		case named[lower]:
 			return core.InputErrorf("mergeBotModes", "mergeBotModes names %s twice", lower)
 		}
@@ -113,7 +113,7 @@ func dispatchMergeBotModes(modes map[string]string) string {
 }
 
 // refuseDispatchMergeBotGroupSizes holds sizes to the app's repository and N rules,
-// and requires a size for every repository whose mode is print.
+// and requires a size for every repository whose bot is enabled.
 func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]string, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(sizes)) {
@@ -129,8 +129,8 @@ func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]str
 		named[lower] = true
 	}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {
-		if modes[repo] == "print" && !named[strings.ToLower(repo)] {
-			return core.InputErrorf("mergeBotGroupSizes", "%s is in print mode but has no group size N", repo)
+		if modes[repo] != "off" && !named[strings.ToLower(repo)] {
+			return core.InputErrorf("mergeBotGroupSizes", "%s is in %s mode but has no group size N", repo, modes[repo])
 		}
 	}
 	return nil

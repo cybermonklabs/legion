@@ -16,10 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// GitHubReads is every read of GitHub the bot makes, and all it holds of GitHub: no method of it
-// writes, so the path that records, ModePrint's, cannot enter a pull request in the merge queue,
-// remove one or post a check run (check c-no-early-writes). mergebotgithub reads it through the
-// App.
+// GitHubReads is the bot's read-only GitHub surface. Print mode uses only this surface, so it
+// cannot enqueue or remove a pull request, push a staging ref or post a check run through it.
+// mergebotgithub reads it through the App.
 type GitHubReads interface {
 	// PullRequest is pull request number of repo as GitHub holds it now.
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
@@ -252,9 +251,9 @@ func (b *Bot) log() *slog.Logger {
 	return b.Log
 }
 
-// WantsJudgement requests optional window metadata only for a print-mode repo.
+// WantsJudgement requests optional window metadata for every enabled bot repository.
 func (b *Bot) WantsJudgement(repo string) bool {
-	return b.Modes.Of(repo) == ModePrint
+	return b.Modes.Of(repo) != ModeOff
 }
 
 // OnEvaluation keeps the evaluation e of repo's snapshot s, which a pass of the window judged, for
@@ -319,6 +318,7 @@ func (b *Bot) Run(ctx context.Context) {
 // Step records pending judged passes in order, retaining a pass on any failed record.
 // It also rechecks the latest evaluation's issue results while this process is active,
 // because a retracted result need not trigger a new window judgement.
+// Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
@@ -368,7 +368,8 @@ func (b *Bot) Step(ctx context.Context) {
 		}
 	}
 	for _, repo := range slices.Sorted(maps.Keys(b.lastSeen)) {
-		if b.Modes.Of(repo) == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
+		mode := b.Modes.Of(repo)
+		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
 		if !processed[repo] && !blocked[repo] {
@@ -383,6 +384,17 @@ func (b *Bot) Step(ctx context.Context) {
 		}
 		if claimed {
 			b.recordOutcomes(ctx, repo, now)
+		}
+		if mode == ModeStage || mode == ModeLand {
+			claimed, err := b.Store.ClaimStagingStep(ctx, repo, StagingInterval)
+			if err != nil {
+				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
+			} else if claimed {
+				b.stageStep(ctx, repo)
+			}
+			if mode == ModeLand {
+				b.treeStep(ctx, repo)
+			}
 		}
 	}
 }
@@ -411,8 +423,17 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		log.Error("dispatch: merge bot: make a group id", "error", err)
 		return false
 	}
-	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: b.Modes.Of(repo), Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, seen), Size: b.GroupSizes[repo]})
+	var excluded map[int][]string
+	mode := b.Modes.Of(repo)
+	if mode == ModeStage || mode == ModeLand {
+		excluded, err = b.Store.ExcludedHeads(ctx, repo)
+		if err != nil {
+			log.Error("dispatch: merge bot: read excluded heads", "error", err)
+			return false
+		}
+	}
+	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, seen), Size: b.GroupSizes[repo], Excluded: excluded})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -463,7 +484,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated
 // decision times. A rank does not matter beside the member's resulting place.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
-		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head }) &&
+		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
 			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind && x.Fact == y.Fact
 		})
