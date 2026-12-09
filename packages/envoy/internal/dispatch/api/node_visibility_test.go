@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -158,8 +159,9 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	// both people, because its own body holds the phrase; for the second person no result is
 	// either private node and none names the private block as the block it matched, and the
 	// author finds her private comment. The present's meaning body reads no document window
-	// (searchMeaningUnindexedKinds), so a document hit of the present names no block at all, and
-	// no search here can show the author the private block's window.
+	// (searchMeaningUnindexedKinds), so a document hit of the present names no block at all; the
+	// same search at a past time reads the document's windows, and that is where the private
+	// block is a block a hit can name (step 2b).
 	searchTarget := "/api/v1/search?q=" + url.QueryEscape(privateNodePhrase)
 	searches := map[string]model.SearchResponse{}
 	for _, who := range []string{"bob", "alice"} {
@@ -204,6 +206,46 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	if never := searchCount(t, absent, searchTarget, "bob"); searches["bob"].Total != never {
 		t.Errorf("the second person's search counts %d matches, and %d where the private nodes were never written",
 			searches["bob"].Total, never)
+	}
+
+	// 2b. The same search at a past time, a cut after every window was embedded: its document arm
+	// reads the document's window, which covers the private block (searchAsOfMeaningBody), so the
+	// author's hit of the document names the private block as the block it matched, the block
+	// whose text holds the phrase. The second person's hit of the document names a block of that
+	// window too, and never the private one: the page's test of each covered block
+	// (searchPageAndTailReading's visible block) leaves it out for them alone.
+	cut := databaseCut(t, held.database)
+	fillTextVersionsPast(t, held.database, cut)
+	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
+	past := map[string]*model.SearchResult{}
+	for _, who := range []string{"bob", "alice"} {
+		response := dispatchRequest(t, held.handler, http.MethodGet, pastTarget, nil, who)
+		if response.Code != http.StatusOK {
+			t.Fatalf("search at the cut as %s: status=%d body=%s", who, response.Code, response.Body.String())
+		}
+		found := decodeBody[model.SearchResponse](t, response)
+		if found.Degraded != "" {
+			t.Fatalf("search at the cut as %s answered degraded %q: the meaning body did not run", who, found.Degraded)
+		}
+		for index, result := range found.Results {
+			if result.Kind == "document" && result.ID == held.specID {
+				past[who] = &found.Results[index]
+			}
+			if who == "bob" && (result.ID == held.private || result.ID == held.privateComment || namesPrivateBlock(result, held)) {
+				t.Errorf("search at the cut as the second person answers a private node: the %s hit %s, block %q, links %s",
+					result.Kind, result.ID, *cmp.Or(result.BlockID, new("none")), result.Href)
+			}
+		}
+		if past[who] == nil {
+			t.Fatalf("search at the cut as %s names no hit of the document, and the document's own body holds the phrase: %+v", who, found.Results)
+		}
+	}
+	if !namesPrivateBlock(*past["alice"], held) {
+		t.Errorf("the author's search at the cut names block %q of the document, want the private block %q, which holds the phrase",
+			*cmp.Or(past["alice"].BlockID, new("none")), privateBlockID)
+	}
+	if past["bob"].BlockID == nil {
+		t.Errorf("the second person's search at the cut names no block of the document, so its meaning arm never reached the window that covers the private block")
 	}
 
 	// 3. The tuples of each public neighbour, in both directions, through the route a
