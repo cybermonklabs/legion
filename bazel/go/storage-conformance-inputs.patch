@@ -1,0 +1,12 @@
+diff --git a/internal/test/conformance/BUILD.bazel b/internal/test/conformance/BUILD.bazel
+--- a/internal/test/conformance/BUILD.bazel
++++ b/internal/test/conformance/BUILD.bazel
+@@ -28,3 +28,8 @@
+     actual = ":storage",
+     visibility = ["//:__subpackages__"],
+ )
++
++exports_files(
++    ["service-account", "v4_signatures.json"],
++    visibility = ["//visibility:public"],
++)

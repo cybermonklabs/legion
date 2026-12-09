@@ -477,11 +477,11 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/port-file.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
 # The scripts this run starts under scripts/ import nats, which the install links into the
 # @legion/scripts workspace's own node_modules.
 [ -f "$repo_root/scripts/node_modules/nats/package.json" ] || refuse "$repo_root/scripts/node_modules has no nats package: run bun install in the checkout"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+. "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
 # one read of the DSN runs before the builds, the services and the `create database` further
 # down: the rewrite refuses every DSN the loopback guard refuses, and a DSN whose values the

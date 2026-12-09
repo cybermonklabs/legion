@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
 	"github.com/sjawhar/legion/tools/bazelci/bytehours"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 	"github.com/sjawhar/legion/tools/bazelci/s3record"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // The fixture pairs the cases read, by their set and name.
@@ -1279,4 +1281,311 @@ func TestUploadFailsWhenDownloadedArchiveCannotOpen(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The population is a labelled mutation of existing captures, not a native recapture.
+// A is pass_test, B is hello's link, C is the external test, X is B's output.
+func TestUploadOfDeltaPayloadsWritesWhatWholePayloadsWrite(t *testing.T) {
+	const run = int64(1201)
+	job := "shard-delta"
+	native := []bep.BundleInput{
+		stageDeltaInvocation(t, artifacts, "executed", run, job, "one-0000"),
+		stageDeltaInvocation(t, uploads, "staging", run, job, "two-0000"),
+		stageDeltaInvocation(t, uploads, "build", run, job, "three-0000"),
+	}
+	marked := 0
+	editRanSpawns(t, filepath.Dir(native[1].ExecLog), func(fields [][]byte) [][]byte {
+		if bytes.Contains(bytes.Join(fields, nil), []byte(execlog.TestRunnerMnemonic)) {
+			fields = append(fields, protowire.AppendVarint(protowire.AppendTag(nil, 12, protowire.VarintType), 1),
+				ranBytesField(11, []byte("disk cache hit")))
+			marked++
+		}
+		return fields
+	})
+	if marked != 2 {
+		t.Fatalf("marked %d cached spawns, want A and its XML generation", marked)
+	}
+	a := digestOf(t, artifacts, "executed", "//:pass_test")
+	c := digestOf(t, artifacts, "executed", "@@ext+//:ext_test")
+	b := executedDigest(t, uploads, "staging", "//:hello", "CppLink")
+	compile := executedDigest(t, uploads, "staging", "//:hello", "CppCompile")
+	x := blobOf(t, testdata(uploads, "staging", "cache"), b)
+	missing := namedBlobs(t, testdata(uploads, "staging", "cache"), compile)[0]
+	u := strings.Repeat("ab", 32)
+	pathOf := func(kind, hash string) string { return kind + "/" + hash[:2] + "/" + hash }
+	staging := deltaFiles(t, native[1].DiskCache)
+	disk := filepath.Join(t.TempDir(), "disk-cache")
+	copyDir(t, native[0].DiskCache, disk)
+	// X is available at collection 1 but no entry uploaded from that invocation names it.
+	for _, s := range fixture(t, artifacts, "executed").Log.Spawns {
+		if s.Digest != nil {
+			if slices.Contains(namedBlobs(t, testdata(artifacts, "executed", "cache"), s.Digest.Hash), x) {
+				t.Fatalf("invocation 1's uploaded entry %s already names X", s.Digest.Hash)
+			}
+		}
+	}
+	writeDeltaFile(t, disk, pathOf("cas", x), staging[pathOf("cas", x)])
+	// A conservative failed verdict supplies nonzero failure and failed-row outcomes.
+	editNativeEvents(t, filepath.Dir(native[0].BEP), func(e map[string]json.RawMessage) bool {
+		if e["testResult"] != nil && bytes.Contains(e["id"], []byte(`"label":"@@ext+//:ext_test"`)) {
+			var result map[string]json.RawMessage
+			if err := json.Unmarshal(e["testResult"], &result); err != nil {
+				t.Fatal(err)
+			}
+			result["status"] = json.RawMessage(`"FAILED"`)
+			e["testResult"], _ = json.Marshal(result)
+		}
+		return true
+	})
+	snapshots := []map[string]string{deltaFiles(t, disk)}
+	for p, data := range staging {
+		if strings.HasPrefix(p, "ac/") && (filepath.Base(p) == a || filepath.Base(p) == xmlDigestOf(t, artifacts, "executed", "//:pass_test")) {
+			continue
+		}
+		if p != pathOf("cas", missing) {
+			writeDeltaFile(t, disk, p, data)
+		}
+	}
+	writeDeltaFile(t, disk, pathOf("ac", c), string(cacheEntry(t, testdata(artifacts, "served", "cache"), "ac", c)))
+	writeDeltaFile(t, disk, pathOf("cas", u), "unnamed blob U\n")
+	snapshots = append(snapshots, deltaFiles(t, disk))
+	for p, data := range deltaFiles(t, native[2].DiskCache) {
+		if _, ok := snapshots[1][p]; !ok {
+			writeDeltaFile(t, disk, p, data)
+		}
+	}
+	snapshots = append(snapshots, deltaFiles(t, disk))
+	collect := func(delta bool) jobArtifacts {
+		j := newJob(t, job, 1)
+		shared := filepath.Join(t.TempDir(), "disk-cache")
+		reconstructed := map[string]string{}
+		for i, source := range native {
+			current := shared
+			if !delta {
+				current = filepath.Join(t.TempDir(), "disk-cache")
+			}
+			for p, data := range snapshots[i] {
+				writeDeltaFile(t, current, p, data)
+			}
+			source.DiskCache, source.Scope = current, bep.CacheEverything
+			source.Results, source.Cache = filepath.Join(j.results, source.Origin.Invocation), filepath.Join(j.cache, source.Origin.Invocation)
+			if _, err := bep.Bundle(source); err != nil {
+				t.Fatalf("collect delta=%v invocation %d: %v", delta, i+1, err)
+			}
+			p := deltaFiles(t, filepath.Join(source.Cache, "bazel-new"))
+			if !delta || i == 0 {
+				if !maps.Equal(p, snapshots[i]) {
+					t.Errorf("whole payload %d does not reproduce every snapshot path and byte", i+1)
+				}
+			}
+			maps.Copy(reconstructed, p)
+			if !maps.Equal(reconstructed, snapshots[i]) {
+				t.Errorf("payloads 1 through %d do not reconstruct every snapshot path and byte", i+1)
+			}
+		}
+		return j
+	}
+	whole, delta := collect(false), collect(true)
+	p2 := deltaFiles(t, filepath.Join(delta.cache, native[1].Origin.Invocation, "bazel-new"))
+	if _, ok := p2[pathOf("ac", a)]; ok {
+		t.Error("delta payload 2 repeats A's served entry")
+	}
+	if p2[pathOf("cas", x)] != snapshots[1][pathOf("cas", x)] || p2[pathOf("ac", b)] != snapshots[1][pathOf("ac", b)] {
+		t.Error("delta payload 2 is not sufficient for B")
+	}
+	p3 := deltaFiles(t, filepath.Join(delta.cache, native[2].Origin.Invocation, "bazel-new"))
+	if snapshots[0][pathOf("ac", a)] != snapshots[2][pathOf("ac", a)] || p3[pathOf("ac", a)] != snapshots[0][pathOf("ac", a)] {
+		t.Error("payload 3 lost its executed entry that collection 1 already held byte-identically")
+	}
+	type outcome struct {
+		// Objects are compared by their complete key and bytes, not merely by count.
+		objects map[string]string
+		kinds   map[bucket.Kind]int
+		lines   []string
+	}
+	upload := func(j jobArtifacts, event, branch, mode string) (outcome, *harness) {
+		h := newHarness(t)
+		h.gh.addRun(runSpec{id: run, event: event, branch: branch, attempts: oneAttempt("failure")})
+		h.gh.addJob(run, j, t0.Add(10*time.Minute))
+		start := time.Now()
+		r := h.upload(run, 1, "workflow_run")
+		seconds := time.Since(start).Seconds()
+		r.require(t, 0, "0 sources refused", "try 1's TestResult is FAILED")
+		o := outcome{objects: map[string]string{}, kinds: map[bucket.Kind]int{}}
+		for _, name := range h.fake.Names() {
+			obj := h.object(name)
+			o.objects[name] = string(obj.Data)
+			o.kinds[bucket.Kind(obj.Metadata[bucket.MetaKind])]++
+		}
+		for _, line := range strings.Split(r.out, "\n") {
+			if strings.HasPrefix(line, "refused ") || strings.HasPrefix(line, "left out ") ||
+				strings.HasPrefix(line, "pass ") || strings.HasPrefix(line, "failure ") ||
+				strings.Contains(line, " failure records, ") {
+				o.lines = append(o.lines, line)
+			}
+		}
+		slices.Sort(o.lines)
+		var extracted int
+		for _, data := range deltaFiles(t, j.cache) {
+			extracted += len(data)
+		}
+		t.Logf("gVisor bounded fixture mode=%s scope=%s compressed_cache_bytes=%d extracted_cache_bytes=%d upload_seconds=%.6f",
+			mode, event, len(zipDir(t, j.cache)), extracted, seconds)
+		return o, h
+	}
+	for _, scope := range []struct{ event, branch string }{
+		{"merge_group", "gh-readonly-queue/main/pr-1-" + strings.Repeat("a", 40)},
+		{"pull_request", "legion/example"},
+		{"push", "automation/merge-bot/example"},
+	} {
+		t.Run(scope.event, func(t *testing.T) {
+			want, wh := upload(whole, scope.event, scope.branch, "whole")
+			got, dh := upload(delta, scope.event, scope.branch, "delta")
+			for name, bytes := range want.objects {
+				if value, ok := got.objects[name]; !ok || value != bytes {
+					t.Errorf("delta object %s absent or different (whole SHA256 %s, delta SHA256 %s)", name, sha256Hex([]byte(bytes)), sha256Hex([]byte(value)))
+				}
+			}
+			for name := range got.objects {
+				if _, ok := want.objects[name]; !ok {
+					t.Errorf("delta alone writes %s", name)
+				}
+			}
+			if !maps.Equal(got.kinds, want.kinds) || !slices.Equal(got.lines, want.lines) {
+				t.Errorf("digest outcomes differ:\nwhole %v\n%v\ndelta %v\n%v", want.kinds, want.lines, got.kinds, got.lines)
+			}
+			for _, h := range []*harness{wh, dh} {
+				h.requireFailure(bucket.Shared.AC(c))
+				h.requirePass(bucket.Shared.AC(a), []byte(snapshots[0][pathOf("ac", a)]))
+				if rows := rowsOf(t, h, bucket.Shared, a); len(rows) != 2 || rows[0].Status != statusPass || rows[1].Status != statusPass {
+					t.Errorf("A lost its two configured passing rows: %+v", rows)
+				}
+				if scope.event == "merge_group" {
+					h.requirePass(bucket.Shared.AC(b), []byte(snapshots[1][pathOf("ac", b)]))
+					h.absent(bucket.Shared.AC(compile))
+				} else {
+					h.absent(bucket.Shared.AC(b))
+				}
+				h.absent(bucket.Shared.CAS(u))
+				h.absent(bucket.Shared.CAS(missing))
+				if len(rowsOf(t, h, bucket.Shared, c)) != 1 {
+					t.Error("the failed digest lost its row")
+				}
+			}
+		})
+	}
+	// This control removes set (c), but keeps B's new AC entry.
+	// X is then only in payload 1, where no uploaded entry names it.
+	mutant := newJob(t, job, 1)
+	copyDir(t, delta.results, mutant.results)
+	copyDir(t, delta.cache, mutant.cache)
+	for i := 1; i < len(native); i++ {
+		root := filepath.Join(mutant.cache, native[i].Origin.Invocation, "bazel-new")
+		for p, data := range deltaFiles(t, root) {
+			if previous, ok := snapshots[i-1][p]; ok && previous == data {
+				if err := os.Remove(filepath.Join(root, filepath.FromSlash(p))); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	o, h := upload(mutant, "merge_group", "gh-readonly-queue/main/pr-1-"+strings.Repeat("a", 40), "without-set-c")
+	h.absent(bucket.Shared.AC(b))
+	if !slices.ContainsFunc(o.lines, func(line string) bool {
+		return strings.HasPrefix(line, "refused "+bucket.Shared.AC(b)+" ") && strings.Contains(line, x)
+	}) {
+		t.Fatalf("removing set (c) did not refuse B for X: %v", o.lines)
+	}
+}
+
+func stageDeltaInvocation(t *testing.T, set, name string, run int64, job, token string) bep.BundleInput {
+	t.Helper()
+	a := fixture(t, set, name)
+	dir := t.TempDir()
+	data, err := os.ReadFile(testdata(set, name, "results", "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execroot := filepath.Join(dir, "execroot")
+	for _, d := range a.Manifest.Directories {
+		if d.Source == "" {
+			continue
+		}
+		rel, err := filepath.Rel(a.Stream.ExecutionRoot, d.Source)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			t.Fatalf("report source %s is not in execution root %s: %v", d.Source, a.Stream.ExecutionRoot, err)
+		}
+		copyDir(t, testdata(set, name, "results", filepath.FromSlash(d.Path)), filepath.Join(execroot, rel))
+	}
+	data = bytes.ReplaceAll(data, []byte(a.Stream.ExecutionRoot), []byte(execroot))
+	if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	copyDir(t, testdata(set, name, "results", "execution-log.binpb.zst"), filepath.Join(dir, "execution-log.binpb.zst"))
+	disk := filepath.Join(dir, "bazel-new")
+	copyDir(t, testdata(set, name, "cache", "bazel-new"), disk)
+	origin := a.Manifest.Origin
+	origin.Repository, origin.RunID, origin.Attempt, origin.Job, origin.Invocation = testRepo, run, 1, job, token
+	return bep.BundleInput{BEP: filepath.Join(dir, "bep.json"), ExecLog: filepath.Join(dir, "execution-log.binpb.zst"), DiskCache: disk, Origin: origin}
+}
+
+func deltaFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p == root {
+			return nil
+		}
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		files[filepath.ToSlash(rel)] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func writeDeltaFile(t *testing.T, root, rel, data string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUploadOfCacheCollectionFailureWritesValidatedFailures(t *testing.T) {
+	const run = int64(1202)
+	j := newJob(t, "shard-collection-failure", 1)
+	in := stageDeltaInvocation(t, uploads, "flip-fail", run, j.token, "failed-0000")
+	in.Results, in.Cache = filepath.Join(j.results, in.Origin.Invocation), filepath.Join(j.cache, in.Origin.Invocation)
+	// Fault cache output alone, leaving results collection and report sources available.
+	if err := os.WriteFile(in.Cache, []byte("occupied\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bep.Bundle(in); err == nil || !strings.Contains(err.Error(), "cache collection") {
+		t.Fatalf("Bundle: %v, want a specific cache collection error", err)
+	}
+	requireBundledReportsMatchSource(t, in)
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: run, event: "merge_group", branch: "gh-readonly-queue/main/example", attempts: oneAttempt("failure")})
+	h.gh.addArtifact(run, j.resultsName(), t0.Add(10*time.Minute), j.results)
+	h.upload(run, 1, "workflow_run").require(t, 0, "failure records complete; source cache payload missing; no pass entries uploaded")
+	d := digestOf(t, uploads, "flip-fail", "//:flaky_test")
+	h.requireFailure(bucket.Shared.AC(d))
+	if rows := rowsOf(t, h, bucket.Shared, d); len(rows) != 1 || rows[0].Status != statusFailure {
+		t.Errorf("cache collection failure lost the failed row: %+v", rows)
+	}
+	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
+	h.object(bucket.Shared.Marker(run, 1))
 }

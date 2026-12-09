@@ -1,6 +1,9 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
-exports_files(["census-markdown.ts"], visibility = ["//visibility:public"])
+exports_files(
+    ["census-markdown.ts"],
+    visibility = ["//visibility:public"],
+)
 
 sh_binary(
     name = "lint-inputs",
@@ -9,7 +12,7 @@ sh_binary(
         "census-markdown.ts",
         "//.github/scripts:dispatch-modules-mode.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
-        "@conftest//:conftest",
+        "@conftest",
     ],
     visibility = ["//visibility:public"],
 )

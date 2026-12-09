@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "textcheck",
@@ -14,10 +15,12 @@ go_test(
         "gcp_imports_test.go",
         "test_executables_test.go",
     ],
+    # Host go list reads package sources and module metadata from the tree.
+    # Compiled core/gcp libraries in data would needlessly build cloud providers.
     data = [
+        ":libraries_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy/infra:tree",  # keep
-        "//packages/envoy/infra/core",  # keep
-        "//packages/envoy/infra/gcp",  # keep
     ],
     embed = [":textcheck"],
     # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
@@ -31,5 +34,16 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",
+    ],
+)
+
+# moduleDeps lists core and gcp without compiling either; its source closure also reaches the
+# envoy packages those libraries import outside the infra module's tree.
+# keep
+go_srcs(
+    name = "libraries_go_srcs",
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/gcp",
     ],
 )

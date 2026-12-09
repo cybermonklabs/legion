@@ -32,9 +32,9 @@ package main
 // bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of the pinned release as
 // well as the stock build, either of which --golangci-lint can name.
 //
-// typecheck.json.out is what `GOWORK=off golangci-lint run --config .golangci.yml
-// --output.json.path typecheck.json.out --output.text.path stderr ./cmd/tidy` wrote, with
-// golangci-lint v2.15.0 and the repository's .golangci.yml, over a module example.com/capture
+// typecheck.json.out is what `GOWORK=off golangci-lint run --config
+// .golangci.yml --output.json.path typecheck.json.out --output.text.path stderr ./cmd/tidy` wrote,
+// with golangci-lint v2.15.0 and the repository's .golangci.yml, over a module example.com/capture
 // whose cmd/tidy/main.go holds `var count int = "three"`: one finding of the linter typecheck. It
 // exited 1.
 

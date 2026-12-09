@@ -68,7 +68,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   One body holds `ENVOY_TEST_GO_OVERLAY`, the output and the failure; the overlay that variable names must be an absolute path, because a build whose `Dir` is another directory reads it from there.
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
-  `internal/dispatch/pmdoc` runs `go list`, `go test -c`, and counted children rather than `go build`, so it uses `countedCommand`.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
   It replaces the address of a server or listener the test closed: a freed port is any program's to take, and on a shared machine one took it and answered HTTP (dispatch://INFRA-3904).
@@ -87,16 +86,22 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and a container's published client port (the daemon's containers' monitoring port too), so a leftover client cannot reach it, whichever port it gets.
   So does `internal/testnats/cmd/natsd`, the standalone server of the scripts and the TypeScript stacks: given no `-a`, it listens on a loopback address it claims for itself (`testport.Claim`) and names that address on each line that names one of its ports (`Listening for client connections on <address>:<port>`), which each script and stack reads its URL from, never building one on `127.0.0.1`; `listen_test.go` holds it to that.
   Every target that claims an address through natsd or `packages/envoy/scripts/lib/nats-host.sh` runs with `no-sandbox`, so all claims of one user share the host's `/tmp/legion-loopback-hosts-<uid>` registry even when their `TMPDIR` values differ.
+  On Linux, the only platform where `Claim` claims an address, allocation, PID publication, stale reclamation and release take the same registry flock.
+  The persistent `.lock` file is never swept or replaced, so an interrupted publisher leaves a reclaimable claim once its lock is released, and a paused publisher keeps its claim.
+  A non-Go cleanup calls `loopbackhost -owner PID -release ADDRESS`, never a separate file read and unlink.
   A private sandbox `/tmp` with host networking cannot keep two stacks from claiming the same address.
-  So do the `nats-server` processes `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, the route tests' servers and rogues among them: each test's servers listen at one such address (`-a`).
+  So do the `nats-server` processes `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, the route tests' servers and rogues among them: each test's servers listen at one such address (`-a`), with their ports reserved there (`reservePortsOn`).
 
 - Of those, the route check's staged hub (`clusteredhub_routecheck_fixture_live_test.go`) keeps each server's route port, and each peer's, on the `127.0.0.x` address the rows name it by, `127.0.0.1` being the pods' IP:
   the check takes a route connection from a pod IP as the hub's own, and a route from `127.0.0.1` reads as from `127.0.0.1` on any loopback (the Linux kernel's sources every loopback connection from `127.0.0.1` whatever `127/8` address it dials;
   gVisor's sources it from the address dialed).
   Their client and monitoring ports are at addresses of their own, and a test checks that a client at `127.0.0.1` reaches none of them (`requireNoStrayReaches`).
-  A stray client can still dial such a route port.
+  A stray client can still dial such a route port: a reservation stops a second bind, not a dial.
   The check reads nothing of it: it skips a route connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split (`infra/routes/log.go`, `routeConnections`).
   The route check's first row has a stray log in at each server's route port and requires the check to stay clean.
+  A port another process binds, such as the host side of a port Docker publishes, is chosen by the kernel on that address (`testport.LoopbackPorts`):
+  Docker asked for port 0 picks from its own record of what it has published there, and in envoy-infra-go it picked a port already held.
+  The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port.
 
 - Three listeners stay where they were, each for its own reason.
   `internal/smoke`'s NATS container keeps Docker's default binding: envoy-smoke runs that binary alone on its runner, and its one client, the listener container, reaches it over the Docker network.

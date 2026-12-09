@@ -1,7 +1,7 @@
 // Takes every docs screenshot: Dispatch's set (`shots.config.ts`) and each section's own
 // `<section>/shots.config.ts`, all against one harness boot and in one browser.
 //
-//   DATABASE_URL=<a database this may truncate> bun docs/site/media/shots.ts [--only id,id] [--set name]
+//   DATABASE_URL=<server URL with create-database permission> bun docs/site/media/shots.ts [--only id,id] [--set name]
 //
 // See README.md beside this file.
 import { join } from "node:path";

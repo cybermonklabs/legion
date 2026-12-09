@@ -2,7 +2,7 @@
 # The pmdoc differential: one corpus read at two revisions, each rendering read back by Go and by
 # the browser editor's engine, and the head judged against the base (differential_test.go).
 #
-#   bash differential.sh --base <rev> [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
+#   bash differential.sh (--base <rev> | --no-base) [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
 #
 # --base and --head are git revisions of this repository (a jj commit id is one); --head defaults
 # to the working tree. The in-repo corpus (testdata/corpus/*.md and testdata/corpus-display/*.md)
@@ -19,17 +19,25 @@
 # the display read is for. The read-only engine reads what DisplayLatest must read
 # (engine-readonly.jsonl), and the editing engine what DisplayVersion must.
 #
+# --no-base is a run with no base: the no-base fact of a local plan with none, which the
+# differential target passes where its configuration gives it CI_COMPARISON_KIND=none in place of
+# CI_BASE_SHA. It archives and builds no base revision and dumps the head alone; the comparison
+# (PMDOC_DIFF_NO_BASE=1) runs the gates that read the head alone, the head's panics, the engine
+# readings Go's schema refuses and the two cross-reader gates, and names each base-against-head
+# gate as having no base, judging nothing there. --base and --no-base exclude each other.
+#
 # Needs go, bun and jq, and `bun install` run in the repository.
 set -euo pipefail
 
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
 repo=$(git -C "$gen" rev-parse --show-toplevel)
-base="" head="" out="" rendering_reported=0
+base="" head="" out="" rendering_reported=0 no_base=0
 corpora=()
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; shift 2 ;;
+    --no-base) no_base=1; shift ;;
     --head) head=$2; shift 2 ;;
     --corpus) corpora+=("$2"); shift 2 ;;
     --out) out=$2; shift 2 ;;
@@ -37,7 +45,16 @@ while [ $# -gt 0 ]; do
     *) echo "differential.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$base" ] || { echo "differential.sh: --base <rev> is required" >&2; exit 2; }
+if [ "$no_base" = 1 ] && [ -n "$base" ]; then
+  echo "differential.sh: --base <rev> and --no-base exclude each other" >&2
+  exit 2
+fi
+[ -n "$base" ] || [ "$no_base" = 1 ] || { echo "differential.sh: --base <rev> or --no-base is required" >&2; exit 2; }
+sides=(base head)
+if [ "$no_base" = 1 ]; then
+  sides=(head)
+  echo "differential.sh: no base (--no-base): the head alone is dumped and judged" >&2
+fi
 out=${out:-$(mktemp -d)}
 mkdir -p "$out"
 
@@ -74,7 +91,7 @@ build() { # <name> <rev or empty for the working tree> <"drop-judgment" to build
   fi
   (cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)
 }
-build base "$base" drop-judgment
+if [ "$no_base" = 0 ]; then build base "$base" drop-judgment; fi
 build head "$head"
 
 waitAll() {
@@ -103,14 +120,14 @@ engineRead "$corpus" "$out/engine.jsonl" md
 # and what the head's display read is held to (the cross-reader gate, above).
 engineRead "$corpus" "$out/engine-readonly.jsonl" md --read-only
 pids=()
-for side in base head; do
+for side in "${sides[@]}"; do
   PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/engine.jsonl PMDOC_DIFF_OUT=$out/$side.jsonl \
     "$out/$side.test" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 > "$out/$side.log" 2>&1 &
   pids+=($!)
 done
-waitAll "${pids[@]}" || { tail -n 20 "$out"/base.log "$out"/head.log >&2; exit 1; }
+waitAll "${pids[@]}" || { for side in "${sides[@]}"; do tail -n 20 "$out/$side.log" >&2; done; exit 1; }
 pids=()
-for side in base head; do
+for side in "${sides[@]}"; do
   engineRead "$out/$side.jsonl" "$out/$side-engine.jsonl" render engine_render &
   pids+=($!)
 done
@@ -119,11 +136,16 @@ waitAll "${pids[@]}"
 # test here and still exits 0 (`testing: warning: no tests to run`), so the driver reads its
 # output: no gate line is a failure, whatever the test binary's status.
 compare=0
-PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/engine.jsonl PMDOC_DIFF_BASE=$out/base.jsonl PMDOC_DIFF_HEAD=$out/head.jsonl \
-  PMDOC_DIFF_BASE_ENGINE=$out/base-engine.jsonl PMDOC_DIFF_HEAD_ENGINE=$out/head-engine.jsonl \
-  PMDOC_DIFF_ENGINE_READONLY=$out/engine-readonly.jsonl \
-  PMDOC_DIFF_RENDERING_REPORTED=$rendering_reported \
-  PMDOC_DIFF_REPORT=$out/report.jsonl \
+if [ "$no_base" = 1 ]; then
+  comparison=(-u PMDOC_DIFF_BASE -u PMDOC_DIFF_BASE_ENGINE PMDOC_DIFF_NO_BASE=1)
+else
+  comparison=(-u PMDOC_DIFF_NO_BASE PMDOC_DIFF_BASE="$out/base.jsonl" PMDOC_DIFF_BASE_ENGINE="$out/base-engine.jsonl")
+fi
+env "${comparison[@]}" PMDOC_DIFF_CORPUS="$corpus" PMDOC_DIFF_ENGINE="$out/engine.jsonl" PMDOC_DIFF_HEAD="$out/head.jsonl" \
+  PMDOC_DIFF_HEAD_ENGINE="$out/head-engine.jsonl" \
+  PMDOC_DIFF_ENGINE_READONLY="$out/engine-readonly.jsonl" \
+  PMDOC_DIFF_RENDERING_REPORTED="$rendering_reported" \
+  PMDOC_DIFF_REPORT="$out/report.jsonl" \
   "$out/head.test" -test.run '^TestDifferentialCompare$' -test.count=1 -test.timeout=0 \
   2>&1 | tee "$out/compare.log" || compare=$?
 if ! grep -q '^GATE ' "$out/compare.log"; then

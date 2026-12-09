@@ -18,9 +18,20 @@ harness_test(
     data = [
         "testdata/with-tools_test.go",
         "with-tools.sh",
+        # The file-only go test still loads the checkout's workspace.
+        "//:go_work",
         "//.github/scripts:check-bun-version.sh",
         "//.github/scripts:ci_images.py",
+        "//tools/cmd/rename-only",
     ],
+    env = {
+        "LEGION_RENAME_ONLY": "$(rlocationpath //tools/cmd/rename-only)",
+        "LEGION_TOOL_FILES": "LEGION_RENAME_ONLY",
+    },
+    # The host go test writes the build cache the job's GOCACHE names, which .bazelrc passes to
+    # every test and which lies outside the sandbox's writable paths.
+    tags = ["no-sandbox"],
+    # Declare only the executable, not bun_checkout: this test installs solely in its fixtures.
     tools = ["go"],
 )
 

@@ -1,5 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle")
-load("//bazel/bun:defs.bzl", "BUN_WORKSPACES", "bun_manifest_fields", "bun_workspace_file")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields")
+load("//bazel/bun:inputs.bzl", "BUN_WORKSPACES", "bun_workspace_file")
 load("//bazel/quality:defs.bzl", "tool_pins_check")
 load("//bazel/sh:defs.bzl", "step_test")
 
@@ -82,6 +83,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The native image action reads the same BuildKit pin as the browser builder.
+# keep
+filegroup(
+    name = "native_image_buildkit_workflow",
+    srcs = [".github/workflows/browser-image.yaml"],
+    visibility = ["//bazel/image:__pkg__"],
+)
+
 # The root manifest's read fields
 # (bazel/bun/defs.bzl), with those of @legion/dispatch-e2e and @legion/test-fixtures, which it
 # links: every Bun target with the install holds them through //:bun_install_inputs, since each
@@ -127,14 +136,10 @@ filegroup(
     ],
 )
 
-# What a `bun install --frozen-lockfile` of the whole workspace reads where it runs outside Bazel:
-# the lock, the root manifest and each workspace manifest it lists, whole, since such an install
-# reads their other fields too (the root's postinstall among them), each file: tarball a manifest
-# installs, the patches, and the Bun version. A CI job's install step, an image build's install
-# stage, the browser legs and the docs site's build on the job's install, and the two-build
-# script's install of a commit's tree read them: the targets that stand for those hold this, so a
-# change to any of them reaches each of them; .github/scripts/ci-bazel-jobs.test.sh's lock-inputs
-# case holds this list to the root manifest.
+# What a whole-workspace install or lock resolution reads: the lock, every manifest whole, each
+# file: tarball, the patches and the Bun version. Real CI probes, image install stages and this
+# tree's Dispatch release build hold this group. Commands that reuse @bun_deps instead hold
+# bun_install_inputs and their workspace fields through their runner or bun_checkout tool.
 filegroup(
     name = "bun_frozen_install_inputs",
     srcs = [
@@ -163,8 +168,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
-# `go run` itself holds them beside the go_srcs of what it builds (bazel/go/srcs.bzl).
+# The workspace and module files a host go reads in this checkout. A target that builds or lists
+# checkout packages holds these beside their go_srcs; a module-directory query holds these alone.
 filegroup(
     name = "go_work",
     srcs = [
@@ -220,7 +225,7 @@ filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
         # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go every Markdown file under docs/rollbacks, sections included.
+        # way_back_doc_test.go reads the rollback index and its per-section pages.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
     ] + glob(["docs/rollbacks/**/*.md"]),
@@ -301,11 +306,12 @@ filegroup(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (the release-path and notices checks of lint).
+# targets of //.github/ci/jobs (the release-path check of lint).
 # keep
 exports_files(
     [
         ".github/go-release-targets.json",
+        ".github/legion-release-stamps.json",
         ".github/workflows/release.yaml",
         "deploy/kubernetes/daemon/legion.yaml.example",
     ],
@@ -313,6 +319,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
+        "//tools/bazelci/cmd/bazel-tags:__pkg__",
     ],
 )
 
@@ -381,6 +388,7 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//docs/site:__pkg__",
         "//packages/contracts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
@@ -437,13 +445,13 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
-        ".github/ci-notes/README.md",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/browser-image.yaml",
         ".github/workflows/browser-image-publish.yaml",
         ".github/workflows/ci-image-build.yaml",
+        ".github/workflows/pgvector-textsearch-publish.yaml",
         ".github/workflows/ci.yaml",
         ".github/workflows/large-pr-label.yaml",
         ".github/workflows/large-pr-lanes.yaml",
@@ -457,6 +465,25 @@ exports_files(
         "//tools/bazelci/pins:__pkg__",
     ],
 )
+
+# The shared cancellation contract read by the Go case-table tests and both shell harnesses.
+# The cancel-act harness also runs the removal workflow's step.
+# keep
+exports_files(
+    [
+        ".github/merge-group-cancels.cases.json",
+        ".github/workflows/merge-group-removed.yaml",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
+        "//packages/envoy/mergegroupcancel:__pkg__",
+    ],
+)
+
+# The browser archive repository reads this lock before the image target's timed execution.
+# keep
+exports_files([".github/docker/browser-packages.lock.json"])
 
 # The shared cancellation contract read by the Go case-table tests and both shell harnesses.
 # The cancel-act harness also runs the removal workflow's step.
@@ -526,7 +553,7 @@ filegroup(
 # The existing browser-image build/probe target. Its small context remains .github/docker.
 # The loaded candidate carries the same recipe label as main's build, then runs the shared
 # PostgreSQL/vector, weed and installed-browser-directory probe. Nothing here publishes.
-# Workflow, hash-rule and helper changes must invalidate this target, not only the steps target.
+# Every recipe input must invalidate this target, including preparation outside Docker.
 step_test(
     name = "browser_image",
     timeout = "moderate",
@@ -537,15 +564,86 @@ step_test(
         ".github/docker/browser.Dockerfile",
     ],
     data = [
+        ".github/ci-tools.yaml",
         ".github/workflows/browser-image.yaml",
         ":github_docker",
         "//.github/scripts:browser-image.sh",
         "//.github/scripts:ci_images.py",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
     tags = [
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["browser_inputs"],
+)
+
+# Each native candidate executes the complete PostgreSQL Dockerfile, including its actual
+# startup, preload, available-version and CREATE EXTENSION checks. Neither target publishes.
+step_test(
+    name = "pgvector_textsearch_image_amd64",
+    timeout = "moderate",
+    command = [
+        "bash",
+        ".github/scripts/browser-image.sh",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--platform",
+        "linux/amd64",
+    ],
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/workflows/ci-image-build.yaml",
+        ":github_pgvector_textsearch",
+        "//.github/scripts:browser-image.sh",
+        "//.github/scripts:ci_images.py",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    tools = ["pgvector_textsearch_inputs_amd64"],
+)
+
+step_test(
+    name = "pgvector_textsearch_image_arm64",
+    timeout = "moderate",
+    command = [
+        "bash",
+        ".github/scripts/browser-image.sh",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--platform",
+        "linux/arm64",
+    ],
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/workflows/ci-image-build.yaml",
+        ":github_pgvector_textsearch",
+        "//.github/scripts:browser-image.sh",
+        "//.github/scripts:ci_images.py",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+    tools = ["pgvector_textsearch_inputs_arm64"],
 )
 
 # deploy/kubernetes, which the docs site's generator reads whole (//docs/site:build).
@@ -568,10 +666,11 @@ filegroup(
     ],
 )
 
-# Both registered images' context files, for readers of the shared ci_images metadata.
+# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# keep
 filegroup(
-    name = "ci_image_contexts",
-    srcs = [":github_docker"] + glob([".github/pgvector-textsearch/**"]),
+    name = "github_pgvector_textsearch",
+    srcs = glob([".github/pgvector-textsearch/**"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
@@ -660,6 +759,7 @@ filegroup(
         "//bazel/dispatch:all_files",
         "//bazel/fetch:all_files",
         "//bazel/go:all_files",
+        "//bazel/image:all_files",
         "//bazel/playwright:all_files",
         "//bazel/quality:all_files",
         "//bazel/sh:all_files",
@@ -802,7 +902,11 @@ filegroup(
         "//packages/envoy/cmd/cipher-devrelay:all_files",
         "//packages/envoy/cmd/cipher-helper:all_files",
         "//packages/envoy/cmd/cipher-refgen:all_files",
+        "//packages/envoy/cmd/cipher/builds:all_files",
+        "//packages/envoy/cmd/cipher/builds/describe:all_files",
         "//packages/envoy/cmd/cipherd:all_files",
+        "//packages/envoy/cmd/cipherd/builds:all_files",
+        "//packages/envoy/cmd/cipherd/builds/describe:all_files",
         "//packages/envoy/cmd/dev-oidc-issuer:all_files",
         "//packages/envoy/cmd/dev-proxy-stands:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
@@ -810,6 +914,8 @@ filegroup(
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/github-native-cost:all_files",
+        "//packages/envoy/cmd/image-output:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-window:all_files",
@@ -1064,6 +1170,7 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
+        "//packages/envoy/internal/imageoutput:all_files",
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
@@ -1193,7 +1300,10 @@ filegroup(
         "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/bazel-tags:all_files",
+        "//tools/bazelci/cmd/browser-inputs:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
+        "//tools/bazelci/cmd/lint-inputs:all_files",
+        "//tools/bazelci/cmd/release-go:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/fetch:all_files",
@@ -1202,6 +1312,7 @@ filegroup(
         "//tools/bazelci/pins:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/cmd/ci-composite:all_files",
+        "//tools/cmd/rename-only:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",

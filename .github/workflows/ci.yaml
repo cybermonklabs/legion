@@ -174,7 +174,7 @@ jobs:
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --cold-seconds .github/ci/cold-seconds.tsv \
             --workflow .github/workflows/ci.yaml \
-            --shards-x64 6 --shards-arm64 5 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
+            --shards-x64 5 --shards-arm64 4 --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
             --out "$RUNNER_TEMP/shard-plan.json" --summary "$GITHUB_STEP_SUMMARY" \
             --base "$CI_BASE_SHA" --registry-mode "$REGISTRY_MODE" \
             ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}
@@ -241,7 +241,7 @@ jobs:
     # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
     services:
       postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row)
+        # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
         image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
@@ -379,7 +379,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
@@ -479,7 +481,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
@@ -524,8 +528,9 @@ jobs:
     needs: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
+    # Native release actions run in dedicated shard build configurations, outside lint.
     # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs
@@ -535,7 +540,7 @@ jobs:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -548,10 +553,6 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          # Main's newest go-notices entry on every run, with no end condition: the build cache
-          # //.github/scripts:go_release_notices compiles from.
-          # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
-          go-notices: always
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -572,7 +573,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
@@ -800,23 +803,6 @@ jobs:
           changes: ${{ toJSON(needs.changes) }}
           job-status: ${{ job.status }}
 
-  pgvector-textsearch-image:
-    needs: changes
-    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    uses: ./.github/workflows/ci-image-build.yaml
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
-      id-token: write
-      attestations: write
-    with:
-      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-      context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
-
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -935,7 +921,6 @@ jobs:
       - browser-report
       - formal-models-deep
       - priority-conflicts
-      - pgvector-textsearch-image
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm

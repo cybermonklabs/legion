@@ -25,9 +25,10 @@
 # leaves the variable unset, so the check reads through urllib as it does in CI, behind an
 # https_proxy naming `proxy.py` below on 127.0.0.1, which answers for ghcr.io itself and
 # forwards nothing.
-# So the two checks that read ghcr.io are driven by a case, and nothing is pulled. The keyed
-# base cases clone and fetch over file://, and the helper cases put a stand-in docker first on
-# PATH, so they run no real build, probe or registry read.
+# So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
+# The keyed base cases use file:// clones; helper cases use stand-in docker commands.
+# Lifecycle cases stage a tiny fixture with the real browser-inputs executable.
+# Outside Bazel, BROWSER_INPUTS names that compiled executable by absolute path.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
 # files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
@@ -43,8 +44,14 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-ci-images.sh"
+if [[ ${BROWSER_INPUTS:-} != /* ]] || [ ! -f "${BROWSER_INPUTS:-}" ] || [ ! -x "${BROWSER_INPUTS:-}" ]; then
+  echo 'check-ci-images.test.sh: set BROWSER_INPUTS to the absolute path of the compiled browser-inputs executable' >&2
+  exit 1
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The no-base case sets the no-base fact itself.
+unset CI_COMPARISON_KIND
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -65,7 +72,8 @@ UNKNOWN=sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021
 BROWSER=sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 PGVECTOR_TEXTSEARCH=sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
 PGVECTOR_DOCKERFILE=.github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-BUILT_WORKFLOW=.github/workflows/ci-image-build.yaml
+BUILT_WORKFLOW=.github/workflows/browser-image.yaml
+PGVECTOR_WORKFLOW=.github/workflows/ci-image-build.yaml
 PGVECTOR_LABEL=legion.pgvector-textsearch-image.source-sha256
 BROWSER_LABEL=legion.browser-image.source-sha256
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
@@ -144,6 +152,22 @@ fixture() {
   cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
   cp "$script_dir/edited-migrations-base.sh" "$root/.github/scripts/edited-migrations-base.sh"
   cp "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/fetch-depth-if-shallow.sh"
+  mkdir -p "$root/tools/bazelci/cmd/browser-inputs" "$root/tools/bazelci/pins"
+  printf 'module example.invalid/tools\n\ngo 1.27.3\n' > "$root/tools/go.mod"
+  printf 'package main\n' > "$root/tools/bazelci/cmd/browser-inputs/main.go"
+  local source
+  for source in rows buildargs inventory; do
+    printf 'package pins\n' > "$root/tools/bazelci/pins/$source.go"
+  done
+  printf '{}\n' > "$root/.github/docker/browser-packages.lock.json"
+  cat > "$root/.github/ci-tools.yaml" <<'YAML'
+pins:
+  - name: pgdg-key
+    url: https://example.invalid/key.asc
+    digest: 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+  - name: unrelated-tool
+    version: old
+YAML
   echo "1.3.14" > "$root/.bun-version"
   # Rule 11: the ci configuration's one string of the workflows' `services:` images, and its one
   # string of the settings those servers start with, quoted whole as the real file's is; the
@@ -187,11 +211,10 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the browser host image
 YAML
-  # The workflows that build the registered Dockerfiles. Every fixture holds both: each workflow's
-  # text is part of the build recipe rule 10 holds its `built:` row's pinned image to, so a tree
-  # without it is a tree that rule cannot hash a row against. browser-image.yaml calls the shared
-  # helper's probe, as the real workflow does: the helper, copied above, owns the docker run that
-  # IMAGE_FROM admits.
+  # The workflow that builds that Dockerfile. Every fixture holds it too: its text is part of the
+  # build recipe rule 10 holds a `built:` row's pinned image to, so a tree without it is a tree
+  # that rule cannot hash a row against. Its one step calls the shared helper's probe, as the real
+  # workflow does: the helper, copied above, owns the docker run that IMAGE_FROM admits.
   cat > "$root/.github/workflows/browser-image.yaml" <<'YAML'
 name: Browser Image
 on: [workflow_dispatch]
@@ -201,15 +224,7 @@ jobs:
     steps:
       - run: bash .github/scripts/browser-image.sh probe
 YAML
-  cat > "$root/$BUILT_WORKFLOW" <<'YAML'
-name: Build CI Image
-on: [workflow_dispatch]
-jobs:
-  build:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo build ci image
-YAML
+  cp "$root/$BUILT_WORKFLOW" "$root/$PGVECTOR_WORKFLOW"
   cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
@@ -386,26 +401,24 @@ browser_job() {
 YAML
 }
 
-# recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the Dockerfile's own
-# path, every context file, its registered workflow, and either its shared helper or registered
-# platforms — which is what the build writes into the image and what rule 10 holds that label to.
-# The rule is .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it
-# with, because a second copy of the rule here would be a hash this test demands and no build ever
+# recipe <root> [dockerfile]: hash that image's registered recipe, with the browser's helper
+# and offline preparation inputs included only for the browser.
+# because a second copy of the rule here would be a hash this test demands and no build ever
 # writes; what the cases below prove is that the hash MOVES when any part of the recipe does,
 # which is the whole of rule 10. The second argument is the row's Dockerfile,
 # .github/docker/browser.Dockerfile where a case gives none: a case naming another file of
 # that directory is what proves the hash tells two Dockerfiles of one context apart.
 recipe() {
   (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts \
-    DOCKERFILE="${2:-.github/docker/browser.Dockerfile}" python3 -c '
+    DOCKERFILE="${2:-.github/docker/browser.Dockerfile}" \
+    WORKFLOW="$BUILT_WORKFLOW" python3 -c '
 import os
 
 from ci_images import BUILD_WORKFLOW, built_image, recipe_sha256
 
-dockerfile = os.environ["DOCKERFILE"]
-image = built_image(dockerfile)
-workflow = image.workflow if image else BUILD_WORKFLOW
-print(recipe_sha256(dockerfile, workflow))
+source = os.environ["DOCKERFILE"]
+image = built_image(source)
+print(recipe_sha256(source, image.workflow if image else BUILD_WORKFLOW))
 ')
 }
 
@@ -611,7 +624,7 @@ check "and is named the digest alone" "$(contains "$out" 'Name this row ubuntu-9
 
 echo "case: a row this repository builds, and the job that runs in it"
 # A built row carries the Dockerfile it is built from where a copied row carries its upstream.
-# Nothing copies it — main's publisher pushes it — but the package holds it
+# Nothing copies it: its main-only publisher pushes it, but the package holds it
 # like any other row, so the package mode reads it like any other row.
 root=$(fixture built-row)
 browser_row "$root"
@@ -632,16 +645,8 @@ check "the first push has no pgvector-textsearch row" "$(contains "$outputs" '^d
 check "the workflow selects the requested Dockerfile's image key" "$(contains "$outputs" '^image-key=pgvector-textsearch$')"
 check "the workflow reads the selected Dockerfile's label" "$(contains "$outputs" "^label=$PGVECTOR_LABEL$")"
 check "pgvector-textsearch builds on amd64 and arm64" "$(contains "$outputs" '^platforms=\["linux/amd64", "linux/arm64"\]$')"
-browser_platforms=$(cd "$root" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts \
-  python3 -c 'import json; from ci_images import built_image; print(json.dumps(built_image(".github/docker/browser.Dockerfile").platforms))')
-check "the browser still builds on amd64 alone" "$(is "$browser_platforms" '["linux/amd64"]')"
-set +e
-browser_outputs=$(cd "$root" && python3 .github/scripts/ci_images.py .github/docker/browser.Dockerfile .github/docker 2>&1)
-browser_status=$?
-set -e
-check "the pgvector publisher cannot publish the browser image" "$(is "$browser_status" 1)"
-check "the refusal names the browser's build workflow" \
-  "$(contains "$browser_outputs" 'is built by .github/workflows/browser-image.yaml, not .github/workflows/ci-image-build.yaml')"
+browser_outputs=$(cd "$root" && python3 .github/scripts/ci_images.py .github/docker/browser.Dockerfile .github/docker)
+check "the browser still builds on amd64 alone" "$(contains "$browser_outputs" '^platforms=\["linux/amd64"\]$')"
 cat >> "$root/.github/ci-images.yaml" <<YAML
   - built: ./$PGVECTOR_DOCKERFILE
     tag: pgvector-textsearch-718293a4
@@ -662,14 +667,94 @@ LABELS="$labels $PGVECTOR_TEXTSEARCH:$BROWSER_LABEL=$published" run_check packag
 check "the browser label alone cannot satisfy rule 10 for pgvector-textsearch" "$(is "$status" 1)"
 check "the refusal names the missing label" "$(contains "$out" "no $PGVECTOR_LABEL label")"
 
-printf '\n# changed pgvector-textsearch publisher\n' >> "$root/$BUILT_WORKFLOW"
+printf '\n# changed pgvector publisher\n' >> "$root/$PGVECTOR_WORKFLOW"
 edited=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+check "the pgvector workflow changes its recipe" "$(is "$(is "$published" "$edited")" false)"
+check "the pgvector workflow leaves the browser recipe unchanged" \
+  "$(is "$(recipe "$root")" "${labels#*=}")"
 LABELS="$labels $PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL=$published" run_check package "$root"
-check "a change to ci-image-build.yaml invalidates pgvector-textsearch" "$(is "$status" 1)"
-check "the refusal hashes ci-image-build.yaml for pgvector-textsearch" \
-  "$(contains "$out" "$BUILT_WORKFLOW hash to sha256 $edited")"
-check "and leaves browser-image.yaml's browser row valid" \
-  "$(is "$(contains "$out" 'browser-60718293')" false)"
+check "the stale pgvector recipe is refused" "$(is "$status" 1)"
+check "the refusal names the pgvector workflow and recipe hash" \
+  "$(contains "$out" "$PGVECTOR_WORKFLOW and its registered inputs hash to sha256 $edited")"
+LABELS="$labels $PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL=$edited" run_check package "$root"
+check "updating that image's label restores admission without changing the browser" "$(is "$status" 0)"
+
+echo "case: a PostgreSQL recipe edit can retain only its unchanged base pin"
+root=$(fixture pgvector-recipe-edited)
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-718293a4
+    digest: $PGVECTOR_TEXTSEARCH
+YAML
+published=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+base=$(commit_base "$root")
+amd64="$PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL:linux/amd64"
+arm64="$PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL:linux/arm64"
+stale=${UNKNOWN#sha256:}
+RECIPE_BASE=$base LABELS="$amd64=$stale $arm64=$stale" run_check package "$root"
+check "an unchanged PostgreSQL recipe cannot keep a stale pin" "$(is "$status" 1)"
+printf '\n# offline input preparation\n' >> "$root/$PGVECTOR_WORKFLOW"
+edited=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+RECIPE_BASE=$base LABELS="$amd64=$published $arm64=$published" run_check package "$root"
+check "a PostgreSQL recipe edit can keep its unchanged base pin" "$(is "$status" 0)"
+RECIPE_BASE=$base LABELS="$amd64=$published" run_check package "$root"
+check "an unreadable PostgreSQL arm64 child is still refused" "$(is "$status" 1)"
+RECIPE_BASE=$base LABELS="$arm64=$published" run_check package "$root"
+check "an unreadable PostgreSQL amd64 child is still refused" "$(is "$status" 1)"
+RECIPE_BASE=$base run_check package "$root"
+check "a PostgreSQL image with no readable label is still refused" "$(is "$status" 1)"
+LABELS="$amd64=$published $arm64=$published" run_check package "$root"
+check "a stale PostgreSQL pin still fails without a base" "$(is "$status" 1)"
+RECIPE_BASE=0123456789abcdef0123456789abcdef01234567 \
+  LABELS="$amd64=$published $arm64=$published" run_check package "$root"
+check "a stale PostgreSQL pin still fails with an unreadable base" "$(is "$status" 1)"
+RECIPE_BASE=$base LABELS="$amd64=$edited $arm64=$edited" run_check package "$root"
+check "the current PostgreSQL recipe on both platforms is admitted" "$(is "$status" 0)"
+sed -i "s/$PGVECTOR_TEXTSEARCH/$UNKNOWN/" "$root/.github/ci-images.yaml"
+RECIPE_BASE=$base LABELS="$UNKNOWN:$PGVECTOR_LABEL=$published" run_check package "$root"
+check "a replacement PostgreSQL digest with an older recipe is still refused" "$(is "$status" 1)"
+sed -i 's/tag: pgvector-textsearch-718293a4/tag: pgvector-textsearch-9f8e7d6c/' \
+  "$root/.github/ci-images.yaml"
+RECIPE_BASE=$base \
+  LABELS="$UNKNOWN:$PGVECTOR_LABEL:linux/amd64=$published $UNKNOWN:$PGVECTOR_LABEL:linux/arm64=$published" \
+  run_check package "$root"
+check "a replacement PostgreSQL digest fails even with readable labels on both platforms" "$(is "$status" 1)"
+
+echo "case: a PostgreSQL recipe edit requires one valid base pin"
+for pin in absent invalid duplicate; do
+  root=$(fixture "pgvector-recipe-$pin-base-pin")
+  cp "$root/.github/ci-images.yaml" "$work/pgvector-$pin-inventory.yaml"
+  if [ "$pin" != absent ]; then
+    digest=$PGVECTOR_TEXTSEARCH
+    if [ "$pin" = invalid ]; then digest=sha256:notadigest; fi
+    cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-718293a4
+    digest: $digest
+YAML
+  fi
+  if [ "$pin" = duplicate ]; then
+    cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: ./$PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-9f8e7d6c
+    digest: $UNKNOWN
+YAML
+  fi
+  published=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+  base=$(commit_base "$root")
+  cp "$work/pgvector-$pin-inventory.yaml" "$root/.github/ci-images.yaml"
+  cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-718293a4
+    digest: $PGVECTOR_TEXTSEARCH
+YAML
+  echo 'RUN echo the edited PostgreSQL recipe' >> "$root/$PGVECTOR_DOCKERFILE"
+  RECIPE_BASE=$base \
+    LABELS="$PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL:linux/amd64=$published $PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL:linux/arm64=$published" \
+    run_check package "$root"
+  check "PostgreSQL refuses a stale pin when the base pin is $pin" "$(is "$status" 1)"
+done
+
 echo "case: rule 8 — a built row naming a Dockerfile the build workflow does not build"
 # .github/workflows/ci-image-build.yaml builds the Dockerfiles ci_images.py's BUILT_IMAGES
 # registers. A row built from another file is a row nothing pushes, so no image of the package
@@ -687,8 +772,9 @@ browser_job "$root" "$BROWSER"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file the row gives and the files that workflow builds" \
-  "$(contains "$out" 'this row is built from .github/docker/other.Dockerfile, and the build workflows accept only the Dockerfiles')"
-check "and says nothing builds the row" "$(contains "$out" 'so nothing builds this row')"
+  "$(contains "$out" 'this row is built from .github/docker/other.Dockerfile, and .github/scripts/ci_images.py.s BUILT_IMAGES registers no build for it')"
+check "and names both registered Dockerfiles" \
+  "$(contains "$out" '.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile')"
 
 echo "case: rule 10 — two Dockerfiles of one directory are two recipes"
 # What rule 8 says rule 10 does, done. The two files share a context directory, so the files
@@ -712,8 +798,6 @@ check "the two Dockerfiles of one directory hash to two recipes" \
   "$(is "$(is "$published" "$other")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
-check "the package mode refuses the row whose Dockerfile has no registered label" \
-  "$(contains "$out" "is built from .github/docker/other.Dockerfile, for which .github/scripts/ci_images.py's BUILT_IMAGES registers no label")"
 
 echo "case: rule 10 — a built row whose image was built from the recipe this tree holds"
 # The build labels the image with its recipe hash. The pinned digest names the image
@@ -725,6 +809,67 @@ published=$(recipe "$root")
 LABELS="$BROWSER=$published" run_check package "$root"
 check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row it compared" "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+
+echo "case: every preparation input changes the browser recipe"
+for input in .github/docker/browser-packages.lock.json tools/go.mod \
+  tools/bazelci/cmd/browser-inputs/main.go tools/bazelci/pins/rows.go \
+  tools/bazelci/pins/buildargs.go tools/bazelci/pins/inventory.go .github/ci-tools.yaml; do
+  root=$(fixture "recipe-preparation-${input//\//-}")
+  before=$(recipe "$root")
+  pg_before=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+  if [ "$input" = .github/ci-tools.yaml ]; then
+    sed -i 's|https://example.invalid/key.asc|https://example.invalid/rotated.asc|' "$root/$input"
+  else
+    printf '\n' >> "$root/$input"
+  fi
+  after=$(recipe "$root")
+  check "$input changes identity ($before -> $after)" "$(is "$(is "$before" "$after")" false)"
+  pg_after=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+  if [ "$input" = .github/docker/browser-packages.lock.json ]; then
+    check "the browser lock leaves the PostgreSQL recipe unchanged" "$(is "$pg_before" "$pg_after")"
+  else
+    check "$input changes the PostgreSQL preparation identity" "$(is "$(is "$pg_before" "$pg_after")" false)"
+  fi
+done
+
+root=$(fixture recipe-preparation-add-rename)
+before=$(recipe "$root")
+printf 'package pins\n' > "$root/tools/bazelci/pins/extra.go"
+added=$(recipe "$root")
+check "a newly compiled preparation source changes identity" "$(is "$(is "$before" "$added")" false)"
+mv "$root/tools/bazelci/pins/extra.go" "$root/tools/bazelci/pins/renamed.go"
+check "renaming a preparation source changes identity" "$(is "$(is "$added" "$(recipe "$root")")" false)"
+
+root=$(fixture recipe-unrelated-files)
+browser_row "$root"
+before=$(recipe "$root")
+printf 'unrelated\n' > "$root/README.md"
+printf 'package pins\n' > "$root/tools/bazelci/pins/rows_test.go"
+sed -i 's/version: old/version: new/' "$root/.github/ci-tools.yaml"
+sed -i "s/$BROWSER/$UNKNOWN/" "$root/.github/ci-images.yaml"
+check "unrelated files, tests, tool rows and the output pin leave identity unchanged" "$(is "$(recipe "$root")" "$before")"
+
+echo "case: an unchanged preparation recipe extracts every historical input"
+root=$(fixture recipe-preparation-base)
+browser_row "$root"
+base=$(commit_base "$root")
+stale=8888888888888888888888888888888888888888888888888888888888888888
+RECIPE_BASE=$base LABELS="$BROWSER=$stale" run_check package "$root"
+check "the stale pin is refused" "$(is "$status" 1)"
+check "all preparation paths were extracted under the base's own hash rule" "$(contains "$out" "This change leaves the recipe as $base holds it")"
+printf '\n' >> "$root/tools/bazelci/pins/rows.go"
+RECIPE_BASE=$base LABELS="$BROWSER=$stale" run_check package "$root"
+check "a preparation edit can retain the unchanged base pin" "$(is "$status" 0)"
+sed -i "s/$BROWSER/$UNKNOWN/" "$root/.github/ci-images.yaml"
+RECIPE_BASE=$base LABELS="$UNKNOWN=$stale" run_check package "$root"
+check "a preparation edit cannot replace the base pin" "$(is "$status" 1)"
+
+root=$(fixture recipe-preparation-missing)
+browser_row "$root"
+rm "$root/tools/go.mod"
+LABELS="$BROWSER=$stale" run_check package "$root"
+check "a missing preparation input fails closed" "$(is "$status" 1)"
+check "the refusal names that input" "$(contains "$out" 'build recipe could not be hashed: .*tools/go.mod')"
 
 echo "case: rule 10 — a built index must carry the recipe on both platforms"
 root=$(fixture built-index)
@@ -1039,6 +1184,45 @@ status=$?
 set -e
 check "a stale label cannot use the failed fetch" "$(is "$status" 1)"
 
+echo "case: the no-base fact of a local plan runs no base helper and takes no RECIPE_BASE from the caller"
+# The stand-in helper logs each run and fails; with the fact it must not run. An ambient RECIPE_BASE
+# that would admit the stale pin below (the control shows it does) is not read.
+root=$(fixture package-no-base-fact)
+browser_row "$root"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+cat > "$root/.github/scripts/edited-migrations-base.sh" <<'SH'
+#!/usr/bin/env bash
+echo ran >> "$HELPER_LOG"
+exit 2
+SH
+: > "$work/helper.log"
+# run_no_base_fact <variable>=<value>...: the package mode with the fact, the stand-in for the
+# package, an ambient RECIPE_BASE naming the fixture's base, and the variables given.
+run_no_base_fact() {
+  set +e
+  out=$(env HELPER_LOG="$work/helper.log" RECIPE_BASE="$base" CI_IMAGES_MANIFEST_HEAD="$head_script" \
+    LABELS="$BROWSER=$published" "$@" "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+  status=$?
+  set -e
+}
+run_no_base_fact CI_COMPARISON_KIND=none
+check "a current label passes" "$(is "$status" 0)"
+check "the package check compared that label" \
+  "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+for refused in "CI_COMPARISON_KIND=commit" "CI_COMPARISON_KIND=" "CI_COMPARISON_KIND=none CI_BASE_SHA=$base"; do
+  read -r -a variables <<<"$refused"
+  run_no_base_fact "${variables[@]}"
+  check "$refused: it fails" "$(is "$status" 1)"
+  check "$refused: it reads no package" "$(is "$(contains "$out" 'built row(s) at the build recipe')" false)"
+done
+echo 'RUN echo the edit this change makes' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "control: that RECIPE_BASE admits the pin behind the edited recipe" "$(is "$status" 0)"
+run_no_base_fact CI_COMPARISON_KIND=none
+check "with the fact the pin behind the recipe is refused" "$(is "$status" 1)"
+check "the base helper never ran" "$(is "$(cat "$work/helper.log")" '')"
+
 echo "case: the shared helper moves the recipe and is extracted with the base"
 root=$(fixture built-helper-edited)
 browser_row "$root"
@@ -1064,7 +1248,7 @@ browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
 echo '      - run: echo a build input the published image was not built with' \
-  >> "$root/.github/workflows/browser-image.yaml"
+  >> "$root/$BUILT_WORKFLOW"
 edited=$(recipe "$root")
 check "the workflow edit moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
@@ -1092,7 +1276,7 @@ root=$(fixture built-workflow-missing)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
-rm "$root/.github/workflows/browser-image.yaml"
+rm "$root/$BUILT_WORKFLOW"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "names the workflow that is gone" \
@@ -1699,6 +1883,35 @@ jobs:
             provenance-add-gha=false
             image=$REGISTRY@$NATS
 YAML
+cp "$root/.github/workflows/browser-image.yaml" "$root/$PGVECTOR_WORKFLOW"
+mkdir -p "$work/candidate-archives"
+printf 'original archive' > "$work/candidate-archives/a.deb"
+printf 'the PGDG key' > "$work/candidate-key.asc"
+archive_sha=$(sha256sum "$work/candidate-archives/a.deb" | cut -d' ' -f1)
+archive_size=$(wc -c < "$work/candidate-archives/a.deb")
+key_sha=$(sha256sum "$work/candidate-key.asc" | cut -d' ' -f1)
+cat > "$root/.github/docker/browser-packages.lock.json" <<JSON
+{
+  "architecture": "amd64",
+  "packages": [
+    {
+      "name": "fixture",
+      "version": "1",
+      "architecture": "amd64",
+      "filename": "a.deb",
+      "size": $archive_size,
+      "sha256": "$archive_sha",
+      "urls": ["https://example.invalid/a.deb"]
+    }
+  ]
+}
+JSON
+cat > "$root/.github/ci-tools.yaml" <<YAML
+pins:
+  - name: pgdg-key
+    url: https://example.invalid/key.asc
+    digest: $key_sha
+YAML
 mkdir -p "$work/candidate-bin"
 cat > "$work/candidate-bin/docker" <<'SH'
 #!/usr/bin/env bash
@@ -1709,6 +1922,37 @@ case "$1 ${2:-}" in
     touch "$DOCKER_STATE/builder" "$DOCKER_STATE/created" ;;
   'buildx build')
     [ -f "$DOCKER_STATE/builder" ]
+    context=
+    dockerfile=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --file) dockerfile=$2; shift 2 ;;
+        --build-context)
+          context=${2#*=}
+          shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [ "$dockerfile" = .github/docker/browser.Dockerfile ]; then
+      [ "$context" = "$TEST_TMPDIR/browser-inputs" ]
+      [ -d "$context/debs" ]
+      [ -f "$context/manifest.sha256" ]
+      archive_sha=$(sha256sum "$BROWSER_DEB_ARCHIVES_ROOT/a.deb" | cut -d' ' -f1)
+      printf '%s  debs/0-%s.deb\n' "$archive_sha" "$archive_sha" | cmp - "$context/manifest.sha256"
+      (cd "$context" && sha256sum --check --strict manifest.sha256)
+      cmp "$BROWSER_DEB_ARCHIVES_ROOT/a.deb" "$context/debs/0-$archive_sha.deb"
+      cmp "$BROWSER_PGDG_KEY" "$context/apt.postgresql.org.asc"
+      touch "$DOCKER_STATE/staged"
+    elif [ "$dockerfile" = .github/pgvector-textsearch/pgvector-textsearch.Dockerfile ]; then
+      [ "$context" = "$TEST_TMPDIR/pgvector-textsearch-inputs" ]
+      [ ! -s "$context/manifest.sha256" ]
+      archive_sha=$(sha256sum "$BROWSER_DEB_ARCHIVES_ROOT/a.deb" | cut -d' ' -f1)
+      printf '%s  build-debs/0-%s.deb\n' "$archive_sha" "$archive_sha" | cmp - "$context/build-manifest.sha256"
+      (cd "$context" && sha256sum --check --strict build-manifest.sha256)
+      cmp "$BROWSER_DEB_ARCHIVES_ROOT/a.deb" "$context/build-debs/0-$archive_sha.deb"
+      cmp "$BROWSER_PGDG_KEY" "$context/apt.postgresql.org.asc"
+      touch "$DOCKER_STATE/staged"
+    fi
     [ "$BUILD_STATUS" = 0 ] || exit "$BUILD_STATUS"
     touch "$DOCKER_STATE/loaded" ;;
   'run --rm')
@@ -1734,6 +1978,8 @@ run_candidate() {
   mkdir -p "$state"
   set +e
   out=$(env -u TEST_TMPDIR PATH="$work/candidate-bin:$PATH" DOCKER_STATE="$state" \
+    TEST_SRCDIR="$work" BROWSER_INPUTS="$BROWSER_INPUTS" \
+    BROWSER_DEB_ARCHIVES_ROOT="$work/candidate-archives" BROWSER_PGDG_KEY="$work/candidate-key.asc" \
     BROWSER_CANDIDATE=browser-candidate:fixture BUILD_STATUS=0 PROBE_STATUS=0 "$@" 2>&1)
   status=$?
   set -e
@@ -1742,6 +1988,7 @@ state="$work/candidate-success"
 run_candidate "$state" TEST_TMPDIR="$root" \
   bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
 check "the candidate build and probe succeed" "$(is "$status" 0)"
+check "the build stages its pinned inputs before Docker" "$([ -f "$state/staged" ] && echo true || echo false)"
 check "the built image reaches the successful probe" \
   "$([ -f "$state/loaded" ] && [ -f "$state/probed" ] && echo true || echo false)"
 check "the successful probe's builder is removed" \
@@ -1774,6 +2021,50 @@ run_candidate "$state" bash "$root/.github/scripts/browser-image.sh" probe
 check "runs with the given candidate and no Bazel test directory" "$(is "$status" 0)"
 check "the already loaded image is probed" "$([ -f "$state/probed" ] && echo true || echo false)"
 check "and starts no builder or build" "$([ ! -e "$state/created" ] && echo true || echo false)"
+
+# PostgreSQL's startup checks run inside its build. Its successful candidate must not be
+# passed to the browser-only runtime probe, and a failed build must still fail the target.
+for platform in linux/amd64 linux/arm64; do
+  architecture=${platform#linux/}
+  filename="compiler_1%3a1_$architecture.deb"
+  cp "$work/candidate-archives/a.deb" "$work/candidate-archives/$filename"
+  cat > "$root/.github/pgvector-textsearch/packages-$architecture.lock.json" <<JSON
+{
+  "architecture": "$architecture",
+  "packages": [],
+  "build_packages": [{
+    "name": "compiler",
+    "version": "1:1",
+    "architecture": "$architecture",
+    "filename": "$filename",
+    "size": $archive_size,
+    "sha256": "$archive_sha",
+    "urls": ["https://example.invalid/compiler.deb"]
+  }]
+}
+JSON
+  echo "case: a $platform PostgreSQL candidate completes without a browser probe"
+  state="$work/postgres-success-${platform#*/}"
+  run_candidate "$state" TEST_TMPDIR="$root" PROBE_STATUS=23 \
+    bash "$root/.github/scripts/browser-image.sh" --file "$PGVECTOR_DOCKERFILE" --platform "$platform"
+  check "the PostgreSQL candidate succeeds" "$(is "$status" 0)"
+  check "the PostgreSQL build receives verified compiler inputs at Apt-safe paths" \
+    "$([ -f "$state/staged" ] && echo true || echo false)"
+  check "the build completed without the browser probe" \
+    "$([ -f "$state/loaded" ] && [ ! -e "$state/probing" ] && echo true || echo false)"
+  check "the PostgreSQL candidate's builder is removed" \
+    "$([ -f "$state/removed" ] && [ ! -e "$state/builder" ] && echo true || echo false)"
+
+  echo "case: a failed $platform PostgreSQL build fails its candidate"
+  state="$work/postgres-failed-${platform#*/}"
+  run_candidate "$state" TEST_TMPDIR="$root" BUILD_STATUS=19 \
+    bash "$root/.github/scripts/browser-image.sh" --file "$PGVECTOR_DOCKERFILE" --platform "$platform"
+  check "the exact PostgreSQL build failure is retained" "$(is "$status" 19)"
+  check "the failed PostgreSQL build is not loaded or probed" \
+    "$([ ! -e "$state/loaded" ] && [ ! -e "$state/probing" ] && echo true || echo false)"
+  check "the failed PostgreSQL candidate's builder is removed" \
+    "$([ -f "$state/removed" ] && [ ! -e "$state/builder" ] && echo true || echo false)"
+done
 
 echo "case: the base's older hash rule does not require the new shared helper"
 root=$(fixture built-old-rule-without-helper)

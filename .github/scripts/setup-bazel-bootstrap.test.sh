@@ -534,10 +534,10 @@ import yaml
 action = yaml.safe_load(Path(sys.argv[1]).read_text())
 Path(sys.argv[2]).write_text(action["runs"]["steps"][0]["run"])
 PY
-# run_action <system>/<machine> <bazel-diff input>: the step with the variables the runner
-# gives it, from a cwd with the wrong pin, so GITHUB_WORKSPACE decides pin and rows.
+# run_action <system>/<machine>: the step with the variables the runner gives it, from a cwd with
+# the wrong pin, so GITHUB_WORKSPACE decides pin and rows.
 run_action() {
-  local platform=$1 with_diff=$2
+  local platform=$1
   expect_platform "$platform"
   mkdir -p -- "$dest/runner" "$dest/home"
   status=0
@@ -548,7 +548,6 @@ run_action() {
         CI_TOOLS_GITHUB_BASE="$base/github" CI_TOOLS_GHCR_BASE="$base/ghcr" \
         GITHUB_ACTION_PATH="$repository/.github/actions/setup-bazel" GITHUB_WORKSPACE="$checkout" \
         GITHUB_ENV="$dest/github-env" GITHUB_PATH="$dest/github-path" RUNNER_TEMP="$dest/runner" \
-        WITH_BAZEL_DIFF="$with_diff" \
         bash --noprofile --norc -e -o pipefail "$work/action-run.sh" 2>&1
   ) || status=$?
 }
@@ -571,7 +570,8 @@ action_bin() {
 }
 
 # check_action_install: the later steps of the job find, through GITHUB_PATH and GITHUB_ENV, the
-# bazelisk and seeded Bazel cache that the platform must select.
+# bazelisk and seeded Bazel cache that the platform must select. The runner-tools key the step
+# writes beside them is setup-bazel-runner-tools.test.sh's.
 check_action_install() {
   local bin home
   bin=$(action_bin)
@@ -583,8 +583,8 @@ check_action_install() {
     "$(is "$(env_value BAZELISK_VERIFY_SHA256)" "$expect_digest")"
   check "GITHUB_ENV's BAZELISK_HOME holds the verified Bazel and its metadata" \
     "$(cmp -s "$work/payloads/bazel$expect_suffix" "$home/downloads/sha256/$expect_digest/bin/bazel" && printf '%s' "$expect_digest" | cmp -s - "$home/downloads/metadata/bazelbuild/bazel-9.9.9-$expect_metadata" && echo true || echo false)"
-  check 'GITHUB_ENV holds a runner-tools key' \
-    "$([[ "$(env_value LEGION_RUNNER_TOOLS)" =~ ^[0-9a-f]{64}$ ]] && echo true || echo false)"
+  check 'the action installs no bazel-diff' \
+    "$([ -n "$bin" ] && [ ! -e "$bin/bazel-diff" ] && ! grep -q bazel-diff "$work/requests" && echo true || echo false)"
 }
 
 # check_action_refusal: a refused install fails the step before it writes anything a later
@@ -596,30 +596,18 @@ check_action_refusal() {
 }
 
 begin_case action-linux
-run_action Linux/x86_64 true
+run_action Linux/x86_64
 check_action_install
-check "bazel-diff is installed beside bazel when asked for" \
-  "$(cmp -s "$work/payloads/bazel-diff" "$(action_bin)/bazel-diff" && [ -x "$(action_bin)/bazel-diff" ] && echo true || echo false)"
 
-begin_case action-darwin primary-fail bazel-darwin-aarch64
-run_action Darwin/arm64 false
+begin_case action-linux-aarch64 primary-fail bazel-aarch64
+run_action Linux/aarch64
 check_action_install
-check "no bazel-diff is installed when not asked for" \
-  "$([ -n "$(action_bin)" ] && [ ! -e "$(action_bin)/bazel-diff" ] && echo true || echo false)"
 check 'a primary outage of the Bazel row is served by the verified mirror' \
-  "$(contains "$out" 'bazel-darwin-aarch64: ghcr-mirror served the bytes')"
-
-begin_case action-darwin-bazel-diff
-run_action Darwin/x86_64 true
-check_action_refusal
-check 'bazel-diff on Darwin is refused before any fetch' \
-  "$([ ! -s "$work/requests" ] && echo true || echo false)"
-check 'refusal names the missing bazel-diff row' \
-  "$(contains "$out" 'bazel-diff has no row for Darwin on x86_64')"
+  "$(contains "$out" 'bazel-aarch64: ghcr-mirror served the bytes')"
 
 begin_case action-pin-mismatch
 printf '0.0.0\n' > "$checkout/.bazelversion"
-run_action Linux/x86_64 false
+run_action Linux/x86_64
 printf '9.9.9\n' > "$checkout/.bazelversion"
 check_action_refusal
 check "a pin GITHUB_WORKSPACE's Bazel row does not match is refused before any fetch" \
@@ -627,7 +615,7 @@ check "a pin GITHUB_WORKSPACE's Bazel row does not match is refused before any f
 check 'refusal names both versions' "$(contains "$out" '.bazelversion pins 0.0.0.*row.*9.9.9')"
 
 begin_case action-digest-refusal primary-corrupt bazel
-run_action Linux/x86_64 false
+run_action Linux/x86_64
 check_action_refusal
 check 'the refusal names the Bazel row and the digest mismatch' \
   "$(contains "$out" 'bazel: the bytes from github-release are not the pinned ones')"

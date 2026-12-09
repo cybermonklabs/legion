@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "builds",
+    srcs = ["builds.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/cipher/builds",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/secretstore/backends",
+        "//packages/envoy/internal/cmdtest",
+    ],
+)

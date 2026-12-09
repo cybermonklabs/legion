@@ -15,13 +15,10 @@
 #             bytes whatever upstream did since. That script copies only a row the package does
 #             not hold, so this repository reads an upstream registry a few times a year.
 #   built     the Dockerfile this repository builds the image from, where a copied row names an
-#             upstream: .github/docker/browser.Dockerfile is one. .github/scripts/ci_images.py
-#             registers the Dockerfiles and their recipe labels. The browser image's
-#             browser-image.yaml builds it on every change to its recipe, and
-#             browser-image-publish.yaml pushes it from main alone. The pgvector-textsearch
-#             image's ci-image-build.yaml builds and pushes it. mirror-ci-images.sh copies
-#             nothing for such a row. Whether the package holds it is read by the gate's package
-#             mode, as it is for every row.
+#             upstream: .github/docker/browser.Dockerfile is one. ci_images.py registers each
+#             Dockerfile's build workflow, recipe label and platforms. Its main-only publisher
+#             pushes the image, so mirror-ci-images.sh copies nothing for such a row.
+#             Whether the package holds it is read by the gate's package mode for every row.
 #   tag       the image's tag in the package. A tag keeps the manifest from being a package
 #             version nothing names, which a retention policy may remove. For a copied row the
 #             rule is the upstream repository's last path element, then the upstream tag when
@@ -43,15 +40,15 @@
 # that answers for it, reads the package in a shard job. The changes job is the one copy path.
 # The gate refuses a consumer that names anything but a digest this file holds.
 #
-# To change the browser image, merge its recipe change first. The existing //:browser_image target
-# builds and probes it without publishing. After the merge, browser-image-publish.yaml builds
-# the recipe on main, pushes its OCI archive and attests the digest.
+# To change the browser image, merge its recipe change first. The existing //:browser_image
+# target builds and probes it without publishing. After the merge, browser-image-publish.yaml
+# builds the recipe on main, pushes its OCI archive and attests the digest.
 # From a trusted checkout, run `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>` in
 # a later pull request. It verifies main-publisher provenance, then updates the row and every
 # matching .github consumer. Verify the proposed digest independently before approving it
 # (.github/ci-notes/browser-image-publish.md).
-# The pgvector-textsearch image's ci-image-build.yaml builds and pushes it when the package does
-# not already hold an image built from its recipe, and a later push records the digest.
+# The pgvector-textsearch image has its own main-only publisher,
+# pgvector-textsearch-publish.yaml, which calls ci-image-build.yaml.
 # Rule 10 permits a changed recipe to retain only the valid digest of the commit of main under
 # its declared base, so a stack's recipe edit counts for each pull request of the stack.
 # Until the pin update merges, a change with no recipe delta fails package admission,
@@ -252,10 +249,8 @@ images:
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
-  # The browser image this repository builds from the row above: browser-image.yaml builds it,
-  # and browser-image-publish.yaml publishes it from main. Nothing copies it.
-  # Every browser target that can launch WebKit or Firefox runs in it, pinned by
-  # .github/scripts/dispatch-browser-target.sh at this digest.
+  # The browser image built by browser-image.yaml and published from main by
+  # browser-image-publish.yaml. Browser targets pin this digest in dispatch-browser-target.sh.
   - built: .github/docker/browser.Dockerfile
     tag: browser-874abdf9
     digest: sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc

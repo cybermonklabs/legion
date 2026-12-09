@@ -88,6 +88,7 @@ go_library(
         "specs.go",
         "stallbackstop.go",
         "startclaim.go",
+        "step_commits.go",
         "stranded.go",
         "supervisor.go",
         "task_text_send.go",
@@ -276,6 +277,7 @@ go_test(
         "claims_to_refresh_test.go",
         "clean_session_stop_test.go",
         "clonecredential_test.go",
+        "close_notice_test.go",
         "close_scratch_dispatch_test.go",
         "commit_outcome_backfill_owner_test.go",
         "commit_outcome_news_owner_test.go",
@@ -488,6 +490,7 @@ go_test(
         "migration_gate_test.go",
         "migration_lifecycle_test.go",
         "missing_pull_request_tasks_test.go",
+        "native_receipts_test.go",
         "nats_permissions_test.go",
         "natsseed_test.go",
         "nested_acquire_test.go",
@@ -779,6 +782,8 @@ go_test(
         "status_scratch_dispatch_test.go",
         "step_agent_lock_test.go",
         "step_agent_test.go",
+        "step_commits_scratch_dispatch_test.go",
+        "step_commits_test.go",
         "step_line_test.go",
         "step_models_live_test.go",
         "step_models_test.go",
@@ -832,6 +837,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/contracts:files_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -845,6 +851,7 @@ go_test(
         "//packages/daemon/internal/supervise:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
         "//packages/envoy:envoy_stack_go_srcs",  # keep
+        "//packages/envoy/githubrate:all_files",  # keep
         "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],
@@ -876,6 +883,7 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
@@ -1020,17 +1028,18 @@ go_test_part(
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
-    "//:bun.lock",
-    "//:package.json",
-    "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
-    "//packages/envoy-client:tree",
+    # Pack loads every workspace; only the plugins being packed need packaging fields whole.
+    "//:bun_workspace_fields",
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
     "//packages/pi-envoy:tree",
     "//packages/pi-legion:tree",
-    "//packages/pi-shared:tree",
-    "//patches:tree",
+    "//packages/pi-shared:srcs",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 
@@ -1064,12 +1073,12 @@ go_test_part(
     tools = _PLUGIN_PACK_TOOLS,
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
-# and `live_agent_proof_test.go`'s `installProofPlugins`, and
+# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
+# `late_completion_live_test.go`, `live_agent_proof_test.go`'s `installProofPlugins`, and
 # `approved_version_news_sessions_nats_live_test.go`'s TestSessionsNATSURLNamesNatsdsOwnAddress,
 # which builds natsd through testbuild.EnvoyBinary from //packages/envoy:envoy_stack_go_srcs).
 # Kept off daemon_test for the same reason. It also holds the pinned Claude Code its tester panes
-# run (LEGION_TEST_CLAUDE), and the Go SDK that builds its commands.
+# and late-completion proof panes run (LEGION_TEST_CLAUDE), and the Go SDK that builds its commands.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -1081,6 +1090,8 @@ go_test_part(
     ],
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
+        "//:.bun-version",
+        "//:go_work",
         "//packages/claude-envoy:tree",
         "//packages/envoy:envoy_stack_go_srcs",
         "//scripts:e2e/step-models-check.sh",

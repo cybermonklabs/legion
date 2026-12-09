@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,21 +18,48 @@ import (
 	"unsafe"
 )
 
-// The helper executable supplies the installer's mv barrier and traces the unchanged checker's
-// real Python interpreter. No injected Python or changed walker rule supplies the walk barrier.
+// The helper executable gates the actual compiled publisher or an interrupted workspace copy,
+// and traces the unchanged checker's real Python interpreter without changing either walker.
 func TestMain(m *testing.M) {
 	var err error
 	switch filepath.Base(os.Args[0]) {
-	case "mv":
-		events := os.NewFile(3, "install-events")
-		gate := os.NewFile(4, "install-gate")
-		_, err = fmt.Fprintln(events, os.Args[1])
-		if err == nil {
-			var release [1]byte
-			_, err = io.ReadFull(gate, release[:])
+	case "publish-barrier":
+		if len(os.Args) != 3 {
+			err = fmt.Errorf("publisher barrier needs source and destination")
+			break
+		}
+		if os.Args[2] == os.Getenv("CHECKOUT_PUBLISH_DEST") {
+			events := os.NewFile(3, "install-events")
+			gate := os.NewFile(4, "install-gate")
+			_, err = fmt.Fprintln(events, filepath.Dir(os.Args[1]))
+			if err == nil {
+				var release [1]byte
+				_, err = io.ReadFull(gate, release[:])
+			}
 		}
 		if err == nil {
-			err = syscall.Exec(os.Getenv("CHECKOUT_REAL_MV"), append([]string{"mv"}, os.Args[1:]...), os.Environ())
+			err = syscall.Exec(os.Getenv("CHECKOUT_REAL_RENAME_ONLY"), append([]string{"rename-only"}, os.Args[1:]...), os.Environ())
+		}
+	case "cp":
+		if len(os.Args) != 4 || !strings.HasSuffix(filepath.Clean(os.Args[2]), "/"+os.Getenv("CHECKOUT_COPY_SUFFIX")) {
+			err = syscall.Exec(os.Getenv("CHECKOUT_REAL_CP"), append([]string{"cp"}, os.Args[1:]...), os.Environ())
+			break
+		}
+		destination := filepath.Join(os.Args[3], "node_modules")
+		err = os.MkdirAll(destination, 0o755)
+		if err == nil {
+			copy := exec.Command(os.Getenv("CHECKOUT_REAL_CP"), "-a", filepath.Join(os.Args[2], "dependency"), destination)
+			err = copy.Run()
+		}
+		if err == nil {
+			_, err = fmt.Fprintf(os.NewFile(3, "copy-events"), "%d %s\n", os.Getpid(), destination)
+		}
+		if err == nil {
+			var release [1]byte
+			_, err = io.ReadFull(os.NewFile(4, "copy-gate"), release[:])
+		}
+		if err == nil {
+			os.Exit(27)
 		}
 	case "python3":
 		err = traceWalk()
@@ -228,7 +256,8 @@ runs:
 	if err := os.Mkdir(f.runfiles, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, target := range map[string]string{"_main": f.root, "deps": f.deps} {
+	for name, target := range map[string]string{"_main": f.root, "deps": f.deps, "rename-only": os.Getenv("LEGION_RENAME_ONLY")} {
+		// The declared binary is used even though each fixture has its own runfiles root.
 		if err := os.Symlink(target, filepath.Join(f.runfiles, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +281,22 @@ func environment(values map[string]string) []string {
 }
 
 func (f fixture) installEnv() map[string]string {
-	return map[string]string{"TEST_SRCDIR": f.runfiles, "LEGION_TOOL_FILES": "LEGION_BUN_CHECKOUT_INSTALL", "LEGION_BUN_CHECKOUT_INSTALL": "deps/install_fields.json"}
+	return map[string]string{
+		"TEST_SRCDIR":                 f.runfiles,
+		"LEGION_TOOL_FILES":           "LEGION_BUN_CHECKOUT_INSTALL LEGION_RENAME_ONLY",
+		"LEGION_BUN_CHECKOUT_INSTALL": "deps/install_fields.json",
+		"LEGION_RENAME_ONLY":          "rename-only",
+	}
+}
+
+func (f fixture) publicationBarrierEnv(t *testing.T) map[string]string {
+	t.Helper()
+	env := f.installEnv()
+	env["LEGION_RENAME_ONLY"] = helper(t, "publish-barrier") + "/publish-barrier"
+	env["LEGION_TOOL_FILES"] = "LEGION_BUN_CHECKOUT_INSTALL"
+	env["CHECKOUT_PUBLISH_DEST"] = filepath.Join(f.root, "node_modules")
+	env["CHECKOUT_REAL_RENAME_ONLY"] = os.Getenv("LEGION_RENAME_ONLY")
+	return env
 }
 
 type process struct {
@@ -337,6 +381,9 @@ func receive(t *testing.T, events <-chan string) string {
 
 func helper(t *testing.T, name string) string {
 	t.Helper()
+	if err := helperCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	directory := t.TempDir()
 	binary, err := os.Executable()
 	if err != nil {
@@ -360,12 +407,13 @@ func tool(t *testing.T, name string) string {
 func TestCheckoutInstallAndVersionWalk(t *testing.T) {
 	f := makeFixture(t)
 	events, write, gate, release := gates(t)
-	env := f.installEnv()
-	env["PATH"], env["CHECKOUT_REAL_MV"] = helper(t, "mv")+":"+os.Getenv("PATH"), tool(t, "mv")
-	installer := start(t, env, []*os.File{write, gate}, "bash", os.Getenv("WITH_TOOLS_SCRIPT"), "true")
+	installer := start(t, f.publicationBarrierEnv(t), []*os.File{write, gate}, "bash", os.Getenv("WITH_TOOLS_SCRIPT"), "true")
 	write.Close()
 	gate.Close()
 	staged := filepath.Clean(receive(t, lines(events)))
+	if got := read(t, filepath.Join(f.root, "packages/app/node_modules/dependency")); got != "workspace\n" {
+		t.Fatalf("workspace was not published completely before the root: %q", got)
+	}
 	rootInfo, err := os.Stat(f.root)
 	if err != nil {
 		t.Fatal(err)
@@ -468,5 +516,212 @@ func TestCheckoutPreservesDeveloperInstall(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.root, "packages/app/node_modules")); !os.IsNotExist(err) {
 		t.Fatalf("developer install unexpectedly populated a workspace: %v", err)
+	}
+}
+
+func TestCheckoutRecoversInterruptedWorkspaceCopy(t *testing.T) {
+	for _, mode := range []string{"failed", "interrupted"} {
+		t.Run(mode, func(t *testing.T) {
+			f := makeFixture(t)
+			required := map[string]string{
+				"dependency":        "workspace\n",
+				"required/index.js": "export const complete = true;\n",
+				".hidden":           "workspace hidden\n",
+			}
+			extract := exec.Command("tar", "-xf", filepath.Join(f.deps, "install.tar"), "-C", f.deps)
+			if out, err := extract.CombinedOutput(); err != nil {
+				t.Fatalf("extract fixture install: %v\n%s", err, out)
+			}
+			for path, text := range required {
+				put(t, filepath.Join(f.deps, "packages/app/node_modules", path), text)
+			}
+			const storeLink = "../../../node_modules/.bun/package/index.js"
+			if err := os.Symlink(storeLink, filepath.Join(f.deps, "packages/app/node_modules/store-link")); err != nil {
+				t.Fatal(err)
+			}
+			archive := exec.Command("tar", "-cf", filepath.Join(f.deps, "install.tar"), "-C", f.deps,
+				"install_fields.json", "workspaces.txt", "node_modules", "packages")
+			if out, err := archive.CombinedOutput(); err != nil {
+				t.Fatalf("rearchive fixture install: %v\n%s", err, out)
+			}
+			for _, path := range []string{"node_modules", "packages", "workspaces.txt"} {
+				if err := os.RemoveAll(filepath.Join(f.deps, path)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			kept, err := os.Stat(filepath.Join(f.root, "packages/kept/node_modules"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, write, gate, release := gates(t)
+			env := f.installEnv()
+			env["PATH"] = helper(t, "cp") + ":" + os.Getenv("PATH")
+			env["CHECKOUT_REAL_CP"] = tool(t, "cp")
+			env["CHECKOUT_COPY_SUFFIX"] = "packages/app/node_modules"
+			installer := start(t, env, []*os.File{write, gate}, "bash", os.Getenv("WITH_TOOLS_SCRIPT"), "true")
+			write.Close()
+			gate.Close()
+			pidText, partial, ok := strings.Cut(receive(t, lines(events)), " ")
+			if !ok {
+				t.Fatal("copy barrier did not report its process and destination")
+			}
+			pid, err := strconv.Atoi(pidText)
+			if err != nil {
+				t.Fatal(err)
+			}
+			relative, err := filepath.Rel(filepath.Dir(f.root), partial)
+			stageName, _, _ := strings.Cut(relative, string(filepath.Separator))
+			if err != nil || !strings.HasPrefix(stageName, ".node_modules.") {
+				t.Errorf("workspace copy was not staged beside the checkout: %s: %v", partial, err)
+			}
+			if got := read(t, filepath.Join(partial, "dependency")); got != required["dependency"] {
+				t.Fatalf("partial copy = %q", got)
+			}
+			if _, err := os.Lstat(filepath.Join(partial, "required/index.js")); !os.IsNotExist(err) {
+				t.Fatalf("copy barrier did not interrupt an incomplete copy: %v", err)
+			}
+			if mode == "interrupted" {
+				if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := release.Write([]byte("g")); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-installer.done:
+				wantStatus := 27
+				if mode == "interrupted" {
+					wantStatus = 128 + int(syscall.SIGTERM)
+				}
+				var exit *exec.ExitError
+				if !errors.As(installer.err, &exit) || exit.ExitCode() != wantStatus {
+					t.Fatalf("copy failure = %v, want exit %d\n%s", installer.err, wantStatus, installer.out.String())
+				}
+				t.Logf("%s copy: %v\n%s", mode, installer.err, installer.out.String())
+			case <-time.After(20 * time.Second):
+				t.Fatal("installer did not observe the failed copy")
+			}
+			for _, path := range []string{"node_modules", "packages/app/node_modules"} {
+				if _, err := os.Lstat(filepath.Join(f.root, path)); !os.IsNotExist(err) {
+					t.Errorf("incomplete final path %s survived: %v", path, err)
+				}
+			}
+			if _, err := os.Lstat(partial); !os.IsNotExist(err) {
+				t.Errorf("unpublished copy remains: %v", err)
+			}
+			start(t, f.installEnv(), nil, "bash", os.Getenv("WITH_TOOLS_SCRIPT"), "true").wait(t)
+			for path, want := range required {
+				if got := read(t, filepath.Join(f.root, "packages/app/node_modules", path)); got != want {
+					t.Fatalf("retry file %s = %q, want %q", path, got, want)
+				}
+			}
+			link := filepath.Join(f.root, "packages/app/node_modules/store-link")
+			if got, err := os.Readlink(link); err != nil || got != storeLink {
+				t.Fatalf("workspace store link = %q: %v", got, err)
+			}
+			if got := read(t, link); got != "store\n" {
+				t.Fatalf("workspace store link bytes = %q", got)
+			}
+			after, err := os.Stat(filepath.Join(f.root, "packages/kept/node_modules"))
+			if err != nil || !os.SameFile(kept, after) {
+				t.Fatalf("developer workspace replaced: %v", err)
+			}
+			if got := read(t, filepath.Join(f.root, "packages/kept/node_modules/dependency")); got != "developer's workspace\n" {
+				t.Fatalf("developer workspace = %q", got)
+			}
+			if got := read(t, filepath.Join(f.root, "node_modules/package/index.js")); got != "package\n" {
+				t.Fatalf("retry root package = %q", got)
+			}
+			if got := read(t, filepath.Join(f.root, "node_modules/.bun/package/index.js")); got != "store\n" {
+				t.Fatalf("retry store = %q, want store contents from the declared archive", got)
+			}
+		})
+	}
+}
+
+func TestCheckoutPreservesPublishedWorkspaceOnFailure(t *testing.T) {
+	f := makeFixture(t)
+	events, write, gate, release := gates(t)
+	installer := start(t, f.publicationBarrierEnv(t), []*os.File{write, gate}, "bash", os.Getenv("WITH_TOOLS_SCRIPT"), "true")
+	write.Close()
+	gate.Close()
+	staged := filepath.Clean(receive(t, lines(events)))
+	workspace := filepath.Join(f.root, "packages/app/node_modules")
+	before, err := os.Stat(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove only this fixture's unpublished root to make the actual helper's rename fail.
+	if err := os.RemoveAll(filepath.Join(staged, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := release.Write([]byte("g")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-installer.done:
+		var exit *exec.ExitError
+		if !errors.As(installer.err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("publication failure = %v\n%s", installer.err, installer.out.String())
+		}
+		t.Logf("actual renamer refused missing source: %v\n%s", installer.err, installer.out.String())
+	case <-time.After(20 * time.Second):
+		t.Fatal("installer did not observe the failed publication")
+	}
+	if _, err := os.Lstat(staged); !os.IsNotExist(err) {
+		t.Fatalf("unpublished staging remains: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.root, "node_modules")); !os.IsNotExist(err) {
+		t.Fatalf("failed publication created root install: %v", err)
+	}
+	if got := read(t, filepath.Join(workspace, "dependency")); got != "workspace\n" {
+		t.Fatalf("published workspace changed: %q", got)
+	}
+	start(t, f.installEnv(), nil, "bash", os.Getenv("WITH_TOOLS_SCRIPT"), "true").wait(t)
+	after, err := os.Stat(workspace)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("retry replaced published workspace: %v", err)
+	}
+	if got := read(t, filepath.Join(f.root, "node_modules/package/index.js")); got != "package\n" {
+		t.Fatalf("retry root package = %q", got)
+	}
+	if got := read(t, filepath.Join(f.root, "packages/kept/node_modules/dependency")); got != "developer's workspace\n" {
+		t.Fatalf("developer workspace changed: %q", got)
+	}
+}
+
+func helperCopyRefusal() error {
+	switch filepath.Base(os.Args[0]) {
+	case "publish-barrier", "cp", "python3":
+		return fmt.Errorf("a checkout helper cannot start another test copy")
+	}
+	return nil
+}
+
+func TestCheckoutHelperCopyRefusal(t *testing.T) {
+	original := os.Args
+	defer func() { os.Args = original }()
+	for _, name := range []string{"publish-barrier", "cp", "python3"} {
+		os.Args = []string{name}
+		if helperCopyRefusal() == nil {
+			t.Fatalf("accepted helper role %s", name)
+		}
+	}
+	os.Args = []string{"checkout.test"}
+	if err := helperCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckoutHelperRole(t *testing.T) {
+	p := start(t, nil, nil, filepath.Join(helper(t, "publish-barrier"), "publish-barrier"), "-h")
+	select {
+	case <-p.done:
+		var exit *exec.ExitError
+		if !errors.As(p.err, &exit) || exit.ExitCode() != 3 {
+			t.Fatalf("helper role did not intercept testing flags: %v\n%s", p.err, p.out.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("helper role did not exit")
 	}
 }

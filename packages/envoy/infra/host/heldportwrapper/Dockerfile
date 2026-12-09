@@ -2,16 +2,18 @@
 # image BASE names, with this directory's wrapper as its envoy-listener and the real listener moved
 # to /usr/local/libexec/envoy-listener, where the wrapper executes it on the socket the test holds.
 # The user, entrypoint, healthcheck and curl stay the smoke image's. Build context is the repository
-# root, read through Dockerfile.dockerignore beside this file:
+# root, read through Dockerfile.dockerignore beside this file. The native archive action extracts
+# the smoke archive as an OCI layout and passes its manifest digest with:
 #
-#   docker buildx build --load --build-arg BASE=legion-envoy-smoke:local \
-#     -t legion-envoy-smoke-heldport:local -f packages/envoy/infra/host/heldportwrapper/Dockerfile .
+#   --build-context smoke_base=oci-layout:///path/to/layout@sha256:<manifest> --build-arg BASE=smoke_base
+#
+# Both FROM instructions and COPY --from=base therefore read the same pinned smoke output.
+# A manual build can still supply BASE as an explicitly built local image.
 ARG BASE
 
 FROM ${BASE} AS base
 
-# Go version must match packages/envoy/infra/go.mod. The smoke image builds on the same image, so
-# the envoy-smoke job has pulled it already.
+# Go version must match packages/envoy/infra/go.mod. The smoke recipe uses the same pinned image.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS wrapper
 

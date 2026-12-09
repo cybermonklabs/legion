@@ -15,9 +15,30 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The remote cache decides which requested targets run, with the same flags and keys in each event.
   `.github/ci-notes/ci.md` lists the lanes, their request rules and the cache contract.
 
-- Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
-  Each finding that a pull request adds fails its `lint` job, and a pull request that fails `lint` cannot merge.
-  `.github/ci-notes/ci.md` says how the census and ShellCheck work.
+- A pull request that fails the `lint` job cannot merge.
+  The job runs eight checks as native Bazel test targets, and `.github/ci/configurations.json` is the one catalog that requests them:
+
+  - `//.github/scripts:quality_class_check`, the census, refuses a tracked path with no class, the attribute `quality-class` of the root `.gitattributes`.
+
+  - `//.github/scripts:biome_tree_check` refuses a Biome error and a file too large for Biome to read.
+
+  - `//.github/scripts:gofmt_check` refuses a Go file that gofmt would rewrite, in `packages/daemon`, in `tools` or among the three loose Go files `.github/ci-notes/ci.md` names.
+
+  - `//.github/scripts:actionlint` refuses an actionlint finding in a workflow file, a ShellCheck warning in a `run:` script among them.
+
+  - `//scripts:bun_test_semantic_line_breaks_guides` refuses a guide that breaks a layout rule of `scripts/semantic-line-breaks.ts`, such as one sentence per line.
+
+  - `//:check_tool_pins` refuses a lint check whose tool is not the pinned one.
+
+  - `//.github/scripts:shellcheck_check` refuses a ShellCheck error in a shell file the change adds or edits.
+
+  - `//.github/scripts:dispatch_envoy_boundary` refuses an import, or a use of the bus client's raw NATS handles, that `packages/envoy/.golangci-boundaries.yml` denies Dispatch's server.
+
+  The `lint` configuration requests the first six.
+  The `lint-base` configuration requests the last two, which read the base: on a pull request ShellCheck reads only the shell files the change adds or edits, and the boundary chooses its mode from the first parent of the checked-out commit.
+  The tools' pins are rows of `.github/ci-tools.yaml`, which `ci_tool` (`bazel/tools/repositories.bzl`) reads, the JavaScript tools are in `package.json` with the frozen `bun.lock`, and Go is the SDK that `go.work` and `MODULE.bazel.lock` select.
+  Before Bazel runs, the job's step `.github/scripts/ci-lint-inputs.sh` runs `lint-inputs collect`, which writes the committed files and the comparison facts that the targets read.
+  `.github/ci-notes/ci.md`, "What the lint job runs", says how each check works, and `README.md`, "Development", how to run them.
 
 - A pull request labelled `priority` merges first: the `priority-conflicts` check fails any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue.
   When it names one, wait for that pull request to merge, then merge `main` and resolve the conflict.

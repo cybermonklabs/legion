@@ -1,10 +1,10 @@
 # golangci-lint's configuration for the boundaries of this module's code. The lint-base
 # configuration's //.github/scripts:dispatch_envoy_boundary target runs it from this directory,
-# with the pinned golangci-lint:
+# with the pinned golangci-lint over the patterns dispatch-modules prints, as this command does:
 #
 #   golangci-lint run -c .golangci-boundaries.yml $(go run ./cmd/dispatch-modules patterns)
 #
-# Any finding fails the task, and with it the lint job (.github/ci-notes/ci.md, "Dispatch reaches
+# Any finding fails the target, and with it the lint job (.github/ci-notes/ci.md, "Dispatch reaches
 # Envoy through public packages").
 #
 # It holds two rule sets.

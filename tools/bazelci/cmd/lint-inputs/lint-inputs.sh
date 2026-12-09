@@ -1192,6 +1192,26 @@ payload_tool() {
   printf '%s/%s\n' "$payload_root" "$file"
 }
 
+# payload_scratch_base: the first of TMPDIR and /tmp whose path, as given and resolved, holds no
+# name of Biome's DEFAULT_SCANNER_IGNORE_ENTRIES (crates/biome_configuration/src/lib.rs). Biome's
+# scanner skips every path under such a name and loads no nested biome.json there, so a workspace
+# below Bazel's default Linux output root, ~/.cache/bazel, would check packages/claude-envoy and
+# packages/test-fixtures with the root configuration alone.
+payload_scratch_base() {
+  local base physical
+  for base in "${TMPDIR:-}" /tmp; do
+    case "$base" in /*) ;; *) continue ;; esac
+    physical=$(cd "$base" 2>/dev/null && pwd -P) || continue
+    case "$base/:$physical/" in
+      */.cache/* | */.git/* | */.hg/* | */.netlify/* | */.output/* | */.svn/* | */.yarn/* | \
+        */.timestamp/* | */.turbo/* | */.vercel/* | */.DS_Store/*) continue ;;
+    esac
+    printf '%s\n' "$base"
+    return 0
+  done
+  die "native payload: neither TMPDIR nor /tmp is a directory whose path Biome's scanner reads whole"
+}
+
 cmd_payload() {
   [ "$#" -eq 1 ] || die "payload requires SPEC"
   local payload_root=$PWD payload_spec="$PWD/$1"
@@ -1200,7 +1220,9 @@ cmd_payload() {
   local kind tree scratch install
   kind=$(jq -er '.check' "$payload_spec")
   tree=$(jq -er '.files["tree.tar"]' "$payload_spec")
-  scratch=$(mktemp -d "$TMPDIR/native-payload.XXXXXX")
+  local scratch_base
+  scratch_base=$(payload_scratch_base) || exit 2
+  scratch=$(mktemp -d "$scratch_base/native-payload.XXXXXX")
   # The EXIT trap runs after this function's locals are gone, so it reads a global copy.
   payload_scratch=$scratch
   trap 'rm -rf -- "$payload_scratch"' EXIT

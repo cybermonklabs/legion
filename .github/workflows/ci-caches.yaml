@@ -42,88 +42,6 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  # go-notices: the build of .github/scripts/go-release-notices.sh on lint's runner, which
-  # setup-bazel restores into ci.yaml's lint job on every run, under that restore's key and paths.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
-  notices:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04-arm
-    # The notices build is the long one: it writes the notices of, and cross-compiles, every
-    # release target of three modules on a cold module cache.
-    timeout-minutes: 90
-    outputs:
-      # The key this job saved, named by its architecture as the other fills' outputs are.
-      go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # Bazel and its repository cache, as the go-modules job sets them up: no go-* entry restored,
-      # no remote cache and no Go SDK step of setup-bazel's.
-      - uses: ./.github/actions/setup-bazel
-        with:
-          restore-disk-cache: 'false'
-          restore-fills: 'false'
-
-      # The Go SDK Bazel fetched, as the go-modules job takes it, and its version as setup-bazel's
-      # Go SDK step gives it, so the key below is setup-bazel's restore's. The steps after it read
-      # the entry's ~/go/pkg/mod and ~/.cache/go-build as GOMODCACHE and GOCACHE, in place of
-      # setup-bazel's /tmp/legion-bazel ones, which this step's go reads.
-      - id: go-sdk
-        name: Put the Go SDK Bazel fetched on PATH, and the entry's caches in GOMODCACHE and GOCACHE
-        run: |
-          set -euo pipefail
-          goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
-          goversion=$("$goroot/bin/go" env GOVERSION)
-          version=${goversion#go}
-          echo "go-version=${version%% *}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "GOROOT=$goroot" "GOMODCACHE=$HOME/go/pkg/mod" "GOCACHE=$HOME/.cache/go-build" >> "$GITHUB_ENV"
-          echo "$goroot/bin" >> "$GITHUB_PATH"
-
-      # The newest entry of the family, which the script below builds on, in the paths of
-      # setup-bazel's go-notices restore, in its order.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-notices
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-            ~/.cache/legion
-          key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.go-sdk.outputs.go-version }}
-          restore-keys: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.go-sdk.outputs.go-version }}-
-
-      # why: .github/ci-notes/ci-caches.md#why-each-fill-keeps-only-what-its-own-build-used
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-notices-working-set"
-
-      # Lint's script, not a copy of its loops, so every release target is warmed here too.
-      # This non-Bazel caller keeps the helper's cached host build. An empty XDG_CACHE_HOME
-      # makes it rebuild go-licenses, so the working set keeps those compiles. The Bazel
-      # notices target instead holds //tools:go_licenses as a declared tool.
-      - name: Write every Go release archive's third-party notices and cross-build the commands
-        env:
-          XDG_CACHE_HOME: ${{ runner.temp }}/go-notices-xdg-cache
-        run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
-
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-notices-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-            ~/.cache/legion
-          key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.go-sdk.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
-
   # go-envoy: the listener and natsd, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
@@ -292,13 +210,12 @@ jobs:
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [notices, envoy, envoy-test]
+    needs: [envoy, envoy-test]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { job: notices, family: go-notices, arch: arm64 }
           - { job: envoy, family: go-envoy, arch: x64 }
           - { job: envoy, family: go-envoy, arch: arm64 }
           - { job: envoy-test, family: go-envoy-test, arch: x64 }

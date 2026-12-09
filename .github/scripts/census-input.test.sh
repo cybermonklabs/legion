@@ -4,7 +4,7 @@
 # Usage: LINT_INPUTS_BIN=<built lint-inputs> bash census-input.test.sh
 set -euo pipefail
 while read -r name; do unset "$name"; done < <(compgen -e GIT_)
-unset MISE_AFFECTED_BASE BUILD_WORKSPACE_DIRECTORY
+unset BUILD_WORKSPACE_DIRECTORY
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/test-lib.sh"

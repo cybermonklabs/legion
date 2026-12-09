@@ -1,6 +1,7 @@
 package pins
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,54 @@ func TestNoWorkerArgHoldsAPinOfARow(t *testing.T) {
 	}
 	t.Errorf("%d ARG defaults of %s hold a pin that a pin source holds; drop each default, and pass the value with bazel-pins build-args:\n%s",
 		len(findings), DockerfilePath, strings.Join(lines, "\n"))
+}
+
+// browserDockerfilePath is the browser image's Dockerfile, from the repository's root.
+const browserDockerfilePath = ".github/docker/browser.Dockerfile"
+
+// The browser image checks the apt.postgresql.org key the worker image checks, against the
+// default of its own ARG PGDG_KEY_SHA256, and that default is the pgdg-key row's digest.
+// Stages redeclare the ARG without a default to read the global value; any line with a default
+// sets a value, so exactly one may carry one: the global ARG, holding the row's digest.
+// The recipe hash identifies the image, including its Dockerfile path, context, build workflow
+// and shared build/probe helper. Native input keys decide candidate execution.
+// browser-image-publish.yaml builds and publishes changed recipes on main.
+func TestBrowserImageKeyIsThePgdgKeyRow(t *testing.T) {
+	row, ok := RowNamed(ParseRows(readTree(t, CIToolsPath)), "pgdg-key")
+	if !ok || row.Fields["digest"] == "" {
+		t.Fatalf("%s holds no pgdg-key row with a digest", CIToolsPath)
+	}
+	var defaults []Arg
+	for _, arg := range DockerfileArgs(readTree(t, browserDockerfilePath)) {
+		if arg.Name == "PGDG_KEY_SHA256" && arg.HasDefault {
+			defaults = append(defaults, arg)
+		}
+	}
+	if len(defaults) != 1 || !defaults[0].Global || defaults[0].Default != row.Fields["digest"] {
+		t.Errorf("%s gives ARG PGDG_KEY_SHA256 the defaults %+v, and the pgdg-key row of %s (line %d) holds the digest %s: write that digest as the one default, on the global ARG, and redeclare it in a stage without a default",
+			browserDockerfilePath, defaults, CIToolsPath, row.Line, row.Fields["digest"])
+	}
+}
+
+func TestBrowserPackageLockMatchesBaseImage(t *testing.T) {
+	const lockPath = ".github/docker/browser-packages.lock.json"
+	var lock struct {
+		BaseImage string `json:"base_image"`
+	}
+	if err := json.Unmarshal([]byte(readTree(t, lockPath)), &lock); err != nil {
+		t.Fatal(err)
+	}
+	var base string
+	for _, line := range strings.Split(readTree(t, browserDockerfilePath), "\n") {
+		words := strings.Fields(line)
+		if len(words) >= 2 && strings.EqualFold(words[0], "FROM") {
+			base = words[1]
+		}
+	}
+	if base == "" || lock.BaseImage != base {
+		t.Fatalf("%s base_image = %q, want final FROM %q of %s; resolve the package closure against the new base",
+			lockPath, lock.BaseImage, base, browserDockerfilePath)
+	}
 }
 
 // The inventory reads a tool from an ARG's name, and a row or MODULE.bazel names it.

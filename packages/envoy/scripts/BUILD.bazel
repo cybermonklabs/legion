@@ -1,6 +1,7 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("//bazel/dispatch:defs.bzl", "dispatch_build")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:host.bzl", "host_go_harness")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
@@ -145,6 +146,15 @@ harness_test(
     ],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the version-read test for
+# lib/dispatch-export.sh, which near-copy-replay.sh and related-recall.sh share (the real curl
+# against a fake Dispatch in Python on 127.0.0.1; no stack).
+harness_test(
+    name = "dispatch_export_test",
+    src = "dispatch-export.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the stack and broker-start test for
 # lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and
 # judge-check.sh's result (a stand-in broker; no stack). A case reads the policy loader's source.
@@ -281,7 +291,7 @@ go_srcs(
 # requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest packages,
 # which the go of the Go SDK the target holds builds in the checkout, as the sibling
 # forced_order_*_test targets run it. That go is first on its PATH (bazel/tools/defs.bzl).
-harness_test(
+host_go_harness(
     name = "forced_order_test",
     timeout = "long",
     src = "forced-order.test.sh",
@@ -327,11 +337,11 @@ harness_test(
     data = [
         ":e2e_local_go_srcs",
         ":files",
-        "//:bun_frozen_install_inputs",
         "//:go_work",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
+        "//scripts:package_fields",
     ],
     tags = [
         "no-sandbox",
@@ -361,11 +371,11 @@ step_test(
     data = [
         ":e2e_local_go_srcs",
         ":files",
-        "//:bun_frozen_install_inputs",
         "//:go_work",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
+        "//scripts:package_fields",
     ],
     directory = "packages/envoy",
     tags = [
@@ -528,6 +538,13 @@ exports_files(
     ],
 )
 
+# The Dispatch processes test runs the script's registration check.
+# keep
+exports_files(
+    ["excerpt-writes.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
+)
+
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
 # forced-order.sh copies nats-server out of the module cache, patches it with
 # internal/testnats/testdata/hooked and runs `go test -tags odatrace -race` of the packages against
@@ -543,7 +560,7 @@ exports_files(
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing).
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_daemon_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -571,7 +588,7 @@ harness_test(
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_daemon_v2_15_3_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -601,7 +618,7 @@ harness_test(
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_linked_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -634,7 +651,7 @@ harness_test(
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_v2_15_3_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -671,7 +688,7 @@ harness_test(
 # forced-order targets, as main's forced-order step for 2.10.29 ran it: beside three -race builds
 # and runs on four CPUs, a read of a consumer's state file came back empty.
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_v2_10_29_test",
     timeout = "long",
     src = "forced-order.sh",

@@ -7,10 +7,10 @@
  *  - `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest the caller names: a
  *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
  *    CI target that runs the suite on the runner rather than in the browser image - the `visual`,
- *    `multiprocess`, `embedder` and `ask-card` targets and the two-build browser targets (the
- *    configuration `x86-64-two-builds-browser` of `.github/ci/configurations.json`, which passes
- *    the digest as a fixed `--test_env`) - since the binaries of an image a job does not run in
- *    are no route for it.
+ *    `multiprocess`, `embedder` and `ask-card` jobs of `.github/workflows/dispatch-browser.yaml`
+ *    and the two-build browser targets (the configuration `x86-64-two-builds-browser` of
+ *    `.github/ci/configurations.json`, which passes the digest as a fixed `--test_env`) - since
+ *    the binaries of an image a job does not run in are no route for it.
  *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
  *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
  *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and

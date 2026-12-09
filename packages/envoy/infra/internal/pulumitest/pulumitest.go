@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/imageoutput"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -50,16 +51,18 @@ const DockerPluginVersion = "4.11.0"
 // release names it.
 const dockerPluginTarball = "pulumi-resource-docker-v" + DockerPluginVersion + "-linux-amd64.tar.gz"
 
-// HeldPortImage returns ENVOY_SMOKE_HELD_PORT_IMAGE, the already-built image a live test runs: the
-// smoke image with host/heldportwrapper as its envoy-listener, which serves on the socket HoldPort
-// holds for the container's port. Unset, it fails the test at once and prints the build commands:
-// a build inside go test spends the test's deadline (LEGION-361), so no live test ever builds an
-// image itself.
+var loadHeldPortImage = sync.OnceValues(func() (string, error) {
+	return imageoutput.FromEnv("ENVOY_SMOKE_HELD_PORT_IMAGE")
+})
+
+// HeldPortImage loads the declared archive on this runner once and returns its config-derived
+// reference. Outside Bazel it uses the caller's explicitly supplied, already-built image.
+// The wrapper serves on the socket HoldPort holds; no live test builds an image itself.
 func HeldPortImage(t testing.TB) string {
 	t.Helper()
-	image := os.Getenv("ENVOY_SMOKE_HELD_PORT_IMAGE")
-	if image == "" {
-		t.Fatal("ENVOY_SMOKE_HELD_PORT_IMAGE is unset, and this test never builds the image itself.\n" + localRun)
+	image, err := loadHeldPortImage()
+	if err != nil {
+		t.Fatal(err.Error() + "\n" + localRun)
 	}
 	return image
 }

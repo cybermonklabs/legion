@@ -6,8 +6,9 @@
 # list and names it, the head's graph lists the tests of each target of a pattern set of
 # .github/ci/configurations.json under the race flag its configuration's flags give, with a line
 # for each job that runs in a merge group, a configurations file the head's list cannot read is
-# refused, and --compare passes when every test is held, fails naming a test no target of a unit
-# holds, and lists a test the head deleted with its reason.
+# refused, manual targets require a configuration-wide explicit label, build-only holders prove
+# compilation but not execution, and --compare passes when every test is held, fails naming a
+# test no target of a unit holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -425,6 +426,67 @@ check "an exempt job has one" "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}CI_
 check "a test file a step of a job that runs on every change names is that job's" \
   "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
 
+echo "case: target-tag queries match whole Bazel tag-list elements"
+status=0
+python3 - "$script_dir" <<'PY' || status=$?
+import re
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from bazel_patterns import expression
+
+text = expression(["//packages/daemon/cmd/legion:all"], "release-cross-build")
+match = re.fullmatch(r'attr\(tags, "([^"]+)", "//packages/daemon/cmd/legion:all"\)', text)
+if not match:
+    raise AssertionError(f"expected a tag filter over the requested target, got {text!r}")
+pattern = re.compile(match[1])
+for tags, want in [
+    ("[release-cross-build]", True),
+    ("[manual, release-cross-build]", True),
+    ("[release-cross-build, manual]", True),
+    ("[a, release-cross-build, b]", True),
+    ("[]", False),
+    ("[manual]", False),
+    ("[release-cross-build-extra]", False),
+    ("[extra-release-cross-build]", False),
+    ("[release-cross-build_extra]", False),
+    ("[extra_release-cross-build]", False),
+    ("[release-cross-build.v2]", False),
+    ("[v2.release-cross-build]", False),
+    ("[release-cross-build:1]", False),
+    ("[foo/release-cross-build]", False),
+]:
+    got = bool(pattern.search(tags))
+    if got != want:
+        raise AssertionError(f"{text!r} matches {tags!r} = {got}; want {want}")
+PY
+check "the emitted target-tag regex accepts exact tags and rejects near-misses" "$(is "$status" 0)"
+
+echo "case: executed test sets keep coverage beside tagged and untagged build sets"
+build_root="$work/root-build-only"
+cp -r "$root" "$build_root"
+jq '.configurations[1].pattern_sets[0].patterns |=
+      map(select(. != "//tools/..." and . != "//packages/daemon/internal/supervise:supervise_table_pins_test")) |
+    .configurations += [{
+      name: "arm64-release-builds", architecture: "arm64", job: "shard",
+      command: "build", flags: ["--test_timeout=900"],
+      pattern_sets: [
+        {from: "release/builds", target_tag: "release-cross-build", patterns: ["//tools/..."]},
+        {from: "release/compile-only", patterns: ["//packages/daemon/internal/supervise:supervise_table_pins_test"]}
+      ]
+    }]' \
+  "$root/.github/ci/configurations.json" > "$build_root/.github/ci/configurations.json"
+status=0
+build_list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$build_root" 2> "$work/err") || status=$?
+check "the mixed test/build configurations read successfully" "$(is "$status" 0)"
+check "the untagged test set retains execution coverage" \
+  "$(has "$build_list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test")"
+check "the tagged build set gives its matching test no execution credit" \
+  "$(has "$build_list" "target${tab}//tools/moves/registry:registry_test${tab}no-unit${tab}a test target in no job's unit")"
+check "the untagged build set also gives its test no execution credit" \
+  "$(has "$build_list" "target${tab}//packages/daemon/internal/supervise:supervise_table_pins_test${tab}no-unit${tab}a test target in no job's unit")"
+
 # odd_configurations <name> <from> <patterns JSON>: a copy of the checkout above whose
 # configurations file holds one configuration with one pattern set.
 odd_configurations() {
@@ -460,6 +522,168 @@ BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl"
   python3 "$tool" --from-graph --root "$work/root-no-configurations" > /dev/null 2> "$work/err" || status=$?
 check "exits 2" "$(is "$status" 2)"
 check "  naming the file" "$(contains "$(cat "$work/err")" "coverage-list: .github/ci/configurations.json cannot be read")"
+
+# Both proof readers over the same graph: one manual test, one ordinary test with a different
+# tag containing "manual", and an explicitly requested manual compile-only target.
+root="$work/root-controls"
+mkdir -p "$root/.github/ci" "$root/.github/workflows" "$root/.github/scripts" "$root/bazel"
+cp "$script_dir/../.github/scripts/ci-bazel-jobs.test.sh" "$script_dir/../.github/scripts/test-lib.sh" "$root/.github/scripts/"
+cp "$script_dir/bazel_patterns.py" "$root/bazel/"
+cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/"
+for package in manual plain compile; do
+  mkdir -p "$root/$package"
+  printf 'package %s\n\nfunc TestHeld(t *testing.T) {}\n' "$package" > "$root/$package/held_test.go"
+done
+cat > "$work/control-query.jsonl" <<'JSON'
+{"type":"RULE","rule":{"name":"//manual:manual","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//plain:plain_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["no-sandbox","not-manual"]}]}}
+{"type":"RULE","rule":{"name":"//compile:compile_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual"]}]}}
+JSON
+cat > "$work/control-bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
+format=label
+text=""
+for arg in "$@"; do
+  case $arg in
+    --output=*) format=${arg#--output=} ;;
+    --query_file=*) text=$(cat "${arg#--query_file=}") ;;
+  esac
+done
+printf '%s\n' "$text" >> "$STUB_LOG"
+if [ "$format" = streamed_jsonproto ]; then
+  cat "$STUB_QUERY"
+elif [ "$text" = 'tests("//suite:all_tests")' ]; then
+  printf '%s\n' '//manual:manual' '//plain:plain_test'
+else
+  echo "stand-in bazel: unsupported query $text" >&2
+  exit 2
+fi
+if [ -n "${STUB_FAIL_QUERY:-}" ] && [[ "$text" == *"$STUB_FAIL_QUERY"* ]]; then
+  echo "ERROR: unreadable control query" >&2
+  exit 1
+fi
+STUB
+chmod +x "$work/control-bazel"
+printf 'go\tmanual tags=- race=off\ttext-checks\tpreviously executed\n' > "$work/manual-run.list"
+printf 'go\tplain tags=- race=off\ttext-checks\tpreviously executed\n' > "$work/plain-run.list"
+
+# control_configuration <command> <pattern sets JSON>: the compile-only target stays required
+# independently of the command used for the tests.
+control_configuration() {
+  jq -n --arg command "$1" --argjson sets "$2" \
+    '{configurations: [
+      {name: "compile", command: "build", pattern_sets: [{from: "text-checks/compile", patterns: ["//compile:compile_test"]}]},
+      {name: "control", command: $command, pattern_sets: $sets}]}' > "$root/.github/ci/configurations.json"
+}
+control_graph() {
+  status=0
+  BAZEL="$work/control-bazel" STUB_LOG="$work/control.log" STUB_QUERY="$work/control-query.jsonl" \
+    python3 "$tool" --from-graph --root "$root" > "$work/control-head.list" 2> "$work/err" || status=$?
+}
+control_compare() {
+  status=0
+  out=$(python3 "$tool" --compare "$work/$1-run.list" "$work/control-head.list" --root "$root") || status=$?
+}
+control_inventory() {
+  status=0
+  out=$(BAZEL="$work/control-bazel" STUB_LOG="$work/control.log" STUB_QUERY="$work/control-query.jsonl" \
+    bash "$root/.github/scripts/ci-bazel-jobs.test.sh" every-test-target-in-a-configuration 2>&1) || status=$?
+}
+
+echo "case: a manual target held only by a wildcard is MISSING in both proofs"
+for wildcard in //... //manual/... //manual:all //manual:\* //manual:all-targets; do
+  control_configuration test "[{\"from\":\"text-checks/wildcard\",\"patterns\":[\"$wildcard\",\"//plain:plain_test\"]}]"
+  control_graph
+  check "$wildcard: graph is readable" "$(is "$status" 0)"
+  control_compare manual
+  check "$wildcard: a previously executed manual test is MISSING" "$(is "$status:$(contains "$out" "^MISSING${tab}go${tab}manual tags=")" 1:true)"
+  control_compare plain
+  check "$wildcard: another tag containing manual is not filtered" "$(is "$status" 0)"
+  control_inventory
+  check "$wildcard: inventory refuses the unrequested manual target" "$(is "$status:$(contains "$out" '//manual:manual: no pattern')" 1:true)"
+  check "$wildcard: explicit compile-only target is still held" "$(lacks "$out" '//compile:compile_test: no pattern')"
+done
+
+echo "case: explicit manual labels apply across all sets of one configuration"
+control_configuration test '[{"from":"text-checks/wildcard","patterns":["//..."]},{"from":"text-checks/named","patterns":["//manual"]}]'
+control_graph
+check "graph is readable" "$(is "$status" 0)"
+check "the wildcard unit holds the manual target named by another set" \
+  "$(has "$(cat "$work/control-head.list")" "go${tab}manual tags=- race=off${tab}text-checks/wildcard${tab}//manual:manual")"
+control_compare manual
+check "the explicitly named manual target remains held" "$(is "$status" 0)"
+control_inventory
+check "the required inventory keeps explicit manual and compile-only targets" "$(is "$status" 0)"
+
+echo "case: an explicit manual label in another configuration does not enable the wildcard"
+control_configuration test '[{"from":"text-checks/wildcard","patterns":["//..."]}]'
+jq '.configurations += [{name: "other", command: "build", pattern_sets: [{from: "text-checks/other", patterns: ["//manual"]}]}]' \
+  "$root/.github/ci/configurations.json" > "$work/control-config.json"
+cp "$work/control-config.json" "$root/.github/ci/configurations.json"
+control_graph
+check "graph is readable" "$(is "$status" 0)"
+control_compare manual
+check "a named build holder does not execute the wildcard's manual test" "$(is "$status" 1)"
+control_inventory
+check "both configurations still contribute their required compile and test labels" "$(is "$status" 0)"
+
+echo "case: a build-only configuration does not cover a previously executed test"
+control_configuration build '[{"from":"text-checks/build","patterns":["//...","//manual"]}]'
+control_graph
+check "graph is readable" "$(is "$status" 0)"
+control_compare plain
+check "a previously run ordinary test is MISSING" "$(is "$status:$(contains "$out" "^MISSING${tab}go${tab}plain tags=")" 1:true)"
+control_compare manual
+check "naming a manual target for compilation does not execute it" "$(is "$status" 1)"
+control_inventory
+check "build-only explicit targets remain in the required inventory" "$(is "$status" 0)"
+jq 'del(.configurations[0])' "$root/.github/ci/configurations.json" > "$work/control-config.json"
+cp "$work/control-config.json" "$root/.github/ci/configurations.json"
+control_inventory
+check "removing the compile-only request fails the inventory" "$(is "$status" 1)"
+check "the missing compile-only label is named" "$(contains "$out" '//compile:compile_test: no pattern')"
+
+echo "case: negatives preserve ordering and cannot name a manual target"
+control_configuration test '[{"from":"text-checks/ordered","patterns":["//...","-//manual:manual","-//plain:plain_test","//plain:plain_test"]}]'
+control_graph
+check "graph is readable" "$(is "$status" 0)"
+control_compare plain
+check "a positive after a negative restores the ordinary test" "$(is "$status" 0)"
+control_compare manual
+check "a negative label is no explicit manual request" "$(is "$status" 1)"
+control_configuration test '[{"from":"text-checks/ordered","patterns":["//manual","//plain:plain_test","-//manual:manual"]}]'
+control_graph
+control_compare manual
+check "a later negative removes even an explicit manual label" "$(is "$status" 1)"
+control_inventory
+check "the inventory also keeps the later subtraction" "$(is "$status" 1)"
+
+echo "case: a test suite falls back to Bazel without bypassing the manual rule"
+control_configuration test '[{"from":"text-checks/suite","patterns":["//suite:all_tests"]}]'
+control_graph
+check "the suite query is readable" "$(is "$status" 0)"
+control_compare plain
+check "the suite holds its ordinary test" "$(is "$status" 0)"
+control_compare manual
+check "the suite alone does not explicitly request its manual member" "$(is "$status" 1)"
+control_inventory
+check "the inventory also refuses the suite's unnamed manual member" "$(is "$status" 1)"
+export STUB_FAIL_QUERY=//suite:all_tests
+control_graph
+check "a failed suite query with valid rows refuses the graph" "$(is "$status" 2)"
+check "the graph names the unreadable query" "$(contains "$(cat "$work/err")" 'unreadable control query')"
+control_inventory
+check "a failed suite query also refuses the inventory" "$(is "$status" 1)"
+check "the inventory names the unreadable query" "$(contains "$out" 'unreadable control query')"
+export STUB_FAIL_QUERY='tests(//...)'
+control_inventory
+check "unreadable manual tags cannot pass the inventory" "$(is "$status" 1)"
+export STUB_FAIL_QUERY='tests("//...")'
+control_graph
+check "an unreadable streamed rule list cannot prove coverage" "$(is "$status" 2)"
+unset STUB_FAIL_QUERY
 
 # --------------------------------------------------------------------------------- --compare
 

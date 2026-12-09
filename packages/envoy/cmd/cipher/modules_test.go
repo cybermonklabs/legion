@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/cmd/cipher/builds"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -249,10 +249,14 @@ func TestTheAgentSecretsBinaryLinksItsListedModules(t *testing.T) {
 // once.
 func TestTheAgentSecretsBinaryBuildsWithoutThePrompt(t *testing.T) {
 	t.Parallel()
-	for _, target := range []struct{ goos, goarch string }{{"windows", "amd64"}, {"freebsd", "amd64"}, {"linux", "386"}} {
-		t.Run(target.goos+"/"+target.goarch, func(t *testing.T) {
+	cases, err := builds.For(t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range cases {
+		t.Run(target.Name, func(t *testing.T) {
 			t.Parallel()
-			cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.goos, "GOARCH="+target.goarch)})
+			cmdtest.BuildCommand(t, target.Command())
 		})
 	}
 }
@@ -279,13 +283,18 @@ func TestABuildWithoutAStoreLinksNoneOfItsSDK(t *testing.T) {
 	// under CGO_ENABLED=0 GOOS=linux, such as a dev box's first run, compiles those packages once:
 	// the first tagged build compiles them, and the later builds reuse them. At once, each build
 	// would compile them again, with three times the CPU beside the package's other parallel tests.
-	for _, b := range backends.All() {
-		t.Run(b.ID(), func(t *testing.T) {
+	cases, err := builds.For(t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, build := range cases {
+		b := build.Backend
+		t.Run(build.Name, func(t *testing.T) {
 			sdks := b.ServiceSDKs()
 			if len(sdks) > 0 && !slices.ContainsFunc(defaultModules, func(path string) bool { return isSDKModule(path, sdks) }) {
 				t.Fatalf("control: the default build links none of %s's SDK %v, so a build without it proves nothing", b.ID(), sdks)
 			}
-			binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Flags: []string{"-tags=cipher_no_" + b.ID()}, Env: append(os.Environ(), env...)})
+			binary := cmdtest.BuildCommand(t, build.Command())
 			if linked := sdkModules(t, binary, sdks); len(linked) > 0 {
 				t.Fatalf("agent-secrets built with cipher_no_%s links %q, the %s store's SDK", b.ID(), linked, b.ID())
 			}

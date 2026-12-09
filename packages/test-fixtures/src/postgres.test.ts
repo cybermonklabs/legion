@@ -8,7 +8,8 @@ import { refusingOrigin } from "./refused-port";
 
 // ownDatabase's refusals, and its failure on a port that refuses connections, hold on any host.
 // The database it makes needs a server, which LEGION_TEST_PG_DSN names in a pod and in every CI
-// job that runs this file; a host with none skips that block, and GitHub Actions fails it (hostGate).
+// job that runs this file; a host with none skips that block, saying so, and a run on GitHub
+// Actions with none fails it (hostGate).
 
 test("a prefix that is no lowercase name is refused before the server is asked", async () => {
   await expect(ownDatabase("Message-Wait")).rejects.toThrow(
@@ -80,7 +81,6 @@ test("a creation and a drop that both fail name the owned database where Bun pri
     restore();
   }
 });
-
 const server = hostGate({
   reason: available() ? "" : "LEGION_TEST_PG_DSN names no Postgres server here.",
 });

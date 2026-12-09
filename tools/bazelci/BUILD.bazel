@@ -16,11 +16,17 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The bazel-shards tests' captured invocations: the cold and remote-hit shapes, and the repair-one
+# audit controls TestRunAuditRealCacheBypass reads (each control's results directory).
 filegroup(
     name = "shard_run_fixtures",
     srcs = glob([
         "testdata/bazel/cold/**",
         "testdata/bazel/remote-hit/**",
+        "testdata/bazel/repair-one/audit-fixed/results/**",
+        "testdata/bazel/repair-one/audit-old-disk/results/**",
+        "testdata/bazel/repair-one/audit-old-local/results/**",
+        "testdata/bazel/repair-one/audit-warm/results/**",
     ]),
     visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
 )

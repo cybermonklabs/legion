@@ -20,15 +20,14 @@ Both macros run bazel/bun/runner.sh, which copies the files the target declares 
 and runs there, so a file the target does not declare is missing when it runs. Every target holds
 the pinned Bun, .bun-version and //:bazel_pins, and a bun_test also holds bun_test_run.py and the
 module of the rule it imports (//bazel/bun:bun_test_run). A target with the install
-(install = True, the default) also holds the complete node_modules repository archive,
-its install_fields.json, //:bun_install_inputs (bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs
-and .bun-version) and the package_fields of each workspace it installs from (BUN_WORKSPACES), so
+(install = True, the default) also holds the node_modules repository's install_fields.json,
+//:bun_install_inputs (bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs
+and .bun-version) and the package_fields of each workspace it installs from (bazel/bun/inputs.bzl), so
 a change to a read field in a manifest it installs from reaches it. A change to another
 field of another workspace's manifest it installs from leaves the target's action key the same, so
-a run that reads the cache serves the target from it; CI's change selection (bazel-diff) still
-reaches the target, since the field rule's input is that whole manifest. Its own workspace's
-manifest is a source of the target whole, through the package's files; the runner puts each other
-manifest's package_fields.json in place of that manifest. A target that bazel/fetch/targets.json
+a run that reads the cache serves the target from it. Its own workspace's manifest is a source
+of the target whole, through the package's files; the runner puts each other manifest's
+package_fields.json in place of that manifest. A target that bazel/fetch/targets.json
 lists, one that fetches at its own run time, also holds its own marker of @cache_fetch_drill
 (bazel/fetch/defs.bzl), which the copy leaves out. A target that runs a tool of
 bazel/tools/defs.bzl names it in `tools`: it holds the tool, and runs with the tool's variables and
@@ -36,6 +35,7 @@ its directory first on PATH.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/bun:inputs.bzl", "bun_install_inputs")
 load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/tools:defs.bzl", "tool_attributes")
 
@@ -45,60 +45,9 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-_INSTALL = [
-    "@bun_deps//:install_fields.json",
-    "@bun_deps//:files",
-    "//:bun_install_inputs",
-]
-
 # The wrapper a bun_test runs its command under (runner.sh's --junit), with the module of the rule
 # it imports.
 _WRAPPER = ["//bazel/bun:bun_test_run"]
-
-# The workspaces the root manifest lists, each the directory of its manifest from the root, with
-# the Bazel package whose BUILD file owns that manifest and its package_fields: the directory
-# itself, but for packages/dispatch/e2e (@legion/dispatch-e2e), a directory of the package
-# packages/dispatch. A target installs from the deepest workspace whose directory holds its
-# package and from each workspace whose manifest its package owns, as well as from the root: its
-# files resolve their imports through those workspaces' node_modules.
-# .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds each Bun target to the
-# package_fields of those workspaces. The root BUILD.bazel builds //:bun_workspace_fields and
-# //:bun_frozen_install_inputs from it.
-BUN_WORKSPACES = {
-    "docs/site": "docs/site",
-    "packages/cipher-client": "packages/cipher-client",
-    "packages/claude-envoy": "packages/claude-envoy",
-    "packages/contracts": "packages/contracts",
-    "packages/dispatch": "packages/dispatch",
-    "packages/dispatch/e2e": "packages/dispatch",
-    "packages/envoy-client": "packages/envoy-client",
-    "packages/envoy/internal/dispatch/pmdoc/gen": "packages/envoy/internal/dispatch/pmdoc/gen",
-    "packages/pi-envoy": "packages/pi-envoy",
-    "packages/pi-legion": "packages/pi-legion",
-    "packages/pi-shared": "packages/pi-shared",
-    "packages/proof-editor": "packages/proof-editor",
-    "packages/test-fixtures": "packages/test-fixtures",
-    "scripts": "scripts",
-}
-
-def bun_workspace_file(workspace, name):
-    """The label of name (package.json, or package_fields) in the directory of a workspace."""
-    package = BUN_WORKSPACES[workspace]
-    if workspace == package:
-        return "//%s:%s" % (package, name)
-    return "//%s:%s/%s" % (package, workspace[len(package) + 1:], name)
-
-def _workspace_fields(package):
-    """The package_fields of each workspace a target of package installs from (BUN_WORKSPACES), or
-    none outside every workspace."""
-    found = None
-    for workspace in BUN_WORKSPACES:
-        if package == workspace or package.startswith(workspace + "/"):
-            if found == None or len(workspace) > len(found):
-                found = workspace
-    installed = [found] if found != None else []
-    installed += [workspace for workspace, owner in BUN_WORKSPACES.items() if owner == package and workspace != found]
-    return [bun_workspace_file(workspace, "package_fields") for workspace in installed]
 
 # A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
 # the package's built modules): the contracts build in the target's own copy, which then holds
@@ -106,12 +55,9 @@ def _workspace_fields(package):
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
 # A `before` for a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
-# the OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json) assembled from their
-# committed entries, and runs no gen-api.ts of its own (the typechecks of the script directories,
-# the test lanes of packages/dispatch and the suites that import envoy-client's route-answers.ts
-# among them): the root manifest's postinstall, which the install of bazel/bun/repositories.bzl
-# does not run (--ignore-scripts), in the target's own copy. The target holds
-# //packages/contracts:api_documents.
+# the OpenAPI documents assembled from their committed entries, and runs no gen-api.ts of its own:
+# the root manifest's postinstall, which the install of bazel/bun/repositories.bzl does not run
+# (--ignore-scripts), in the target's own copy. The target holds //packages/contracts:api_documents.
 GEN_API = "bun packages/contracts/scripts/gen-api.ts"
 
 def same_test_script(package, want):
@@ -153,10 +99,9 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     if junit:
         held += _WRAPPER
     if install:
-        held += _INSTALL + _workspace_fields(native.package_name())
+        held += bun_install_inputs(native.package_name())
     else:
-        # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
-        # every Bun target but these.
+        # This runner places no install. A separate bun_checkout tool may still supply one.
         tags.append("bun-no-install")
     sh_test(
         name = name,
@@ -322,7 +267,7 @@ def bun_manifest_fields(name, deps = [], visibility = ["//visibility:public"], *
     """
     directory, _, base = name.rpartition("/")
     if base != "package_fields":
-        fail("bun_manifest_fields %s: name it package_fields, or <directory>/package_fields, the names bazel/bun/runner.sh and _workspace_fields find it by" % name)
+        fail("bun_manifest_fields %s: name it package_fields, or <directory>/package_fields, the names bazel/bun/runner.sh and bazel/bun/inputs.bzl find it by" % name)
     _bun_manifest_fields(
         name = name,
         deps = deps,

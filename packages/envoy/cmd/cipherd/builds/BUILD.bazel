@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "builds",
+    srcs = ["builds.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/cipherd/builds",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/cmdtest"],
+)
+
+go_test(
+    name = "builds_test",
+    srcs = ["builds_test.go"],
+    embed = [":builds"],
+    tools = ["go"],
+    deps = ["//packages/envoy/testparallel"],
+)

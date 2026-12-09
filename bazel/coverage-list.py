@@ -24,8 +24,8 @@ the job's name or the file that recorded the test. In the head's list the third 
 for the set that holds the target, or the job id of a job that runs in every merge group, and the
 fourth the target's label; a `job` line names each job of the head's ci.yaml that runs in a merge
 group, with why (its units, or the class ci-ok-classes.jq reads off its if:). A test target that
-no pattern set holds runs in no job: --from-graph lists it on a `target` line, and each test it
-holds, with `no-unit` as the third field, which holds nothing in --compare.
+no test configuration requests executes in no unit: --from-graph lists it on a `target` line,
+and each test it holds, with `no-unit` as the third field, which holds nothing in --compare.
 
 --from-run <dir>: the run's list, from what `gh run download` and `gh api` put in <dir> (the five
 output shapes of the CI before Bazel chose the jobs' work):
@@ -93,10 +93,12 @@ output shapes of the CI before Bazel chose the jobs' work):
   It exits 1, after the list, when a record is unreadable.
 
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
-'tests("//...")'` (each test target's srcs, data and args) and each pattern set of the head's
+'tests("//...")'` (each test target's srcs, data, args and tags) and each pattern set of the head's
 .github/ci/configurations.json (bazel_patterns.pattern_sets: its patterns, read as bazel test
-reads them, under the `<job>/<unit>` its `from` names, and the flags of the configuration that
-holds it). A target holds, by its rule:
+reads them, under the `<job>/<unit>` its `from` names, and its configuration's flags).
+Only a test configuration proves execution. A manual target must be named explicitly in a
+positive pattern of that configuration, across all its sets, as bazel-shards plan requires.
+A target holds, by its rule:
   go_test              its package, under the tag set and race flag the flags of each
                        configuration whose pattern set holds it give it (the configurations of
                        .bazelrc its --config flags name, --config=ci among them);
@@ -148,9 +150,9 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent / ".github" / "scripts")]
 import bazel_patterns  # noqa: E402  (beside this script)
-from bazel_patterns import Graph, expression, path_of  # noqa: E402
+from bazel_patterns import Graph, named_labels, path_of  # noqa: E402
 
 DEFAULT_ROOT = HERE.parent
 
@@ -862,36 +864,28 @@ def from_run(directory, checkout):
 
 
 def query_rules(text):
-    """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
-    --output=streamed_jsonproto read a line at a time (a line is a rule with all its
-    attributes; the whole graph's output is tens of megabytes)."""
-    rules = {}
+    """The rules' inputs and exact tags, with an unreadable query reported as a Failed list."""
     try:
-        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):
-            target = json.loads(line)
-            rule = target.get("rule")
-            if target.get("type") != "RULE" or not rule:
-                continue
-            attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
-                          if a["name"] in ("srcs", "data", "args")}
-            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
+        return bazel_patterns.query_rules(text, ("srcs", "data", "args", "tags"))
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
-    return rules
 
 
 def load_units(checkout):
-    """{job: {unit: [(patterns, flags), ...]}}: each pattern set of the checkout's
+    """{job: {unit: [(patterns, configuration), ...]}}: each untagged pattern set of the checkout's
     .github/ci/configurations.json (bazel_patterns.pattern_sets), under the `<job>/<unit>` its
-    `from` names, with the flags of the configuration that holds it. One unit may name sets of
-    several configurations, each run under its own flags."""
+    `from` names. Keep its whole configuration for the command, flags and configuration-wide
+    manual labels; a unit may name sets of several configurations."""
     try:
         found = bazel_patterns.pattern_sets(checkout.root)
     except bazel_patterns.ConfigurationsFailed as error:
         raise Failed(str(error)) from error
     units = {}
-    for job, unit, patterns, configuration in found:
-        units.setdefault(job, {}).setdefault(unit, []).append((patterns, configuration.get("flags") or []))
+    for job, unit, patterns, pattern_set, configuration in found:
+        # Native tagged sets select binaries; held_by_units credits only test configurations.
+        if pattern_set.get("target_tag"):
+            continue
+        units.setdefault(job, {}).setdefault(unit, []).append((patterns, configuration))
     return units
 
 
@@ -904,6 +898,18 @@ def set_mode(checkout, flags):
     """The (tags, race) a configuration with these flags runs its Go targets under, read through
     .bazelrc."""
     return go_mode(checkout.expand(flags))
+
+
+def checkout_command(rule):
+    """The (directory, command) of a step_test's checkout runner, or None for another rule."""
+    args = rule["args"]
+    if rule["srcs"] != [CHECKOUT_RUNNER] or args[:1] != ["--in"] or len(args) < 3 or "--" not in args:
+        return None
+    try:
+        command = tuple(token for word in args[args.index("--") + 1:] for token in shlex.split(word))
+    except ValueError as error:
+        raise Failed(f"step_test args {args} do not split as a shell's words: {error}") from error
+    return os.path.normpath(args[1]), command
 
 
 def holds(label, rule, modes, checkout):
@@ -937,8 +943,7 @@ def holds(label, rule, modes, checkout):
             held.add((file_kind(rest[0]), os.path.normpath(rest[0])))
             held |= {("go-run", package) for package in harness_go_packages(checkout, rest[1:])}
     elif srcs == [CHECKOUT_RUNNER]:
-        directory = args[1] if len(args) > 1 else "."
-        command = args[args.index("--") + 1:] if "--" in args else []
+        directory, command = checkout_command(rule) or (".", ())
         for word in command:
             try:
                 tokens = shlex.split(word)
@@ -1040,7 +1045,6 @@ def head_jobs(checkout, units, listing):
     """The `job` lines, and the tests the steps of each job that runs in every merge group name."""
     import yaml  # the runners' and the pod's python3 carry PyYAML
 
-    sys.path.insert(0, str(HERE.parent / ".github" / "scripts"))
     import ci_ok_classes
 
     workflow = checkout.root / ".github" / "workflows" / "ci.yaml"
@@ -1074,20 +1078,29 @@ def head_jobs(checkout, units, listing):
                         break
 
 
-def job_steps(checkout, document, job, source, seen):
-    """(workflow, step) of each step the job runs, through the workflows it calls."""
+def job_steps(checkout, document, job, source, seen, inputs=None):
+    """(workflow, step) of each step the job runs, through the workflows it calls, with each
+    call's known typed inputs and workflow_call defaults; a gate on an unknown input stays
+    possible."""
     definition = document.get("jobs", {}).get(job) or {}
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
         import yaml
+        from workflow_paths import Evaluator, Refused, runs, workflow_inputs
 
         called = uses[2:]
         if called in seen:
             return
         seen.add(called)
         inner = yaml.safe_load((checkout.root / called).read_text())
-        for name in inner.get("jobs", {}):
-            yield from job_steps(checkout, inner, name, called, seen)
+        given = workflow_inputs(inner, definition.get("with") or {}, {"inputs": inputs or {}})
+        for name, entry in inner.get("jobs", {}).items():
+            try:
+                if not runs(entry, Evaluator({"inputs": given}), f"{called} job {name}"):
+                    continue
+            except Refused:
+                pass
+            yield from job_steps(checkout, inner, name, called, seen, given)
         return
     default = ((definition.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
@@ -1097,22 +1110,21 @@ def job_steps(checkout, document, job, source, seen):
 
 
 def held_by_units(units, rules, checkout, listing):
-    """Each unit's tests, from the patterns of each of its sets read against every test target
-    (bazel_patterns.Graph, as bazel-shards reads them), or bazel query where a pattern is of a
-    shape Graph cannot read, under the mode its configuration's flags give. Returns the labels
-    some unit holds."""
+    """Each unit's executed tests, under its configuration's flags and manual-label rule.
+    Build-only configurations compile targets but cover no executed test."""
     graph = Graph(rules)
+    manual = {label for label, rule in rules.items() if "manual" in rule["tags"]}
     covered = set()
     for job, job_units in units.items():
         for unit, sets in job_units.items():
-            for patterns, flags in sets:
-                tests = graph.evaluate(patterns, every_positive_names=True)
-                if tests is None:
-                    try:
-                        tests = set(bazel_patterns.query(f"tests({expression(patterns)})"))
-                    except bazel_patterns.QueryFailed as error:
-                        raise Failed(str(error)) from error
-                modes = {set_mode(checkout, flags)}
+            for patterns, configuration in sets:
+                if configuration["command"] != "test":
+                    continue
+                try:
+                    tests = graph.tests(patterns, named_labels(configuration), manual)
+                except bazel_patterns.QueryFailed as error:
+                    raise Failed(str(error)) from error
+                modes = {set_mode(checkout, configuration.get("flags") or [])}
                 for label in sorted(tests):
                     if label in rules:
                         covered.add(label)
@@ -1126,8 +1138,8 @@ def from_graph(checkout):
     rules = query_rules('tests("//...")')
     listing = Listing()
     covered = held_by_units(units, rules, checkout, listing)
-    # A test target no unit names runs in no job: it is listed, and so is each test it holds, under
-    # NO_UNIT, which --compare counts as no holder, so the gap shows in the comparison.
+    # A test target no test configuration requests is listed, with each test it holds, under
+    # NO_UNIT. --compare counts this as no executed holder, including a build-only request.
     plain = {set_mode(checkout, [])}
     for label in sorted(set(rules) - covered):
         listing.add("target", label, NO_UNIT, "a test target in no job's unit")

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:host.bzl", "go_vet")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
@@ -63,6 +64,7 @@ step_test(
         "//:.github/ci-tools.yaml",
         "//:MODULE.bazel.lock",
         "//tools/bazelci/cmd/bazel-pins",
+        "//tools/bazelci/cmd/release-go:source",
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
         # workspace manifest the install stage copies, scripts/package.json among them.
         "//:bun_frozen_install_inputs",
@@ -99,22 +101,20 @@ step_test(
 # envoy module it imports through go.work, the workspace files and the module cache, so its data
 # are both modules' trees and the workspace files.
 # keep
-step_test(
+go_vet(
     name = "go_vet_e2e",
     timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
     data = [
         ":tree",
         "//:go_work",
         "//packages/envoy:tree",
     ],
     directory = "packages/daemon",
+    flags = [
+        "-tags",
+        "e2e",
+    ],
+    packages = ["./..."],
     tags = [
         "no-sandbox",
         "requires-network",
@@ -526,16 +526,16 @@ exports_files(
     ],
 )
 
-# The daemon's legion, which .github/scripts/check-private-names-port.test.sh,
-# //.github/scripts:check_legion_release_paths, and the tests of internal/leakguard,
-# internal/runtime/sandbox, internal/runtime/tmux and internal/stream build with the go of the Go
-# SDK each target holds (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs
-# compile none of it.
+# The daemon's legion, which cmd/legion's own tests, the release-path checks and the tests of
+# internal/leakguard, internal/runtime/sandbox, internal/runtime/tmux and internal/stream build or
+# list with their Go SDK (bazel/go:srcs.bzl): none runs a binary Bazel built, so their runs compile
+# none of it.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",

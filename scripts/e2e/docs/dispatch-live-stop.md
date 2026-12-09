@@ -45,7 +45,7 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `LIVE_STOP_CHROMIUM` defaults to `/usr/local/bin/chromium`.
   `LEGION_TEST_OMP` defaults to `/opt/omp/bin/omp`.
-  For the queue proof, set `LEGION_TEST_OMP` to `bin/omp` from the archive the `omp` row of `.github/ci-tools.yaml` names, not the pod's older `omp.real`.
+  For the queue proof, set `LEGION_TEST_OMP` to `bin/omp` from the archive the `omp` row of `.github/ci-tools.yaml` pins, not the pod's older `omp.real`.
   The evidence records its absolute path and SHA-256.
 
 - `LEGION_E2E_NATS_BIN` can name a local `nats-server`.
@@ -319,6 +319,11 @@ The assistant row must precede a normal completion of its own native turn.
 The live page must show the token in a visible assistant answer that is no longer running.
 The native PID, process start time and session ID must still match the launch.
 The delayed-Stop check uses the same native-answer and page-token proof.
+
+Each script Send first says that the script is a harmless test fixture, which writes two marker files and reads and sends nothing.
+When a case waits for its script to start and the native turn ends with no tool call, it records the step as `model-refused` with its reply, and that step never counts as a pass.
+The case sends that step once more and fails if the model refuses that Send too.
+A refusal is never a negative control.
 
 All compatibility comparisons send a long plain-answer request, wait for the page's reason without Stop, and confirm the native turn still runs.
 They match the plain Send in the mod's events and record the reply and stop reason when the turn ends.

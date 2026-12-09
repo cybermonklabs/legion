@@ -156,7 +156,8 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-.github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read
+bazel run --config=ci //tools/bazelci/cmd/lint-inputs -- collect --head HEAD --base origin/main --event local --out <dir>  # the facts the lint job's native checks read
+bazel test --config=ci --repo_env=LEGION_LINT_INPUTS_DIR=<dir> <labels>  # those checks, as the lint job runs them
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome steps print them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
@@ -170,10 +171,18 @@ gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
-bazel/affected.sh origin/main HEAD                           # test targets bazel-diff reaches between base and head (hashes both commits, stores nothing between runs)
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
+
+The lint job's native checks read the files committed at `--head` and the comparison facts that
+`lint-inputs collect` writes into `<dir>`, never the working tree, and a check with no collected
+facts fails. `<dir>` is an absolute path that is absent or that an earlier `collect` wrote:
+`collect` refuses to replace any other directory. `<labels>` are any of the eight targets that
+`CONTRIBUTING.md` lists, such as `//.github/scripts:biome_tree_check`. With `--event local`,
+ShellCheck reads the shell files the change adds or edits since `--base`, and the boundary runs
+`check`. The check before a push, `bazel/prepush.sh`, belongs to INFRA-6606 and is not in this
+tree until its reviewed cutover is adopted.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
@@ -235,13 +244,19 @@ environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the 
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`). In a Legion issue pod, which has no nats-server, start one with
-`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`
-on ports no other role of the pod holds. That server's JetStream store must be on this host,
-writable by the user running the tests, and named by an absolute path
-(`nats-server -js -sd /abs/path`): one `testnats` row
-plants a directory in the store the monitoring endpoint reports. That server, and any nats-server
-an Envoy of your own runs against, must be 2.12 or later, since an older one answers a retry of a
+(`go test -p 1`).
+Where the host has `nats-server` 2.15.3 or later installed,
+start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+and otherwise as
+`go run github.com/nats-io/nats-server/v2@v2.15.3 -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+on ports no other role of the pod holds.
+That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
+an older server's stream delete can start a cleanup of the account's directories after it answers,
+and a create that comes before that cleanup has run can lose its stream's directory to it.
+Both commands above end in `&` and start the server in the background, and `go run` builds it before it listens:
+start the tests only once `curl -fsS http://127.0.0.1:<monitor port>/varz` succeeds, since `testnats` reads that version once and a read that fails fails the test.
+Only that read is not tried again: the later waits, for the server's client connections to end and for its JetStream API to answer, keep trying until their own time limit.
+Any nats-server an Envoy of your own runs against must be 2.12 or later, since an older one answers a retry of a
 publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
 the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and

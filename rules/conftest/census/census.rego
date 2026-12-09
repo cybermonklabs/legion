@@ -2,11 +2,12 @@ package main
 
 import rego.v1
 
-# check:census runs Conftest without --combine, so input is the one JSON document itself.
+# The census, //.github/scripts:quality_class_check, runs Conftest without --combine, so input is
+# the one JSON document itself.
 # Git's outputs remain NUL-separated: paths may contain spaces, colons and newlines.
 # class_table optionally holds the committed root ARCHITECTURE.md.
-# The native adapter parses it with Goldmark and supplies source-bound AST facts
-# as data.census_markdown. Policy owns class comparisons and all refusals.
+# tools/bazelci/cmd/lint-inputs/census-markdown.ts parses it with remark and supplies
+# source-bound AST facts as data.census_markdown. Policy owns class comparisons and all refusals.
 valid_document if {
 	is_object(input)
 	every field in {"paths", "attrs", "nested", "gitattributes", "base_gitattributes", "base_ref"} {

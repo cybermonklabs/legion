@@ -67,7 +67,7 @@ ladder: the kept case's own fetch at 63 s, the probe's reserved control name, an
 honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of
 which took more than a second (1), the bytes the installs and the twenty cases move,
 over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
-and the Bazel rows' 89 MB (below) among them (4), and the readings, the `ladder-report`
+and the Bazel rows' 73 MB (below) among them (4), and the readings, the `ladder-report`
 step, the stop-fault step and the report (1).
 That is 13, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit of 22 carries nine minutes over the sum.
@@ -106,10 +106,9 @@ two Bun tarballs the bytes item already carries. Its two fetches of get.helm.sh 
 fault are shortened like every fetch of a host FAULT_HOSTS holds, so each takes about a
 second, as the other shortened fetches of that item do.
 
-The bazelisk, bazel and bazel-diff rows add one faulted install, the head's own
-`setup-bazel`, which fetches all three: bazelisk's binary of about 7.8 MB, Bazel's of about
-65 MB and bazel-diff's of about 16 MB (the x86-64 builds of the rows'
-versions), about 89 MB from the package, under the fault.
+The bazelisk and bazel rows add one faulted install, the head's own
+`setup-bazel`, which fetches both: bazelisk's binary of about 7.8 MB and Bazel's of about
+65 MB (the x86-64 builds of the rows' versions), about 73 MB from the package, under the fault.
 Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
 cost is those bytes, less than one of the two Bun tarballs: with them the bytes item is 4
 minutes and the sum 13.
@@ -170,10 +169,12 @@ a row whose second source does not exist yet is a pass for nothing.
 
 ## Why every row is printed beside the two call sites that read its digest
 
-Each row beside the two call sites that read its digest: the line of the manifest that
-holds the literal, and what reads that row in an action or in the rig.
-One literal is what both paths are held to, and this is the evidence of it — there is no
-second digest in an action to read it out of, which is the point.
+The inventory prints each row beside its manifest digest and the consumer that reads that digest.
+Consumers include actions, the proof rig, the Mac bootstrap and `ci_tool` repositories in `MODULE.bazel`.
+`.github/scripts/tool-fallback-row-call-sites.sh` reads their actual row assignments and native row dictionaries.
+The Mac proof calls `.github/scripts/bootstrap-bazel-macos.sh`, whose assignments select the host's Bazelisk and Bazel rows.
+The fallback target holds that script as data so the inventory reads the same consumer that the Mac proof runs.
+The manifest remains the only digest authority.
 
 ## Case 5 of 18, and why it runs before the fault
 

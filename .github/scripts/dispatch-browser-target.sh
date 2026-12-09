@@ -22,6 +22,7 @@
 #   - The contracts' dist, which Playwright's Node runner reads, is built by
 #     `bun run build:dispatch` in packages/contracts, again when the contracts' sources differ
 #     from the ones it was built from.
+#   - The OpenAPI documents are assembled from their committed entries before contracts build.
 #
 # It refuses a DISPATCH_E2E_PG_CONNECTIONS other than the number the connections binary prints.
 # The configuration fixes that value (.github/ci/configurations.json), so no run reads a job's
@@ -87,6 +88,14 @@ if ! diff -rq "$dashboard/web" "$dist" >/dev/null 2>&1; then
   mkdir -p "$(dirname "$dist")"
   cp -R "$dashboard/web" "$dist"
   chmod -R u+w "$dist"
+fi
+openapi_sources=$(cd "$contracts" && find schemas/dispatch-openapi schemas/dispatch-openapi-v2 scripts/gen-api.ts scripts/openapi-files.ts -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+if [ ! -f "$contracts/schemas/dispatch-openapi.json" ] ||
+  [ ! -f "$contracts/schemas/dispatch-openapi-v2.json" ] ||
+  [ "$(cat "$contracts/dist/.dispatch-e2e-openapi-sources" 2>/dev/null)" != "$openapi_sources" ]; then
+  (cd "$root" && bun packages/contracts/scripts/gen-api.ts)
+  mkdir -p "$contracts/dist"
+  printf '%s\n' "$openapi_sources" > "$contracts/dist/.dispatch-e2e-openapi-sources"
 fi
 sources=$(cd "$contracts" && find package.json src -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
 if [ "$(cat "$contracts/dist/.dispatch-e2e-sources" 2>/dev/null)" != "$sources" ]; then

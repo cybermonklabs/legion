@@ -7,8 +7,8 @@
 #     npm one, under the fault, where the release hosts answer nothing; then the arm64 rows of
 #     crane, changie, mise, jj and elan, each installed once from its release asset and once under
 #     the fault, from its ghcr copy, each faulted install read beside the 504 that sent it there;
-#   - tool-fallback-arm-bazel: setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64 and
-#     bazel-diff-aarch64), proved the same way.
+#   - tool-fallback-arm-bazel: setup-bazel's two arm64 rows (bazelisk-aarch64 and bazel-aarch64),
+#     proved the same way.
 # Each install action runs whole, as the runner runs it (steps.sh and the Bazel-built
 # tools/cmd/ci-composite command); .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof says what
 # this half proves, and .github/ci-notes/ci-job-tool-fallback.md's first lines where a run of these
@@ -61,7 +61,6 @@ read_rows() {
         jj-aarch64) printed=$(jj --version) ;;
         elan-aarch64) printed=$(elan --version) ;;
         bazel-aarch64) printed=$(bazel --version) ;;
-        bazel-diff-aarch64) printed=$(bazel-diff --version) ;;
         # bazelisk answers its own version only through `bazel version`, which starts a Bazel
         # server behind it, so its reading is the digest of the binary on PATH, as jj also is.
         bazelisk-aarch64)
@@ -154,25 +153,25 @@ read_rows() {
   step -- "$proof" stop-fault
 )
 
-# The job tool-fallback-arm-bazel: setup-bazel's three arm64 rows, proved as the job above proves
+# The job tool-fallback-arm-bazel: setup-bazel's two arm64 rows, proved as the job above proves
 # its other rows. No Actions cache is restored: none is reachable here, and none is an install.
 (
   job_start tool-fallback-arm-bazel
 
   # The healthy path, with nothing faulted: the action picks the -aarch64 rows from `uname -m` and
   # holds each binary to its row's digest before it puts it on PATH.
-  uses --timeout "$bound" .github/actions/setup-bazel job=tool-fallback-arm bazel-diff=true restore-cache=false
-  read_rows "these arm64 installs" bazelisk-aarch64 bazel-aarch64 bazel-diff-aarch64
+  uses --timeout "$bound" .github/actions/setup-bazel job=tool-fallback-arm restore-cache=false
+  read_rows "these arm64 installs" bazelisk-aarch64 bazel-aarch64
 
   # The fault, its first reading and the stand-in curl, as in the job above.
   step -- "$proof" start-fault
   step -- "$proof" probe github.com
   step -- "$proof" shorten-ladder
   step -- "$proof" probe github.com
-  # setup-bazel fetches its three rows on every run, whatever it finds, so nothing is taken away
+  # setup-bazel fetches its two rows on every run, whatever it finds, so nothing is taken away
   # here: the binaries the healthy half left are overwritten by the ones the copies serve.
-  uses --timeout "$bound" .github/actions/setup-bazel job=tool-fallback-arm bazel-diff=true restore-cache=false
-  read_rows "these faulted installs" bazelisk-aarch64 bazel-aarch64 bazel-diff-aarch64
+  uses --timeout "$bound" .github/actions/setup-bazel job=tool-fallback-arm restore-cache=false
+  read_rows "these faulted installs" bazelisk-aarch64 bazel-aarch64
   step -- "$proof" refusals github.com
 
   step -- "$proof" stop-fault

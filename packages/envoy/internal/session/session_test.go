@@ -25,10 +25,10 @@ func newTestEnvelope(source, topic, summary string) contracts.Envelope {
 	}
 }
 
-func newSessionRegistry(t *testing.T) *session.SessionRegistry {
+func newSessionRegistry(t *testing.T, options ...session.SessionRegistryOption) *session.SessionRegistry {
 	t.Helper()
 	client := session.SetupNATS(t)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(10*time.Second))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionTTL(10 * time.Second)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -63,7 +63,8 @@ func TestDeliver_NoRegistryEntry(t *testing.T) {
 func TestDeliver_NoSessionRecord_whenSessionIsOnlySelfSubscribed(t *testing.T) {
 	t.Parallel()
 	// Given
-	sessions := newSessionRegistry(t)
+	// An expiring entry could hide a Resolve that delivers to a session with no consumer.
+	sessions := newSessionRegistry(t, session.WithSessionTTL(0))
 	var entry session.SessionEntry
 	if err := json.Unmarshal([]byte(`{"machine_id":"test-machine","self_subscribed":true}`), &entry); err != nil {
 		t.Fatalf("decode self-subscribed session entry: %v", err)

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `go run ./cmd/dispatch-modules prove` requires `--expected-version <version>`, the golangci-lint
+  release the caller resolved: it accepts a stock or a custom build of that release and refuses any
+  other release. `--golangci-lint <path>` still names the executable (else golangci-lint on PATH),
+  `prove --rows` takes no other flag, and `prove` reads no pin file of its own. The lint target
+  `//.github/scripts:dispatch_envoy_boundary` passes the release that the `golangci-lint` rows of
+  `.github/ci-tools.yaml` pin.
+time: 2026-12-09T16:04:39Z
+custom:
+  Issue: pr7766

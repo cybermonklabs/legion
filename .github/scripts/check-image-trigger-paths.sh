@@ -44,10 +44,13 @@
 #     exactly; this tree's copy of the file stands in for main's, which this check reads on
 #     main. The same text in another file, and another file or another ref in that one, is
 #     refused as any call outside this repository is.
-#   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
-#     has not read may name another tree the build receives — `build-contexts`, `secret-files`
-#     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
-#     listed but also read, since `type=local,src=…` is a local tree.
+#   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS), except for
+#     `build-contexts`, which is parsed separately. Named repository contexts are resolved
+#     through their Dockerfile COPY and RUN mount references. A computed/non-repository context
+#     needs a COMPUTED_BUILD_CONTEXTS entry holding both its value and repository producer
+#     inputs, which join COMPUTED_BUILD_INPUTS under the same coverage and stale-entry rules.
+#     Unknown keys such as `secret-files` are refused. `cache-from` is also read, since
+#     `type=local,src=…` is a local tree.
 #   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). A `with:` value
 #     may be a job's output rather than a literal — `.github/workflows/ci-image-build.yaml#labels:`
 #     uses the recipe hash its prepare job computes — and the file that computes it decides the bytes the
@@ -182,6 +185,7 @@ from workflow_paths import (
     dockerignore_filter,
     events,
     glob_regex,
+    named_context_sources,
     read_docker_file,
     unread_patterns,
     walk,
@@ -402,49 +406,55 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     # (workflow file, job id, step id, the step's exact hitting commands, why it builds nothing)
 ]
 
-# THE ONE DATA HATCH FOR A GATE. Every gate this check reads as a shape answers one question:
-# which CHANGES reach the build. A gate that answers another question is refused, because a
-# build a trigger does not cover is a commit no pin can name — and that refusal is right for
-# every gate but one kind, the kind that reads the published image itself and skips the build
-# only where the image a pin names was already built from the inputs the trigger covers. Such
-# a gate cannot hide a changed input: the input is what it reads. This check cannot tell that
-# kind from any other by its shape, so it is admitted as data, one entry per gate, like
-# NOT_A_BUILD_STEPS above.
-#
-# An entry is (workflow file, job id, the term's exact text, the argument for it). The term is
-# matched whole, with runs of whitespace collapsed, against one top-level `&&` conjunct of the
-# `if:` of that job or of a step of it — never against a part of a term, and never against
-# another job's or another workflow's `if:`, so a second holder of the same term writes its own
-# entry and is read by a person. Every other conjunct beside it is read by the rules above.
-#
-# AN ENTRY'S ARGUMENT MUST PROVE THREE THINGS, in its own words, for a later reader:
-# what the term reads, that the thing the trigger exists to guarantee is already true wherever
-# the term is false, and which other gate catches the case where it is not. An entry that
-# excuses no gate in a tree that holds its workflow fails this check rather than rotting.
+
+# A computed context and its producer inputs are one declaration. Each input's reason says
+# what preparation reads; the context's exact value is not an exemption for another producer.
+COMPUTED_BUILD_CONTEXTS: dict[tuple[str, str, str], tuple[str, tuple[tuple[str, str], ...]]] = {
+    (".github/workflows/browser-image.yaml", "build", "browser_inputs"): (
+        "${{ runner.temp }}/browser-inputs",
+        (
+            (".github/docker/browser-packages.lock.json", "This lock pins every archive's filename, size, addresses and SHA-256."),
+            (".github/ci-tools.yaml", "The pgdg-key row pins the key's address and SHA-256."),
+            ("tools/go.mod", "This module declares the preparation command's Go version and dependencies."),
+            ("tools/bazelci/cmd/browser-inputs/main.go", "This command downloads and verifies the context files."),
+            ("tools/bazelci/pins/rows.go", "This code reads the key's row."),
+            ("tools/bazelci/pins/buildargs.go", "This code validates the pinned SHA-256."),
+            ("tools/bazelci/pins/inventory.go", "This file compiles into the pins package imported by the preparation command."),
+        ),
+    ),
+    (".github/workflows/ci-image-build.yaml", "build", "pgvector_textsearch_inputs"): (
+        "${{ runner.temp }}/pgvector-textsearch-inputs",
+        (
+            (".github/pgvector-textsearch/packages-amd64.lock.json", "This lock pins the amd64 compiler, headers and source archives."),
+            (".github/pgvector-textsearch/packages-arm64.lock.json", "This lock pins the arm64 compiler, headers and source archives."),
+            (".github/ci-tools.yaml", "The pgdg-key row pins the required key's address and SHA-256."),
+            ("tools/go.mod", "This module declares the preparation command's Go version and dependencies."),
+            ("tools/bazelci/cmd/browser-inputs/main.go", "This command downloads and verifies the context files."),
+            ("tools/bazelci/pins/rows.go", "This code reads the key's row."),
+            ("tools/bazelci/pins/buildargs.go", "This code validates the pinned SHA-256."),
+            ("tools/bazelci/pins/inventory.go", "This file compiles into the pins package imported by the preparation command."),
+        ),
+    ),
+}
+
+# Only this publisher may skip a build by comparing the pinned image's recipe label.
+# Browser candidates always build and probe; no package-state gate applies to that workflow.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
-    # (workflow file, job id, the gate term's exact text, the argument for it)
     (
         ".github/workflows/ci-image-build.yaml",
         "build",
         "needs.prepare.outputs.publish == 'true'",
-        "the prepare job reads the amd64 config at the digest .github/ci-images.yaml's row "
-        "for the called Dockerfile pins and compares the label .github/scripts/ci_images.py's "
-        "BUILT_IMAGES registers for it with the sha256 of this build's whole recipe as this "
-        "tree holds it — the Dockerfile's path, every file of its build context directory, "
-        ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
-        ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest every "
-        "consumer pins, an image built from this very recipe. What the trigger exists to "
-        "guarantee, that a change to a build input produces the image the row pins, is therefore "
-        "already true wherever the build is skipped, and this gate cannot hide a changed input, "
-        "because the hash of every input is the thing it reads. The other half of the argument "
-        "is rule 10 of .github/scripts/check-ci-images.sh: it refuses a `built:` row if any "
-        "registered platform is missing or carries any other sha256 than the tree's recipe. "
-        "Any failure of the prepare job's registry read leaves the term true and the build runs.",
+        "The prepare job reads the pinned amd64 image's registered recipe label. "
+        "The recipe hashes the Dockerfile path, platforms, complete context and build workflow. "
+        "A matching label means that recipe is already published. Rule 10 of check-ci-images.sh "
+        "independently verifies every registered platform; a missing or stale child fails it. "
+        "The main-only publisher's path filters cover every recipe input, and a failed registry "
+        "read leaves publish=true, so this gate cannot hide an unpublished recipe.",
     ),
 ]
-gate_excusals: list[str] = []
-gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
+used_pinned_gates: set[tuple[str, str, str, str]] = set()
+
+
 
 # A file of this tree that decides what a build pushes and that no Dockerfile names: a build
 # step's `with:` values are not all literals, and a step that computes one reads files. Such a
@@ -459,9 +469,8 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         ".github/workflows/ci-image-build.yaml",
         "build",
         ".github/scripts/ci_images.py",
-        "the prepare job runs this file to choose the matrix platforms and compute the "
-        "label name and recipe hash every leg writes. The platform list is also part "
-        "of the recipe hash, so changing it cannot make the publish gate reuse an old digest.",
+        "The prepare job runs this file to choose platforms and the recipe label and hash. "
+        "The registered platform list is itself hashed, so changing it invalidates publication.",
     ),
     (
         ".github/workflows/browser-image.yaml",
@@ -482,6 +491,16 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         ".github/scripts/browser-image.sh",
         "recipe_sha256 hashes this shared candidate/probe helper into the image label; "
         "the workflow and //:browser_image both probe the loaded image through it.",
+    ),
+    *(
+        (
+            workflow,
+            job,
+            path,
+            f"that job prepares the {context} named context mounted by its Dockerfile. {what}",
+        )
+        for (workflow, job, context), (_, producers) in COMPUTED_BUILD_CONTEXTS.items()
+        for path, what in producers
     ),
     (
         ".github/workflows/worker-image.yaml",
@@ -518,6 +537,8 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
     ),
 ]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
+
+computed_context_matches: set[tuple[str, str, str]] = set()
 
 
 
@@ -709,11 +730,9 @@ NON_BUILDING_ACTIONS = {
     "github/codeql-action/upload-sarif",
     "oven-sh/setup-bun",
 }
-# `docker/build-push-action` inputs this check has read and found to add no build input, so a
-# build using only these is fully described by its `context` and `file`. `build-contexts` is
-# deliberately absent: a named context is another tree the build reads, and the trigger would
-# owe it, and so is `secret-files`, which names a path. `secrets` IS on the list below: it
-# takes `id=value` pairs, which are values, not paths.
+# Inputs that add no repository tree, apart from the separately resolved context and file.
+# build-contexts is deliberately not in this allowlist: parse_build_contexts reads it and the
+# Dockerfile references below decide its inputs. secret-files remains unsupported.
 BUILD_ACTION_INPUTS = {
     "annotations",  # metadata on the result
     "build-args",  # values, not paths
@@ -741,6 +760,23 @@ BUILD_ACTION_INPUTS = {
 # A context this check can resolve to a repository path: no expression, no URL, no named
 # context.
 PLAIN_CONTEXT = re.compile(r"[\w.][\w./-]*\Z")
+
+
+def parse_build_contexts(value: object) -> dict[str, str]:
+    """Read newline-separated name=value contexts, never an opaque expression or CSV."""
+    if not isinstance(value, str):
+        raise Unreadable("build-contexts must be newline-separated name=value lines")
+    contexts = {}
+    for line in value.splitlines():
+        if not line.strip():
+            continue
+        name, separator, path = line.strip().partition("=")
+        if not separator or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name) or not path.strip():
+            raise Unreadable(f"build-contexts has invalid name=value line {line!r}")
+        if name in contexts:
+            raise Unreadable(f"build-contexts repeats context {name}")
+        contexts[name] = path.strip()
+    return contexts
 
 def context_files(context: str, source: str, ignored) -> list[str]:
     """Repository paths of the files a context source brings in, after the .dockerignore."""
@@ -848,12 +884,7 @@ def unwrap(expression: str) -> str:
     return expression
 
 
-def read_gate(
-    condition: str,
-    modes: dict[str, str | None],
-    workflow: Path | None = None,
-    job_name: str | None = None,
-) -> tuple[set[str], bool]:
+def read_gate(condition: str, modes: dict[str, str | None], pinned: tuple[str, ...] = ()) -> tuple[set[str], bool]:
     """The events an `if:` admits, and whether it skips a draft.
 
     An allowlist, because unknown must mean refused and never ungated: a condition this check
@@ -875,6 +906,8 @@ def read_gate(
     if not condition.strip():
         return admitted, skips_draft
     for part in [unwrap(part) for part in split_top(unwrap(condition), "&&")]:
+        if " ".join(part.split()) in pinned:
+            continue
         terms = [unwrap(term).strip() for term in split_top(part, "||")]
         if all(neutral(term, modes) for term in terms):
             skips_draft = skips_draft or any(DRAFT.fullmatch(term) for term in terms)
@@ -895,19 +928,6 @@ def read_gate(
         if excluded and excluded.group(1) == "!=":
             if len(rest) == len(terms):
                 admitted.discard(excluded.group(2).lower())
-            continue
-        collapsed = " ".join(part.split())
-        pinned = next(
-            (
-                entry
-                for entry in PINNED_IMAGE_GATES
-                if entry[0] == str(workflow) and entry[1] == job_name and entry[2] == collapsed
-            ),
-            None,
-        )
-        if pinned is not None:
-            gate_matches.setdefault(pinned, set()).add(collapsed)
-            gate_excusals.append(f"{workflow} jobs.{job_name}: `{collapsed}` - {pinned[3]}")
             continue
         spoiled = [modes[name.lower()] for name in CALL_MODE.findall(part) if modes.get(name.lower())]
         if spoiled:
@@ -943,7 +963,6 @@ def gate_events(
     describe: str,
     holder: dict,
     modes: dict[str, str | None] | None,
-    job_name: str | None = None,
 ) -> set[str]:
     """The trigger events the `if:` of the holder admits. The holder is a job that builds an
     image, a job that calls a workflow which does, a job either of those needs, or the build step
@@ -952,8 +971,19 @@ def gate_events(
     gated build as one that runs on every change. So is a draft term under a trigger that does
     not build the head once the draft is marked ready (the comment above NEUTRAL)."""
     condition = str(holder.get("if", ""))
+    pinned = []
+    for entry in PINNED_IMAGE_GATES:
+        path, job, term, _ = entry
+        if str(workflow) != path or not (
+            describe == f"jobs.{job}" or describe.startswith(f"jobs.{job} step ")
+        ):
+            continue
+        for part in split_top(unwrap(condition), "&&"):
+            if " ".join(unwrap(part).split()) == term:
+                pinned.append(term)
+                used_pinned_gates.add(entry)
     try:
-        admitted, skips_draft = read_gate(condition, modes or {}, workflow, job_name)
+        admitted, skips_draft = read_gate(condition, modes or {}, tuple(pinned))
     except Unreadable as error:
         problems.append(f"::error::{describe} builds or calls an image, and its if: {error}")
         return set(PATH_EVENTS)
@@ -1051,7 +1081,7 @@ def inherited_gates(workflow: Path, job_name: str) -> list[tuple[str, set[str]]]
     gates = []
     for name in deciding_jobs(document, job_name):
         job = (document.get("jobs") or {}).get(name) or {}
-        gates.append((f"jobs.{name}.if", gate_events(workflow, f"jobs.{name}", job, modes, name)))
+        gates.append((f"jobs.{name}.if", gate_events(workflow, f"jobs.{name}", job, modes)))
     return gates
 
 
@@ -1065,21 +1095,15 @@ def apply_gates(triggers: list, gates: list) -> list:
     return triggers
 
 
-def triggers_for(
-    workflow: Path, selected_call: tuple[Path, str] | None = None
-) -> list[tuple[str, str, list, Path]]:
+def triggers_for(workflow: Path, selected_call=None) -> list[tuple[str, str, list, Path]]:
     """(label, event, filters that must all cover an input, the workflow whose trigger it is) for
     every trigger that runs `workflow`. A called workflow's `github.event_name` is its caller's
     event, so a caller's trigger carries the caller's event."""
     document = documents[workflow]
-    found = (
-        [
-            (f"{workflow} {label}", event, [f], workflow)
-            for event, label, f in event_filters(workflow, document)
-        ]
-        if selected_call is None
-        else []
-    )
+    found = [
+        (f"{workflow} {label}", event, [f], workflow)
+        for event, label, f in event_filters(workflow, document)
+    ] if selected_call is None else []
     for caller, caller_document, job_name in calling_jobs(workflow):
         if selected_call is not None and selected_call != (caller, job_name):
             continue
@@ -1196,12 +1220,12 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
     place = f"{workflow}: {where}" if origin == str(workflow) else f"{workflow}: {where} (in {origin})"
     if action == "docker/build-push-action":
         options = step.get("with") or {}
-        unknown = sorted(set(map(str, options)) - BUILD_ACTION_INPUTS)
+        unknown = sorted(set(map(str, options)) - BUILD_ACTION_INPUTS - {"build-contexts"})
         if unknown:
             problems.append(
                 f"::error file={workflow}::{place} passes {unknown[0]} to "
                 f"docker/build-push-action, an input this check has not read; it may name "
-                f"another tree the build reads (build-contexts, secret-files), so the trigger "
+                f"another tree the build reads (secret-files), so the trigger "
                 f"would owe those files too. Add it to BUILD_ACTION_INPUTS in this script once "
                 f"you have checked what it reads"
             )
@@ -1215,8 +1239,11 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
             )
             return
         try:
+            contexts = parse_build_contexts(options.get("build-contexts", ""))
             for context, dockerfile, selected_call in build_actions_paths(workflow, depth, options):
-                builds.append((workflow, job_name, gate_step, context, dockerfile, selected_call))
+                builds.append((
+                    workflow, job_name, gate_step, context, dockerfile, contexts, selected_call,
+                ))
         except Unreadable as error:
             problems.append(f"::error file={workflow}::{place} {error}")
         return
@@ -1397,7 +1424,7 @@ if not builds:
 # is, and every file the builds it starts read: the reverse check below reads them.
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 started: dict[str, tuple[list, Path, set[str]]] = {}
-for workflow, job_name, step, context, dockerfile, selected_call in builds:
+for workflow, job_name, step, context, dockerfile, contexts, selected_call in builds:
     if not Path(dockerfile).is_file():
         problems.append(f"::error file={workflow}::{workflow} builds {dockerfile}, which is missing; add the "
         f"Dockerfile, or correct the step's file:")
@@ -1421,9 +1448,54 @@ for workflow, job_name, step, context, dockerfile, selected_call in builds:
             continue
         computed_matches[entry] = True
         inputs.append((f"{entry[2]} (computed into this build's inputs)", [entry[2]]))
+    instructions = list(dockerfile_instructions(read_docker_file(dockerfile)))
+    references: dict[str, list[tuple[int, str]]] = {name: [] for name in contexts}
+    for line, command, arguments in instructions:
+        try:
+            if command == "FROM":
+                words = [word for word in arguments.split() if not word.startswith("--")]
+                overridden = words[0] if words and words[0] in contexts else None
+                if len(words) >= 3 and words[-2].upper() == "AS" and words[-1] in contexts:
+                    overridden = words[-1]
+                if overridden:
+                    raise Unreadable(f"build-contexts context {overridden} supplies or overrides a FROM stage; use COPY --from or a RUN bind mount so its paths can be resolved")
+            for name, source in named_context_sources(command, arguments):
+                if name in references:
+                    references[name].append((line, source))
+        except (Unreadable, DockerfileUnreadable) as error:
+            problems.append(f"::error file={dockerfile},line={line}::{dockerfile}:{line}: {error}")
+    for name, value in contexts.items():
+        key = (str(workflow), job_name, name)
+        if not references[name]:
+            problems.append(f"::error file={workflow}::build-contexts context {name} has no COPY or RUN mount reference in {dockerfile}")
+            continue
+        if PLAIN_CONTEXT.fullmatch(value) and not posixpath.normpath(value).startswith(("../", "/")) and posixpath.normpath(value) != "..":
+            local = posixpath.normpath(value)
+            local_ignore = posixpath.join(local, ".dockerignore")
+            local_ignore = local_ignore if Path(local_ignore).is_file() else None
+            if local_ignore:
+                inputs.append((local_ignore, [local_ignore]))
+            for line, source in references[name]:
+                try:
+                    inputs.append((
+                        f"{name}={value} source {source} ({dockerfile}:{line})",
+                        context_files(local, source, dockerignore_filter(local_ignore)),
+                    ))
+                except Unreadable as error:
+                    problems.append(f"::error file={dockerfile},line={line}::{dockerfile}:{line}: {error}")
+            continue
+        declared = COMPUTED_BUILD_CONTEXTS.get(key)
+        if declared is None or declared[0] != value:
+            problems.append(
+                f"::error file={workflow}::build-contexts context {name}={value} is not a "
+                f"plain repository path declared in COMPUTED_BUILD_CONTEXTS with this exact "
+                f"value and its producer inputs"
+            )
+            continue
+        computed_context_matches.add(key)
     # Each COPY, ADD and RUN bind mount, read by the one Dockerfile grammar that
     # check-image-build-inputs.sh reads too (workflow_paths.py).
-    for line, command, arguments in dockerfile_instructions(read_docker_file(dockerfile)):
+    for line, command, arguments in instructions:
         try:
             if command in {"COPY", "ADD"}:
                 operands = copy_operands(arguments)
@@ -1447,7 +1519,7 @@ for workflow, job_name, step, context, dockerfile, selected_call in builds:
     if str(step.get("if", "")):
         where = step.get("name") or "an unnamed step"
         describe = f"jobs.{job_name} step '{where}'"
-        gates.append((f"{describe} if", gate_events(workflow, describe, step, None, job_name)))
+        gates.append((f"{describe} if", gate_events(workflow, describe, step, None)))
     triggers = apply_gates(triggers_for(workflow, selected_call), gates)
     read = {path for _, files in inputs for path in files}
     for label, event, filters, origin in triggers:
@@ -1747,7 +1819,7 @@ for entry in COMPUTED_BUILD_INPUTS:
             f"listed in COMPUTED_BUILD_INPUTS: {entry[0]}: jobs.{entry[1]} reads {entry[2]} - "
             f"{entry[3]}"
         )
-        if not Path(entry[2]).is_file():
+        if not Path(entry[2]).is_file() or entry[2] not in FILES:
             problems.append(
                 f"::error file={entry[0]}::COMPUTED_BUILD_INPUTS names {entry[2]}, which this "
                 f"tree has not got, as an input {entry[0]} jobs.{entry[1]} computes; correct "
@@ -1761,15 +1833,32 @@ for entry in COMPUTED_BUILD_INPUTS:
         f"which builds no image there, as the reader of {entry[2]}; name the job that builds, "
         f"or remove the entry"
     )
-for excusal in dict.fromkeys(gate_excusals):
-    print(f"listed in PINNED_IMAGE_GATES: {excusal}")
-for entry in PINNED_IMAGE_GATES:
-    if gate_matches.get(entry) or Path(entry[0]) not in documents:
+
+for key, (value, producers) in COMPUTED_BUILD_CONTEXTS.items():
+    workflow, job_name, name = key
+    if Path(workflow) not in documents:
         continue
-    problems.append(
-        f"::error file={entry[0]}::PINNED_IMAGE_GATES names {entry[0]} job {entry[1]} term "
-        f"`{entry[2]}`, which excused no gate there; correct the entry, or remove it"
-    )
+    if key not in computed_context_matches:
+        problems.append(
+            f"::error file={workflow}::COMPUTED_BUILD_CONTEXTS names {workflow} job {job_name} "
+            f"context {name}={value}, which reaches no matching Dockerfile reference"
+        )
+    if not producers:
+        problems.append(
+            f"::error file={workflow}::COMPUTED_BUILD_CONTEXTS context {name} lists no producer "
+            f"inputs"
+        )
+
+for entry in PINNED_IMAGE_GATES:
+    if Path(entry[0]) not in documents:
+        continue
+    if entry not in used_pinned_gates:
+        problems.append(
+            f"::error file={entry[0]}::PINNED_IMAGE_GATES names an unused gate for job "
+            f"{entry[1]}: {entry[2]}"
+        )
+    else:
+        print(f"listed in PINNED_IMAGE_GATES: {entry[0]} jobs.{entry[1]} - {entry[3]}")
 
 problems = list(dict.fromkeys(problems))
 for problem in problems:

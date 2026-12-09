@@ -457,7 +457,7 @@ func TestCloudStorageResponseFixtures(t *testing.T) {
 // own published answers, so that the double cannot agree with a producer that has the scheme wrong:
 // each row of the pinned Storage module's V4 conformance file that signs a path-style GET of an
 // object over the host header alone, the "Simple GET" row first, with the inactive dummy key that
-// module publishes beside it, read from the module's own directory (no copy of the key is kept
+// module publishes beside it, read from the module's published files (no copy of the key is kept
 // here). For each, the canonical request and the string to sign the verifier builds are the row's,
 // and a verifier at the row's time takes the row's address. Then it refuses the Simple GET address
 // with one query value changed, a parameter added, the path or the host changed, other signed
@@ -466,9 +466,9 @@ func TestCloudStorageResponseFixtures(t *testing.T) {
 // storage.SignedURL makes through the double's signBlob downloads the object's exact bytes with no
 // Authorization header, and altered, expired and foreign addresses are refused.
 func TestCloudStorageV4Conformance(t *testing.T) {
-	module := storageModuleDir(t)
-	rows := readVectors(t, filepath.Join(module, "internal", "test", "conformance", "v4_signatures.json"))
-	dummy := readDummyAccount(t, filepath.Join(module, "internal", "test", "conformance", "service-account"))
+	vectors, account := storageConformanceFiles(t)
+	rows := readVectors(t, vectors)
+	dummy := readDummyAccount(t, account)
 	known := Verifier{Signers: map[string]*rsa.PublicKey{dummy.email: &dummy.key.PublicKey}}
 	simple, ok := rows["Simple GET"]
 	if !ok {
@@ -1066,11 +1066,28 @@ func fixtureAt(t *testing.T, path string) []byte {
 	return data
 }
 
-// storageModuleDir is the directory of the cloud.google.com/go/storage module this module pins, as
-// go list reads it from the module cache, run in the checkout's directory of this package (the
-// working directory under go test; under Bazel the runfiles tree holds no module, testcheckout).
-func storageModuleDir(t *testing.T) string {
+// storageConformanceFiles reads the declared inputs under Bazel, or finds the pinned module
+// through go list for an ordinary go test.
+func storageConformanceFiles(t *testing.T) (vectors, account string) {
 	t.Helper()
+	vectors, vectorsSet := os.LookupEnv("FAKEGCS_STORAGE_V4_SIGNATURES")
+	account, accountSet := os.LookupEnv("FAKEGCS_STORAGE_SERVICE_ACCOUNT")
+	runfiles := os.Getenv("TEST_SRCDIR")
+	if runfiles == "" {
+		runfiles = os.Getenv("RUNFILES_DIR")
+	}
+	if vectorsSet || accountSet || runfiles != "" {
+		if vectors == "" || account == "" {
+			t.Fatal("both FAKEGCS_STORAGE_V4_SIGNATURES and FAKEGCS_STORAGE_SERVICE_ACCOUNT must name the pinned conformance files")
+		}
+		if runfiles != "" && !filepath.IsAbs(vectors) {
+			vectors = filepath.Join(runfiles, vectors)
+		}
+		if runfiles != "" && !filepath.IsAbs(account) {
+			account = filepath.Join(runfiles, account)
+		}
+		return vectors, account
+	}
 	goTool, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("find the go command, which reads where the pinned Storage module is: %v", err)
@@ -1086,7 +1103,8 @@ func storageModuleDir(t *testing.T) string {
 	if err != nil || module == "" {
 		t.Fatalf("go list names no directory of the pinned Storage module (%v): is it in the module cache?", err)
 	}
-	return module
+	conformance := filepath.Join(module, "internal", "test", "conformance")
+	return filepath.Join(conformance, "v4_signatures.json"), filepath.Join(conformance, "service-account")
 }
 
 // requireKnownAnswer fails the test unless the canonical request and the string to sign the

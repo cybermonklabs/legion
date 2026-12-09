@@ -140,8 +140,7 @@ jobs:
         include: ${{ fromJSON(needs.select.outputs.proofs) }}
     services:
       postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch
-        # row), the same image ci.yaml's shard job declares.
+        # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded, as CI's shard jobs use.
         image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci

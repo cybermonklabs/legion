@@ -53,6 +53,10 @@
           ]
         },
         {
+          "from": "pgvector-textsearch-image/arm64",
+          "patterns": ["//:pgvector_textsearch_image_arm64"]
+        },
+        {
           "from": "claude-envoy/claude-envoy",
           "quality": true,
           "patterns": [
@@ -361,7 +365,6 @@
             "-//packages/envoy/scripts/...",
             "-//packages/envoy/deploy/scripts:all",
             "-//packages/envoy/internal/dispatch/pmdoc/gen:all",
-            "-//packages/envoy/loadtest:common_test",
             "-//packages/envoy/loadtest:run_step_test",
             "-//packages/envoy/loadtest:cluster_test",
             "-//packages/envoy/loadtest:vm_test",
@@ -638,6 +641,7 @@
             "//packages/envoy/infra/...",
             "-//packages/envoy/infra/internal/textcheck:all",
             "-//packages/envoy/infra/scripts:all",
+            "//packages/envoy/infra/scripts:quoted_path_control_test",
             "-//packages/envoy/infra/host/heldportwrapper:heldport_image",
             "-//packages/envoy/infra:go_vet_live",
             "-//packages/envoy/infra:go_vet_darwin"
@@ -781,7 +785,8 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_timeout=900"],
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--test_timeout=900", "--jobs=1"],
       "pattern_sets": [
         {
           "from": "envoy-go/skips",
@@ -994,6 +999,7 @@
           "from": "envoy-go-build/services",
           "patterns": [
             "//packages/envoy/cmd/dispatch:dispatch",
+            "//packages/envoy/cmd/github-native-cost:github-native-cost",
             "//packages/envoy/cmd/listener:listener",
             "//packages/envoy/internal/cipher/wake:wake",
             "//packages/envoy/internal/dispatch/envoy:envoy",
@@ -1081,11 +1087,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=900",
-        "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci",
-        "--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:ci"
-      ],
+      "flags": ["--test_timeout=900", "--action_env=LEGION_RUNNER_TOOLS"],
       "pattern_sets": [
         {
           "from": "envoy-smoke/heldport-image",
@@ -1103,6 +1105,10 @@
         {
           "from": "browser-image/browser-image",
           "patterns": ["//:browser_image", "//.github/ci/jobs:browser-image_steps"]
+        },
+        {
+          "from": "pgvector-textsearch-image/amd64",
+          "patterns": ["//:pgvector_textsearch_image_amd64"]
         }
       ]
     },
@@ -1155,7 +1161,7 @@
         "--config=pulumilive",
         "--test_arg=-test.v",
         "--test_timeout=900",
-        "--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:ci",
+        "--action_env=LEGION_RUNNER_TOOLS",
         "--test_env=TESTCONTAINERS_RYUK_DISABLED=true"
       ],
       "pattern_sets": [
@@ -1214,7 +1220,7 @@
         "--config=smoke",
         "--test_arg=-test.v",
         "--test_timeout=300",
-        "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci",
+        "--action_env=LEGION_RUNNER_TOOLS",
         "--test_env=TESTCONTAINERS_RYUK_DISABLED=true"
       ],
       "pattern_sets": [
@@ -1229,7 +1235,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_timeout=1200", "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci"],
+      "flags": ["--test_timeout=1200", "--action_env=LEGION_RUNNER_TOOLS"],
       "pattern_sets": [
         {
           "from": "envoy-smoke/smoke-image",
@@ -1331,7 +1337,6 @@
           "from": "envoy-go-checks/envoy-go-checks",
           "patterns": [
             "//packages/envoy/loadtest:cluster_test",
-            "//packages/envoy/loadtest:common_test",
             "//packages/envoy/loadtest:run_step_test",
             "//packages/envoy/loadtest:sample_test",
             "//packages/envoy/loadtest:vm_test",
@@ -1525,6 +1530,10 @@
             "//.github/ci/jobs:dispatch-browser-pr_steps",
             "//packages/dispatch:e2e_embedder"
           ]
+        },
+        {
+          "from": "dispatch-browser-pr/ask-card",
+          "patterns": ["//packages/dispatch:e2e_ask_card"]
         }
       ]
     },
@@ -1566,11 +1575,44 @@
       ]
     },
     {
+      "name": "arm64-release-builds",
+      "architecture": "arm64",
+      "job": "shard",
+      "entry": "arm64-release-builds",
+      "command": "build",
+      "flags": ["--test_timeout=60,300,900,1800"],
+      "pattern_sets": [
+        {
+          "from": "release-checks/native-builds",
+          "target_tag": "release-cross-build",
+          "patterns": [
+            "//packages/daemon/cmd/legion:all",
+            "//packages/envoy/cmd/cipher:all",
+            "//packages/envoy/infra/cmd/..."
+          ]
+        }
+      ]
+    },
+    {
+      "name": "arm64-release-notices",
+      "architecture": "arm64",
+      "job": "shard",
+      "entry": "arm64-release-notices",
+      "command": "build",
+      "flags": ["--test_timeout=60,300,900,1800"],
+      "pattern_sets": [
+        {
+          "from": "release-checks/notices",
+          "patterns": ["//bazel/go:release_notices"]
+        }
+      ]
+    },
+    {
       "name": "lint",
       "architecture": "arm64",
       "job": "lint",
       "command": "test",
-      "flags": ["--test_timeout=60,300,900,2200", "--repo_env=LEGION_LINT_INPUTS_DIR"],
+      "flags": ["--repo_env=LEGION_LINT_INPUTS_DIR"],
       "pattern_sets": [
         {
           "from": "lint/steps",
@@ -1598,7 +1640,6 @@
             "//.github/scripts:release_push_fold_orphans",
             "//.github/scripts:gofmt_check",
             "//.github/scripts:check_legion_release_paths",
-            "//.github/scripts:go_release_notices",
             "//.github/scripts:quality_class_check",
             "//.github/scripts:actionlint",
             "//scripts:bun_test_semantic_line_breaks_guides",

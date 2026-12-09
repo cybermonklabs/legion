@@ -149,10 +149,10 @@ step --id docker-plugin --timeout "$bound" -- bash -c "$docker_plugin"
 uses --timeout "$bound" --env "CI_TOOLS_URL_BASE=$dead" --env "CI_TOOLS_GITHUB_BASE=$github" .github/actions/install-pulumi
 # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-helm-install-reads-the-copy
 uses --timeout "$bound" .github/actions/install-helm
-# The bazelisk, bazel and bazel-diff rows, whose primaries are GitHub release assets the fault
+# The bazelisk and bazel rows, whose primaries are GitHub release assets the fault
 # refuses, so each is read from its copy. No Actions cache is restored: none is reachable here,
 # and none is an install.
-uses --timeout "$bound" .github/actions/setup-bazel job=tool-fallback bazel-diff=true restore-cache=false
+uses --timeout "$bound" .github/actions/setup-bazel job=tool-fallback restore-cache=false
 step -- .github/scripts/tool-fallback-installed-versions.sh "$(output docker-plugin tarball)"
 # Darwin bootstrap rows are installer inputs too. This Linux proof verifies their fallback
 # bytes without executing them. Native Darwin execution belongs to the Darwin proof.

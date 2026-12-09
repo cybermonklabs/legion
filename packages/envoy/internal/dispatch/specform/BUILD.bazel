@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_test_srcs")  # keep
 
 go_library(
     name = "specform",
@@ -47,7 +48,13 @@ go_test(
         "visible_test.go",
         "work_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # The work table's counted build (counted_work_test.go), `go list -deps` and `go test -c` of
+    # this package in the checkout, which the race build makes too: it reads this package's files,
+    # :test_go_srcs and //:go_work, the workspace and module files.
+    data = glob(["testdata/**"]) + [
+        ":test_go_srcs",  # keep
+        "//:go_work",  # keep
+    ],
     embed = [":specform"],
     # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
     # in the checkout (testcheckout), with the runner's module cache.
@@ -76,4 +83,14 @@ go_test_part(
     args = [],
     race = "on",
     tags = ["manual"],
+)
+
+# What the work table's counted build, `go list -deps` and `go test -c` of this package in the
+# checkout, reads beside this package's own files: the sources of every package its tests import,
+# and each Go file of those packages' directories (bazel/go:srcs.bzl). A go_srcs over specform_test
+# would be a dependency of its own data, so this one reads its embed and deps (go_test_srcs).
+# keep
+go_test_srcs(
+    name = "test_go_srcs",
+    of = "specform_test",
 )

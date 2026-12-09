@@ -96,11 +96,20 @@ case "${1:-}" in
       echo "crane: this test's stand-in reads config with --platform, not ${1:-nothing}" >&2
       exit 1
     fi
+    platform=${2:?a platform is required}
     shift 2
     # The reference comes last, after the platform the branch above read off the front.
     printf '%s\n' "${1:-}" >> "$state/references"
     version=$(awk -F'\t' -v reference="${1:-}" '$1 == reference { print $2 }' "$state/configs")
     label=$(awk -F'\t' -v reference="${1:-}" '$1 == reference { print $2 }' "$state/config-labels" 2>/dev/null || true)
+    platform_label=$(awk -F'\t' -v reference="${1:-}" -v platform="$platform" \
+      '$1 == reference && $2 == platform { print $3 "\t" $4 }' "$state/config-platform-labels" 2>/dev/null || true)
+    if [ -n "$platform_label" ]; then
+      IFS=$'\t' read -r name value <<<"$platform_label"
+      printf '{"architecture":"%s","os":"linux","config":{"Labels":{"%s":"%s"}}}\n' \
+        "${platform#*/}" "$name" "$value"
+      exit 0
+    fi
     if [ -n "$label" ]; then
       printf '{"architecture":"amd64","os":"linux","config":{"Labels":{"legion.browser-image.source-sha256":"%s"}}}\n' \
         "$label"
@@ -235,7 +244,7 @@ YAML
 }
 
 # browser_row <root>: appends the row this repository builds rather than copies, the image
-# .github/workflows/browser-image-publish.yaml pushes. The stand-in registry is given no tag and no
+# its main-only publisher pushes. The stand-in registry is given no tag and no
 # upstream for it: a run that read either would be a run that reached a registry for a row
 # nothing copies.
 browser_row() {
@@ -285,9 +294,8 @@ check "and says so" \
   "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
-# A built row names the Dockerfile .github/workflows/browser-image.yaml builds the image from,
-# and .github/workflows/browser-image-publish.yaml pushes it: this script copies nothing for it
-# and asks no registry about it.
+# A built row names the Dockerfile its registered workflow builds the image from.
+# The main-only publisher pushes it: the copy path asks no registry about it.
 # The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
 browser_row "$root"
@@ -303,6 +311,24 @@ check "counts every row" \
   "$(contains "$out" '^1 row(s) already in the package, 1 copied, 1 built by this repository$')"
 check "and asks crane about it nowhere" \
   "$(is "$(contains "$(cat "$root/state/references")" 'browser')" false)"
+
+echo "case: both registered built images are left to their publishers"
+root=$(fixture builds-two-rows)
+browser_row "$root"
+cat >> "$root/.github/ci-images.yaml" <<'YAML'
+  - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+    tag: pgvector-textsearch-718293a4
+    digest: sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
+YAML
+run_mirror "$root"
+check "exits 0 and accounts for both built rows" \
+  "$(is "$status:$(contains "$out" '^1 row(s) already in the package, 1 copied, 2 built by this repository$')" 0:true)"
+check "prints the pgvector-textsearch build source" \
+  "$(contains "$out" 'built  .*pgvector-textsearch-718293a4 .*pgvector-textsearch.Dockerfile')"
+check "copies only the upstream row" \
+  "$(is "$(cat "$root/state/copied")" "docker.io/oven/bun:1.3.14@$BUN")"
+check "reads no registry reference for either built row" \
+  "$(is "$(contains "$(cat "$root/state/references")" 'browser\|pgvector-textsearch')" false)"
 
 echo "case: a run whose package holds every row"
 # The common run: the package holds each row, and nothing is copied. Every read it makes is a
@@ -425,6 +451,12 @@ pin_fixture() {
   mkdir -p "$root/.github/docker" "$root/.github/workflows"
   printf 'FROM scratch\n' > "$root/.github/docker/browser.Dockerfile"
   printf 'name: Browser Image\non: [workflow_call]\n' > "$root/.github/workflows/browser-image.yaml"
+  mkdir -p "$root/tools/bazelci/cmd/browser-inputs" "$root/tools/bazelci/pins"
+  printf 'module example.invalid/tools\n\ngo 1.27.3\n' > "$root/tools/go.mod"
+  printf 'package main\n' > "$root/tools/bazelci/cmd/browser-inputs/main.go"
+  printf 'package pins\n' > "$root/tools/bazelci/pins/rows.go"
+  printf 'pins:\n  - name: pgdg-key\n    url: https://example.invalid/key.asc\n    digest: key\n' \
+    > "$root/.github/ci-tools.yaml"
   cat > "$root/.github/workflows/dispatch-browser.yaml" <<YAML
 jobs:
   shard:
@@ -450,6 +482,54 @@ SH
     >> "$root/state/attested"
   echo "$root"
 }
+
+pg_pin_fixture() {
+  local root recipe digest
+  root=$(pin_fixture "$1")
+  mkdir -p "$root/.github/pgvector-textsearch"
+  printf 'FROM scratch\n' > "$root/.github/pgvector-textsearch/pgvector-textsearch.Dockerfile"
+  printf 'name: Build CI Image\non: [workflow_call]\n' > "$root/.github/workflows/ci-image-build.yaml"
+  cat >> "$root/.github/ci-images.yaml" <<'YAML'
+  - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+    tag: pgvector-textsearch-718293a4
+    digest: sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
+YAML
+  printf 'test:ci --test_env=LEGION_SERVICE_IMAGES=postgres=%s@sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8\n' \
+    "$REGISTRY" > "$root/.bazelrc"
+  recipe=$(cd "$root" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
+from ci_images import BUILT_WORKFLOW, recipe_sha256
+print(recipe_sha256(".github/pgvector-textsearch/pgvector-textsearch.Dockerfile", BUILT_WORKFLOW))')
+  digest=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
+  printf '%s\t%s\n' "$REGISTRY:pgvector-textsearch-index" "$digest" >> "$root/state/tags"
+  for platform in linux/amd64 linux/arm64; do
+    printf '%s\t%s\t%s\t%s\n' "$REGISTRY@$digest" "$platform" \
+      legion.pgvector-textsearch-image.source-sha256 "$recipe" >> "$root/state/config-platform-labels"
+  done
+  printf '%s\t%s\n' "oci://$REGISTRY@$digest" \
+    "https://github.com/cybermonklabs/legion/.github/workflows/ci-image-build.yaml@refs/heads/main" \
+    >> "$root/state/attested"
+  echo "$root"
+}
+
+echo "case: pin-built checks and pins both platforms of the pgvector-textsearch image"
+root=$(pg_pin_fixture pg-pin-moves)
+run_mirror "$root" pin-built .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+check "exits 0" "$(is "$status" 0)"
+check "updates the pgvector row's tag" \
+  "$(contains "$(cat "$root/.github/ci-images.yaml")" 'tag: pgvector-textsearch-8293a4b5')"
+check "updates the keyed service image too" \
+  "$(contains "$(cat "$root/.bazelrc")" 'postgres=.*@sha256:8293a4b5')"
+check "requires the multi-platform build's attestation on main" \
+  "$(contains "$(cat "$root/state/gh-calls")" 'ci-image-build.yaml@refs/heads/main')"
+
+root=$(pg_pin_fixture pg-pin-missing-arm64)
+grep -v 'linux/arm64' "$root/state/config-platform-labels" > "$root/state/config-platform-labels.kept"
+mv "$root/state/config-platform-labels.kept" "$root/state/config-platform-labels"
+run_mirror "$root" pin-built .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+check "a missing arm64 config fails" "$(is "$status" 1)"
+check "leaves the row and keyed service image unchanged" \
+  "$(is "$(contains "$(cat "$root/.github/ci-images.yaml")" 'tag: pgvector-textsearch-718293a4'):$(contains "$(cat "$root/.bazelrc")" '@sha256:718293a4')" true:true)"
+
 
 # run_pin <root>: snapshots the row and consumers before running the pin command.
 run_pin() {
@@ -596,7 +676,7 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
             tags.write(f"{registry}:{row['tag']}\t{row['digest']}\n")
         package.write(f"{row['digest']}\n")
 # The label the image of a `built` row carries: the sha256 of the build recipe that row's
-# Dockerfile belongs to: its path, context, workflow and shared build/probe helper.
+# Dockerfile belongs to: its path, context, workflow, helper and preparation inputs.
 # The workflow or native helper stamps that hash into the image.
 # The gate's rule 10 reads it from the pinned digest.
 # The stand-in head prints the label after the status.
