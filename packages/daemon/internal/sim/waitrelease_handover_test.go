@@ -282,6 +282,246 @@ func TestNativeSlotlessInitialHandoverRequiresAKnownSlotKeepingPhase(t *testing.
 	}
 }
 
+// Caller-supplied windows can name physical held; the raw reader normally keeps the originating
+// phase and records its hold separately. Only applicable recorded evidence resolves that stand.
+func TestNativeSlotlessInitialHandoverResolvesRecordedHoldOrigin(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		from     phase.Phase
+		moveFrom phase.Phase
+		change   func(*testing.T, *window.Window, *window.Issue)
+		known    bool
+	}{
+		{name: "active hold from merging", from: phase.Merging},
+		{name: "active hold from retro", from: phase.Retro},
+		{name: "active hold from accepting", from: phase.Accepting},
+		{name: "active hold from planning", from: phase.Planning, known: true},
+		{name: "active hold from reviewing", from: phase.Reviewing, known: true},
+		{name: "active hold with empty origin"},
+		{name: "active hold with unrecognized origin", from: phase.Phase("unknown")},
+		{name: "active hold explicitly from held", from: phase.Held, known: true},
+		{
+			name: "workflow span supplies physical held", from: phase.Merging,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Segments = []window.WorkSegment{work(t, phase.Planning, "11:00", "13:00")}
+				root.Timeline.Workflow = []window.WorkflowSpan{{
+					From: at(t, "10:00"), To: at(t, "11:00"), Generation: 1,
+					State: window.WorkflowUnknown, Phase: string(phase.Held),
+				}}
+			},
+		},
+		{
+			name: "physical held without a supplied hold", known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds = nil
+			},
+		},
+		{
+			name: "active origin predates the first physical observation", from: phase.Merging,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds[0].Start = at(t, "07:50")
+			},
+		},
+		{
+			name: "active slot-keeping origin predates the first physical observation", from: phase.Planning, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds[0].Start = at(t, "07:50")
+			},
+		},
+		{
+			name: "hold starts exactly at From", from: phase.Merging,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds[0].Start = w.From
+			},
+		},
+		{
+			name: "future hold is not initial evidence", from: phase.Merging, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds[0].Start = at(t, "10:31")
+			},
+		},
+		{
+			name: "hold ended exactly at From", from: phase.Merging, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds[0].End = w.From
+			},
+		},
+		{
+			name: "expired hold does not replace a current empty origin", from: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds[0].End = at(t, "10:15")
+				root.Holds = append(root.Holds, window.HoldSpan{Start: at(t, "10:20"), End: at(t, "11:00")})
+			},
+		},
+		{
+			name: "reset generation ignores an older open hold", from: phase.Merging, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Entries = append(root.Timeline.Entries,
+					window.Entry{At: at(t, "10:20"), Tree: root.Key, Generation: 2, Reopen: true})
+				root.Timeline.Segments[0].End = at(t, "10:10")
+				root.Timeline.Segments = append(root.Timeline.Segments, work(t, phase.Held, "10:20", "13:00"))
+				root.Timeline.Leaves = append([]window.Leave{{At: at(t, "10:10"), Status: "backlog"}},
+					root.Timeline.Leaves...)
+			},
+		},
+		{
+			name: "generation number also fences an older origin", from: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Entries = append(root.Timeline.Entries,
+					window.Entry{At: at(t, "10:20"), Tree: root.Key, Generation: 2})
+				root.Timeline.Workflow = []window.WorkflowSpan{{
+					From: at(t, "10:20"), To: at(t, "11:00"), Generation: 2,
+					State: window.WorkflowUnknown, Phase: string(phase.Held),
+				}}
+				root.Holds = append(root.Holds, window.HoldSpan{Start: at(t, "10:20"), End: at(t, "11:00")})
+			},
+		},
+		{
+			name: "active origin survives a later non-reset entry", from: phase.Merging,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Entries = append(root.Timeline.Entries,
+					window.Entry{At: at(t, "08:30"), Tree: "ACME-9", Generation: 2, Reopen: true,
+						Trees: []window.TreeAt{{At: at(t, "10:00"), Tree: root.Key}}},
+					window.Entry{At: at(t, "10:20"), Tree: root.Key, Generation: 2})
+				root.Timeline.Workflow = []window.WorkflowSpan{{
+					From: at(t, "10:20"), To: at(t, "11:00"), Generation: 2,
+					State: window.WorkflowUnknown, Phase: string(phase.Held),
+				}}
+			},
+		},
+		{
+			name: "move into held from merging", moveFrom: phase.Merging,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds = nil
+			},
+		},
+		{
+			name: "move into held from reviewing", moveFrom: phase.Reviewing, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds = nil
+			},
+		},
+		{
+			name: "move into held exactly at From", moveFrom: phase.Merging,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds = nil
+				root.Timeline.Moves[0].At = w.From
+				root.Timeline.Segments = []window.WorkSegment{
+					work(t, phase.Merging, "09:00", "10:30"), work(t, phase.Held, "10:30", "13:00"),
+				}
+			},
+		},
+		{
+			name: "held self-move preserves the originating move", moveFrom: phase.Merging,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds = nil
+				root.Timeline.Moves = append(root.Timeline.Moves,
+					window.PhaseMove{At: at(t, "10:15"), From: "held", To: "held"})
+			},
+		},
+		{name: "active empty hold does not borrow a move origin", moveFrom: phase.Planning},
+		{
+			name: "future move is not initial evidence", known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds = nil
+				root.Timeline.Segments = []window.WorkSegment{
+					work(t, phase.Held, "09:00", "10:31"),
+					work(t, phase.Merging, "10:31", "10:32"),
+					work(t, phase.Held, "10:32", "13:00"),
+				}
+				root.Timeline.Moves = []window.PhaseMove{
+					{At: at(t, "10:31"), From: "held", To: "merging"},
+					{At: at(t, "10:32"), From: "merging", To: "held"},
+				}
+			},
+		},
+		{
+			name: "expired hold visit does not supply a move origin", moveFrom: phase.Merging, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds[0].End = at(t, "10:15")
+			},
+		},
+		{
+			name: "new held visit cannot borrow an older slot-keeping origin", moveFrom: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Segments[1].End = at(t, "10:10")
+				root.Timeline.Segments = append(root.Timeline.Segments,
+					work(t, phase.Merging, "10:10", "10:20"), work(t, phase.Held, "10:20", "13:00"))
+				root.Timeline.Moves = append(root.Timeline.Moves,
+					window.PhaseMove{At: at(t, "10:10"), From: "held", To: "merging"},
+					window.PhaseMove{At: at(t, "10:20"), From: "merging", To: "held"})
+				root.Holds[0].From = string(phase.Planning)
+			},
+		},
+		{
+			name: "reset generation cannot borrow an older move origin", moveFrom: phase.Merging, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Holds = nil
+				root.Timeline.Entries = append(root.Timeline.Entries,
+					window.Entry{At: at(t, "10:20"), Tree: root.Key, Generation: 2, Reopen: true})
+				root.Timeline.Segments[1].End = at(t, "10:10")
+				root.Timeline.Segments = append(root.Timeline.Segments, work(t, phase.Held, "10:20", "13:00"))
+				root.Timeline.Leaves = append([]window.Leave{{At: at(t, "10:10"), Status: "backlog"}},
+					root.Timeline.Leaves...)
+			},
+		},
+		{
+			name: "non-held physical phase keeps its existing reading", from: phase.Merging, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Segments[0].Phase = string(phase.Planning)
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := carriedRootReleaseFixture(t)
+			w.From, w.Before = at(t, "10:30"), window.Duration(2*time.Hour)
+			root := w.Issues["ACME-1"]
+			root.Timeline.Slots = nil
+			root.Timeline.Segments = []window.WorkSegment{work(t, phase.Held, "09:00", "13:00")}
+			root.Holds = []window.HoldSpan{{Start: at(t, "09:15"), End: at(t, "11:00"), From: string(row.from)}}
+			if row.moveFrom != "" {
+				root.Timeline.Segments = []window.WorkSegment{
+					work(t, row.moveFrom, "09:00", "09:15"), work(t, phase.Held, "09:15", "13:00"),
+				}
+				root.Timeline.Moves = []window.PhaseMove{{
+					At: at(t, "09:15"), From: string(row.moveFrom), To: string(phase.Held),
+				}}
+			}
+			if row.change != nil {
+				row.change(t, &w, root)
+			}
+			for _, admission := range recordedReleases[1:] {
+				opts := Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1}
+				r, err := prepare(w, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handover, known := r.rootHandover(r.issues[root.Key])
+				if !handover.At.Equal(at(t, "10:00")) || known != row.known {
+					t.Errorf("%s handover = %+v, known = %v; want original mark, known = %v",
+						admission, handover, known, row.known)
+				}
+				if queued := r.carriedRootQueued(r.issues[root.Key]); queued != row.known ||
+					(r.incomplete == nil) != row.known {
+					t.Errorf("%s queued = %v, incomplete = %+v; want known = %v",
+						admission, queued, r.incomplete, row.known)
+				}
+				got, err := Run(w, opts)
+				if row.known {
+					if err != nil {
+						t.Fatalf("%s established queued handover refused: %v", admission, err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "unknown-initial-handover") ||
+					!reflect.DeepEqual(got, Result{}) {
+					t.Errorf("%s unestablished initial handover returned result %+v, error %v", admission, got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestNativeQueuedRootStillRequiresItsLabelStatusAndOwnTree(t *testing.T) {
 	t.Parallel()
 	for _, boundary := range []string{"label removed", "not todo", "another tree"} {

@@ -1684,11 +1684,69 @@ func (r *run) rootHandover(iss *issueRun) (window.RootHandover, bool) {
 				}
 			}
 		}
+		if p == phase.Held {
+			p = iss.recordedHoldOrigin(initial, r.w.From)
+		}
 		if r.rule.keepsSlot(p) && !pastReviewSlotPhase(p) {
 			return handover, true
 		}
 	}
 	return handover, false
+}
+
+// recordedHoldOrigin resolves an explicit physical held stand, never simulated work. A first
+// observation can carry an older active hold; a reset generation or a later phase visit cannot.
+// An applicable hold with an empty From is unknown, unlike held with no recorded hold.
+func (iss *issueRun) recordedHoldOrigin(initial *window.Entry, at time.Time) phase.Phase {
+	var since time.Time
+	for index, entry := range iss.in.Timeline.Entries {
+		if !entry.At.After(at) && (entry.Reopen ||
+			index > 0 && entry.Generation != iss.in.Timeline.Entries[index-1].Generation) {
+			since = maxTime(since, entry.At)
+		}
+	}
+	course := iss.ancestorPhaseCourse()
+	for index, from := range course.from {
+		if from.After(at) {
+			break
+		}
+		if course.what[index] != phase.Held && from.After(since) {
+			since = from
+		}
+	}
+	for _, span := range iss.in.Timeline.Workflow {
+		if span.Generation == initial.Generation && !span.From.After(at) && span.From.After(since) &&
+			(span.Phase != "" && span.Phase != string(phase.Held) ||
+				span.Phase == "" && span.State == window.WorkflowPreStart) {
+			since = span.From
+		}
+	}
+	var origin *window.PhaseMove
+	for index := range iss.in.Timeline.Moves {
+		move := &iss.in.Timeline.Moves[index]
+		if move.At.Before(since) || move.At.After(at) {
+			continue
+		}
+		if move.To != string(phase.Held) {
+			origin, since = nil, move.At
+		} else if move.From != string(phase.Held) {
+			origin, since = move, move.At
+		}
+	}
+	for _, hold := range iss.in.Holds {
+		if !hold.End.IsZero() && !hold.End.After(at) && hold.End.After(since) {
+			since = hold.End
+		}
+	}
+	for _, hold := range iss.in.Holds {
+		if !hold.Start.Before(since) && standing(hold.Start, hold.End, at) {
+			return phase.Phase(hold.From)
+		}
+	}
+	if origin != nil && !origin.At.Before(since) {
+		return phase.Phase(origin.From)
+	}
+	return phase.Held
 }
 
 // rankOf is the board rank key of the issue key at the run's moment (issueRun.factsAt), "" for

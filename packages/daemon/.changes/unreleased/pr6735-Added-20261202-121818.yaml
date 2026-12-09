@@ -58,6 +58,13 @@ body: |-
     establish whether a starting carried root was promoted. Unresolved input is reported as
     unreadable, and a run or multi-seed report needing that state returns an incomplete-input
     error rather than a numeric projection.
+    For caller-supplied windows that name physical `held`, initial handover inference resolves
+    its applicable recorded hold or move origin before deciding whether promotion needed a slot.
+    An active hold from accepting, retro or merging leaves promotion uncertain; planning and
+    reviewing retain their slot-keeping proof. An empty active origin remains unknown, while
+    physical `held` with no applicable hold retains the native no-hold reading. Origins cannot
+    cross a reset generation or an expired phase visit. Collected windows keep their existing
+    normalized hold representation.
     A holder with no active work still reads `issue`, not `idle`, while an unfinished link
     stands, even when it holds no later start; work, hold and person-wait precedence are unchanged.
     Link eligibility and holder readings use the same blocker completion as measured link waits.
