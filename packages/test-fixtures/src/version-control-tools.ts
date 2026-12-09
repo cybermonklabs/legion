@@ -4,9 +4,9 @@ import { existsSync } from "node:fs";
 import { stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
-/** The command that prints the executable of the process it runs under, from the proc root its
- *  environment names (`PROC_ROOT`): the parent of the shell that runs it is that process. */
-const PARENT_EXE = 'readlink "$PROC_ROOT/$PPID/exe"';
+/** The command that prints the executable of the process it runs under, from /proc: the parent of
+ *  the shell that runs it is that process. */
+const PARENT_EXE = 'readlink "/proc/$PPID/exe"';
 
 /**
  * The jj binary that `jj` on this process's PATH runs, for a test to link into a directory of its
@@ -27,16 +27,15 @@ const PARENT_EXE = 'readlink "$PROC_ROOT/$PPID/exe"';
  *
  * The command runs in `dir`, a directory of the test's that no repository holds, and reads no jj
  * configuration: `JJ_CONFIG` names an empty file written there. The running jj's executable is
- * read from `proc` (Linux's /proc). On a machine with no /proc (macOS) there is nothing to read
- * it from, and the answer is the first `jj` on PATH, the one every caller ran before it ran this.
- * Where the exe link is there and cannot be read, or this jj has no `util exec`, it throws naming
- * the jj it could not resolve (`runningBinary`). `proc` is for this helper's own test, which
- * hands it a proc root that does not exist.
+ * read from /proc. On a machine with no /proc (macOS) there is nothing to read it from, and the
+ * answer is the first `jj` on PATH, the one every caller ran before it ran this. Where the exe
+ * link is there and cannot be read, or this jj has no `util exec`, it throws naming the jj it
+ * could not resolve (`runningBinary`).
  */
-export async function jjBinary(dir: string, proc = "/proc"): Promise<string> {
+export async function jjBinary(dir: string): Promise<string> {
   const emptyConfig = path.join(dir, "jj-binary-config.toml");
   await writeFile(emptyConfig, "");
-  return await runningBinary("jj", ["util", "exec", "--", "sh", "-c", PARENT_EXE], dir, proc, {
+  return await runningBinary("jj", ["util", "exec", "--", "sh", "-c", PARENT_EXE], dir, {
     JJ_CONFIG: emptyConfig,
   });
 }
@@ -48,10 +47,10 @@ export async function jjBinary(dir: string, proc = "/proc"): Promise<string> {
  * checks every push; a Legion pod's `/opt/legion/bin/git` runs the leak guard before a push. It is
  * read from the running git: the executable of the process a shell alias (`!`) runs under. The
  * command runs in `dir` and reads no git configuration of the machine's (`GIT_CONFIG_GLOBAL` and
- * `GIT_CONFIG_NOSYSTEM`). With no `proc` it is the first `git` on PATH, as for `jjBinary`.
+ * `GIT_CONFIG_NOSYSTEM`). With no /proc it is the first `git` on PATH, as for `jjBinary`.
  */
-export async function gitBinary(dir: string, proc = "/proc"): Promise<string> {
-  return await runningBinary("git", ["-c", `alias.binary=!${PARENT_EXE}`, "binary"], dir, proc, {
+export async function gitBinary(dir: string): Promise<string> {
+  return await runningBinary("git", ["-c", `alias.binary=!${PARENT_EXE}`, "binary"], dir, {
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
   });
@@ -63,8 +62,8 @@ export async function gitBinary(dir: string, proc = "/proc"): Promise<string> {
  * `Bun.spawn` gives one with no `env`: the environment this process started with, not
  * `process.env` as a test has since changed it. A non-zero exit throws naming the program, the
  * arguments, the status, the signal when one ended it (a spawn killed under the runner exits
- * non-zero with nothing on stderr, which alone reads as the tool refusing the command: LEGION-243)
- * and its stderr.
+ * non-zero with nothing on stderr, which alone reads as the tool refusing the command) and its
+ * stderr.
  */
 export async function runTool(
   binary: string,
@@ -93,26 +92,25 @@ export async function runTool(
 
 /**
  * Runs the first `name` on this process's PATH with `args`, which make it run `PARENT_EXE` as its
- * child, in `dir` with this process's environment, `env` over it and `PROC_ROOT` naming `proc`,
- * and answers the absolute path that prints: the binary the PATH's `name` ran. Where `proc` holds
- * no entry for this process (`<proc>/self`), there is no executable to read, and it answers the
- * PATH's `name` itself. It throws naming the program, the command, its exit status, what it
- * printed and its stderr when no absolute path comes back.
+ * child, in `dir` with this process's environment and `env` over it, and answers the absolute path
+ * that prints: the binary the PATH's `name` ran. Where /proc holds no entry for this process
+ * (`/proc/self`), there is no executable to read, and it answers the PATH's `name` itself. It
+ * throws naming the program, the command, its exit status, what it printed and its stderr when no
+ * absolute path comes back.
  */
 async function runningBinary(
   name: string,
   args: readonly string[],
   dir: string,
-  proc: string,
   env: Record<string, string>
 ): Promise<string> {
   // `Bun.which` with no PATH reads the one the process started with, not `process.env`'s.
   const onPath = Bun.which(name, { PATH: process.env["PATH"] ?? "" });
   if (onPath === null) throw new Error(`${name} is not on PATH`);
-  if (!existsSync(path.join(proc, "self"))) return onPath;
+  if (!existsSync("/proc/self")) return onPath;
   const child = Bun.spawn([onPath, ...args], {
     cwd: dir,
-    env: { ...process.env, ...env, PROC_ROOT: proc },
+    env: { ...process.env, ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -124,7 +122,7 @@ async function runningBinary(
   const binary = stdout.trim();
   if (code !== 0 || !path.isAbsolute(binary)) {
     throw new Error(
-      `could not resolve the ${name} binary that ${onPath} runs: \`${[onPath, ...args].join(" ")}\` exited ${code} printing ${JSON.stringify(binary)}; it reads the executable of the process that runs it from ${proc}:\n${stderr}`
+      `could not resolve the ${name} binary that ${onPath} runs: \`${[onPath, ...args].join(" ")}\` exited ${code} printing ${JSON.stringify(binary)}; it reads the executable of the process that runs it from /proc:\n${stderr}`
     );
   }
   await stat(binary);
