@@ -328,10 +328,10 @@ export function assess(
         asText(parts).some((part) => part.includes(attachmentWords))) ||
       (dispatch &&
         (message.dispatchMessageId === dispatch.id ||
-          // Equal words stand for this Send only where neither the case nor the frame records an
-          // identity: a frame of another stored Send, or another native input, is never this one.
-          (nativeId === undefined &&
-            message.dispatchMessageId === undefined &&
+          // A known Send is joined by its Dispatch message alone: equal words in another row are
+          // another input. Only an omission guard still counts any row of its words, since the
+          // control must see the Send wherever the view drew it, tagged or not.
+          (expected === "missing" &&
             message.role === "user" &&
             parts.some((part) => part.type === "text" && part.text === dispatch.body))))
     ) {
@@ -402,7 +402,7 @@ export function assess(
       (marker !== undefined &&
         ((shown.testId === check.testId && shown.text.some(matchesMarker)) ||
           (event && shown.event.body?.includes(marker)))) ||
-      (dispatch !== undefined && shown.event.body === dispatch.body)
+      (dispatch !== undefined && expected === "missing" && shown.event.body === dispatch.body)
     ) {
       return [index];
     }

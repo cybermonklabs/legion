@@ -117,6 +117,31 @@ test("Dispatch identity keeps equal words distinct and rejects duplicate message
   expect(
     problems(inspect(first, [frame("native-a", `${body} `, "send-a")], [rows[0] as Row]), "shown")
   ).not.toEqual([]);
+
+  // A known Send with no native id is still joined by its Dispatch message alone: an untagged
+  // row of the same words beside it is another input, not a second row of this Send.
+  const unidentified: Check = { ...first, id: undefined };
+  const beside = inspect(
+    unidentified,
+    [frame("untagged-copy", body), frame("native-a", body, "send-a")],
+    [row("untagged-copy", body), row("native-a", body, "send-a")]
+  );
+  expect(problems(beside, "shown")).toEqual([]);
+  expect(beside.wireKeys).toEqual(["native-a"]);
+  expect(beside.count).toBe(1);
+  // An omission guard still counts that untagged row of the Send's words.
+  const omitted = inspect(
+    unidentified,
+    [frame("untagged-copy", body)],
+    [row("untagged-copy", body)],
+    { line: 1, type: "event_msg" },
+    "missing",
+    true
+  );
+  expect(omitted.transport).toBe(true);
+  expect(problems(omitted, "missing")).toEqual([
+    "the baseline was expected to omit this native event",
+  ]);
 });
 
 test("Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms", () => {
