@@ -30,6 +30,12 @@ type settingsResponse struct {
 	// JudgeKeys indexes served effective judge-tier keys, with their caps and guidance.
 	// It is absent when this broker has no configured judge runner.
 	JudgeKeys map[string]judgeKey `json:"judge_keys,omitempty"`
+	// Judge is true where this broker runs the model judge (a configured judge runner) and false
+	// where it runs none. A broker that runs none sends a request for a judge-tier key to the key's
+	// person on the broker page, with the lifetime selection of a human-tier key, and lists no
+	// judge_keys. Always written: a broker from before this field writes none, so `agent-secrets
+	// secret show` reads its absence as a broker that says nothing of its judge.
+	Judge bool `json:"judge"`
 	// Always true: this broker reads a secret's type from the type tag (policy.TagType), and the
 	// old kind tag only where type is absent. A broker from before the type tag sends no such
 	// field and reads no type tag, so it serves a secret that carries type alone as a stored
@@ -119,7 +125,8 @@ type settingsKind struct {
 // the cloud credential alone, with no identity at the broker at all.
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
-		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
+		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields,
+		Judge: s.deps.Machine != nil && s.deps.Machine.Judge != nil}
 	if m := s.deps.Machine; m != nil && m.Policy != nil {
 		set := m.Policy.Get()
 		for _, kind := range set.Kinds() {

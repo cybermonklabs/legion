@@ -128,6 +128,26 @@ Only `memory_secrets_file` (`/example/memory-secrets.json`) and `secrets_prefix`
 (`projects/000000000000/secrets/agent-secrets-`) were normalized in the three memory-store
 settings captures; no member names, types, caps or guidance strings were altered.
 
+### The judge member
+
+`settings-judge-runner.json` and `settings-judge-no-runner.json` are `GET /v1/settings` from a
+broker that writes the `judge` member, over the same stored sources and profiles as the table above.
+They came from a throwaway test, never committed and not in this tree:
+`packages/envoy/cmd/cipherd/zz_capture_judge_field_test.go`, build tag `multiprocess`,
+`TestCaptureJudgeFieldSettings`, SHA-256
+`a365814f66b61dd9e8dc6fdf7e500dfcb1ec7908fd2bf2f35e3bae317798608d`.
+It took `CAPTURE`, `CAPTURE_SOURCE_HEAD` and `BROKER_TEST_DATABASE_URL` as the tests above do, and
+`CAPTURE_BROKER_BIN`, the broker the build Job built from the same working-copy snapshot
+(`go build -p 1 -o /scratch/bin/broker ./cmd/cipherd` in `packages/envoy`).
+It started two fleets, each on a database of its own with every inherited `BROKER_JUDGE_*` input
+removed, one with the five judge settings and one with none, reread each served source and
+profile as served through a session's signed reread, and saved each fleet's answer.
+The run was `go test -p 1 -tags multiprocess -v -count=1 -timeout 15m -run '^TestCaptureJudgeFieldSettings$' ./cmd/cipherd`.
+The files were written from the run at snapshot `f854a3afcab4a7214a53b757278fe2c2a9c716c2`, never
+pushed, and a second run at snapshot `032bb30246d04095ff1f93b5f23e4fbe837b6b76`, whose non-test
+`packages/envoy` code is this change's, answered the same bytes once sanitized.
+Only `memory_secrets_file` and `secrets_prefix` were normalized, as above.
+
 ### Per-key lifecycle controls and record surface
 
 A separate isolated broker ran with native judge, ordinary sign-in, normal 900-second signed
@@ -189,6 +209,8 @@ into a manufactured row.
 | `settings-judge-tier.json` | `GET /v1/settings`: 200, effective `judge_keys` for direct `1.5s` source, inherited profile, explicit `10m` profile, and agent-source judge profile; no entry for agent source or stale numeric tag | `2026-12-09T06:09:04.345678516Z`, from the broker and client code of `b29d212f29c5` (snapshot `09df6266ff16`), by the throwaway `TestCaptureJudgeTierBrokerAnswers`: `GET /v1/settings` (viewer: public) |
 | `settings-judge-tier-guidance.json` | `GET /v1/settings`: 200, same four `judge_keys` with LF, CR and ESC in `EXAMPLE_JUDGED_TOKEN`'s guidance | `2026-12-09T06:09:04.365454441Z`, from the broker and client code of `b29d212f29c5` (snapshot `09df6266ff16`), by the throwaway `TestCaptureJudgeTierBrokerAnswers`: `GET /v1/settings` after rereading updated guidance (viewer: public) |
 | `settings-judge-tier-no-runner.json` | `GET /v1/settings`: 200, `judge_keys` absent when all `BROKER_JUDGE_*` settings are unset and ordinary sign-in remains on | `2026-12-09T06:09:04.67580215Z`, from the broker and client code of `b29d212f29c5` (snapshot `09df6266ff16`), by the throwaway `TestCaptureJudgeTierBrokerAnswers`: `GET /v1/settings` on separate no-runner broker (viewer: public) |
+| `settings-judge-runner.json` | `GET /v1/settings`: 200, `judge: true` beside the same four effective `judge_keys` | `2026-12-09T14:52:57.905474864Z`, by the throwaway `TestCaptureJudgeFieldSettings` ("The judge member"): `GET /v1/settings` of the fleet with a judge runner (viewer: public) |
+| `settings-judge-no-runner.json` | `GET /v1/settings`: 200, `judge: false` and no `judge_keys`, all `BROKER_JUDGE_*` settings unset | `2026-12-09T14:52:58.324345839Z`, by the throwaway `TestCaptureJudgeFieldSettings` ("The judge member"): `GET /v1/settings` of the fleet with no judge runner (viewer: public) |
 | `judge-tier-held-status.json` | `GET /v1/requests/{id}`: 200, `state: "pending"`, `judge_deciding: true`, `decision_mode: "per-key"`, both keys `controller: "judge"`, `result: "pending"`, `actionable: false`, no `approve_url` | `2026-12-09T06:09:05.0241851Z`, from the broker and client code of `b29d212f29c5` (snapshot `09df6266ff16`), by the throwaway `TestCaptureJudgeTierBrokerAnswers`: `GET /v1/requests/{id}` while both model calls held at gates (viewer: requester session `charlie@example.com`) |
 | `judge-tier-partial-status.json` | `GET /v1/requests/{id}`: 200, `state: "pending"`, `approve_url` present, `EXAMPLE_OWNER_A` granted by `judge:claude-opus-4-6`, `EXAMPLE_OWNER_B` pending under `controller: "person"`, `actionable: true`, with `scope_digest` | `2026-12-09T06:09:05.105114861Z`, from the broker and client code of `b29d212f29c5` (snapshot `09df6266ff16`), by the throwaway `TestCaptureJudgeTierBrokerAnswers`: `GET /v1/requests/{id}` after partial grant and malformed-output handover (viewer: requester session `charlie@example.com`) |
 | `judge-tier-partial-pending-bob.json` | `GET /v1/pending`: 200, `pending` envelope listing only Bob's unresolved `EXAMPLE_OWNER_B` key (`actionable: true`, `scope_digest` set, `decision_mode: "per-key"`) | `2026-12-09T06:09:05.114745399Z`, from the broker and client code of `b29d212f29c5` (snapshot `09df6266ff16`), by the throwaway `TestCaptureJudgeTierBrokerAnswers`: `GET /v1/pending?approver=bob%40example.com&state=pending&state=expired` (viewer: `bob@example.com` via authenticated listed caller) |

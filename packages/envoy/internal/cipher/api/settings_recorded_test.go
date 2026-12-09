@@ -15,6 +15,8 @@ package api_test
 // Historical records stay unchanged. Their deployed fields still compare exactly, except that
 // judge_keys is projected to the old entry fields. New effective tier and cap fields compare
 // against separate settings-judge-tier-<store>.json captures from a broker with a judge runner.
+// The judge member is additive too: neither kind of record is from a broker that writes it, so
+// it is compared only where a record holds it, and judge_hold_test.go holds its value.
 // A record is observed output, never a body authored to make this comparison pass.
 
 import (
@@ -159,6 +161,9 @@ func testSettingsRecord(t *testing.T, current bool) {
 			for _, key := range keys {
 				gotValue, answered := got[key]
 				wantValue, recorded := want[key]
+				if key == "judge" && answered && !recorded {
+					continue
+				}
 				if key == "judge_keys" && !current && answered && recorded {
 					// New fields are additive. Preserve every old member and name, without
 					// inventing a missing instruction in the historical body.

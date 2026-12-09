@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -17,11 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
 // Guidance stays an ordinary store tag on keys of any tier; it selects no route on its own.
 func TestCreateAndRetagWithGuidance(t *testing.T) {
-	// Not parallel: t.Setenv through onEachStore; swaps secretStdin (useStdin); create changes the process's signal handling (runCreate, watchCreateSignals).
+	// Not parallel: it sets environment variables of the whole process (main.onEachStore, through awstest.Use, gcptest.UseIdentity and main.startSecretBrokerWith, each with t.Setenv); it changes the process's signal handling (its create: main.runCreate, (*pendingCreate).watch, main.watchCreateSignals, signal.Notify); it sets package variables the package's other tests read (main.useStdin, which sets secretStdin; its create's (*pendingCreate).watch, which sets onSignalDeath and onSecondSignal).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "probe-value")
 		if _, stderr, code := runSecretOn(t, store.stores(), "create", "GUIDED_KEY", "--owner", "ada@example.com", "--tier", "human", "--guidance", "grant k14-grant"); code != 0 {
@@ -374,6 +376,91 @@ func TestJudgeTierSecretCLI(t *testing.T) {
 			}
 		})
 	})
+	// Each tier's explicit and effective cap, and who decides it, read beside a broker that says
+	// whether it runs a judge (settings-judge-runner.json, settings-judge-no-runner.json) and beside
+	// the broker before that field (settings-judge-tier.json), which says nothing of its judge, so
+	// show states no effective cap that broker's judge_keys do not list.
+	const shown = "EXAMPLE_SHOWN_KEY"
+	agentDecides := "nobody, for a session its tags allow; otherwise a person, on the broker page"
+	for _, show := range []struct {
+		test, file, tier, cap, defaultGrant string
+		// The effective cap show states, "" for unknown, where it comes from, and the default
+		// lifetime it names beside no cap.
+		effective, source, from, lifetime, decides string
+	}{
+		{"show-human-capped", "settings-judge-runner.json", policy.TierHuman, "1h", "", "1h0m0s", shown, "source", "", "a person, on the broker page"},
+		{"show-human-uncapped", "settings-judge-runner.json", policy.TierHuman, "", "", "none", "", "", "15m0s", "a person, on the broker page"},
+		{"show-agent-capped", "settings-judge-runner.json", policy.TierAgent, "30m", "", "30m0s", shown, "source", "", agentDecides},
+		{"show-agent-uncapped", "settings-judge-runner.json", policy.TierAgent, "", "", "none", "", "", "12h0m0s", agentDecides},
+		{"show-agent-session-default", "settings-judge-runner.json", policy.TierAgent, "", policy.DefaultGrantSession, "none", "", "", "session", agentDecides},
+		{"show-judge-no-runner", "settings-judge-no-runner.json", policy.TierJudge, "1.5s", "", "1.5s", shown, "source", "",
+			"a person, on the broker page: this broker runs no model judge, so the key's person decides it, and a request's lifetime is chosen as a human-tier key's is"},
+		// A broker that runs a judge and lists no entry for a judge-tier key does not serve it so now.
+		{"show-judge-unlisted", "settings-judge-runner.json", policy.TierJudge, "1.5s", "", "", "", "", "", "unknown: the broker reports no effective judge metadata for this key"},
+		{"show-human-capped-older-broker", "settings-judge-tier.json", policy.TierHuman, "1h", "", "", "", "", "", "a person, on the broker page"},
+		{"show-agent-uncapped-older-broker", "settings-judge-tier.json", policy.TierAgent, "", "", "", "", "", "", agentDecides},
+		{"show-judge-older-broker", "settings-judge-tier.json", policy.TierJudge, "1.5s", "", "", "", "", "", "unknown: the broker reports no effective judge metadata for this key"},
+	} {
+		t.Run(show.test, func(t *testing.T) {
+			var captured Settings
+			if err := json.Unmarshal(readCapture(t, show.file), &captured); err != nil {
+				t.Fatal(err)
+			}
+			if _, listed := captured.JudgeKeys[shown]; listed {
+				t.Fatalf("%s lists %s, which this row shows as a key it does not list", show.file, shown)
+			}
+			onEachStoreRig(t, func(t *testing.T, rig storeRig) {
+				secret := policytest.Secret(shown, "shared", show.tier, "never-show-this-value")
+				for tag, value := range map[string]string{policy.TagMaxGrant: show.cap, policy.TagDefaultGrant: show.defaultGrant} {
+					if value != "" {
+						secret.Tags[tag] = value
+					}
+				}
+				if show.tier == policy.TierJudge {
+					secret.Tags[policy.TagGuidance] = "Grant the example release job"
+				}
+				putSecret(t, rig.store, secret)
+				rig.store.refuseValueReads(true)
+				settings := rig.settings
+				// Keep this store rig's connection fields; the judge members are the observed broker's.
+				settings.JudgeKeys, settings.Judge = captured.JudgeKeys, captured.Judge
+				startSecretBrokerWith(t, settings, rig.answer)
+				stdout, stderr, code := runSecretOn(t, rig.store.stores(), "show", shown)
+				if code != 0 || strings.Contains(stdout+stderr, "never-show-this-value") || rig.store.valueReads() != 0 {
+					t.Fatalf("show: exit %d stdout %q stderr %q, value reads %d", code, stdout, stderr, rig.store.valueReads())
+				}
+				capLines := "effective_max_grant: unknown\neffective_max_grant_source: unknown\neffective_max_grant_from: unknown\n"
+				switch show.effective {
+				case "":
+				case "none":
+					capLines = "effective_max_grant: none\neffective_max_grant_source: -\neffective_max_grant_from: -\ndefault_lifetime: " + show.lifetime + "\n"
+				default:
+					capLines = "effective_max_grant: " + show.effective + "\neffective_max_grant_source: " + show.source + "\neffective_max_grant_from: " + show.from + "\n"
+				}
+				wants := []string{"\ntier: " + show.tier + "\n", "\nmax_grant: " + cmp.Or(show.cap, "-") + "\n", capLines, "\ndecides: " + show.decides + "\n"}
+				if show.cap != "" {
+					wants = append(wants, "\nmax_grant_source: "+shown+"\nmax_grant_from: source\n")
+				}
+				for _, want := range wants {
+					if !strings.Contains(stdout, want) {
+						t.Fatalf("show lacks %q: %s", want, stdout)
+					}
+				}
+				if show.lifetime == "" && strings.Contains(stdout, "default_lifetime:") {
+					t.Fatalf("show names a default lifetime beside a cap or an unknown one: %s", stdout)
+				}
+				jsonOut, stderr, code := runSecretOn(t, rig.store.stores(), "show", shown, "--json")
+				var got secretView
+				if err := json.Unmarshal([]byte(jsonOut), &got); err != nil || code != 0 {
+					t.Fatalf("show --json: exit %d stdout %q stderr %q: %v", code, jsonOut, stderr, err)
+				}
+				if got.Effective != nil || got.MaxGrant != show.cap || got.EffectiveMaxGrant != show.effective || got.EffectiveMaxGrantSource != show.source ||
+					got.EffectiveMaxGrantFrom != show.from || got.DefaultLifetime != show.lifetime || got.Decides != show.decides {
+					t.Fatalf("show --json = %s", jsonOut)
+				}
+			})
+		})
+	}
 	t.Run("unavailable-broker", func(t *testing.T) {
 		for _, status := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
@@ -499,7 +586,9 @@ func TestJudgeTierSecretCLI(t *testing.T) {
 
 func TestJudgeTierSettingsCaptures(t *testing.T) {
 	t.Parallel()
-	for _, file := range []string{"settings-judge-tier.json", "settings-judge-tier-guidance.json", "settings-judge-tier-no-runner.json"} {
+	// judge is what each capture's judge member reads as: absent from the broker before the field.
+	for file, judge := range map[string]*bool{"settings-judge-tier.json": nil, "settings-judge-tier-guidance.json": nil, "settings-judge-tier-no-runner.json": nil,
+		"settings-judge-runner.json": new(true), "settings-judge-no-runner.json": new(false)} {
 		t.Run(file, func(t *testing.T) {
 			raw := readCapture(t, file)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -515,7 +604,10 @@ func TestJudgeTierSettingsCaptures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if file == "settings-judge-tier-no-runner.json" {
+			if (settings.Judge == nil) != (judge == nil) || judge != nil && *settings.Judge != *judge {
+				t.Fatalf("capture %s reads judge as %v; want %v", file, settings.Judge, judge)
+			}
+			if strings.HasSuffix(file, "no-runner.json") {
 				if len(settings.JudgeKeys) != 0 {
 					t.Fatalf("a broker with no judge reported %+v", settings.JudgeKeys)
 				}
@@ -588,5 +680,13 @@ func TestOldJudgeSettingsDoNotInventEffectivePolicy(t *testing.T) {
 		if !strings.Contains(words, "reported by an older broker") || !strings.Contains(words, "effective cap unknown") {
 			t.Fatalf("old entry described as current effective policy: %s", words)
 		}
+	}
+}
+
+// The default lifetimes show names beside no cap are the broker's own.
+func TestShowNamesTheBrokersDefaultLifetimes(t *testing.T) {
+	t.Parallel()
+	if humanDefaultLifetime != requests.DefaultHumanGrantLifetime || agentDefaultLifetime != requests.DefaultGrantLifetime {
+		t.Fatalf("show names %s and %s; the broker gives %s and %s", humanDefaultLifetime, agentDefaultLifetime, requests.DefaultHumanGrantLifetime, requests.DefaultGrantLifetime)
 	}
 }

@@ -693,8 +693,10 @@ func proofFailed(err error) bool {
 
 // whoDecides names the controller the broker's current settings report, beside the stored tier.
 // Administrator and Anthropic federation keys always need a person. An agent-tier source keeps
-// automatic uses even when the settings name judge profiles of it. Broker-provided names print
-// through settings.words, like every other field of that answer.
+// automatic uses even when the settings name judge profiles of it. A judge-tier key on a broker
+// whose settings say it runs no judge (Settings.Judge false) is its person's, on the broker page,
+// with a human-tier key's lifetime selection: such a broker chooses the judge for no request.
+// Broker-provided names print through settings.words, like every other field of that answer.
 func whoDecides(view secretView, settings Settings) string {
 	entry, hasJudge := settings.JudgeKeys[view.Name]
 	var decides string
@@ -718,6 +720,8 @@ func whoDecides(view secretView, settings Settings) string {
 			profiles.WriteString(profile.Name)
 		}
 		decides = fmt.Sprintf("the model judge for the profiles made from this key (%s), each at its own cap and guidance; only unresolved keys go to their people", settings.words(profiles.String()))
+	case view.Tier == policy.TierJudge && settings.Judge != nil && !*settings.Judge:
+		decides = "a person, on the broker page: this broker runs no model judge, so the key's person decides it, and a request's lifetime is chosen as a human-tier key's is"
 	case view.Tier == policy.TierJudge:
 		decides = "unknown: the broker reports no effective judge metadata for this key"
 	default:
@@ -1153,6 +1157,17 @@ type secretView struct {
 	Effective      *JudgeKey           `json:"effective,omitempty"`
 	JudgedProfiles []judgedProfileView `json:"judged_profiles,omitempty"`
 	Decides        string              `json:"decides,omitempty"`
+	// EffectiveMaxGrant is the longest grant the broker makes of the key, as show states it
+	// (withEffectiveCap): the cap, as a Go duration, or effectiveNoCap where none applies, and
+	// absent where the broker the cap would come from did not report it. EffectiveMaxGrantSource
+	// names the key or profile whose cap it is and EffectiveMaxGrantFrom says which ("source" or
+	// "profile"), both absent with no cap. DefaultLifetime, beside no cap, is how long a grant of a
+	// request for the key alone that names no lifetime lasts: a Go duration, or "session" until
+	// its session ends.
+	EffectiveMaxGrant       string `json:"effective_max_grant,omitempty"`
+	EffectiveMaxGrantSource string `json:"effective_max_grant_source,omitempty"`
+	EffectiveMaxGrantFrom   string `json:"effective_max_grant_from,omitempty"`
+	DefaultLifetime         string `json:"default_lifetime,omitempty"`
 	// HasValue is whether it holds a current, servable version (AWS: a version carries AWSCURRENT;
 	// GCP: versions/latest is ENABLED), so the broker can release a value.
 	HasValue bool `json:"has_value"`
@@ -1194,6 +1209,55 @@ func (v secretView) withTags(tags map[string]string) secretView {
 	if channels, tagged := tags[policy.TagProjectChannels]; tagged {
 		v.ProjectChannels = &channels
 	}
+	return v
+}
+
+// effectiveNoCap is EffectiveMaxGrant for a key whose grants have no cap.
+const effectiveNoCap = "none"
+
+// humanDefaultLifetime and agentDefaultLifetime are how long the broker's grant of a request that
+// names no lifetime lasts: requests.DefaultHumanGrantLifetime where any key of it is human or
+// judge tier, and requests.DefaultGrantLifetime otherwise. A test holds them to the broker's.
+const (
+	humanDefaultLifetime = 15 * time.Minute
+	agentDefaultLifetime = 12 * time.Hour
+)
+
+// withEffectiveCap is v, read from the store with tags, with the cap the broker holds its grants
+// to and where that cap comes from, as the broker sets it (policy.Secret.MaxGrant: a key's own
+// max-grant tag, or a profile's maxGrant over its source's tag): from v.Effective where the
+// settings' judge_keys list the key, as that entry reports it, and nothing from an entry of a
+// broker from before the effective fields; otherwise, from v's own max-grant tag, or no cap and
+// the default lifetime of a request for it alone (requests.defaultLifetime), but only where the
+// settings say whether the broker runs a judge (Settings.Judge), only for tags the broker serves
+// (checkTagsFor), and for a judge-tier key only where that broker runs none: a broker that runs a
+// judge and lists no entry for a judge-tier key does not serve it at that tier now. GET
+// /v1/settings names a profile only at judge tier, so the broker may serve a key it does not list
+// not at all, only through profiles of other names, or narrowed by a profile of its own name, as
+// policy.Profiles.serve does; show states what the key's own tags give.
+func (v secretView) withEffectiveCap(tags map[string]string, settings Settings) secretView {
+	if v.Effective != nil {
+		if v.Effective.MaxGrant != "" {
+			v.EffectiveMaxGrant, v.EffectiveMaxGrantSource, v.EffectiveMaxGrantFrom = v.Effective.MaxGrant, v.Effective.MaxGrantSource, v.Effective.MaxGrantFrom
+		}
+		return v
+	}
+	if settings.Judge == nil || v.Tier == "" || v.Tier == policy.TierJudge && *settings.Judge || checkTagsFor(tags) != nil {
+		return v
+	}
+	if v.MaxGrant == "" {
+		v.EffectiveMaxGrant, v.DefaultLifetime = effectiveNoCap, humanDefaultLifetime.String()
+		switch {
+		case v.DefaultGrant == policy.DefaultGrantSession:
+			v.DefaultLifetime = policy.DefaultGrantSession
+		case v.Tier == policy.TierAgent:
+			v.DefaultLifetime = agentDefaultLifetime.String()
+		}
+		return v
+	}
+	// checkTagsFor has parsed the tag, so it parses.
+	maxGrant, _ := policy.ParseMaxGrant(v.MaxGrant)
+	v.EffectiveMaxGrant, v.EffectiveMaxGrantSource, v.EffectiveMaxGrantFrom = maxGrant.String(), v.Name, "source"
 	return v
 }
 
@@ -1346,6 +1410,7 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	// A bool less, as the list's sort.Slice above takes, for the same reason: broker-refgen reads an
 	// int-returning comparator here as an exit code.
 	sort.Slice(view.JudgedProfiles, func(i, j int) bool { return view.JudgedProfiles[i].Name < view.JudgedProfiles[j].Name })
+	view = view.withEffectiveCap(listing.Tags, s.settings)
 	view.Decides = whoDecides(view, s.settings)
 
 	if *asJSON {
@@ -1377,9 +1442,21 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	if view.Tier != "" || effective.Tier != "" {
 		fmt.Fprintf(stdout, "effective_tier: %s\n", cmp.Or(s.settings.words(effective.Tier), "unknown"))
 	}
-	if view.MaxGrant != "" || effective.MaxGrant != "" {
-		fmt.Fprintf(stdout, "effective_max_grant: %s\neffective_max_grant_source: %s\neffective_max_grant_from: %s\n",
-			cmp.Or(s.settings.words(effective.MaxGrant), "unknown"), cmp.Or(s.settings.words(effective.MaxGrantSource), "unknown"), cmp.Or(s.settings.words(effective.MaxGrantFrom), "unknown"))
+	if view.Tier != "" || view.Effective != nil {
+		// A cap the broker's entry reports prints as the rest of its answer does (settings.words); a
+		// cap read from the key's own tag prints as the tag does.
+		said := func(text string) string { return text }
+		if view.Effective != nil {
+			said = s.settings.words
+		}
+		source, from := cmp.Or(said(view.EffectiveMaxGrantSource), "unknown"), cmp.Or(said(view.EffectiveMaxGrantFrom), "unknown")
+		if view.EffectiveMaxGrant == effectiveNoCap {
+			source, from = "-", "-"
+		}
+		fmt.Fprintf(stdout, "effective_max_grant: %s\neffective_max_grant_source: %s\neffective_max_grant_from: %s\n", cmp.Or(said(view.EffectiveMaxGrant), "unknown"), source, from)
+		if view.DefaultLifetime != "" {
+			fmt.Fprintf(stdout, "default_lifetime: %s\n", view.DefaultLifetime)
+		}
 	}
 	if view.Effective != nil {
 		fmt.Fprintf(stdout, "reported_seconds: %d\neffective_guidance: %s\n", effective.Seconds, orDash(s.settings.words(effective.Guidance)))

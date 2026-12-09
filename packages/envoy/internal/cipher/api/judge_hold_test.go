@@ -203,7 +203,8 @@ func TestTheDecisionRoutesRefuseARecordOfAnotherAudienceAsBefore(t *testing.T) {
 	}
 }
 
-// GET /v1/settings reports effective judge policy only while a judge runner is configured.
+// GET /v1/settings reports effective judge policy only while a judge runner is configured, and
+// says whether one is (judge).
 func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 	t.Parallel()
 	for _, runner := range []bool{true, false} {
@@ -214,11 +215,16 @@ func TestTheSettingsNameEachJudgeKeyAndItsGuidance(t *testing.T) {
 			}
 			ts := newTestServerWith(t, adjust)
 			code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
-			got := decode[struct {
+			answer := decode[struct {
 				JudgeKeys map[string]settingsJudgeKey `json:"judge_keys"`
-			}](t, body).JudgeKeys
+				Judge     *bool                       `json:"judge"`
+			}](t, body)
+			got := answer.JudgeKeys
 			if code != http.StatusOK {
 				t.Fatalf("settings = %d %s", code, body)
+			}
+			if answer.Judge == nil || *answer.Judge != runner {
+				t.Fatalf("settings judge = %v; want %v: %s", answer.Judge, runner, body)
 			}
 			if !runner {
 				if len(got) != 0 || strings.Contains(string(body), "judge_keys") {
@@ -334,11 +340,15 @@ func TestSettingsJudgeKeysComeFromTier(t *testing.T) {
 				}
 			})
 			code, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
-			got := decode[struct {
+			answer := decode[struct {
 				JudgeKeys map[string]settingsJudgeKey `json:"judge_keys"`
-			}](t, body).JudgeKeys
-			if code != http.StatusOK || !maps.Equal(got, c.want) || strings.Contains(string(body), "never-in-settings") {
+				Judge     *bool                       `json:"judge"`
+			}](t, body)
+			if code != http.StatusOK || !maps.Equal(answer.JudgeKeys, c.want) || strings.Contains(string(body), "never-in-settings") {
 				t.Fatalf("settings = %d %s; want %+v", code, body, c.want)
+			}
+			if answer.Judge == nil || *answer.Judge != c.runner {
+				t.Fatalf("settings judge = %v; want %v: %s", answer.Judge, c.runner, body)
 			}
 		})
 	}

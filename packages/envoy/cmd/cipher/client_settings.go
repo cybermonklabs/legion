@@ -34,6 +34,12 @@ type Settings struct {
 	// A broker with no configured judge omits it. Older brokers report only seconds,
 	// guidance and an optional profile source.
 	JudgeKeys map[string]JudgeKey `json:"judge_keys,omitempty"`
+	// Judge is the broker's own field (api.settingsResponse.Judge): true where it runs the model
+	// judge, false where it runs none, and nil from a broker from before the field, which says
+	// nothing of its judge. `secret show` reads it to say who decides a judge-tier key that
+	// JudgeKeys does not list, and whether the effective cap of a key JudgeKeys does not list is
+	// its own max-grant tag.
+	Judge *bool `json:"judge,omitempty"`
 	// ApproverFields is the broker's own field, true where it takes a machine login's approver
 	// account in a decision (api.settingsResponse.ApproverFields). No form reads it; it is held
 	// here, among the fixed fields, so the settings this command reads and writes back are the
@@ -57,7 +63,7 @@ type Settings struct {
 type settingsJSON Settings
 
 // settingsFixedNames are the fixed fields' JSON names, which Fields never holds.
-var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true}
+var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "judge": true, "approver_fields": true, "kinds": true}
 
 // UnmarshalJSON reads the fixed fields, and puts every other member whose value is a JSON string
 // into Fields; a member of any other kind is no store field, and is left out.
