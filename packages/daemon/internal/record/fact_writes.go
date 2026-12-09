@@ -98,8 +98,8 @@ func noteRowsWritten(ctx context.Context, tag pgconn.CommandTag) {
 }
 
 // NoteSignalsMoved marks ctx as having written a record admission reads (RecordsWritten).
-// Called by admit's signalsMoved and store.ChangeSignalSettingTx when a signal input or setting
-// moves what a pass reads; a ctx that tracks no writes keeps nothing.
+// Admission calls it when a signal input or setting moves what a pass reads; a ctx that tracks
+// no writes keeps nothing.
 func NoteSignalsMoved(ctx context.Context) {
 	noteRecordWrite(ctx)
 }

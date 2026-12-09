@@ -173,8 +173,8 @@ func (s *Postgres) KeepDefaultAssignee(ctx context.Context, tx pgx.Tx, project, 
 	return nil
 }
 
-// KeepApprovalsRead applies read to approval_asks, issue_assignees and project_default_assignees;
-// Store.KeepApprovalsRead and ApprovalsRead state the contract.
+// KeepApprovalsRead applies read to approval_asks, approval_assignees and
+// approval_default_assignees; Store.KeepApprovalsRead and ApprovalsRead state the contract.
 func (s *Postgres) KeepApprovalsRead(ctx context.Context, tx pgx.Tx, project string, read ApprovalsRead) error {
 	asks := newestEach(read.Asks, func(a ApprovalAsk) (string, int64) { return a.ID, a.Seq })
 	for _, ask := range asks {

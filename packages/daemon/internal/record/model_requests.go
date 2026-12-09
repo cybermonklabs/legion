@@ -21,7 +21,7 @@ type ModelRequestsReport struct {
 
 // KeepModelRequests writes report into model_requests and model_request_minutes and prunes requests
 // older than modelRequestsReach(now); Store.KeepModelRequests states the contract.
-// It does not mark RecordsWritten because admission gates passes via admit's NoteSignalsMoved.
+// It does not mark RecordsWritten; admission marks moved inputs with NoteSignalsMoved.
 func (s *Postgres) KeepModelRequests(ctx context.Context, tx pgx.Tx, project string, report ModelRequestsReport, counts func(model string) bool, now time.Time) error {
 	reach := modelRequestsReach(now)
 	batch := &pgx.Batch{}

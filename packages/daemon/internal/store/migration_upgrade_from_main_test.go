@@ -571,8 +571,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	const stackedCheckWaitsVersion = 20261130100000
 	// admitsBySignals is each migration of admission by signals below the newest of main's
 	// databases at dc18a1fed31c, at e0d5db543e06, at d8bc146d6044, at 399b1872, at 0f5434c8, at
-	// fd32b27c and at c8826048, none of which main recorded; 20261203151000 stands above them all
-	// but fd32b27c's and c8826048's.
+	// fd32b27c, at c8826048 and at 5106334c, none of which main recorded; 20261203151000 stands
+	// above them all but fd32b27c's, c8826048's and 5106334c's.
 	admitsBySignals := []int{memoryKillsVersion, queueEventsVersion, approvalAsksVersion, modelRequestsVersion,
 		signalDeadlinesVersion, signalSettingsVersion}
 	// mainsRetroAndSlot are 20261201090000_run_retro_beside_merge and 20261201135504_slot_binding,
