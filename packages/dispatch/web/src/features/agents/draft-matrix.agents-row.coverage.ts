@@ -23,6 +23,7 @@ const REASONS = {
   11: "11. The Agents row and the Inbox's thread box pass no `hostDraft`, so their composers keep their drafts under their send names as before; only the Inbox's compose dialog passes it (10).",
   12: "12. The compose dialog stands over the Inbox, outside its list and its loading line and error (`Inbox`), and mounts only while it is open (`composing`). Its one-recipient composer and held-send behavior are covered by (10).",
   13: "13. Only the Inbox dialog supplies `hostIssue`. It holds the address across recipient changes; ComposeDialog.test.tsx reads the carried address and draft from one recipient to two and back, then clears the issue.",
+  14: "14. The reads that place a row in its group hold the list only before its first draw on each mount of the page (`groupingHeld`, from `useGroupingHold`): once they answer, fail for good or 2 s pass, the hold does not start again while the page stays mounted, so no row, and no composer in it, is drawn while it holds. AgentsPage.test.tsx keeps a row's draft and the selection through a count read asked again after it failed.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -109,9 +110,11 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("AgentsPage | AgentRow | conditional | !(agents.length === 0) ? …", {
     reason: REASONS[6],
   }),
-  ...answers("AgentsPage | AgentRow | early return | if (isPending) return …", {
-    reason: REASONS[6],
-  }),
+  ...answers(
+    "AgentsPage | AgentRow | early return | if (isPending || groupingHeld) return …",
+    { reason: REASONS[6] },
+    { reason: REASONS[14] }
+  ),
   ...answers(
     "AgentsPage | AgentRow | early return | if (isError && agents.length === 0 && !refilling) return …",
     { reason: REASONS[6] }
