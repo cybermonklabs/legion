@@ -553,6 +553,7 @@ check "names the directory" \
 services="$data/services"
 root="$work/root-services"
 cp -r "$work/root-bep" "$root"
+sed 's/text-checks/daemon-go/g; s/text_checks/daemon_go/g' "$work/root-bep/.github/workflows/ci.yaml" > "$root/.github/workflows/ci.yaml"
 mkdir -p "$root/tools/testservices" "$root/packages/envoy/infra/core" "$root/packages/envoy/scripts"
 printf 'package testservices\nfunc TestTheServerAcceptsBeforeTheTestStarts() {}\n' > "$root/tools/testservices/server_test.go"
 printf 'package core\nfunc TestAuthCalloutOnTheHubServer() {}\n' > "$root/packages/envoy/infra/core/core_test.go"
@@ -764,7 +765,7 @@ for arg in "$@"; do
   esac
 done
 case "$query" in
-  'tests("//...")'|'tests("//scripts:modelled_test")')
+  'tests("//...")'|'let tests = tests("//...") in '*|'tests("//scripts:modelled_test")')
     case "$format" in
       streamed_jsonproto)
         printf '%s\n' '{"type":"RULE","rule":{"name":"//scripts:modelled_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//scripts:modelled.test.sh"]}]}}'

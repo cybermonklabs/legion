@@ -1570,7 +1570,7 @@ python3 - "$script_dir/../.github/actions/bazel-test/action.yml" > "$convert_ste
 import sys
 import yaml
 steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
-print(next(step["run"] for step in steps if step.get("name") == "Keep each Go test target's events beside the CPU record"))
+print(next(step["run"] for step in steps if step.get("name") == "Keep each Go test target's test2json events"))
 PY
 convert="$work/convert"
 leg_out="$convert/bazel-test/envoy-go-legs-1"
