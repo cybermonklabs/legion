@@ -3,12 +3,14 @@ package carry_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -285,6 +287,8 @@ func splitTreeOf(t *testing.T, r *gitx.Repo, rev string, m manifest.Manifest, wh
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This helper computes the split of whole, not the optional patch or formatter phases.
+	loaded.Patches, loaded.BazelFormat = nil, false
 	split, err := transform.Apply(ctx, r, tree, loaded.Manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -948,4 +952,390 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 			}
 		}
 	})
+}
+
+// newWholePatchSplit adds a full-index patch to the joined split of w, and records the
+// original native head patch conflict before any final merge can replace it.
+func newWholePatchSplit(t *testing.T, w wholeMap, patched string) (split, manifest.Manifest, gitx.MergeResult) {
+	t.Helper()
+	ctx := context.Background()
+	m := w.m
+	s := newWholeSplit(t, m, w.base, w.main, w.branch)
+	r := openRepo(t, s.dir)
+	kind := splitTreeOf(t, r, s.upstream, m, w.base)
+	postimage := splitTreeOf(t, r, s.upstream, m, patched)
+	branchKind := splitTreeOf(t, r, s.upstream, m, w.branch)
+	diff, err := r.Run(ctx, nil, "diff", "--full-index", "--no-ext-diff", kind, postimage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := r.ApplyPatch(ctx, branchKind, diff)
+	if err != nil || native.Clean || !slices.Equal(native.Conflicted, []string{entryPath("alpha")}) {
+		t.Fatalf("fixture must produce a native patch conflict at entry alpha: %+v, %v", native, err)
+	}
+	m.Patches, m.PatchesBase = []string{"change.diff"}, s.base
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := manifest.RegistryDir + "/" + m.ID + "/"
+	onMain(t, &s, map[string]string{registry + "manifest.json": string(data), registry + "change.diff": string(diff)}, nil, nil)
+	return s, m, native
+}
+
+// The whole-file recovery must split the author's resolved content without applying a patch
+// again at an entry path the target's new boundary no longer puts that hunk in.
+func TestCarrySplitWholePatchRecovery(t *testing.T) {
+	testrepo.Isolate(t)
+	bin := legionCarryCommand(t)
+	t.Run("original entry merge attributes", func(t *testing.T) {
+		base := edited(t, wholeGuide, "  value 1b\n", "  value 1b\n"+
+			strings.Repeat("  spacer\n", 6)+"  clean base\n"+
+			strings.Repeat("  spacer\n", 6)+"  branch base\n"+strings.Repeat("  spacer\n", 6))
+		patched := edited(t, base, "  value 1c\n", "  value 1c from patch\n", "  clean base\n", "  clean patch\n")
+		head := edited(t, base, "  value 1c\n", "  value 1c from branch\n", "  branch base\n", "  branch independent\n",
+			"  value 3b\n", "  value 3b from branch\n")
+		target := edited(t, patched, "  value 1\n", "  value 1\nentry alpha-two\n", "  value 2b\n", "  value 2b on target\n",
+			"  value 1c from patch\n", "  value 1c from target\n", "  value 3b\n", "  value 3b from target\n")
+		s, m, native := newWholePatchSplit(t, wholeMap{m: joinedGuideMap(), base: base, main: target, branch: head}, patched)
+		testrepo.Write(t, s.dir, map[string]string{
+			".git/info/attributes": splitShared + " -merge\n" + entryPath("alpha") + " merge=text\n",
+		})
+		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "--no-commit", "main")
+		if o.code != 2 {
+			t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
+		}
+		testrepo.Contains(t, "whole-file report", o.stdout, "legion-carry: MERGED WHOLE [conflict]: map "+m.ID+": "+splitShared+":")
+		if strings.Contains(o.stdout, "legion-carry: NOT MERGED WHOLE:") {
+			t.Fatalf("attribute case fell back to an entry merge:\n%s", o)
+		}
+		const companion = ".legion-carry-patch-0"
+		if got := gitConflicted(t, s.dir); !slices.Equal(got, []string{companion, splitShared}) {
+			t.Fatalf("conflicted paths = %q, want companion and whole file:\n%s", got, o)
+		}
+		stages := testrepo.Git(t, s.dir, "ls-files", "-u", "--", companion)
+		if strings.Count(stages, "\n")+1 != len(native.Stages) {
+			t.Fatalf("companion stages do not match the native conflict:\n%s", stages)
+		}
+		for _, stage := range native.Stages {
+			testrepo.Contains(t, "original native patch stage", stages,
+				stage.Mode+" "+stage.OID+" "+strconv.Itoa(stage.Number)+"\t"+companion)
+		}
+		content := testrepo.Read(t, s.dir, companion)
+		checkWholePatchMarkers(t, companion, content, "  value 1c from patch\n", "  value 1c from branch\n")
+		testrepo.Contains(t, "native patch clean hunks", content, "  clean patch\n", "  branch independent\n")
+		testrepo.Contains(t, "companion association", o.stdout,
+			"\""+companion+"\" holds map "+m.ID+"'s at \""+splitShared+"\"")
+		if got := testrepo.Git(t, s.dir, "ls-files", "--", splitDir); got != "" {
+			t.Fatalf("whole-file conflict left split entries tracked:\n%s", got)
+		}
+		if out, err := testrepo.Try(s.dir, "git", "commit", "-m", "must refuse unresolved whole patch"); err == nil {
+			t.Fatalf("git committed unresolved stages:\n%s", out)
+		}
+		resolved := edited(t, target, "  value 1c from target\n", "  value 1c resolved from branch and patch\n",
+			"  branch base\n", "  branch independent\n", "  value 3b from target\n", "  value 3b from target and branch\n")
+		testrepo.Write(t, s.dir, map[string]string{splitShared: resolved})
+		testrepo.Git(t, s.dir, "add", "--", splitShared)
+		removed, quoted := false, false
+		next := strings.LastIndex(o.stdout, "\nNext: ")
+		if next < 0 {
+			t.Fatalf("carry gives no recovery command:\n%s", o)
+		}
+		for command := range strings.SplitSeq(o.stdout[next:], "`") {
+			if quoted && strings.Contains(command, " rm -q -- ") && strings.Contains(command, companion) {
+				runShell(t, s.dir, bin, command)
+				removed = true
+			}
+			quoted = !quoted
+		}
+		if !removed {
+			t.Fatalf("Next gives no companion removal command:\n%s", o)
+		}
+		finish := finishCommand(t, o)
+		testrepo.Contains(t, "kind-only recovery", finish, " apply --kind-only "+m.ID)
+		runShell(t, s.dir, bin, finish)
+		checkSplitOf(t, s, "HEAD", m, resolved)
+		if got := testrepo.Git(t, s.dir, "status", "--porcelain", "--untracked-files=all"); got != "" {
+			t.Fatalf("recovery left changes or conflicts: %s", got)
+		}
+		if got := testrepo.Read(t, s.dir, "README.md"); got != "readme\n" {
+			t.Fatalf("recovery changed unrelated README.md: %q", got)
+		}
+		if _, err := os.Lstat(filepath.Join(s.dir, companion)); !os.IsNotExist(err) {
+			t.Fatalf("recovery left a companion: %v", err)
+		}
+	})
+	patched := edited(t, wholeGuide, "  value 1c\n", "  value 1c from patch\n")
+	target := edited(t, patched, "  value 1\n", "  value 1\nentry alpha-two\n", "  value 2b\n", "  value 2b on target\n")
+	head := edited(t, wholeGuide, "  value 1c\n", "  value 1c from branch\n")
+	fixture, m, _ := newWholePatchSplit(t, wholeMap{m: joinedGuideMap(), base: wholeGuide, main: target, branch: head}, patched)
+	for _, mode := range []string{"git", "--colocate", "--no-colocate"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode != "git" {
+				testrepo.RequireJJ(t)
+			}
+			s := fixture
+			remoteBefore := testrepo.Git(t, s.dir, "show-ref")
+			dir, onto := t.TempDir(), "origin/main"
+			if mode == "git" {
+				testrepo.Git(t, dir, "clone", "-q", "--no-local", s.dir, ".")
+				testrepo.Git(t, dir, "checkout", "-q", s.head)
+			} else {
+				dir = filepath.Join(dir, "ws")
+				testrepo.JJ(t, filepath.Dir(dir), "git", "clone", mode, s.dir, dir)
+				testrepo.JJ(t, dir, "new", s.head)
+				onto = "main@origin"
+			}
+			o := runCarryCommand(t, bin, dir, "-C", dir, "--no-commit", onto)
+			if o.code != 2 {
+				t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
+			}
+			if got := testrepo.Git(t, s.dir, "show-ref"); got != remoteBefore {
+				t.Fatalf("carry changed fixture refs:\nbefore %s\nafter %s", remoteBefore, got)
+			}
+			resolved := edited(t, target, "  value 1c from patch\n", "  value 1c resolved from branch and patch\n")
+			testrepo.Write(t, dir, map[string]string{splitShared: resolved})
+			if mode == "git" {
+				testrepo.Git(t, dir, "add", "--", splitShared)
+			}
+			runShell(t, dir, bin, finishCommand(t, o))
+			rev := "HEAD"
+			if mode != "git" {
+				rev = testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+				if got := testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "conflict"); got != "false" {
+					t.Fatalf("recovered jj result still conflicts: %s", got)
+				}
+				noLeftovers(t, dir)
+			} else if got := testrepo.Git(t, dir, "status", "--porcelain", "--untracked-files=all"); got != "" {
+				t.Fatalf("recovery left changes or conflicts: %s", got)
+			}
+			s.dir = dir
+			checkSplitOf(t, s, rev, m, resolved)
+			if got := testrepo.Read(t, dir, "README.md"); got != "readme\n" {
+				t.Fatalf("recovery changed unrelated README.md: %q", got)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, ".legion-carry-patch-0")); !os.IsNotExist(err) {
+				t.Fatalf("recovery left a companion: %v", err)
+			}
+		})
+	}
+}
+
+// Native patch choices must survive replacing the entry merge with a whole-file merge.
+// An unresolved whole-file result also retains the original entry conflict at a companion.
+func TestCarrySplitWholePatchConflict(t *testing.T) {
+	testrepo.Isolate(t)
+	bin := legionCarryCommand(t)
+	base := edited(t, wholeGuide, "  value 1b\n", "  value 1b\n"+
+		strings.Repeat("  spacer\n", 6)+"  clean base\n"+
+		strings.Repeat("  spacer\n", 6)+"  branch base\n"+strings.Repeat("  spacer\n", 6))
+	patched := edited(t, base, "  value 1c\n", "  value 1c from patch\n", "  clean base\n", "  clean patch\n")
+	branch := edited(t, base, "  value 1c\n", "  value 1c from branch\n", "  branch base\n", "  branch independent\n")
+	for _, tc := range []struct {
+		name            string
+		ordinary, third bool
+	}{
+		{name: "target agrees with head probe"},
+		{name: "target agrees with head probe and an ordinary conflict", ordinary: true},
+		{name: "target has a third choice and an ordinary conflict", ordinary: true, third: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := joinedGuideMap()
+			target := edited(t, patched, "  value 1\n", "  value 1\nentry alpha-two\n", "  value 2b\n", "  value 2b on target\n")
+			targetChoice := "  value 1c from branch\n"
+			if tc.third {
+				targetChoice = "  value 1c from target\n"
+			}
+			target = edited(t, target, "  value 1c from patch\n", targetChoice)
+			head := branch
+			if tc.ordinary {
+				target = edited(t, target, "  value 3b\n", "  value 3b from target\n")
+				head = edited(t, head, "  value 3b\n", "  value 3b from branch\n")
+			}
+			s, _, native := newWholePatchSplit(t, wholeMap{m: m, base: base, main: target, branch: head}, patched)
+
+			o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "--no-commit", "main")
+			if o.code != 2 {
+				t.Fatalf("native patch conflict must survive the whole-file merge:\n%s", o)
+			}
+			const companion = ".legion-carry-patch-0"
+			wantPaths := []string{splitShared}
+			if tc.third {
+				wantPaths = []string{companion, splitShared}
+			}
+			if got := gitConflicted(t, s.dir); !slices.Equal(got, wantPaths) {
+				t.Fatalf("conflicted paths = %q, want %q:\n%s", got, wantPaths, o)
+			}
+			for _, stage := range []struct{ number, choice, ordinary string }{
+				{"1", "  value 1c\n", "  value 3b\n"},
+				{"2", "  value 1c from branch\n", "  value 3b from branch\n"},
+				{"3", "  value 1c from patch\n", "  value 3b from target\n"},
+			} {
+				if tc.third && stage.number == "3" {
+					stage.choice = targetChoice
+				}
+				got := testrepo.Git(t, s.dir, "show", ":"+stage.number+":"+splitShared) + "\n"
+				testrepo.Contains(t, "whole stage "+stage.number, got, stage.choice)
+				if tc.ordinary {
+					testrepo.Contains(t, "ordinary stage "+stage.number, got, stage.ordinary)
+				}
+				if strings.Contains(got, "<<<<<<< ") || strings.Contains(got, ">>>>>>> ") {
+					t.Fatalf("whole stage %s contains marker text:\n%s", stage.number, got)
+				}
+			}
+			content := testrepo.Read(t, s.dir, splitShared)
+			testrepo.Contains(t, "whole conflict", content, "entry alpha-two\n", "  clean patch\n", "  branch independent\n", "  value 2b on target\n")
+			first := "  value 1c from patch\n"
+			if tc.third {
+				first = targetChoice
+			}
+			checkWholePatchMarkers(t, splitShared, content, first, "  value 1c from branch\n")
+			if tc.ordinary {
+				testrepo.Contains(t, "ordinary conflict", content, "  value 3b from target\n", "  value 3b from branch\n")
+			}
+			if got := testrepo.Git(t, s.dir, "ls-files", "--", splitDir); got != "" {
+				t.Fatalf("whole-file conflict left split entries tracked:\n%s", got)
+			}
+			if tc.third {
+				stages := testrepo.Git(t, s.dir, "ls-files", "-u", "--", companion)
+				if strings.Count(stages, "\n")+1 != len(native.Stages) {
+					t.Fatalf("companion stages do not match the native conflict:\n%s", stages)
+				}
+				for _, stage := range native.Stages {
+					testrepo.Contains(t, "original native patch stage", stages,
+						stage.Mode+" "+stage.OID+" "+strconv.Itoa(stage.Number)+"\t"+companion)
+				}
+				patchContent := testrepo.Read(t, s.dir, companion)
+				checkWholePatchMarkers(t, companion, patchContent, "  value 1c from patch\n", "  value 1c from branch\n")
+				testrepo.Contains(t, "native patch clean hunks", patchContent, "  clean patch\n", "  branch independent\n")
+				associated := false
+				for line := range strings.Lines(o.stdout) {
+					if strings.Contains(line, splitShared) && strings.Contains(line, companion) && strings.Contains(line, splitID) {
+						associated = true
+					}
+				}
+				if !associated {
+					t.Fatalf("the report does not associate the whole file, its patch companion and map:\n%s", o)
+				}
+			}
+			if out, err := testrepo.Try(s.dir, "git", "commit", "-m", "must refuse unresolved whole patch"); err == nil {
+				t.Fatalf("git committed unresolved stages:\n%s", out)
+			}
+
+			resolved := edited(t, target, targetChoice, "  value 1c from patch\n", "  branch base\n", "  branch independent\n")
+			if tc.ordinary {
+				resolved = edited(t, resolved, "  value 3b from target\n", "  value 3b from target and branch\n")
+			}
+			testrepo.Write(t, s.dir, map[string]string{splitShared: resolved})
+			testrepo.Git(t, s.dir, "add", "--", splitShared)
+			if tc.third {
+				removed := false
+				next := strings.LastIndex(o.stdout, "\nNext: ")
+				if next < 0 {
+					t.Fatalf("carry gives no recovery command:\n%s", o)
+				}
+				quoted := false
+				for command := range strings.SplitSeq(o.stdout[next:], "`") {
+					if quoted && strings.Contains(command, " rm -q -- ") && strings.Contains(command, companion) {
+						runShell(t, s.dir, bin, command)
+						removed = true
+					}
+					quoted = !quoted
+				}
+				if !removed {
+					t.Fatalf("Next gives no companion removal command:\n%s", o)
+				}
+			}
+			runShell(t, s.dir, bin, finishCommand(t, o))
+			checkSplitOf(t, s, "HEAD", m, resolved)
+			if got := testrepo.Read(t, s.dir, "README.md"); got != "readme\n" {
+				t.Fatalf("recovery changed unrelated README.md: %q", got)
+			}
+			if got := testrepo.Git(t, s.dir, "status", "--porcelain", "--untracked-files=all"); got != "" {
+				t.Fatalf("recovery left changes: %s", got)
+			}
+			if _, err := os.Lstat(filepath.Join(s.dir, companion)); !os.IsNotExist(err) {
+				t.Fatalf("recovery left a generated companion: %v", err)
+			}
+		})
+	}
+}
+
+func checkWholePatchMarkers(t *testing.T, path, content, first, last string) {
+	t.Helper()
+	a := strings.Index(content, "<<<<<<< ")
+	b := strings.Index(content, "||||||| ")
+	c := strings.Index(content, "=======\n")
+	d := strings.Index(content, ">>>>>>> ")
+	if a < 0 || !(a < b && b < c && c < d) {
+		t.Fatalf("%s holds no native diff3 conflict:\n%s", path, content)
+	}
+	testrepo.Contains(t, path+" target/patch marker side", content[a:b], first)
+	testrepo.Contains(t, path+" branch marker side", content[c:d], last)
+}
+
+// Kind-only apply uses the existing apply path, including its onto proof, but never replays
+// a patch or evaluates native formatting on an author's already-resolved whole file.
+func TestApplyKindOnly(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	bin := legionCarryCommand(t)
+	patched := edited(t, wholeGuide, "  value 1c\n", "  value 1c from patch\n")
+	target := edited(t, patched, "  value 1\n", "  value 1\nentry alpha-two\n")
+	head := edited(t, wholeGuide, "  value 1c\n", "  value 1c from branch\n")
+	s, m, _ := newWholePatchSplit(t, wholeMap{m: joinedGuideMap(), base: wholeGuide, main: target, branch: head}, patched)
+	testrepo.Git(t, s.dir, "checkout", "-q", "main")
+	var remove []string
+	for path := range mapFiles(t, openRepo(t, s.dir), "HEAD", m) {
+		if path != splitShared {
+			remove = append(remove, path)
+		}
+	}
+	m.BazelFormat = true
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := testrepo.Commit(t, s.dir, map[string]string{
+		splitShared: target,
+		manifest.RegistryDir + "/" + m.ID + "/manifest.json": string(data),
+	}, remove, "resolved whole file with formatting pending")
+	r := openRepo(t, s.dir)
+	want := splitTreeOf(t, r, before, m, target)
+	plain := runCarryCommand(t, bin, s.dir, "-C", s.dir, "apply", m.ID)
+	if plain.code != 1 || testrepo.Git(t, s.dir, "status", "--porcelain") != "" {
+		t.Fatalf("normal apply must still refuse the conflicting patch before writing:\n%s", plain)
+	}
+	kind := runCarryCommand(t, bin, s.dir, "-C", s.dir, "apply", "--kind-only", m.ID)
+	if kind.code != 0 {
+		t.Fatalf("kind-only apply must split without applying patches or running native formatting:\n%s", kind)
+	}
+	if got := testrepo.Git(t, s.dir, "write-tree"); got != want {
+		t.Fatalf("kind-only tree = %s, want split-only %s", got, want)
+	}
+	moveHead := testrepo.Commit(t, s.dir, nil, nil, "split the resolved whole file")
+	blob, err := r.HashBlob(ctx, []byte("new target readme\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := r.EditTree(ctx, before, []gitx.Edit{{Path: "README.md", Mode: "100644", OID: blob}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onto, err := r.CommitTree(ctx, nil, tree, []string{before}, "target advances\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = splitTreeOf(t, r, onto, m, target)
+	refresh := runCarryCommand(t, bin, s.dir, "-C", s.dir, "apply", "--kind-only", m.ID, onto)
+	if refresh.code != 0 {
+		t.Fatalf("kind-only onto must keep the existing apply proof without running patches or formatting:\n%s", refresh)
+	}
+	if got := testrepo.Git(t, s.dir, "write-tree"); got != want {
+		t.Fatalf("kind-only onto tree = %s, want %s", got, want)
+	}
+	testrepo.Git(t, s.dir, "commit", "-q", "--no-edit")
+	if parents := testrepo.Git(t, s.dir, "log", "-1", "--format=%P"); parents != moveHead+" "+onto {
+		t.Fatalf("kind-only onto parents = %s, want %s %s", parents, moveHead, onto)
+	}
 }

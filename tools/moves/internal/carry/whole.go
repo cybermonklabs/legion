@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
 // mergeWhole merges whole the shared file of each file_split map, in the order of the moves,
@@ -23,10 +24,10 @@ import (
 // and the skeleton, and adds conflicts that the merge before the move does not have. It prints a
 // NOT MERGED WHOLE line for each map that keeps the merge entry by entry for a reason, and a
 // MERGED WHOLE line for each map merged whole, naming the first run of base lines that decided it.
-// It returns the merge and the ID of each map whose whole files conflicted, in the order of the
-// moves: the merge holds that map's shared file whole, and none of its entry files.
-func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, []string, error) {
-	var unsplit []string
+// It returns the merge and the recovery of each map whose whole files conflicted, in move
+// order: the merge holds that map's shared file whole, and none of its entry files.
+func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, []vcs.SplitRecovery, error) {
+	var unsplit []vcs.SplitRecovery
 	for i := range moves {
 		m := &moves[i]
 		if m.Kind != manifest.FileSplit {
@@ -43,7 +44,7 @@ func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, side
 			outcome := "clean"
 			if w.conflict {
 				outcome = "conflict"
-				unsplit = append(unsplit, m.ID)
+				unsplit = append(unsplit, vcs.SplitRecovery{ID: m.ID, KindOnly: len(m.Patches) > 0, FormatPending: len(m.Patches) > 0 && m.BazelFormat})
 			}
 			at := fmt.Sprintf("base lines %d-%d", w.lo, w.hi)
 			if w.hi < w.lo {
@@ -94,7 +95,7 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 	if err != nil {
 		return nil, "", err
 	}
-	var paths []string
+	paths := slices.Concat([]string{shared}, m.Destinations)
 	for _, e := range files {
 		paths = append(paths, e.Path)
 	}
@@ -102,7 +103,7 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 		paths = append(paths, st.Path)
 	}
 	for _, l := range later {
-		writes, err := writesInto(ctx, r, l, m, paths)
+		writes, err := writesInto(ctx, r, l, m.Destinations, paths)
 		if err != nil {
 			return nil, "", err
 		}
@@ -161,24 +162,24 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 	if reason, err := splitsBack(ctx, r, m, target, upstream[skeleton], files); err != nil || reason != "" {
 		return nil, reason, err
 	}
-	result, conflict, reason, err := mergeShared(ctx, r, m, [3]wholeFile{base, target, branch}, merged)
+	result, conflict, reason, err := mergeShared(ctx, r, m, [3]wholeFile{base, target, branch}, sides, merged)
 	if err != nil || reason != "" {
 		return nil, reason, err
 	}
 	return &wholeMerge{result: result, lo: lo, hi: hi, conflict: conflict}, "", nil
 }
 
-// writesInto reports whether later's writes hold m's shared file, a destination of m or a path
-// under one, or any of paths. One manifest.Select reads which of them later's writes hold.
-func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, m *manifest.Loaded, paths []string) (bool, error) {
+// writesInto reports whether later's writes hold a path under destinations or any of the
+// precomputed candidate paths. Each later map keeps its own manifest.Select call.
+func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, destinations, paths []string) (bool, error) {
 	for _, w := range later.Writes {
-		for _, d := range m.Destinations {
+		for _, d := range destinations {
 			if manifest.Under(w, d) {
 				return true, nil
 			}
 		}
 	}
-	selected, err := manifest.Select(ctx, r, later.Writes, slices.Concat([]string{m.Sources[0]}, m.Destinations, paths))
+	selected, err := manifest.Select(ctx, r, later.Writes, paths)
 	return len(selected) > 0, err
 }
 
@@ -398,11 +399,79 @@ func splitsBack(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, target wh
 	return "", nil
 }
 
+// wholePatch holds a whole-file patch replay and the entry paths whose earlier classifications
+// it replaces, only after mergeShared accepts that whole-file result.
+type wholePatch struct {
+	transform.PatchCarry
+	replaced map[string]bool
+}
+
+// restoreWholePatch reuses the native patch replay on joined ancestors and postimages, so a
+// whole-file merge cannot discard a patch choice or leave its conflict at an old entry.
+func restoreWholePatch(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides splitSides, merged gitx.MergeResult) (gitx.MergeResult, *wholePatch, string, error) {
+	if sides.patches == nil {
+		return merged, nil, "", nil
+	}
+	var paths []string
+	for _, c := range sides.patches.Conflicts {
+		if c.MapID == m.ID {
+			paths = append(paths, c.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return merged, nil, "", nil
+	}
+	replaced, err := manifest.Select(ctx, r, m.Destinations, paths)
+	if err != nil {
+		return merged, nil, "", err
+	}
+	shared := m.Sources[0]
+	if slices.Contains(paths, shared) {
+		replaced[shared] = true
+	}
+	if len(replaced) == 0 {
+		return merged, nil, "", nil
+	}
+	var trees [2]string
+	for i, tree := range [2]string{sides.patchBase, sides.patchedBase} {
+		trees[i], err = transform.Rejoin(ctx, r, tree, m.Manifest)
+		var refusal *refuse.Refusal
+		if errors.As(err, &refusal) {
+			return merged, nil, "the patch conflict's ancestor or postimage does not join: " + oneLine(refusal.Reason), nil
+		}
+		if err != nil {
+			return merged, nil, "", err
+		}
+	}
+	replay := &wholePatch{
+		PatchCarry: transform.PatchCarry{Conflicts: []transform.PatchConflict{{MapID: m.ID, Path: shared}}},
+		replaced:   replaced,
+	}
+	restored, err := replay.RestoreConflicts(ctx, r, trees[0], trees[1], merged)
+	if err != nil {
+		return restored, nil, "", err
+	}
+	if len(replay.Unresolved) > 0 {
+		replay.Unresolved = nil
+		for _, c := range sides.patches.Conflicts {
+			if c.MapID == m.ID && replaced[c.Path] {
+				// The real conflict is now the whole file; retain the original entry's native
+				// patch stages, rather than replacing them with a joined head probe.
+				// Their original paths still select the companion's native merge attributes.
+				c.Path = shared
+				replay.Unresolved = append(replay.Unresolved, c)
+			}
+		}
+	}
+	return restored, replay, "", nil
+}
+
 // mergeShared merges the whole files of m, sides T(B), U and T(H), as three one-file trees in one
 // git merge-tree run, T(B) the base and U first, so its stages number as the carry's own merge
-// numbers them. It returns merged with that merge in place of m's paths, whether it conflicted, or
-// the reason m keeps the merge entry by entry: a clean merge whose split the splitter refuses.
-func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3]wholeFile, merged gitx.MergeResult) (gitx.MergeResult, bool, string, error) {
+// numbers them. It replays native patch choices before replacing m's paths, and returns whether
+// the whole file conflicted, or why it keeps the entry merge: patch inputs that do not join or a
+// clean result the splitter refuses.
+func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3]wholeFile, splitState splitSides, merged gitx.MergeResult) (gitx.MergeResult, bool, string, error) {
 	shared := m.Sources[0]
 	empty, err := r.Line(ctx, "mktree")
 	if err != nil {
@@ -417,6 +486,10 @@ func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3
 	one, err := r.MergeTree(ctx, trees[0], trees[1], trees[2])
 	if err != nil {
 		return merged, false, "", err
+	}
+	one, patch, reason, err := restoreWholePatch(ctx, r, m, splitState, one)
+	if err != nil || reason != "" {
+		return merged, false, reason, err
 	}
 	oneFile, err := r.LsTree(ctx, one.Tree)
 	if err != nil {
@@ -459,11 +532,11 @@ func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3
 		if err != nil {
 			return merged, false, "", err
 		}
-		split, err := transform.SplitEdits(ctx, r, records, result.Mode)
+		splitEdits, err := transform.SplitEdits(ctx, r, records, result.Mode)
 		if err != nil {
 			return merged, false, "", err
 		}
-		edits = append(edits, split...)
+		edits = append(edits, splitEdits...)
 	} else {
 		edits = append(edits, gitx.Edit{Path: shared, Mode: result.Mode, OID: result.OID})
 	}
@@ -485,6 +558,14 @@ func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3
 		}
 	}
 	out.Clean = len(out.Stages) == 0
+	if patch != nil {
+		// Replace the entry classifications only after accepting the whole-file result.
+		replaced := func(c transform.PatchConflict) bool { return c.MapID == m.ID && patch.replaced[c.Path] }
+		splitState.patches.Repaired = slices.DeleteFunc(splitState.patches.Repaired, replaced)
+		splitState.patches.Unresolved = slices.DeleteFunc(splitState.patches.Unresolved, replaced)
+		splitState.patches.Repaired = append(splitState.patches.Repaired, patch.Repaired...)
+		splitState.patches.Unresolved = append(splitState.patches.Unresolved, patch.Unresolved...)
+	}
 	return out, !one.Clean, "", nil
 }
 

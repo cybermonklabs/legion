@@ -26,11 +26,13 @@ import (
 
 // splitSides is what the steps after the merge read besides the merge: the entries each split of
 // T(B) and of T(H) wrote, for the settle rules; the whole shared file each map with a joiner split
-// there, for the whole-file merge; and U, the target commit.
+// there, for the whole-file merge; U, the target commit; and the native patch recovery inputs.
 type splitSides struct {
 	base, branch           transform.SplitEntries
 	baseJoins, branchJoins transform.SplitJoins
 	upstream               string
+	patches                *transform.PatchCarry
+	patchBase, patchedBase string
 }
 
 // afterMerge are the steps run in this order on the one merge-tree result, after the whole-file
@@ -159,6 +161,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		if merged, err = patches.RestoreConflicts(ctx, r, baseSide, patchedBase, merged); err != nil {
 			return result, err
 		}
+		sides.patches, sides.patchBase, sides.patchedBase = patches, baseSide, patchedBase
 	}
 	merged, unsplit, err := mergeWhole(ctx, r, moves, sides, merged, stdout)
 	if err != nil {
@@ -189,7 +192,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	}
 	if patches != nil {
 		for _, id := range patches.FormatPending {
-			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: bazel_format did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, finish the formatting as tools/moves/README.md, \"Formatting left pending by a patch conflict\", says, before you commit\n", id)
+			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: bazel_format did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, %s\n", id, vcs.FormattingRecovery)
 		}
 	}
 	if merged.Clean {
@@ -256,7 +259,7 @@ func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.
 		if err != nil {
 			return merged, nil, err
 		}
-		entry, stages, err := companionConflict(ctx, r, empty, c.Path, name, c.Stages)
+		entry, stages, err := companionConflict(ctx, r, empty, name, c.Stages)
 		if err != nil {
 			return merged, nil, err
 		}
@@ -343,21 +346,23 @@ func companionName(root string, taken map[string]bool) (string, error) {
 }
 
 // companionConflict is the patch conflict of native, in git apply's numbering (1 the preimage, 2
-// your branch's input, 3 the patch postimage), merged at real's path and placed at path. git
-// merge-tree merges three trees that hold real alone, so its rename detection pairs real with no
-// other while git reads real's own attributes: the preimage is the base, the postimage takes the
-// target slot and the input the branch slot, each at its own mode, and a side the native conflict
-// lacks stays missing. It returns path's entry from that merge, the marker file or the side a
-// deletion conflict keeps (none where the merge holds none), and native in merge-tree's numbering
-// at path.
-func companionConflict(ctx context.Context, r *gitx.Repo, empty, real, path string, native []gitx.Stage) (*gitx.Edit, []gitx.Stage, error) {
+// your branch's input, 3 the patch postimage), merged at its original path from native's stages
+// and placed at path. git merge-tree merges three trees that hold that original path alone, so
+// its rename detection pairs it with no other while Git reads its own attributes, not those of
+// the associated real path, which may now be a whole shared file. The preimage is the base, the
+// postimage takes the target slot and the input the branch slot, each at its own mode, and a side
+// the native conflict lacks stays missing. It returns path's entry from that merge, the marker
+// file or the side a deletion conflict keeps (none where the merge holds none), and native in
+// merge-tree's numbering at path.
+func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, native []gitx.Stage) (*gitx.Edit, []gitx.Stage, error) {
+	original := native[0].Path
 	// slot is merge-tree's stage for each of git apply's.
 	slot := [4]int{1: 1, 2: 3, 3: 2}
 	trees := [3]string{empty, empty, empty}
 	stages := make([]gitx.Stage, 0, len(native))
 	for _, s := range native {
 		n := slot[s.Number]
-		tree, err := r.EditTree(ctx, empty, []gitx.Edit{{Path: real, Mode: s.Mode, OID: s.OID}})
+		tree, err := r.EditTree(ctx, empty, []gitx.Edit{{Path: s.Path, Mode: s.Mode, OID: s.OID}})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -373,7 +378,7 @@ func companionConflict(ctx context.Context, r *gitx.Repo, empty, real, path stri
 	if err != nil {
 		return nil, nil, err
 	}
-	i := slices.IndexFunc(entries, func(e gitx.Entry) bool { return e.Path == real })
+	i := slices.IndexFunc(entries, func(e gitx.Entry) bool { return e.Path == original })
 	if i < 0 {
 		return nil, stages, nil
 	}

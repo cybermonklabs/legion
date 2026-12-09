@@ -216,7 +216,7 @@ So after the merge, and before the settle rules, the carry merges the shared fil
 
 The carry prints `legion-carry: MERGED WHOLE [clean]: map <id>: <shared path>: base lines <lo>-<hi>`, or `[conflict]`, for each map it merges whole, where `<lo>-<hi>` is the first run of the merge base's lines between two anchors that decided it, or `before base line 1` where that run holds only lines added at the top of the file.
 For a conflict, the last `Next:` line gives the command that finishes the merge once you have resolved it and then splits the shared file ("Carry a branch across the moves", below).
-A map that merges its entries one by one for a reason prints `legion-carry: NOT MERGED WHOLE: map <id>: <reason>`: it names no joiner, a later map of the moves writes its shared file or its destinations, a side holds no copy of the shared file that its split read whole, the target does not join or does not split back to itself, or the clean merge does not split.
+A map that merges its entries one by one for a reason prints `legion-carry: NOT MERGED WHOLE: map <id>: <reason>`: it names no joiner, a later map of the moves writes its shared file or its destinations, a side holds no copy of the shared file that its split read whole, the target does not join or does not split back to itself, a patch conflict's ancestor or postimage does not join, or the clean merge does not split.
 A map whose entry boundaries agree wherever both sides change lines merges its entries one by one and prints nothing.
 The settle rules leave a map merged whole alone.
 
@@ -396,6 +396,7 @@ Ordered patch files within one map keep a conflicted file at its final destinati
 The carry follows the patch's explicit rename headers even below Git's default rename-detection similarity.
 An ordinary target commit that matches the marker-free head probe does not by itself resolve the native patch conflict.
 At a conflict path that the final merge leaves clean, the carry merges the patch's change against that result with Git, keeping independent target edits and showing the branch-versus-patch conflict.
+This also applies when a `file_split` with a joiner merges its shared file whole: the native patch conflict follows that shared file instead of an entry path whose boundary moved.
 When another hunk conflicts, the conflict also keeps the patch's line if, in each zone where the patch replaces the branch's line, the target holds either the branch's line or the patch's line.
 Where the target had the branch's line in such a zone, the carry repairs the path, and a `legion-carry: PATCH REPAIRED:` line names the map and the path.
 At a repaired path, stage 3 and the target side of the markers hold the target with the patch's change at each patched hunk where the target had your branch's line or already held the patch's change, and stage 2 is still your branch.
@@ -405,6 +406,9 @@ Every other path that the final merge leaves conflicted with a patch conflict is
 The real path keeps the final conflict of the merge base, your branch and the actual target, with its clean hunks.
 If a `file_split` settle rule then settles the real path (reported by a `legion-carry: SETTLED` line), the real path holds the settled result while the carry still keeps the companion and exits 2 so the patch's choices are not lost.
 Beside it, the carry adds a companion path at the repository root that holds the original patch conflict as Git applied it: each side's blob and mode, any missing side, and the applied clean hunks.
+These repair and companion rules also apply at the shared path of a joined `file_split` that merges whole.
+Its companion retains the original entry's native patch conflict, including when a changed entry boundary puts those patched lines in another entry.
+Native Git renders the companion using the original entry path's attributes, even when the associated real path is the shared file.
 The companion's name is the first `.legion-carry-patch-<n>`, counting `n` from 0, that no tree, index entry or earlier companion of the carry holds and that is not in the working tree, ignored files, directories and symbolic links included, so the carry overwrites nothing.
 A `legion-carry: PATCH COMPANION:` line names the map, the real path, whether the real path kept its conflict or was settled by a settle rule, and its companion.
 At the companion, the base (stage 1, the middle of Git's markers) is the patch preimage, index stage 2 (the last side of Git's markers, and in jj your branch's side) is your branch's input, and index stage 3 (the first side of Git's markers, and in jj the side labelled `legion-carry: the target, <target>`) is the patch postimage, not the target.
@@ -678,6 +682,13 @@ Under git that commit may be empty: a resolution that keeps no entry leaves `app
 In a Legion merge-forward, run it with `"$bin"` in place of `legion-carry`.
 If an `apply` in that command refuses, do what its `Next:` line says, ending in the same `apply` command, then run the rest of the command after that `apply`.
 Push nothing before it has run: the merge alone holds the shared file whole, as before the move.
+
+For a map with `patches`, this recovery uses `legion-carry apply --kind-only <id>` instead.
+`--kind-only` runs only the map's kind transform, with no patches and no `bazel_format`; normal `apply` is unchanged.
+The resolved whole file already holds the patch choices you kept, and applying the patch again can conflict at an entry path the new boundary no longer puts that hunk in.
+If that map also sets `bazel_format`, the `Next:` line finishes the merge but leaves its split and commit as separate commands.
+Run the split command, finish the standard buildozer, native Gazelle and buildifier steps and native dependency/build checks in "Formatting left pending by a patch conflict", then run the commit command.
+Repeat the printed steps in map order, and push nothing until every map is in its moved layout and those checks pass.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
 Otherwise, handle it as a failure and read the last `Next:` line.

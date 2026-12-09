@@ -306,26 +306,21 @@ func (g *gitCheckout) Next(o Outcome, m Merge) string {
 	case Staged:
 		return fmt.Sprintf("the merge is staged: commit it with `git -C %s commit --no-edit`", root)
 	case Conflicted:
-		var split strings.Builder
-		for _, id := range m.Unsplit {
-			// A resolution that holds no entry leaves apply nothing to write, and git commit refuses
-			// to commit nothing unless it is told it may.
-			fmt.Fprintf(&split, " && legion-carry -C %s apply %s && git -C %s commit --allow-empty -m 'legion-carry apply %s'", root, id, root, id)
-		}
+		split, note := unsplitRecovery(m, root, false)
 		var next strings.Builder
 		fmt.Fprintf(&next, "in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s)", m.Target, m.Target)
 		if len(m.Repaired) > 0 {
 			fmt.Fprintf(&next, "; at %s, whose patch conflict the carry repaired, stage 3 and the first side hold %s with the patch's change at each patched hunk where %s had your branch's line or already held the patch's change", refuse.Paths(m.Repaired), m.Target, m.Target)
 		}
 		if len(m.Companions) == 0 {
-			fmt.Fprintf(&next, "; resolve the listed paths, `git -C %s add` each one, then `git -C %s commit --no-edit%s`%s", root, root, split.String(), unsplitNote(m))
+			fmt.Fprintf(&next, "; resolve the listed paths, `git -C %s add` each one, then `git -C %s commit --no-edit%s`%s", root, root, split, note)
 		} else {
 			remove := make([]string, 0, len(m.Companions))
 			for _, c := range m.Companions {
 				remove = append(remove, ShellQuoted(c.Path))
 			}
 			// Companion names are carry-made and shell-quoted in the command; real paths are escaped with refuse.Path.
-			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the first side and stage 3 hold the patch postimage, not %s, the middle and stage 1 the patch preimage, and the last side and stage 2 your branch's input; resolve any other listed paths and %s, `git -C %s add` each resolved path (`git -C %s rm` one you intend to delete), remove only the companions with `git -C %s rm -q -- %s`, then `git -C %s commit --no-edit%s`%s", companionSummary(m.Companions), m.Target, companionReconcile(m.Companions, ""), root, root, root, strings.Join(remove, " "), root, split.String(), unsplitNote(m))
+			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the first side and stage 3 hold the patch postimage, not %s, the middle and stage 1 the patch preimage, and the last side and stage 2 your branch's input; resolve any other listed paths and %s, `git -C %s add` each resolved path (`git -C %s rm` one you intend to delete), remove only the companions with `git -C %s rm -q -- %s`, then `git -C %s commit --no-edit%s`%s", companionSummary(m.Companions), m.Target, companionReconcile(m.Companions, ""), root, root, root, strings.Join(remove, " "), root, split, note)
 		}
 		fmt.Fprintf(&next, "; to drop the carry, `git -C %s merge --abort`", root)
 		return next.String()
