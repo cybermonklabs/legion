@@ -55,6 +55,7 @@ go_test(
         "workspace_test.go",
     ],
     embed = [":oidc"],
+    tags = ["external"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/oidc/oidctest",

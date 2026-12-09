@@ -44,6 +44,7 @@ go_test(
         "unreadable_key_set_test.go",
     ],
     embed = [":machine"],
+    tags = ["external"],
     deps = [
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",

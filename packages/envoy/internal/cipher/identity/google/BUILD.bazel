@@ -40,6 +40,7 @@ go_test(
         "verify_test.go",
     ],
     embed = [":google"],
+    tags = ["external"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",

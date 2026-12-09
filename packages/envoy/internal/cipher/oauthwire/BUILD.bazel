@@ -17,5 +17,6 @@ go_test(
         "oauthwire_test.go",
         "projects_test.go",
     ],
+    tags = ["external"],
     deps = [":oauthwire"],
 )

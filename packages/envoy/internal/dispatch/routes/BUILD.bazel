@@ -72,6 +72,7 @@ go_test(
         "whoami_test.go",
     ],
     embed = [":routes"],
+    tags = ["external"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

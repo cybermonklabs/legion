@@ -234,6 +234,7 @@ go_test(
     embed = [":loadtest_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "external",
         "no-sandbox",
         "requires-network",
     ],  # keep
@@ -280,6 +281,7 @@ go_test_part(
     ],
     tags = [
         "exclusive",
+        "external",
         "no-sandbox",
         "requires-network",
     ],

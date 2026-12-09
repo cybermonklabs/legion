@@ -31,6 +31,7 @@ go_test(
         "pods_test.go",
         "settings_test.go",
     ],
+    tags = ["external"],
     deps = [
         ":kubernetes",
         "//packages/envoy/internal/cipher/exchange",

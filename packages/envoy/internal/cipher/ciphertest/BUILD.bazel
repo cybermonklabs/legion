@@ -50,6 +50,7 @@ go_test(
     name = "ciphertest_test",
     srcs = ["rig_test.go"],
     embed = [":ciphertest"],
+    tags = ["external"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",

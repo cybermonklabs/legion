@@ -235,6 +235,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
     ],
     embed = [":store"],
+    tags = ["external"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",

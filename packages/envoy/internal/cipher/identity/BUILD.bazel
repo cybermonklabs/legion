@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "identity_test",
     srcs = ["registry_test.go"],
+    tags = ["external"],
     deps = [
         ":identity",
         "//packages/envoy/internal/cipher/exchange",
