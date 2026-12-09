@@ -21,6 +21,136 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// A meaning transaction must override an inherited generic-plan policy even after a
+// statement is cached, and release the connection with its original policy intact.
+func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+	})
+	deps.Store = database
+	ctx := context.Background()
+	tx, err := directServer(deps).beginMeaningScan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const prepared = "meaning_value_aware_cache"
+	if _, err := tx.Conn().Prepare(ctx, prepared, searchQueryMeaningScoped); err != nil {
+		t.Fatal(err)
+	}
+	vector := embed.Literal(queryVector())
+	arguments := searchMeaningQueryArguments(
+		searchParameters{text: "cached meaning", project: "CACHE", limit: 5}, queryVector(), (&fakeEmbedder{}).Identity())
+	literals := make([]string, len(arguments))
+	for index, argument := range arguments {
+		literals[index] = searchSplitLiteral(t, argument, vector)
+	}
+	explain := "explain (analyze, format json) execute " + prepared + "(" +
+		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
+	for execution := 1; execution <= 6; execution++ {
+		var raw []byte
+		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+			t.Fatalf("execution %d: %v", execution, err)
+		}
+		explaintest.OnePlan(t, raw)
+	}
+	var generic, custom int64
+	if err := tx.QueryRow(ctx,
+		"select generic_plans, custom_plans from pg_prepared_statements where name = $1", prepared).Scan(&generic, &custom); err != nil {
+		t.Fatal(err)
+	}
+	if generic != 0 || custom != 6 {
+		t.Errorf("after execution 6: generic=%d custom=%d, want 0 generic and 6 value-aware plans", generic, custom)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var restored string
+	if err := database.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != "force_generic_plan" {
+		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
+	}
+	keyword, err := directServer(deps).beginKeywordScan(ctx, 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keyword.Rollback(ctx) }()
+	if err := keyword.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != "force_generic_plan" {
+		t.Fatalf("keyword plan policy = %q, want its unchanged force_generic_plan", restored)
+	}
+}
+
+// A large project among small ones must retain the message HNSW walk without the
+// artificial planner switches the one-row index-shape test below needs.
+func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
+	t.Parallel()
+	_, database, _ := newTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	vector := embed.Literal(queryVector())
+	identity := (&fakeEmbedder{}).Identity()
+	for _, step := range []struct {
+		sql  string
+		args []any
+		want int64
+	}{
+		{`insert into projects (key, name, default_assignee)
+		  select key, key, 'alice' from (
+		    select 'CACHE' as key union all
+		    select 'CACHES' || n from generate_series(1, 100) n
+		  ) p`, nil, 101},
+		{`insert into issues (key, project_key, number, title, created_by, rank)
+		  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
+		  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
+		{`insert into messages (issue_key, author, body)
+		  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
+		  from generate_series(1, 5000) n
+		  union all
+		  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
+		  from projects where key like 'CACHES%'`, nil, 5100},
+		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
+		         $1, $2::vector, now(), array['b1']
+		  from messages m join issues i on i.key = m.issue_key
+		  where i.project_key = 'CACHE' or i.project_key like 'CACHES%'`, []any{identity, vector}, 5100},
+		{`update embeddings e set embedding = $2::vector, model = $1,
+		         embedded_hash = e.content_hash, embedded_at = now()
+		  where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')`, []any{identity, vector}, 101},
+	} {
+		tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag.RowsAffected() != step.want {
+			t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+		t.Fatal(err)
+	}
+	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
+		kinds: searchNoKind &^ (1 << searchMessageKind)}
+	statement := parameters.kinds.statements().meaningScoped
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, []string{
+		"set local hnsw.ef_search = 400",
+		"set local hnsw.iterative_scan = relaxed_order",
+		"set local plan_cache_mode = force_custom_plan",
+	}, searchMeaningQueryArguments(parameters, queryVector(), identity)...)
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
+			return
+		}
+	}
+	t.Fatalf("the large project's message arm never walked embeddings_cosine_message_block:\n%s", plan)
+}
+
 // TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning candidate CTE's own
 // shape - `order by embedding <=> $qvec limit $k` against embeddings alone, with no shared window
 // spanning every kind, filtered to the query embedder's identity - is what lets pgvector's planner
