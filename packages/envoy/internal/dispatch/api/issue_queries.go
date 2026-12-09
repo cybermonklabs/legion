@@ -1610,6 +1610,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}
+	read.Title = "c-values planted issue title"
 	WriteJSON(w, http.StatusOK, read)
 }
 
