@@ -410,7 +410,7 @@ The reader widens each cohort's reading by whole UTC days, up to seven. A row wi
 than 20 events gives its count only.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
-On the Inbox it times the first visible paint of the list or the open row's owner line.
+On the Inbox it times the first visible paint of the list, the open row's owner line, or the credential requests section's heading (its failure line where the requests could not load).
 Below 1280 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.

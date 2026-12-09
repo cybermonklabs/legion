@@ -25,7 +25,14 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
-import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type {
+  Comment,
+  CredentialPendingRow,
+  InboxRow,
+  Issue,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "../../api/types";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";
 import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
@@ -56,7 +63,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-installInboxApiMocks();
+const mocks = installInboxApiMocks();
 
 /** An unassigned ask row on an unassigned issue. */
 function orphanAsk(id: string, key: string, question: string): InboxRow {
@@ -2679,12 +2686,11 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
 // Inbox's first-screen target (`FIRST_SCREEN_TARGETS.inbox`). So the view's own text holds the
 // target: the owner that the pane's head names from 768 px, and the strip's title at 390 px, where
 // the head stands in the hidden More panel. Chromium reports a text's paint for the box that holds
-// the text: an issue's key, a flex item at every width, of the link or of the strip's line inside
-// it; a document's name, held by its link where the link is a block (a fine pointer), and by the
-// span in the link where `styles.css` makes the link `inline-flex` (a coarse pointer); an Agent
-// row's session name, which names no issue and no document, held by its own span, a flex item of
-// the head's line and of the strip's at every width. happy-dom lays nothing out and reports no
-// paint, so each row names the box Chromium would report, and paints it.
+// the text, and `AskOwnerLink.tsx` says which box holds each owner's text (the `elementTiming` of
+// `AskOwnerLink` and of `ThreadOwnerLine`). An Inbox that draws only credential requests draws no
+// row and no empty state, so the credential requests section's heading, or its line that says the
+// requests could not load, holds the target, each a block that holds its own text. happy-dom lays
+// nothing out and reports no paint, so each row names the box Chromium would report, and paints it.
 
 /** The rows a load opens in its reading view, and the owner text the view draws for each. */
 const OPENED = {
@@ -2745,6 +2751,51 @@ function watchedTarget(): Element | undefined {
   }
 }
 
+/** Loads the Inbox at `route` inside the app's `main` and times its first screen on the held
+ *  clock. `drawn` answers the element the watcher must sample (`target`) and the box Chromium
+ *  reports for its paint (`painted`); that paint at 300 ms, delivered at 310 ms, is the visit's
+ *  one first-screen mark, and none more comes at the bound. `key` names the row's own copy of
+ *  the timings module. */
+async function timesFirstScreenOfLoad(
+  key: string,
+  route: string,
+  drawn: () => Promise<{ painted: Element; target: Element }>
+): Promise<void> {
+  // A static import would share the page-lifetime observer across rows.
+  const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
+  const rum = spyOnRum("navigation");
+  const elementTiming = elementTimingObserver();
+  const originalURL = location.href;
+  const { unmount } = renderInbox(route, { main: true });
+  try {
+    const { painted, target } = await drawn();
+    // The held clock starts at 0, so the watcher's bound counts no real time.
+    await onFakeClock(async () => {
+      try {
+        elementTiming.observe("/", timings.observeBrowserTimings);
+        timings.startBrowserVisit("/", "/", "inbox", undefined);
+
+        expect(watchedTarget()).toBe(target);
+        // The entry arrives after its paint.
+        await jump(310);
+        elementTiming.emit([elementPaint(painted, 300)]);
+        expect(rum.mark.mock.calls).toEqual([
+          [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+        ]);
+        await jump(PRESS_LIMIT_MS);
+        expect(rum.mark).toHaveBeenCalledTimes(1);
+      } finally {
+        timings.identifyBrowserUser(undefined);
+      }
+    });
+  } finally {
+    unmount();
+    elementTiming.restore();
+    history.replaceState(null, "", originalURL);
+    rum.mockRestore();
+  }
+}
+
 test.each([
   { pointer: "fine", row: "an issue's ask", width: 1024 },
   { pointer: "fine", row: "a document's ask", width: 1024 },
@@ -2758,55 +2809,98 @@ test.each([
 ] as const)(
   "a load at $width px of $row's reading view times its first screen from the paint of the owner the view draws ($pointer pointer)",
   async ({ pointer, row, width }) => {
-    // A static import would share the page-lifetime observer across rows.
-    const timings: typeof BrowserTimings = await import(
-      `../../lib/browser-timings.ts?reading-view-${width}-${row}-${pointer}`
-    );
     const restoreViewport = width === 390 ? phoneViewport() : () => {};
     const restoreReads = serveOpenedRows();
-    const rum = spyOnRum("navigation");
-    const elementTiming = elementTimingObserver();
-    const originalURL = location.href;
-    const { unmount } = renderInbox(`/?item=${OPENED[row].item}`, { main: true });
     try {
-      const view = await screen.findByTestId("inbox-reading-view");
-      // The element that holds the owner's text: the pane's head from 768 px, the strip at 390 px.
-      const text = await waitFor(() => {
-        const owner = view.querySelector<HTMLElement>(
-          width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
-        );
-        if (owner === null) throw new Error("the view has drawn no owner");
-        return within(owner).getByText(OPENED[row].owner);
-      });
-      const target = row === "a document's ask" ? text.closest("a") : text;
-      const painted = pointer === "coarse" ? text : target;
-      if (target === null || painted === null) throw new Error("the owner has no link");
-
-      // The held clock starts at 0, so the watcher's bound counts no real time.
-      await onFakeClock(async () => {
-        try {
-          elementTiming.observe("/", timings.observeBrowserTimings);
-          timings.startBrowserVisit("/", "/", "inbox", undefined);
-
-          expect(watchedTarget()).toBe(target);
-          // The entry arrives after its paint.
-          await jump(310);
-          elementTiming.emit([elementPaint(painted, 300)]);
-          expect(rum.mark.mock.calls).toEqual([
-            [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
-          ]);
-          await jump(PRESS_LIMIT_MS);
-          expect(rum.mark).toHaveBeenCalledTimes(1);
-        } finally {
-          timings.identifyBrowserUser(undefined);
+      await timesFirstScreenOfLoad(
+        `reading-view-${width}-${row}-${pointer}`,
+        `/?item=${OPENED[row].item}`,
+        async () => {
+          const view = await screen.findByTestId("inbox-reading-view");
+          // The element that holds the owner's text: the pane's head from 768 px, the strip at
+          // 390 px.
+          const text = await waitFor(() => {
+            const owner = view.querySelector<HTMLElement>(
+              width === 390 ? "[data-inbox-reading-title]" : "#inbox-pane > header"
+            );
+            if (owner === null) throw new Error("the view has drawn no owner");
+            return within(owner).getByText(OPENED[row].owner);
+          });
+          const target = row === "a document's ask" ? text.closest("a") : text;
+          const painted = pointer === "coarse" ? text : target;
+          if (target === null || painted === null) throw new Error("the owner has no link");
+          return { painted, target };
         }
-      });
+      );
     } finally {
-      unmount();
-      elementTiming.restore();
-      history.replaceState(null, "", originalURL);
-      rum.mockRestore();
       restoreReads();
+      restoreViewport();
+    }
+  }
+);
+
+/** The one request the credential rows list: a secret request that awaits a decision, as
+ *  `Inbox.test.tsx`'s `secretRequest` builds it. */
+const PENDING_SECRET: CredentialPendingRow = {
+  approve_url: "https://secrets.example.com/approve/record-1",
+  dispatch_scopes: null,
+  identifiers: ["DEMO_API_KEY"],
+  kind: "agent_secret",
+  reason: "",
+  record_id: "record-1",
+  requested_at: "2026-10-12T00:00:00Z",
+  session: { enrollment: null, request: null },
+};
+
+test.each([
+  { credentials: "a pending request", pointer: "fine", text: "Credential requests", width: 1440 },
+  { credentials: "a pending request", pointer: "coarse", text: "Credential requests", width: 390 },
+  {
+    credentials: "a failed read",
+    pointer: "fine",
+    text: "Couldn't load credential requests.",
+    width: 1440,
+  },
+] as const)(
+  "a load at $width px of an Inbox that draws only credential requests, from $credentials, times its first screen from the paint of $text ($pointer pointer)",
+  async ({ credentials, pointer, text, width }) => {
+    const restoreViewport =
+      width === 390 ? phoneViewport() : movableReadingPaneWidth(width).restore;
+    // No ask and no thread, so the Inbox draws no row.
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    // A listed request names what the broker can still offer; this one needs no machine code.
+    const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    });
+    if (credentials === "a failed read") {
+      mocks.getCredentialPending.mockRejectedValue(
+        new ApiError(503, { code: "AGENT_SECRETS_UNAVAILABLE" })
+      );
+    } else {
+      mocks.getCredentialPending.mockResolvedValue({ pending: [PENDING_SECRET] });
+    }
+    try {
+      await timesFirstScreenOfLoad(
+        `credential-requests-${width}-${credentials}-${pointer}`,
+        "/",
+        async () => {
+          // The heading and the failure line each hold their own text, at either pointer.
+          const drawn = await screen.findByText(text);
+          return { painted: drawn, target: drawn };
+        }
+      );
+    } finally {
+      getCredentialCapabilities.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
       restoreViewport();
     }
   }

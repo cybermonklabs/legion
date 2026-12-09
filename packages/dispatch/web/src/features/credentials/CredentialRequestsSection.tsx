@@ -230,8 +230,15 @@ export function CredentialRequestsSection({
     requests.some((row) => credentialSessionNamesAnyone(row.session)),
     true
   );
+  // The failure line and the heading carry the Inbox's first-screen target
+  // (`FIRST_SCREEN_TARGETS.inbox`) where the section is the first thing the Inbox draws: with no
+  // row, the Inbox draws no empty state while a request waits or this list failed.
   if (status === "failed") {
-    return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
+    return (
+      <p className={dangerText} {...{ elementtiming: "inbox-content" }}>
+        {CREDENTIAL_REQUESTS_NOT_LOADED}
+      </p>
+    );
   }
   if (requests.length === 0) {
     return null;
@@ -242,6 +249,7 @@ export function CredentialRequestsSection({
       <h2
         className={`text-base font-semibold ${textMutedOnCanvas}`}
         id="credential-requests-heading"
+        {...{ elementtiming: "inbox-content" }}
       >
         Credential requests
       </h2>
