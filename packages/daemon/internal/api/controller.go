@@ -67,8 +67,7 @@ type ControllerSecretResponse struct {
 	// RepositorySkills are the files of the skill directories of the same repository at the same
 	// commit (Options.ControllerRepository), which `legion controller start` writes where the
 	// controller's Oh My Pi finds a repository's skills, so that the controller, which works no
-	// checkout, is offered them. Absent where RepositoryRole would be, and where the repository
-	// holds no skill.
+	// checkout, is offered them. Absent when no default repository or skill files exist.
 	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
 }
 

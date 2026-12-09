@@ -359,7 +359,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
 	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
-			"negative_control is required: a pass of %s, a before_merge check, breaks the behaviour proved by removing its rule or property, or giving an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
+			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
 }

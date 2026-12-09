@@ -1,11 +1,10 @@
 //go:build e2e
 
-// The driver of part one of scripts/e2e/stalled-work.sh, dispatch://INFRA-6331's check
-// c-stalled-work.
+// The driver of part one of scripts/e2e/stalled-work.sh.
 //
 // Part one (TestTheArchitectIsToldOfStalledWorkFromTheCapLive) feeds one issue scripted review
-// events through a whole daemon from the head, in a scratch project under `role_profile: rebuilt`
-// with review_round_cap at its default: five requests for changes by the review App, the third of
+// events through a whole daemon from the head, in a scratch project with review_round_cap at
+// its default: five requests for changes by the review App, the third of
 // them ending a conflict round between the second counted round and the third, and reads the
 // notices the daemon sends the architect after each round. It runs on conflict_live_test.go's
 // harness (liveIssueProof grown for a conflict): the whole daemon through its HTTP routes, worker
@@ -116,7 +115,7 @@ type stalledNotice struct {
 	Reason string `json:"reason"`
 }
 
-// TestTheArchitectIsToldOfStalledWorkFromTheCapLive is c-stalled-work's part one.
+// TestTheArchitectIsToldOfStalledWorkFromTheCapLive reads the notices after each review round.
 func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	r := &stalledRounds{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/stalled-work.sh", conflictBase,

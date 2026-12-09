@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# mode-switch.sh captures the texts dispatch://INFRA-6331's check c-mode-switch reads, from this
-# checkout and from the mutated copy of each of its two negative controls:
+# mode-switch.sh captures the owning-the-work texts from this checkout and from the mutated copy
+# of each of its two negative controls:
 #
 #   bash scripts/e2e/mode-switch.sh                              # this checkout
 #   bash scripts/e2e/mode-switch.sh --control no-owning-notice   # a workflow without the message
 #   bash scripts/e2e/mode-switch.sh --control no-owning-mode     # architect texts without the mode
 #
-# The daemon (`role_profile: rebuilt`) runs on the rig (packages/daemon/internal/daemon/RIG.md),
+# The daemon runs on the rig (packages/daemon/internal/daemon/RIG.md),
 # with a scratch Dispatch whose person signs in through dev-oidc-issuer. The driver,
 # TestTheArchitectIsToldWhenItOwnsTheWorkLive (packages/daemon/internal/daemon/mode_switch_live_test.go),
 # registers one root's spec gate and has the person approve that version, and keeps the

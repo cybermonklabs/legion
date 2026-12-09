@@ -1139,7 +1139,7 @@ export function createLegionTool(deps: {
         "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
         "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
         "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
-        "Start the comment with 'Moved to backlog by Legion while it waits on:' and name the reason the restart cannot finish. " +
+        "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +

@@ -930,7 +930,7 @@ func (s *Store) claimColumn(ctx context.Context, token claim.Token, column strin
 // the actual-start fact, this store's locator write, or the independent final-totals keeper.
 // This fallback is for the controller keeper's latest actual launch, never for attributing a
 // new generation's first insert.
-// It is the record the controller keeper compares with the project's setting under a runtime
+// It is the record the controller keeper compares with the current role catalog under a runtime
 // that keeps no record of its own (tmux), reading "" as legacy (internal/daemon's
 // controllerKeeper).
 func (s *Store) LaunchProfile(ctx context.Context, token claim.Token, generation uint64) (string, error) {

@@ -1,8 +1,7 @@
 kind: Added
 body: |-
   A launch of a role of `roles` gives its agent the role's own prompt and model.
-  Under legacy (the default), its prompt starts with `mechanics/headless.md`, then the role's
-  `prompt_file`, then `worker-common.md`. Rebuilt uses pod guidance, `prompt_file`, then shared role guidance.
+  Its prompt uses pod guidance, `prompt_file`, then shared role guidance.
   The daemon copies the file at
   boot and reads it again into that copy before each launch, as it does the instructions, so a
   launch never reads the operator's file and a file that no longer reads keeps the copy last read.

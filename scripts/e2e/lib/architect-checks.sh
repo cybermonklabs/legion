@@ -1,6 +1,5 @@
 # shellcheck shell=bash
-# What mode-switch.sh, the driver of dispatch://INFRA-6331's check c-mode-switch, does around the
-# rig's run. Sourced, never run.
+# What mode-switch.sh does around the rig's run. Sourced, never run.
 #
 # The entry script sets, then calls arch_check_main "$@" as its last command:
 #

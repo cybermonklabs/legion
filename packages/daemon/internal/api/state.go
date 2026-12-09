@@ -1450,7 +1450,7 @@ type ClaimView struct {
 	// the claim_launches row of the highest generation that holds one names it
 	// (supervise.Claim.LaunchProfile), and absent where that row names none, a launch of the
 	// release before the profile, or the claim has no launch recorded. It is the launch's, written
-	// when the launch was recorded, never the project's setting at the read, so a reader places a
+	// when the launch was recorded, never inferred at the read, so a reader places a
 	// session on the role catalog it was started on, the root architect's and the controller's
 	// among them, whose runs no step record covers.
 	LaunchProfile string `json:"launchProfile,omitempty"`

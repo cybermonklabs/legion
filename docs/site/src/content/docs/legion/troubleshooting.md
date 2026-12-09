@@ -2504,8 +2504,7 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 3. **Have the cause removed.** A cause outside the daemon, such as the database out of reach, a
    Dispatch or GitHub outage, or GitHub's rate limit, needs no change to Legion: go on once it has
    cleared. A defect in the daemon needs a fix that runs in the daemon:
-   hand the defect over as an issue for Legion. Under `legacy`, the controller
-   hands over a clear defect as its skill says.
+   hand the defect over as an issue for Legion.
 4. **Replay once the fix runs in the daemon.** A replay applies the stored message through the
    handling a live delivery takes, and publishes nothing to the stream. It judges the fact against
    the records as they stand now: however late the replay comes, a fact older than what an issue

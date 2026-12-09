@@ -1070,9 +1070,9 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # out: the image runs the binary itself. The RUN fails unless the core guide, the skill
 # `agent-browser skills get core` prints, is there. /usr/local/bin/agent-browser, through
 # /out/bin, is a link to /opt/agent-browser/bin/agent-browser,
-# packages/daemon/docker/agent-browser/agent-browser: the wrapper that sets the system-CA and
-# pinned browser-executable defaults, documents their scope and caller opt-outs, and changes no
-# browser argument. It is copied after the install, root's and mode 0755, as az's is. The two axe-core
+# packages/daemon/docker/agent-browser/agent-browser: the wrapper that sets the system-CA
+# default, documents its scope and caller opt-outs, and changes no browser argument.
+# It is copied after the install, root's and mode 0755, as az's is. The two axe-core
 # license files the package ships go to the notices stage.
 ARG AGENT_BROWSER_VERSION
 ARG AGENT_BROWSER_SHA256

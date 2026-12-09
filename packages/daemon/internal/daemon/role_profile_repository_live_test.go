@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The role-profile live proofs' reads of a repository's own role files and skills
-// (role_profile_live_test.go; dispatch://INFRA-6331's check c-repo-roles):
+// (role_profile_live_test.go):
 //
 //   - the scratch repository: the issues' repository as the stand-in GitHub serves it to the
 //     daemon, from a store of git's own objects (roleProfileScratch), which holds a

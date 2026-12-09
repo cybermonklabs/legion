@@ -101,7 +101,7 @@ history.
 
 ## The Go legion's version arguments and the command that prints its envoy packages
 
-The Go `legion`. The binary embeds its prompts (internal/prompts/roles and legacy), so a docs:
+The Go `legion`. The binary embeds its prompts (`internal/prompts/roles`), so a docs:
 commit there still releases. The notices scripts and the target list are runtime inputs of the
 release archives and worker image, so any change to one needs a new tag rather than a CI-only
 rebuild. The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches

@@ -742,8 +742,7 @@ func stepInQuestion(steps []record.DesignStep, gates map[record.DesignStep]recor
 
 // DesignApprovedWake is the phrase a resume task carries when the root's design gate is open at
 // the resume. The daemon sends no design-approved notice to a root waiting on a person
-// (applyArtifact, gateRegistered), so this resume is that root's design-approved wake: the
-// architect skill, its references and the root architect's prompt name this phrase.
+// (applyArtifact, gateRegistered), so this resume is that root's design-approved wake.
 const DesignApprovedWake = "this resume is your design-approved wake"
 
 // designApprovedAt says whether a resume of the step whose gate is gate (nil for no row) is the

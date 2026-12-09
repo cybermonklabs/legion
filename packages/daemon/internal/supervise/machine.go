@@ -195,10 +195,8 @@ const (
 	// SessionLossProfileChanged: a Claude Code claim records a transcript whose own profile
 	// (SessionRun.Profile) differs from this launch's (runtime.SpawnSpec.RoleProfile).
 	// A resumed Claude Code session keeps the system prompt of its earlier launch whatever
-	// `--append-system-prompt-file` names — measured on Claude Code 2.1.310 by the tmux
-	// role-profile proof (scripts/e2e/role-profile-tmux.sh), whose implementer resumed after a
-	// switch from rebuilt to legacy sent the rebuilt composition with the legacy file named — so a
-	// resume would run the other profile's roles. Nothing of the session was deleted.
+	// `--append-system-prompt-file` names, so a resume would run the other profile's roles.
+	// Nothing of the session was deleted.
 	SessionLossProfileChanged SessionLoss = "profile-changed"
 )
 
@@ -5611,7 +5609,7 @@ func forgetLine(cause SessionLoss) string {
 // the answer, which could: nothing of the session was deleted, and a store may still hold it. For
 // a Claude Code claim's session with no file (SessionLossClaudeNoFile), both say that the claim
 // recorded the session with no transcript file. For a Claude Code session whose last launch ran
-// another role profile (SessionLossProfileChanged), both say that the project's role profile
+// another role catalog (SessionLossProfileChanged), both say that the role's instructions
 // changed and that a resumed Claude Code session keeps the system prompt of its earlier launch.
 func forgetWords(cause SessionLoss, session, answer string) (why, detail string) {
 	switch cause {
@@ -5622,8 +5620,8 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
 			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
 	case SessionLossProfileChanged:
-		return "the project's role profile changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
-			fmt.Sprintf("the project's role profile changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
+		return "Legion's role instructions changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
+			fmt.Sprintf("Legion's role instructions changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
 	}
 	return "no session store the runtime could resume it from holds it any more: " + answer,
 		fmt.Sprintf("the session %s this claim recorded is in no session store the runtime could resume it from, so it runs a fresh agent that has read none of its own earlier work: %s", session, answer)

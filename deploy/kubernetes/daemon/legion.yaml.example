@@ -123,8 +123,9 @@ projects:
   #     - acme/widgets/nightly.yaml@schedule,workflow_dispatch # default branch are watched:
   #                                    # with LEGION_ALERT_TOPIC in the daemon's environment, the
   #                                    # daemon sends each failed run to that topic; without it,
-  #                                    # the project's controller hears each completed run. An
-  #                                    # entry is <owner>/<repo>/<file>, the file one of the
+  #                                    # the alert is logged as undelivered and reaches no
+  #                                    # controller. An entry is <owner>/<repo>/<file>, the file
+  #                                    # one of the
   #                                    # repository's .github/workflows/, then optionally @ and
   #                                    # the trigger events whose runs count, comma-separated, as
   #                                    # a workflow's on: names them; an entry with no @ watches

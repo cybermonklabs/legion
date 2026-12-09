@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# stalled-work.sh runs part one of dispatch://INFRA-6331's check c-stalled-work, and its negative
-# controls:
+# stalled-work.sh runs part one of the stalled-work check and its negative controls:
 #
 #   bash scripts/e2e/stalled-work.sh --part one                            # part one
 #   bash scripts/e2e/stalled-work.sh --part one --control <tell-once|cap-multiples|notice-at-two|conflict-counts>

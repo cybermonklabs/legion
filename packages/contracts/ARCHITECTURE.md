@@ -11,7 +11,8 @@ At run time it depends on `zod` and `uuid`, and it imports no other workspace pa
   `scripts/gen-go.ts` writes their Go into `packages/envoy/listenerwire`, `packages/envoy/internal/contracts` and `packages/envoy/internal/dispatch/pmdoc`, and the constants of Dispatch's keyed-write layer into `packages/daemon/internal/dispatch/keyed_generated.go`.
 
 - Dispatch's HTTP API is written in Go, in the Dispatch server's route table.
-  `schemas/dispatch-openapi.json` (`/api/v1`) and `schemas/dispatch-openapi-v2.json` (`/api/v2`) are reflected from that table, and `scripts/gen-api.ts` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` from them at each `bun install`; no commit holds those two.
+  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects that table into the committed `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`) trees.
+  `scripts/gen-api.ts` assembles the two ignored JSON documents and renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` at each `bun install`; no commit holds those four files.
 
 - The Legion daemon's wire shapes are written in Go, in `packages/daemon/internal/api`.
   `src/legion-api.ts` mirrors them by hand, and the golden fixture in `fixtures/daemon-api/` holds the two together.

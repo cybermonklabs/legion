@@ -1,9 +1,8 @@
 //go:build e2e
 
-// The driver of scripts/e2e/mode-switch.sh: it captures the texts dispatch://INFRA-6331's check
-// c-mode-switch reads. In a scratch project on the rig (architect_world_live_test.go's world,
-// `role_profile: rebuilt`), two root issues, each with a spec the person wrote, and a child under
-// the first:
+// The driver of scripts/e2e/mode-switch.sh: it captures the owning-the-work texts.
+// In a scratch project on the rig (architect_world_live_test.go's world), two root issues,
+// each with a spec the person wrote, and a child under the first:
 //
 //   - the first root's architect registers its spec's gate at version 1 with no approval request
 //     open, and the person, signed in, approves version 1: the run keeps the design-approved
@@ -78,7 +77,7 @@ A tag is a word stored beside the note.
 None.
 `
 
-// TestTheArchitectIsToldWhenItOwnsTheWorkLive captures c-mode-switch's texts.
+// TestTheArchitectIsToldWhenItOwnsTheWorkLive captures the owning-the-work texts.
 func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	w := startArchWorld(t, archOptions{script: "scripts/e2e/mode-switch.sh", armEnv: msArmEnv,

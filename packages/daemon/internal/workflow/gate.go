@@ -1597,9 +1597,9 @@ func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updat
 
 // ownsTheWork is what a root's architect reads where its design gate
 // opens: on the design-approved notice (designApproved) and on the resume task that stands for that
-// notice (resumeTaskFor). The opening is its switch from writing the spec to owning the work
-// (dispatch://INFRA-6331, c-mode-switch). A child's switch is its parent's approving review,
-// which the rebuilt child architect's own text names, so no daemon text carries it.
+// notice (resumeTaskFor). The opening is its switch from writing the spec to owning the work.
+// A child's switch is its parent's approving review, which the rebuilt child architect's own
+// text names, so no daemon text carries it.
 const ownsTheWork = "You now own this work: your goal is to deliver it as fast as you can without compromising the spec's goals."
 
 // designApproved adds the root architect's ownership message to the design-approved notice.

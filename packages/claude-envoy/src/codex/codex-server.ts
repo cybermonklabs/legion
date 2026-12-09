@@ -121,7 +121,7 @@ import { createCodexUserTurnRouter } from "./codex-user-turns"
  */
 
 const CODEX_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
+  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
 
 /** How often the session record is looked at while the server waits for it, and after. */
 const RECORD_POLL_MS = 250

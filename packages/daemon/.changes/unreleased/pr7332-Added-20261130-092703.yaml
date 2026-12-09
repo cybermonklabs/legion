@@ -12,7 +12,7 @@ body: |-
   Application Default Credentials; on GKE its Workload Identity principal needs
   `roles/pubsub.publisher` on the topic. A value that is not a topic's full name stops the boot,
   naming the variable, and `legion config check` does not read it. A failed publish is retried.
-  With the variable unset, the daemon sends alert notices to the project's controller.
+  With the variable unset, alerts are logged as undelivered and reach no controller.
   A root architect reports stopped stall recovery through `POST /legion/v1/stall/stopped`
   (contract entry `20261130090804`, `stall-stopped`). The daemon treats it as an alert.
 time: 2026-11-30T09:27:03Z

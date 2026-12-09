@@ -1,13 +1,12 @@
 -- 20261205230000_launch_profile.up.sql — the role profile each launch ran, and the moment the
 -- daemon accepted the ready of a launch of the project controller under tmux.
 --
--- claim_launches.role_profile is the project's role_profile (`legacy` or `rebuilt`) the launch was
+-- claim_launches.role_profile is the role catalog (`legacy` or `rebuilt`) the launch was
 -- started on (runtime.SpawnSpec.RoleProfile, supervise.Claim.LaunchProfile). The claim write that
 -- adds a launch's row writes it in the same statement (store's upsertClaim), and nothing writes it
--- after, so a row names the profile of its own launch whatever the setting is when it is read. A
--- row the release before added holds null: that release ran today's roles, so the controller
--- keeper reads null as legacy, and a step's record and the daemon's answer about a claim name no
--- profile for it.
+-- after, so a row names the profile of its own launch independently of the current catalog.
+-- A row with no recorded profile holds null: the controller keeper reads null as legacy,
+-- and a step's record and the daemon's answer about a claim name no profile for it.
 --
 -- claim_launches.confirmed_at is when the daemon accepted the ready of that launch of the project
 -- controller under the tmux runtime, which keeps no address record (store.Store.ConfirmLaunch): an

@@ -1,7 +1,7 @@
 //go:build e2e
 
-// The automatic-upgrade live proof (c-automatic-upgrades of dispatch://INFRA-6331's Verification),
-// run by scripts/e2e/automatic-upgrade-kind.sh on a throwaway kind cluster: the whole daemon,
+// The automatic-upgrade live proof, run by scripts/e2e/automatic-upgrade-kind.sh on a throwaway
+// kind cluster: the whole daemon,
 // booted as `legion start` boots it, on its Agent Sandbox runtime, with one task of a scratch
 // project in a pod under gVisor, on the worker image the run starts from. The task's implementer,
 // on Oh My Pi, scripted by the run's model stand-in (automatic_upgrade_world_live_test.go), commits

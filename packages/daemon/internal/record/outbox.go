@@ -4935,8 +4935,8 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 }
 
 // NoticeClass says who acts on a notice. The controller receives wakes and escalations. The
-// daemon's alert route delivers operational alerts outside the controller once it has an alert
-// topic, and the controller receives them only while the route has none.
+// daemon's alert route delivers operational alerts outside the controller when it has an alert
+// topic. Without a topic, alerts are logged as undelivered and reach no controller.
 type NoticeClass string
 
 // The three classes of a controller notice.

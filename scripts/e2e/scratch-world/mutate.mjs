@@ -7,7 +7,7 @@
 //
 //   tell-once         packages/daemon/internal/workflow/review.go, recordRound: the pr-blocked
 //                     notice goes only at the round that tells the cap, once for each value it
-//                     holds (the CapTold rule before INFRA-6331), so counted round 4 gets none
+//                     holds, so counted round 4 gets none
 //                     (stalled-work.sh part one).
 //   cap-multiples     recordRound: the notice goes only at counted rounds that are multiples of
 //                     review_round_cap, so round 4 at the default cap 3 gets none.

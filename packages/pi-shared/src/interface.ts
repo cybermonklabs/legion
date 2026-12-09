@@ -23,8 +23,8 @@ import type { LegionRoleClaimBridge } from "./role-claim-bridge";
  */
 export const ENVOY_PLUGIN_INTERFACE_VERSION = 9;
 export const ENVOY_PLUGIN_INTERFACE_KEY = Symbol.for("legion.pi-shared.envoy-plugin-interface");
-/** Set by the Legion entry's factory to `{ from: import.meta.url, envoyInterface: <version> }`;
- * the daemon's boot gate reads it from `globalThis` to prove the Legion plugin loaded. */
+/** Set by the Legion entry's factory; the daemon's boot gate reads it from `globalThis`
+ * to prove the Legion plugin loaded. */
 export const LEGION_PLUGIN_LOADED_KEY = Symbol.for("legion.pi-legion.loaded");
 /** The pre-split package's Legion marker; its presence means @sjawhar/pi-legion-envoy is loaded. */
 export const LEGACY_LEGION_LOADED_KEY = Symbol.for("legion.pi-envoy.legion-loaded");

@@ -11,7 +11,9 @@ This package has no `AGENTS.md`.
 
 - Every fact enters through one transactional path: `internal/intake` turns durable Envoy notifications and the API's observations into facts, and `internal/workflow` applies the phase transition table inside intake's transaction.
   JetStream delivery is at-least-once, and events can arrive out of order across topics.
-  Intake applies each consumed event exactly once: `ApplyFact` commits its `processed_events` mark with the workflow changes (`internal/intake/facts.go`).
+  `ApplyFact` commits its `processed_events` mark with the workflow changes (`internal/intake/facts.go`).
+  It removes a first-seen fact's mark when the fact is unspent or a production-check report is refused.
+  That permits a later delivery to be judged again.
   Intake acknowledges the message after that commit (`internal/intake/consume.go`).
 
 - The rules that decide what an event does to the durable record are pure functions (`internal/classify`).
@@ -20,7 +22,7 @@ This package has no `AGENTS.md`.
 
 - The daemon's Postgres tables are its alone: it reads no other component's tables, and no other component reads these (`internal/store`).
 
-- One daemon process serves a project: its Deployment runs one replica, `legion start` refuses a second daemon of the project on one machine (`internal/registry`), and a second live daemon of the project on the same database waits for the first and then stops (`store.ProjectLock`).
+- One daemon process serves a project: its Deployment runs one replica, `legion start` refuses a second daemon of the project within one state home (`internal/registry`), and a second live daemon of the project on the same database waits for the first and then stops (`store.ProjectLock`).
 
 ## Packages
 
@@ -36,7 +38,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Supervision: `supervise`, one state machine per role claim; `runtime`, the boundary to what runs an agent, with `runtime/tmux` and `runtime/sandbox`; `stream`, the daemon's end of the worker stream; `shim`, `legion worker-shim`; `shimwire`, the wire between a shim and the daemon; `workspace`, the issue's Jujutsu working copy; `credential`, the short-lived grants a worker's commands redeem; `claim`, the vocabulary of a role claim.
 
-- Clients of other components: `dispatch`, the Dispatch client; `notify`, the Envoy listener client; `githubrest` and `appauth`, GitHub's REST API under an installation token of one of Legion's two GitHub Apps.
+- Clients of other components: `dispatch`, the Dispatch client; `notify`, the Envoy listener client; `githubrest`, GitHub's REST API under an installation token; `appauth`, which mints installation tokens for Legion's two GitHub Apps.
 
 - Prompts: `prompts`, which composes the role instructions; `promptrefs`, which reads what the prompts name that Oh My Pi resolves only when a worker runs.
 
@@ -60,11 +62,13 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 ## Role prompts
 
-- The daemon embeds and composes only the rebuilt role prompts under `internal/prompts/roles` (`prompts.New`).
-  The loader refuses `projects.<KEY>.role_profile`, the key that once chose between catalogs, as an unknown key.
+- The daemon embeds one role catalog under `internal/prompts/roles` (`prompts.New`).
+  A deployment can supply its own job text through `ComposeStep` or `ComposeStepWithPrompt`, which keep the shared Legion mechanics.
+  The loader refuses `projects.<KEY>.role_profile` as an unknown key.
 
 - A repository's role file, `.legion/roles/<role>.md`, comes between the role prompt and the addressing.
-  `prompts.ParseRepositoryRole` reads its front matter as `internal/daemon`'s `repositoryRoles` loads it: under `mode: replace` the role prompt is its `Working with Legion` section alone (`Composer.WorkingWithLegion`), and a mode it refuses is a read that fails.
+  `prompts.ParseRepositoryRole` reads its front matter as `internal/daemon`'s `repositoryRoles` loads it: under `mode: replace` the role prompt is its `Working with Legion` section alone (`Composer.WorkingWithLegion`).
+  A file with an invalid mode uses the last good copy; with no copy, the read fails.
   The controller's read also takes the `.omp/skills/` and `.claude/skills/` of its default repository at the same commit, which its registration and the controller secret answer carry.
 
 - A prompt names its task agents and skills in the forms `skills/AGENTS.md`, "Links and names", gives, and the boot gate (`internal/daemon/bootgate.go`) checks that Oh My Pi resolves each of them.
@@ -85,12 +89,13 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   `release_children` and `rerun_child` reach only issues below that architect's own issue (`internal/api/architect.go`).
 
 - The design gate belongs to the tree root, never a child: `register_gate` refuses a child issue.
-  Each gated step names its own document: `spec` the primary document, `criteria` the Verification document and `decisions` the decisions document (`internal/config/keytable.go`).
+  Each gated step names its own document: `spec` the primary document and `criteria` the Verification document (`internal/config/keytable.go`).
+  Decisions are nodes of the spec and are covered by its approval.
 
 - A closed design gate holds the start of a merger; closing it over a merger already running sends a notice without moving the phase (`internal/workflow/gate.go`).
   The daemon submits no merge and changes no merge setting: the merger follows the repository's required reviews, checks and rulesets without bypassing or re-implementing them.
   The merger acts only on the pull request its issue records.
-  A merger's completion records its phase row and moves no issue (`internal/workflow/effects.go`).
+  A merger's completion records its phase row without advancing an issue in `merging`; a completion taken in `verifying` rejudges the close (`internal/workflow/engine.go`, `internal/workflow/next_change.go`).
 
 - Handoffs are records on the Dispatch issue, not files or commits on its branch.
   An `implement` handoff's body holds only the pushed `head` and an optional `note`; the issue, phase, version and writer belong to the record, not repeated keys in that body.
@@ -134,10 +139,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   Catch-ups and owner-step notices stay with the issue's own architect (`noticeArchitect`).
   Notices waiting for that architect across relaunch or idle release stay in order (`earlierNoticeFor`, `internal/daemon/notice_routing.go`).
 
-- Every issue's roles share one workspace except the reviewer, whose `LEGION_WORKSPACE` names its own clone at the head under review; no other role writes it (`internal/workspace`, `internal/launcher`).
+- Issue roles share the working copy of the branch their task names, except the reviewer, whose `LEGION_WORKSPACE` names its own clone at the head under review; no other role writes it (`internal/workspace`, `internal/launcher`).
   That review clone's `origin` is the issue's shared clone, and `github` is the repository on GitHub.
 
-- Every clone, fetch and repository-cache fill reaches the repository at GitHub, or at `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).
+- The shared clone's fetches and each repository-cache fill reach GitHub, or `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).
   Under a base the shared clone also keeps a `github` remote of the repository on GitHub, as the review clone does, since `gh` takes a command's repository from remotes on github.com alone; a removed setting takes away only that remote, its key and its copy.
   A `git_ca_file` bundle reaches git only as `http.<base>/.sslCAInfo`, which git applies to that base's scheme, host, port and path prefix alone: in the clone's own configuration beside a copy in its git directory, in provisioning's git environment, and on the command line of the leak guard's destination read (`internal/leakguard/held.go`).
   The daemon reads the bundle once at boot and hands it to every launch as a launch secret, and under Kubernetes to `workspace-init` and the repository cache through their provisioning Secret (`internal/runtime/sandbox/gitorigin.go`).
@@ -148,7 +153,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Under Kubernetes, one issue pod runs all its roles in the single `roles` container and shares one memory limit (`internal/runtime/sandbox/podkind.go`).
   Pods run under gVisor unless `runtime.kubernetes.sandbox` puts the issue in a GKE Sandbox microVM.
-  Near the limit the launcher's memory guard sends SIGKILL to eligible processes.
+  Near the limit, a gVisor pod's launcher memory guard sends SIGKILL to eligible processes.
   `internal/memoryguard` owns selection and its runtime-specific exceptions.
 
 - One issue volume mounted at `/legion` holds the shared clones, workspaces, `$TMPDIR` and caches; home and `/tmp` are not on that volume (`internal/launcher/volumepaths.go`).
@@ -173,7 +178,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - The `gh` shim (`cmd/legion/gh.go`) runs the real `gh` with the credential of the owner a command names, rather than letting the agent supply a token.
   `LEGION_GH_OWNERS_DIR` holds one directory per served GitHub owner, including the issue repository's owner and configured rename sources; `GH_CONFIG_DIR` selects the owner answering for the issue's repository, or its rename destination.
-  Each directory holds one installation token of the role's own App: implement for implementer and merger, review for the other roles and the controller (`internal/appauth/identity.go`).
+  Each directory holds one installation token of the role's own App: implement for the built-in implementer and merger, review for the other built-in roles and the controller (`internal/appauth/identity.go`).
+  A deployment-defined role uses its configured `github_app` (`internal/config/roles.go`).
   Every session using that App on the owner shares its GitHub hourly budget.
   A task subagent claims no Legion role and inherits its parent's GitHub configuration and App identity.
 
@@ -190,8 +196,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   `replace_pod` opens an update round and replaces the pod only after its workspace read finds no unpushed work (`internal/api/pod_update_request.go`).
 
 - Admission takes `legion`-labelled issues, and a labelled root in `todo` can start (`internal/admit`).
-  A root's record has its own key as `tree`; an issue below a same-project parent belongs to that tree, while one below another project's parent starts its own.
-  `admission_cap` in `legion.yaml` is the operator's shared cap on started issues, roots and children alike: each such issue holds one slot while its phase keeps one.
+  A root's record has its own key as `tree`.
+  An issue joins its recorded same-project parent's live tree; with no such tree, it can start its own.
+  `admission_cap` in `legion.yaml` is the operator's shared cap on counted slot holders, roots and children alike.
+  Under the main admission rule, P0 issues hold slots outside that cap and are limited separately by the P0 bound (`internal/record/p0_start.go`).
 
 - A parked tree has no architect to hear a person's decision, so the daemon sends each one to the controller as `parked-decision` (`internal/daemon/parked_decision.go`).
 
