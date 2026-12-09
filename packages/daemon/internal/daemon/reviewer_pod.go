@@ -84,7 +84,7 @@ func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
 }
 
 // waits holds a delivery until a compatible reviewer pod starts.
-func (p *reviewerPods) waits(c supervise.Claim, _ supervise.Delivery) error {
+func (p *reviewerPods) waits(c supervise.Claim) error {
 	if p == nil || c.Role != claim.RoleReviewer {
 		return nil
 	}

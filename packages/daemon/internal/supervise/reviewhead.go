@@ -16,7 +16,7 @@ import (
 //
 // A message can also reach the reviewer's session through Envoy with no send of the daemon's: a
 // merger's or an architect's request on its role topic. The turn it starts runs in the process
-// the reviewer has, which reads only its launch head. So the end of each turn of a reviewer asks
+// the reviewer has, launched for its recorded head. So the end of each turn of a reviewer asks
 // the same question (reviewTurnEnded): where the record holds another head by then, the process is
 // replaced on the same session, and the next process is told so (endReviewTurn) even where the
 // turn left nothing running, so that process does at the recorded head what the turn left undone.

@@ -15,12 +15,20 @@ COMMANDS = (
     "worktree-remove worktrees"
 ).split()
 FILTER_REFUSAL = "reviewer git: --ext-diff is not permitted\n"
+# The invariant each negative control must break, and the only failure that control may report.
+CONTROLS = {
+    "C53_CWD": "actual reviewer cwd is not LEGION_WORKSPACE",
+    "C53_EXTERNAL_DIFF": "configured external diff command did not execute",
+    "C53_HEAD": "ordinary git HEAD differs from the recorded review head",
+    "C53_PROVENANCE": "locally edited evidence was attributed to untouched recorded source",
+}
 
 
 class Evidence:
     def __init__(self, directory):
         self.directory = pathlib.Path(directory)
         self.errors = []
+        self.filter_refused = False
 
     def require(self, condition, code, reason):
         if not condition:
@@ -56,7 +64,7 @@ class Evidence:
         head = task.get("head", "")
         base = task.get("base", "")
         cwd_ok = self.read("cwd").strip() == task.get("workspace")
-        self.require(cwd_ok, "C53_CWD", "actual reviewer cwd is not LEGION_WORKSPACE")
+        self.require(cwd_ok, "C53_CWD", CONTROLS["C53_CWD"])
         for key, expected in (("LEGION_WORKSPACE", task.get("workspace")), ("LEGION_REVIEW_HEAD", head), ("LEGION_REVIEW_BASE", base)):
             self.require(env.get(key) == expected, "INFRA", f"agent {key} differs from its task")
         self.require(env.get("GIT_CONFIG_GLOBAL") != "/dev/null" and env.get("GIT_CONFIG_NOSYSTEM") not in ("1", "true"),
@@ -75,11 +83,13 @@ class Evidence:
             self.require(bool(command.strip()), "INFRA", f"{name} has no recorded command")
             if name == "head" and not cwd_ok:
                 continue
-            if name == "external-diff" and status == "97\n" and stderr == FILTER_REFUSAL:
-                continue
+            if name == "external-diff":
+                self.filter_refused = status == "97\n" and stderr == FILTER_REFUSAL
+                if self.filter_refused:
+                    continue
             self.require(status == "0\n", "INFRA", f"{name} exited {status.strip()!r}: {stderr.strip()}")
         if cwd_ok:
-            self.require(self.output("head") == head + "\n", "C53_HEAD", "ordinary git HEAD differs from the recorded review head")
+            self.require(self.output("head") == head + "\n", "C53_HEAD", CONTROLS["C53_HEAD"])
         actual_head = self.output("checkout-head").strip()
         self.require(re.fullmatch(r"[0-9a-f]{40}", actual_head), "INFRA", "checkout-head is not a commit")
         self.require(self.output("python").startswith("Python 3."), "C53_PYTHON", "reviewer Python availability was not observed")
@@ -105,7 +115,7 @@ class Evidence:
         marker_path = self.directory / "external-marker"
         marker = marker_path.read_text() if marker_path.is_file() else ""
         self.require(marker == f"configured external diff: {PROGRAM}\n" and self.output("external-diff").startswith(marker) and bool(marker),
-                     "C53_EXTERNAL_DIFF", "configured external diff command did not execute")
+                     "C53_EXTERNAL_DIFF", CONTROLS["C53_EXTERNAL_DIFF"])
         self.require(self.output("local-run") == "fixture-output 10\n" and self.output("recorded-run") == f"fixture-output {7 + delta}\n",
                      "C53_OUTPUT", "locally edited output is not distinct from recorded-commit output")
         self.require("test_local_edit (review_program.ReviewProof.test_local_edit) ... ok" in self.read("named-test.err")
@@ -121,7 +131,7 @@ class Evidence:
         provenance = self.fields("provenance")
         expected_source = f"local-edit:{edited_sha}:based-on:{actual_head}"
         self.require(provenance == {"reviewed": head, **{name: expected_source for name in ("build", "named-test", "debugger", "output")}},
-                     "C53_PROVENANCE", "locally edited evidence was attributed to untouched recorded source")
+                     "C53_PROVENANCE", CONTROLS["C53_PROVENANCE"])
         self.verify_debugger(edited)
         self.require(self.output("worktree-head") == head + "\n" and self.output("worktree-branch") == "HEAD\n"
                      and self.output("worktree-write") == "scratch-worktree-write\n",
@@ -164,15 +174,15 @@ def main():
         expected, = args
         # Require exactly the intended failed invariant. Missing files, command/setup failures,
         # unavailable Python, absent agents and broken debugger sessions cannot pass a control.
-        wanted = {
-            "C53_CWD": "actual reviewer cwd is not LEGION_WORKSPACE",
-            "C53_EXTERNAL_DIFF": "configured external diff command did not execute",
-            "C53_HEAD": "ordinary git HEAD differs from the recorded review head",
-            "C53_PROVENANCE": "locally edited evidence was attributed to untouched recorded source",
-        }[expected]
+        # The restored filter's control also needs the filter's own refusal: an external diff that
+        # exits 0 without running the configured command is no evidence of that filter.
+        if expected == "C53_EXTERNAL_DIFF":
+            evidence.require(evidence.filter_refused, "INFRA",
+                             f"external-diff did not exit 97 with the restored filter's refusal {FILTER_REFUSAL.strip()!r}")
+        wanted = f"{expected}: {CONTROLS[expected]}"
         evidence.finish()
-        if evidence.errors != [f"{expected}: {wanted}"]:
-            print(f"INFRA: control wanted only {expected}: {wanted}; observed {evidence.errors!r}")
+        if evidence.errors != [wanted]:
+            print(f"INFRA: control wanted only {wanted}; observed {evidence.errors!r}")
             return 1
         print(f"PASS control {expected}: intended invariant rejected, all other observations passed")
         return 0

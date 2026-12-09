@@ -219,9 +219,9 @@ type heldMessage struct {
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
 // know the gate closed, and woken by this message it would work against the gate. A role whose
 // session holds it is told at once, gate or none, and m.delivered is logged. A reviewer is told
-// nothing by a process launched at another head than the one its record holds now: that process
-// reads only its launch head, so the row waits while its machine starts it again, on its session,
-// at the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
+// nothing by a process launched for a head other than the one its record holds now: the row waits
+// while its machine starts it again, on its session, for the record's head
+// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
 // other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
 // prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
 // advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
@@ -256,7 +256,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	var reviewerWait error
 	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim, supervise.Delivery{Phase: m.phase})
+		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim)
 		if reviewerWait != nil && !held.Released() {
 			return reviewerWait
 		}

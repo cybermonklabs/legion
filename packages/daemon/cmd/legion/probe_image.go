@@ -75,10 +75,11 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 // with the mark bootprobe.ModelFallbackUnread, so the deployment's capability report shows that
 // row open rather than the probe's own line going missing. It then reads the image's Oh My Pi's
 // version and whether its help lists --session-id (capabilities.ReadOmpVersion and
-// ReadOmpSessionIDFlag). A read that fails before the deadline leaves an unread mark and a
-// diagnostic on stderr. The daemon decides whether its deployment requires the flag. A read the
-// deadline cut has no verdict. When every check passes, it prints bootprobe.OKLine with the
-// session storage, capabilities, model fallback, Oh My Pi version and session ID flag marks. A
+// ReadSessionIDFlag) onto the OK line's omp-version and omp-session-id marks, each `unread` with
+// the failure on stderr when its read fails before the deadline, since only a daemon that sets an
+// exchange audience needs the flag and refuses the image without it; a read the deadline cut has
+// no verdict, like every other check. When every check passes, it prints bootprobe.OKLine with
+// the session-storage, capabilities, model-fallback, omp-version and omp-session-id marks; a
 // failed capability is the probe's message, exit 1, so a broken image never publishes. Each check
 // is judged as it returns, by the deadline --probe-budget sets: what it saw fail before the
 // deadline is exit 1, while a check the deadline cut, a capability row among them
@@ -331,12 +332,11 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	}
 	// Which Oh My Pi the image carries, and whether it takes the --session-id a daemon under an
 	// exchange audience starts each new role with. A read that fails before the deadline refuses
-	// nothing: its mark says unread, with the failure on stderr, and the daemon that reads the marks
-	// decides. A read
-	// that failed once ctx ended has no verdict, as checkRoleOverlays judges a role's read: the
-	// deadline stops the read's process group, so the failure may be its own doing, and an unread
-	// mark it would leave is one the daemon may refuse for good. A read that answered keeps its
-	// answer, whenever it returned.
+	// nothing: its mark says unread, with the failure on stderr, and the daemon that reads the
+	// marks decides. A read that failed once ctx ended has no verdict, as checkRoleOverlays judges
+	// a role's read: the deadline stops the read's process group, so the failure may be its own
+	// doing, and an omp-session-id=unread it would leave is a mark a daemon under an exchange
+	// audience refuses for good. A read that answered keeps its answer, whenever it returned.
 	ompVersion, err := capabilities.ReadOmpVersion(ctx, img)
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -345,14 +345,14 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: Oh My Pi's version not read; the OK line says omp-version=%s: %v\n", bootprobe.OmpVersionUnread, err)
 		ompVersion = bootprobe.OmpVersionUnread
 	}
-	sessionID, err := capabilities.ReadOmpSessionIDFlag(ctx, img)
+	sessionIDFlag, err := capabilities.ReadSessionIDFlag(ctx, img)
 	switch {
 	case err != nil && ctx.Err() != nil:
 		noVerdict = append(noVerdict, "omp-session-id: "+err.Error())
 	case err != nil:
-		sessionID = bootprobe.OmpFlagUnread
 		fmt.Fprintf(stderr, "legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=%s, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: %v\n",
-			sessionID, err)
+			bootprobe.SessionIDFlagUnread, err)
+		sessionIDFlag = bootprobe.SessionIDFlagUnread
 	}
 	// Each role's own overlays, read as that role's Oh My Pi will start on them, after the table so
 	// the log still reads as the declared list first.
@@ -384,7 +384,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if natsUser != "" {
 		fmt.Fprintln(stdout, bootprobe.NATSUserLine(natsUser))
 	}
-	fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionID))
+	fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionIDFlag))
 	return 0
 }
 

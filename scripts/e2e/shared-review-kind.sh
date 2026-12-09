@@ -74,10 +74,6 @@ source=$(git -C "$root" rev-parse HEAD)
 printf '%s\n' "$source" >"$evidence/source-revision"
 image=$(worker_image)
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail 'the head worker image must be named by digest'
-docker pull "$image"
-docker image inspect "$image" >"$evidence/worker-image.json"
-image_source=$(jq -r '.[0].Config.Labels["org.opencontainers.image.revision"]' "$evidence/worker-image.json")
-[ "$image_source" = "$source" ] || fail "worker image source is $image_source, not checkout $source"
 printf '%s\n' "$image" >"$evidence/worker-image"
 note "source $source; worker image $image; kind $("$kind_bin" version); $(tmux -V)"
 pass
@@ -106,6 +102,9 @@ kind_sandbox_create "$cluster" "$work"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
+docker exec "$kind_node" crictl inspecti -o json "$image" >"$evidence/worker-image.json"
+image_source=$(jq -r '.info.imageSpec.config.Labels["org.opencontainers.image.revision"]' "$evidence/worker-image.json")
+[ "$image_source" = "$source" ] || fail "worker image source is $image_source, not checkout $source"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
@@ -208,8 +207,8 @@ in_pod legion version --contracts >"$pod_evidence/pod-contracts"
 pass
 
 begin launcher-namespace-regressions
-# Existing namespace-capable gVisor surface, not this issue pod or a builds Job. No privilege is
-# added. A skipped namespace test is NOT verification: every named row must print --- PASS.
+# Run in the throwaway kind issue pod, never the Legion development pod or a builds Job. No
+# privilege is added. A skipped namespace test is NOT verification: every named row must print --- PASS.
 namespace_dir=/legion/scratch/tmp/c53-launcher-$cluster
 in_pod mkdir -p "$namespace_dir"
 tar -C "$work" -cf - review-launcher.test |

@@ -27,8 +27,8 @@ const CommitLabel = "Last reviewed commit"
 // the commit the reviewer read (workflow's reviewedCommitStays).
 const EntryLabel = "Review entry"
 
-// LaunchHeadLabel labels the head a reviewer's process was launched at
-// (supervise.Claim.ReviewLaunchHead, the commit `legion review-read` reads), which each prompt to
+// LaunchHeadLabel labels the recorded head a reviewer's process was launched at
+// (supervise.Claim.ReviewLaunchHead, the commit LEGION_REVIEW_HEAD names), which each prompt to
 // a reviewer names as `Recorded review head: <sha>.`: a task just before the two sentences
 // Sentences writes, the record of a relaunch after its own sentence (supervise's
 // Delivery.message). The tests that read a reviewer's prompt name it by this constant.

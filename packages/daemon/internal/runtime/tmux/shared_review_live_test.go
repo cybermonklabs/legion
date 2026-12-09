@@ -208,7 +208,7 @@ func (p *sharedReviewProof) capture(loc runtime.Locator, registration claim.Regi
 	if err := os.WriteFile(filepath.Join(p.evidence, stage+"-agent.json"), report, 0o644); err != nil {
 		p.t.Fatal(err)
 	}
-	return sharedReviewLaunch{cwd: cwd, env: procEnviron(p.t, pid)}
+	return sharedReviewLaunch{cwd: cwd, env: procEnviron(p.t, pid), sessionID: agent.SessionID, resumed: agent.Resumed}
 }
 
 func (p *sharedReviewProof) workflow(action string) sharedReviewRun {
@@ -221,7 +221,11 @@ func (p *sharedReviewProof) observe(stage string, launch sharedReviewLaunch, ses
 	result := sharedReviewCommand(p.t, launch.cwd, launch.environ(), "bash", filepath.Join(p.fixture, "proof.sh"), "observe",
 		filepath.Join(p.evidence, stage), p.ws.Dir, p.head, p.base, p.source, "runner-host", "tmux/"+p.control, stage, session, attribution)
 	result.ok(p.t, "reviewer observations (a setup failure is not negative-control evidence)")
-	for name, value := range map[string]string{"agent-session": session, "agent-mode": stage} {
+	mode := "fresh"
+	if launch.resumed {
+		mode = "resumed"
+	}
+	for name, value := range map[string]string{"agent-session": launch.sessionID, "agent-mode": mode} {
 		if err := os.WriteFile(filepath.Join(p.evidence, stage, name), []byte(value+"\n"), 0o644); err != nil {
 			p.t.Fatal(err)
 		}
@@ -240,8 +244,10 @@ func (p *sharedReviewProof) verify(mode, stage string, args ...string) {
 }
 
 type sharedReviewLaunch struct {
-	env map[string]string
-	cwd string
+	env       map[string]string
+	cwd       string
+	sessionID string
+	resumed   bool
 }
 
 func (l sharedReviewLaunch) environ() []string {

@@ -1418,21 +1418,20 @@ type Deps struct {
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
 	// DeliveryWaits is the wait c's delivery waits on for a reason of the daemon's that nothing of
 	// the claim records, and nil where it waits on none: a reviewer works only in an issue pod at
-	// or above the contract floor on the configured worker image, so a task for a reviewer whose
-	// process runs in a pod below the floor, or on another image, waits for the pod that replaces it
-	// (internal/daemon's reviewerPods, whose wait names the pod and its update round). The task
-	// stays pending and charged nothing, and the next decision asks again (sendPending). A held
-	// message passes its phase with generation zero (internal/daemon's deliverHeld). nil holds no
-	// delivery back.
-	DeliveryWaits func(c Claim, delivery Delivery) error
+	// or above the contract floor, so a task for a reviewer whose process runs in a pod below the
+	// floor waits for the pod that replaces it (internal/daemon's reviewerPods, whose wait names
+	// the pod and its update round). The task stays pending and charged nothing, and the next
+	// decision asks again (sendPending). A message the daemon holds for a reviewer waits on it too
+	// (internal/daemon's deliverHeld). nil holds no delivery back.
+	DeliveryWaits func(c Claim) error
 	// ReviewHead is the head of issue's pull request as the daemon's record holds it now, ""
 	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
-	// task is for. A reviewer's process reads only the head its launch's spec gave it
-	// (runtime.SpawnSpec.ReviewHead), so a reviewer's task, and a message the daemon holds for it
-	// (ReviewHeadHolds), goes only to a process launched at the head this answers, and a process
-	// launched at another is replaced first, on its session (reviewHeadHolds, ReviewHeadMoved), as
-	// is one that ran a turn while this answered another head (reviewTurnEnded). It is asked only
-	// of a reviewer.
+	// task is for. A reviewer's launch is given the head its spec names
+	// (runtime.SpawnSpec.ReviewHead) as the commit it reviews, and nothing changes that while its
+	// process runs, so a reviewer's task, and a message the daemon holds for it (ReviewHeadHolds),
+	// goes only to a process launched at the head this answers, and a process launched at another
+	// is replaced first, on its session (reviewHeadHolds, ReviewHeadMoved), as is one that ran a
+	// turn while this answered another head (reviewTurnEnded). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string) (string, error)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that

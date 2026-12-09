@@ -30,13 +30,12 @@ var (
 // the pod is refused
 // for (R7 of #5285, spec v26), the session store, a recorded shape that cannot be read, the floor,
 // a repository the issue's record has left and a pod made below the workspace-merged-heads entry
-// whose issue's record names a merged head break. The roles a pod was
-// built without (a role of the deployment defined since cannot start in the pod, nor can a start on
-// a task's own branch in a pod that lacks task-branch adoption, whose reason is of this kind too)
-// and a reviewer waiting on its image are the kinds a start waits on, so they open a round
-// (DriftReasons.OpensRound) though they drain, and that round's read keeps a pod that holds work. A
-// kind no declaration names breaks, and no start waits on it, since nothing shows its roles can
-// keep working under it.
+// whose issue's record names a merged head break. The roles a pod was built without (a role of
+// the deployment defined since cannot start in the pod, nor can a start on a task's own branch in
+// a pod that lacks task-branch adoption, whose reason is of this kind too) are the kind a start
+// waits on, so they open a round (DriftReasons.OpensRound) though they drain, and that round's read
+// keeps a pod that holds work. A kind no declaration names breaks, and no start waits on it, since
+// nothing shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {

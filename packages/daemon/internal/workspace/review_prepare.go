@@ -13,7 +13,7 @@ import (
 )
 
 // The reviewer's launch variables: the recorded pull request head, its base tip, and the compiled
-// Git the reviewer reads them with (`legion review-read`).
+// Git that prepared them, which the optional `legion review-read` helper also uses.
 const (
 	ReviewHeadEnv    = "LEGION_REVIEW_HEAD"
 	ReviewBaseEnv    = "LEGION_REVIEW_BASE"

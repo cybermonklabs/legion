@@ -20,7 +20,8 @@ The script creates and deletes its own kind cluster through `lib/kind-sandbox.sh
 Every kubectl call names that cluster's kubeconfig and context.
 `LEGION_E2E_IMAGE`, when supplied, must be a worker image by digest whose `org.opencontainers.image.revision` label equals the checkout's full source commit.
 Otherwise the script resolves the worker image tag for that commit.
-It records the image inspection, the roles container's actual imageID, pod JSON/YAML, and `legion version` separately from the tmux runner-host evidence.
+The script loads the image once into the kind node and checks that revision before launching pod roles.
+It records the node's full `crictl inspecti -o json` output, the roles container's actual imageID, pod JSON/YAML, and `legion version` separately from the tmux runner-host evidence.
 The proof remains `dispatch_only`: a merge checkout does not have a corresponding head worker image.
 
 ## The two runtime arms
@@ -61,13 +62,13 @@ Each fresh/resumed evidence directory holds these observations:
 | `configure-diff.*`, `diff-config.*`, `external-diff.*`, `external-marker` | Normal test-owned global Git configuration selects the external diff, ordinary `git diff --ext-diff` executes it and produces its marker and output, and reviewer-only global/system configuration suppression fails. |
 | `recorded-file.*`, `committed-diff.*`, `recorded-run.*` | Ordinary `git show` reads the recorded original and base-to-head `git diff` identifies the committed change, separately from local edits and output. |
 | `build.*`, `named-test.*`, `local-run.*` | `python3 -m py_compile review_program.py`, the named unittest and execution all use the same edited program, and source hashes before and after each command bind their outputs to those edited bytes. |
-| `pdb-input.txt`, `debugger.*` | Real `python3 -m pdb review_program.py` stops at a function breakpoint on its first statement, evaluates local `value` as 7, steps over the addition, evaluates it as 10 and continues to the program's output, and the verifier requires pdb's ordered breakpoint/frame reports and evaluations, not exit status or fixture logging. |
+| `pdb-input.txt`, `debugger.*` | Real `python3 -m pdb review_program.py` stops at the explicit source-line breakpoint `review_program.py:5`, evaluates local `value` as 7, steps over the addition, evaluates it as 10 and continues to the program's output, and the verifier requires pdb's ordered breakpoint/frame reports and evaluations, not exit status or fixture logging. |
 | `provenance` | Build, named-test, debugger and output claims name the local source hash and actual checkout base while `reviewed` names recorded A or B, and attributing those results to the untouched recorded source fails. |
 | `worktree-*`, `worktrees.*` | Ordinary `git worktree add --detach` under the reviewer's `TMPDIR`, HEAD at the recorded commit, a successful scratch write, unchanged issue-workspace edit, and ordinary Git removal of that test-owned worktree. |
 
 Every observed command retains its exact command, stdout, stderr and status.
 A missing observation or unexpected command failure is an infrastructure diagnostic, not negative-control proof.
-The debugger input is `break advance`, `continue`, `p ('before', value)`, `next`, `p ('after', value)`, `continue`, `quit`.
+The debugger input is `break review_program.py:5`, `continue`, `p ('before', value)`, `next`, `p ('after', value)`, `continue`, `quit`.
 Its transcript must contain the real breakpoint and the 7-to-10 local transition in that order.
 
 Only after the verifier proves that the issue edit survived the scratch worktree does the test-owned workflow replace and commit its own program as B with normal `git add`/`git commit`.

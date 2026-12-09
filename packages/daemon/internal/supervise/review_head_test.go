@@ -65,12 +65,12 @@ func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
 	return h, recorded
 }
 
-// A reviewer's process reads only the head its launch read (the daemon's spawn spec,
-// runtime.SpawnSpec.ReviewHead, which reaches it as LEGION_REVIEW_HEAD), and nothing moves that
-// head while the process runs. So a task the reviewer is handed once the head its record holds has
-// moved is not sent to that process: the process is replaced first (a relaunch of the same
-// session), and the task goes to the process launched at the record's head once it is ready. A
-// task at the head the process was launched at is sent at once, with no relaunch.
+// A reviewer's process was launched for a recorded head (the daemon's spawn spec,
+// runtime.SpawnSpec.ReviewHead, which reaches it as LEGION_REVIEW_HEAD). Once the record holds
+// another head, a task for that head is not sent to that process: the process is replaced first
+// (a relaunch of the same session), and the task goes to the process launched for the record's
+// head once it is ready. A task for the head the process was launched for is sent at once, with
+// no relaunch.
 func TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt(t *testing.T) {
 	h, recorded := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
@@ -352,10 +352,10 @@ func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *te
 }
 
 // A merger's or an architect's request reaches a reviewer's session through Envoy, not through a
-// send of the daemon's, so it starts a turn in the process the reviewer has, which reads only the
-// head its launch gave it. Once the record holds another head, the end of that turn starts the
-// process again at the record's head, on the same session, and the next process is told why and
-// named the head, though the turn left nothing running. Nothing is sent to the old process.
+// send of the daemon's, so it starts a turn in the process the reviewer has, launched for its
+// recorded head. Once the record holds another head, the end of that turn starts the process
+// again for the record's head, on the same session, and the next process is told why and named
+// the head, though the turn left nothing running. Nothing is sent to the old process.
 func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testing.T) {
 	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	h, recorded := newReviewerHarness(t, launched)

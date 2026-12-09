@@ -124,20 +124,14 @@ func TestAResumedReviewerUsesTheOrdinarySessionDirectory(t *testing.T) {
 	if err := os.WriteFile(prompt, []byte("Review the fixture.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		role claim.Role
-		want string
-	}{
-		{claim.RoleReviewer, recorded},
-		{claim.RoleTester, recorded},
-	} {
-		t.Run(string(tc.role), func(t *testing.T) {
+	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester} {
+		t.Run(string(role), func(t *testing.T) {
 			session := filepath.Join(t.TempDir(), "2000-01-01T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
 			const header = `{"type":"session","version":3,"id":"11111111-2222-4333-8444-555555555555","timestamp":"2000-01-01T00:00:00.000Z","cwd":%q}` + "\n"
 			if err := os.WriteFile(session, fmt.Appendf(nil, header, recorded), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			spec := runtime.SpawnSpec{Role: tc.role, ResumeSessionFile: session}
+			spec := runtime.SpawnSpec{Role: role, ResumeSessionFile: session}
 			command, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, Host{StateDir: dir}, prompt)
 			if err != nil {
 				t.Fatal(err)
@@ -170,13 +164,13 @@ func TestAResumedReviewerUsesTheOrdinarySessionDirectory(t *testing.T) {
 			for lines.Scan() {
 				if line := lines.Text(); strings.Contains(line, `"command":"get_state"`) && strings.Contains(line, `"success":true`) {
 					cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cmd.Process.Pid))
-					if err != nil || cwd != tc.want {
-						t.Fatalf("resumed %s cwd = %q, %v; want %s", tc.role, cwd, err, tc.want)
+					if err != nil || cwd != recorded {
+						t.Fatalf("resumed %s cwd = %q, %v; want %s", role, cwd, err, recorded)
 					}
 					return
 				}
 			}
-			t.Fatalf("resumed %s did not answer get_state: %v", tc.role, lines.Err())
+			t.Fatalf("resumed %s did not answer get_state: %v", role, lines.Err())
 		})
 	}
 }

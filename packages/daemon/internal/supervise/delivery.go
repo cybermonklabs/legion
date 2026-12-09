@@ -549,8 +549,9 @@ type sentences struct{ abandoned, ended bool }
 // apart, since two such texts can be the same word for word. The relaunch's record is no task,
 // and gets no such sentences.
 //
-// Each prompt to a reviewer names the head its process reads (Claim.ReviewLaunchHead, the one
-// commit `legion review-read` reads), where that is a full commit ID: a task names it just before
+// Each prompt to a reviewer names the recorded head its process was launched at
+// (Claim.ReviewLaunchHead, the commit LEGION_REVIEW_HEAD names and the optional `legion
+// review-read` helper reads), where that is a full commit ID: a task names it just before
 // its two closing sentences, which reviewround.Split finds, and the relaunch's record after its
 // sentence, so the process a head move started knows the head it reviews.
 //
@@ -1186,17 +1187,16 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		return nil
 	}
 	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
-	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor, or on
-	// another worker image than the configured one, is handed its task in the pod that replaces it,
-	// once its process runs there and is ready.
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, *p) != nil {
+	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor is
+	// handed its task in the pod that replaces it, once its process runs there and is ready.
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
 		return nil
 	}
-	// Nor is a reviewer handed anything by a process launched at another head than the one its
-	// record holds now: that process reads only the head its launch gave it (reviewHeadHolds). The
-	// task waits, unsent and charged nothing, while the process is replaced at the record's head,
-	// and goes to the process that replacement starts once it is ready. A record that does not
-	// answer holds the task too, and the next decision asks again.
+	// Nor is a reviewer handed anything by a process launched for a head other than the one its
+	// record holds now (reviewHeadHolds). The task waits, unsent and charged nothing, while the
+	// process is replaced for the record's head, and goes to the process that replacement starts
+	// once it is ready. A record that does not answer holds the task too, and the next decision
+	// asks again.
 	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
 		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
 		return nil

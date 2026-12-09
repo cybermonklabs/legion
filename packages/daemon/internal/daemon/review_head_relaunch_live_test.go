@@ -27,8 +27,8 @@
 // generation is the shim the driver dials with that launch's boot token: a task that reaches a
 // shim reached that launch's process and no other. shared_review_live_test.go and
 // runtime/tmux/shared_review_live_test.go are the arms that start a real reviewer at a spec's head
-// and read the commit through `legion review-read`; this arm is the daemon's decision to start it
-// again and where it sends the task.
+// and run its ordinary writable review of that recorded commit; this arm is the daemon's decision
+// to start it again and where it sends the task.
 package daemon
 
 import (

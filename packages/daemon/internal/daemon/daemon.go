@@ -2604,11 +2604,10 @@ type supervision struct {
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
 	// reviewerPods is the reviewer pod rule (reviewer_pod.go): whether a reviewer's issue pod is
-	// below the contract floor or runs another worker image than the configured one, the pods a
-	// reviewer waits on to be replaced, which the sweep reads to open a round over them, the hold on
-	// a reviewer's task and held messages in such a pod (Deps.DeliveryWaits, outbox.deliverHeld),
-	// and the stale-plugin lane's term that leaves such a reviewer to that pod's round. Nil holds
-	// nothing, as a runtime that runs no issue pods does.
+	// below the contract floor, the pods a reviewer waits on to be replaced, which the sweep reads
+	// to open a round over them, the hold on a reviewer's task and held messages in such a pod
+	// (Deps.DeliveryWaits, outbox.deliverHeld), and the stale-plugin lane's term that leaves such a
+	// reviewer to that pod's round. Nil holds nothing, as a runtime that runs no issue pods does.
 	reviewerPods *reviewerPods
 }
 

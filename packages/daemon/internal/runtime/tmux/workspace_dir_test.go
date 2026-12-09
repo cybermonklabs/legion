@@ -11,10 +11,9 @@ import (
 
 // The directory a task names as its working copy (WorkspaceDir, which the daemon hands the
 // workflow engine) is the workspace every pane is told as LEGION_WORKSPACE, and the directory the
-// pane of every role but the reviewer starts the agent in (the reviewer's starts in startDir): the
-// directory spawn's workspaceDir gives, which the pane's shell command enters before it starts the
-// worker shim (shimShellCommand), for a repository's provisioned workspace and for a configuration
-// with no repository alike.
+// pane of every role starts the agent in: the directory spawn's workspaceDir gives, which the
+// pane's shell command enters before it starts the worker shim (shimShellCommand), for a
+// repository's provisioned workspace and for a configuration with no repository alike.
 func TestTheWorkspaceDirIsThePanesStartDirectory(t *testing.T) {
 	stateDir := t.TempDir()
 	r := &Runtime{stateDir: stateDir}

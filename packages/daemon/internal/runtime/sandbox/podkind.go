@@ -304,11 +304,11 @@ func (issuePod) prepare(l *launch) error {
 // WorkspaceDir is the directory of issue's workspace of repository in its pod: its place on the
 // issue's disk (workspace.Location under TreeRoot), the working directory of every role container
 // of the pod (issuePod.prepare), and the LEGION_WORKSPACE every role is told, which every agent of
-// the issue but the reviewer starts in (the reviewer's role-init starts it in a directory of its
-// own, internal/launcher's roleWorkspace). The workflow engine names it in every task it composes
-// (workflow.Config.WorkspaceDir, which the daemon reads from here), and the daemon names it to the
-// roles of an issue's next pod for the workspace that a pod of another repository left on a kept
-// volume (internal/daemon's keptDiskMessage), so a change of the pod's layout moves all three.
+// the issue starts in (internal/launcher's roleWorkspace). The workflow engine names it in every
+// task it composes (workflow.Config.WorkspaceDir, which the daemon reads from here), and the daemon
+// names it to the roles of an issue's next pod for the workspace that a pod of another repository
+// left on a kept volume (internal/daemon's keptDiskMessage), so a change of the pod's layout moves
+// all three.
 func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	working, err := workspace.Location(TreeRoot, repository, issue)
 	if err != nil {
@@ -648,8 +648,7 @@ func roleHomesVolumes() []corev1.Volume {
 }
 
 // agentEnv tells each agent its tree, issue and workspace (the issue workspace, which every role
-// is told and every role but the reviewer starts in: the reviewer's role-init starts its shim in a
-// directory of its own, internal/launcher's roleWorkspace), the issue key it stamps into its
+// is told and starts in, internal/launcher's roleWorkspace), the issue key it stamps into its
 // commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
 // stamps none), and, to a reviewer the daemon gives a recorded head, that head and the pull
 // request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv); then where its gh reads

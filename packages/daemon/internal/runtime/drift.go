@@ -9,9 +9,9 @@ import "slices"
 // (DriftKind.StartWaits) although it drains: a role the pod was built without, whose start or claim
 // waits until the pod is replaced; the task-branch adoption it was built without, which a start on a
 // task's own branch waits on the same way. Both normally use the opening limits. Any other kind
-// that drains leaves the pod on its old configuration until
-// the usual release or close replaces it, and the next pod is built from the configuration then. A
-// kind no declaration names breaks, since nothing shows its roles can keep working under it.
+// that drains leaves the pod on its old configuration until the usual release or close replaces
+// it, and the next pod is built from the configuration then. A kind no declaration names breaks,
+// since nothing shows its roles can keep working under it.
 type DriftKind string
 
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,

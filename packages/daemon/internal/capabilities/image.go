@@ -26,12 +26,11 @@ import (
 type Image struct {
 	// Launch is the Oh My Pi invocation as a shell fragment: every check runs it as
 	// `exec <Launch> <args>` under `sh -c` (launch), and ReadModelFallback's and CheckOverlays'
-	// errors name it as it stands. Three callers build it. `legion probe-image` gives its --omp or
+	// errors name it as it stands. Two callers build it. `legion probe-image` gives its --omp or
 	// LEGION_OMP_PATH, a path, as one shell word (shellprefix.Word). The daemon's boot gate
-	// (daemon.go) and the tmux reviewer's resume check (runtime/tmux/launcher.go) give
-	// omplaunch.ResolveInvocation's invocation with the operator's OmpLaunchPrefix before it
-	// (omplaunch.WithPrefix), as a pane launches Oh My Pi. The shell parses it as a pod's shim
-	// parses its launch, so a prefix runs as it would there.
+	// (daemon.go) gives omplaunch.ResolveInvocation's invocation with the operator's
+	// OmpLaunchPrefix before it (omplaunch.WithPrefix), as a pane launches Oh My Pi. The shell
+	// parses it as a pod's shim parses its launch, so a prefix runs as it would there.
 	Launch string
 	// Shown is Launch as a refusal names it, when the daemon's launch prefix is in Launch: its
 	// program and how many arguments follow (omplaunch.WithPrefixShown), never an argument, which
@@ -165,9 +164,10 @@ func ReadModelFallback(ctx context.Context, img Image) (string, error) {
 }
 
 // ReadOmpVersion runs `<Launch> --version` under img and answers the first non-blank line it
-// printed on stdout, trimmed: which Oh My Pi the image carries. It cannot identify its session
-// flags: releases with different session flags can print the same version. An error names the
-// command and its output.
+// printed on stdout, trimmed: which Oh My Pi the image carries. It cannot say whether that Oh My
+// Pi takes --session-id (ReadSessionIDFlag): every release of the fork's 18.18.6 line prints
+// `omp/18.18.6`, those with the flag and those without it. An error names the command and its
+// output.
 func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	const args = "--version"
 	r, err := img.answer(ctx, args)
@@ -181,16 +181,20 @@ func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	return first, nil
 }
 
-// This pattern matches a definition in Oh My Pi's help table, not mentions or longer flags.
-const ompFlagLine = `(?m)^[ \t]*(?:-\w,[ \t]+)?--`
-const ompFlagEnd = `(?:[=\s]|$)`
+// sessionIDFlag is a line of Oh My Pi's `--help` that defines --session-id: its flags table's flag
+// column, after an optional short flag (`  -r, --resume=<value>`), names the whole flag, followed
+// by `=<value>`, a space or the line's end. A description that mentions the words, and a longer
+// flag that begins with them, are not it.
+var sessionIDFlag = regexp.MustCompile(`(?m)^[ \t]*(?:-\w,[ \t]+)?--session-id(?:[=\s]|$)`)
 
-var ompSessionIDFlag = regexp.MustCompile(ompFlagLine + "session-id" + ompFlagEnd)
-
-// ReadOmpSessionIDFlag reads --session-id from one help invocation. Oh My Pi prints the same
-// version across fork revisions that support different flags. An error names the command and its
-// output. Callers distinguish an unread help response from a flag absent in valid help.
-func ReadOmpSessionIDFlag(ctx context.Context, img Image) (bootprobe.OmpFlagState, error) {
+// ReadSessionIDFlag runs `<Launch> --help` under img and answers bootprobe.SessionIDFlagTaken when
+// the help it printed on stdout defines --session-id (sessionIDFlag), and
+// bootprobe.SessionIDFlagAbsent when it printed help that defines no such flag. The help is the
+// one answer Oh My Pi gives: its version does not tell (ReadOmpVersion), and
+// `<omp> --session-id <uuid> --version` exits 0 on a release without the flag, since --version
+// answers before Oh My Pi checks its flags. The first release of the fork whose help defines it is
+// v18.18.6-sami.20261117-074351. An error names the command and its output.
+func ReadSessionIDFlag(ctx context.Context, img Image) (string, error) {
 	const args = "--help"
 	r, err := img.answer(ctx, args)
 	if err != nil {
@@ -199,10 +203,10 @@ func ReadOmpSessionIDFlag(ctx context.Context, img Image) (bootprobe.OmpFlagStat
 	if strings.TrimSpace(r.stdout) == "" {
 		return "", fmt.Errorf("%s %s printed no help: %s", img.shown(), args, r.output())
 	}
-	if ompSessionIDFlag.MatchString(r.stdout) {
-		return bootprobe.OmpFlagTaken, nil
+	if sessionIDFlag.MatchString(r.stdout) {
+		return bootprobe.SessionIDFlagTaken, nil
 	}
-	return bootprobe.OmpFlagAbsent, nil
+	return bootprobe.SessionIDFlagAbsent, nil
 }
 
 // evalJS: Oh My Pi is its JavaScript runtime, and the launch probes ran it.

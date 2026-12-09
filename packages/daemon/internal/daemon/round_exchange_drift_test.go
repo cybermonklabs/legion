@@ -128,20 +128,6 @@ func exchangeTokenLives(t *testing.T, seconds int) func(map[string]any) {
 // moves: a pod that a build of another lifetime made.
 func exchangeDriftOf(t *testing.T, built, now func(*sandbox.Options), lifetime int) runtime.DriftReasons {
 	t.Helper()
-	edit := func(map[string]any) {}
-	if lifetime != 0 {
-		edit = exchangeTokenLives(t, lifetime)
-	}
-	reasons, _ := issuePodDriftOf(t, built, now, edit, claim.RoleImplementer)
-	return reasons
-}
-
-// issuePodDriftOf is what the Sandbox runtime's PodDrift answers, under the deployment now, for a
-// process of role's claim in the issue pod that the implementer's launch under the deployment built
-// made, with edit applied to that pod's template, and the runtime of the deployment now that read
-// it, whose stores hold that pod once PodDrift answers.
-func issuePodDriftOf(t *testing.T, built, now func(*sandbox.Options), edit func(podSpec map[string]any), role claim.Role) (runtime.DriftReasons, *sandbox.Runtime) {
-	t.Helper()
 	api := newIssueSandboxAPI()
 	url := api.serve(t)
 	stopController := api.runSuspensionOnly(t)
@@ -175,6 +161,10 @@ func issuePodDriftOf(t *testing.T, built, now func(*sandbox.Options), edit func(
 	if mode := api.mode(name); mode != "Suspended" {
 		t.Fatalf("the Sandbox %s after the failed launch is %s, want it Suspended with the template that launch wrote", name, mode)
 	}
+	edit := func(map[string]any) {}
+	if lifetime != 0 {
+		edit = exchangeTokenLives(t, lifetime)
+	}
 	podUID := api.runSandboxAgain(t, name, edit)
 
 	readCtx, stopRead := context.WithCancel(context.Background())
@@ -185,20 +175,19 @@ func issuePodDriftOf(t *testing.T, built, now func(*sandbox.Options), edit func(
 	if err != nil {
 		t.Fatal(err)
 	}
-	reading := mustClaimToken(t, podUpdateIssue, role)
 	loc := runtime.Locator{
-		Runtime: runtime.RuntimeSandbox, Claim: reading, Incarnation: runtime.SandboxIncarnation(podUID, 1),
+		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 1),
 		Sandbox: &runtime.SandboxLocator{Namespace: sandboxNamespace, Name: name, PodUID: podUID, Container: runtime.IssuePodContainer, Generation: 1},
 	}
 	var reasons runtime.DriftReasons
 	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), testwait.Poll, func() bool {
-		reasons, err = reader.PodDrift(readCtx, runtime.Known{Claim: reading, Locator: &loc})
+		reasons, err = reader.PodDrift(readCtx, runtime.Known{Claim: token, Locator: &loc})
 		return err == nil
 	}) {
 		t.Fatalf("PodDrift of pod %s: %v", podUID, err)
 	}
 	api.requireServed(t)
-	return reasons, reader
+	return reasons
 }
 
 // exchangeReason is the reason of reasons that names the exchange identity, and false where none

@@ -106,7 +106,7 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_RESULT"], where+" "+base+" "+head+" Spawn generation=1")
 
 	moved := strings.Fields(awaitLiveFile(ctx, t, env["LEGION_E2E_MOVED"], sharedReviewLiveWait, "fixture B and the observed reviewer session"))
-	if len(moved) != 2 || !reviewround.IsHead(moved[0]) || moved[0] == head || moved[1] == "" {
+	if len(moved) != 2 || !reviewround.IsHead(moved[0]) || moved[0] == head {
 		t.Fatalf("%s holds %q, want `<B> <recorded session>` with B other than A", env["LEGION_E2E_MOVED"], moved)
 	}
 	roots.launchInPod(pod, claim.RoleReviewer, 2, moved[0], base, &first, moved[1])

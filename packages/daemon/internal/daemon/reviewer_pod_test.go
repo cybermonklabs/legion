@@ -186,7 +186,7 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 			t.Parallel()
 			pods := newReviewerPods(nil, contracts, quietLogger())
 			pods.pods = scriptedPodContracts(tc.pod, tc.live)
-			err := pods.waits(tc.c, supervise.Delivery{Phase: phase.Reviewing, Generation: 1})
+			err := pods.waits(tc.c)
 			if (err != nil) != tc.holding || pods.behind(tc.c) != tc.holding || pods.waitsFor(podUpdateIssue, "pod-a") != tc.holding {
 				t.Fatalf("waits = %v, behind %v, waitsFor %v; want each holding: %v", err, pods.behind(tc.c), pods.waitsFor(podUpdateIssue, "pod-a"), tc.holding)
 			}

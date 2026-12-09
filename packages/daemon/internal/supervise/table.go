@@ -337,10 +337,10 @@ type StallBackstop struct {
 	Step     StepRecord
 }
 
-// ReviewHeadMoved is a reviewer's process found working at another head than the one its record
-// holds for the issue's pull request now (Deps.ReviewHead): the process reads only the head its
-// launch's spec gave it (runtime.SpawnSpec.ReviewHead), and nothing moves that head while the
-// process runs. The machine posts it to itself (raiseReviewRelaunch) where a send to the reviewer,
+// ReviewHeadMoved is a reviewer's process launched for a head other than the one its record holds
+// for the issue's pull request now (Deps.ReviewHead). Its launch's spec records that head
+// (runtime.SpawnSpec.ReviewHead), which stays unchanged while the process runs. The machine posts
+// it to itself (raiseReviewRelaunch) where a send to the reviewer,
 // a message the daemon holds for it (ReviewHeadHolds) or the end of its turn (reviewTurnEnded)
 // finds the two heads apart, and the row replaces the process at that head as a stale plugin's is
 // replaced, on the same session: the launch's spec is built again, reading the record's head.
