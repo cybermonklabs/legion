@@ -19,7 +19,7 @@ import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
-import { useCatchUp } from "../steps/StepsTab";
+import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
 import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
@@ -197,13 +197,13 @@ export function IssueHistory({
     staleTime: Number.POSITIVE_INFINITY,
   });
   // The runs of the issue's steps, each one entry, read as the Steps tab reads them: through its
-  // catch-up while Details is open (`useCatchUp`), and through Retry, never on their own - the
-  // query is never enabled and has no retry policy, so the catch-up's read is the one request
+  // catch-up while Details is open (`useStepsCatchUp`), and through Retry, never on their own -
+  // the query is never enabled and has no retry policy, so the catch-up's read is the one request
   // an opening sends, and nothing reads after Details shuts. Each refresh the event feed sends
   // the read, and each move of the runs' revision (`LegionRunsFollower`), starts the catch-up
   // again. A write of a run appends no event, so a run arrives by those reads alone.
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useCatchUp(issueKey, open);
+  useStepsCatchUp(issueKey, open, "catch-up");
   // The bodies of the handoffs it draws, read only while Details is open, for the entries within
   // one screen of its view, once the history has landed (`useHandoffBodies`).
   const bodies = useHandoffBodies(issueKey, open);

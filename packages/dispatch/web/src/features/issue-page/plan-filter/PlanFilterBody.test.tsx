@@ -1,11 +1,12 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
+import { jump, onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import {
@@ -13,17 +14,28 @@ import {
   issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
+  issueStepsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
-import { pageFocusedRow } from "../../../theme/classes";
+import { type RefreshTarget, refreshQueries } from "../../../api/query-refresh";
+import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
+import {
+  pageFocusedRow,
+  pageGanttLink,
+  pageGanttLinkWarning,
+  pageWaitingBg,
+} from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import type { IssueRoute } from "../../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
+import { appKeymap, useKeymapScope } from "../../shell/keymap";
+import { stepRecord } from "../../steps/step-record-fixture";
+import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
+import { conversationPath } from "../decisions-filter/decisions-parts";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
@@ -35,6 +47,7 @@ import {
   EMPTY_STATE_LINES,
   NODE_TYPE_NAMES,
   type NodeType,
+  nodeFactLabel,
   PLAN_WORDS,
   STATE_LINES,
 } from "../page-words";
@@ -50,13 +63,17 @@ import { ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
+import { treeEnterKey } from "../useTreeKeymap";
+import { axisTicksFor, GanttChart } from "./GanttChart";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
+import { type GanttRow, planChart, planOrder } from "./plan-order";
 
 /**
- * What the Plan filter's body draws: it opens on the chart of time - one bar per step, after
- * every step it needs, each row saying what it needs, that it holds no size and what it serves
- * - and one control switches to the ordered steps, which are the outline's own rows; a cycle is
- * one line that lists its tasks.
+ * What the Plan filter's body draws: it opens on the Gantt chart (`GanttChart.tsx`) - one row per
+ * step, its planned bar as long as its estimate and starting where every step it needs ends, its
+ * actual bar from Legion's step records, each row saying its estimate or that it holds none, what
+ * it needs and what it serves - and one control switches to the ordered steps, which are the
+ * outline's own rows; a cycle is one line that lists its tasks.
  *
  * The nodes are built as `presets.ts`'s `filterView` leaves them for the Plan filter: each task
  * a row of its own, the statement it serves its parent line, and any further statement a chip
@@ -65,11 +82,13 @@ import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody"
  * the tasks and the statements from (`planReads`). The body is drawn under the names store, with
  * what the page publishes for those tasks, their statements and their chips, by that rule too
  * (`publishedPlan`): the view draws the names the store projects from it and names no edge
- * itself.
+ * itself. A task's estimate is the `size` attribute of its block in the plan's blocks read, which
+ * a case holds in the query client under that read's key (`renderBody`'s `sizes`).
  *
- * Two cases draw the Plan view's slot itself (`slots/view-plan.tsx`), over a query client that
+ * Some cases draw the Plan view's slot itself (`slots/view-plan.tsx`), over a query client that
  * holds the reads the issue's tree is built from, for what the slot hands the body as the reads
- * change: the body kept mounted, and a refused read's line and Retry.
+ * change: the body kept mounted, a refused read's line and Retry, the estimates once the plan's
+ * blocks answer, the steps read and its line, and the due date.
  */
 
 const KEY = "CORE-1";
@@ -274,28 +293,47 @@ const PLAN_ARTIFACT = "artifact-plan";
 /** Both reads answered, which every case draws under unless it gives another. */
 const ANSWERED: PlanReads = { state: "answered" };
 
+/** What the slot hands the body beside its tree (`slots/view-plan.tsx`): the issue's due date,
+ *  the steps read's answer and whether a words filter is on. */
+interface BodyGiven {
+  readonly due?: string;
+  readonly filtered?: boolean;
+  readonly stepsRead?: IssueSteps;
+}
+
 /** A body `renderBody` drew, with `redraw`, which draws it again over another `root` and `reads`,
- *  and where a case gives it, another `published`. */
+ *  and where a case gives them, another `published` and other reads beside the tree (`given`,
+ *  each in place of the one drawn before). */
 type DrawnBody = RenderResult & {
-  readonly redraw: (root: TreeNode, reads: PlanReads, published?: PublishedReferences) => void;
+  readonly redraw: (
+    root: TreeNode,
+    reads: PlanReads,
+    published?: PublishedReferences,
+    given?: BodyGiven
+  ) => void;
 };
 
 /** Draws the body over `root`, the view's tasks, in the stage the page draws a view in
  *  (`slots/stage.tsx`), which keeps the focus in the view. `plan` is the whole plan's tasks, which the
- *  order and the chart's places are worked out from (`slots/view-plan.tsx`): the view's own
+ *  order and the chart's rows are worked out from (`slots/view-plan.tsx`): the view's own
  *  tasks unless a case draws the view a words filter leaves. `reveal` is the chain down to the
  *  node the address names. `written` is the block ids of the plan document in the order they
  *  are written, as the page's own blocks read holds them (`useIssueTree.ts`); where a case gives
- *  none the page holds no document, as on a tree drawn before that read answered. `reads` is
- *  how the plan's and the spec's blocks reads stand, as the slot hands them on
- *  (`slots/view-plan.tsx`): answered unless a case gives another. `published` is what the page
- *  publishes of its batched names read, which is published to the names store the body is drawn
- *  under and handed to the body, as the slot hands it: what it publishes for the whole plan
- *  (`publishedPlan`) where a case gives nothing else, one value for as long as the tree it is
- *  drawn over is the same, as the page's is. `client` is the query client, by default one whose
- *  reads never go stale. `container` is the element the body is drawn in, by default one the
- *  test adds to the page. `redraw` draws the same body again where it is mounted, over another
- *  `root` and `reads`, as the slot does when the issue's reads change. */
+ *  none the page holds no document, as on a tree drawn before that read answered. `sizes` gives
+ *  the `size` attribute of each task's block by its block id, which the chart reads its estimate
+ *  from: where a case gives sizes and no `written`, the plan document holds the plan's tasks in
+ *  the order `plan` hands them over. `reads` is how the plan's and the spec's blocks reads and the
+ *  steps read stand, as the slot hands them on (`slots/view-plan.tsx`): answered unless a case
+ *  gives another. `published` is what the page publishes of its batched names read, which is
+ *  published to the names store the body is drawn under and handed to the body, as the slot
+ *  hands it: what it publishes for the whole plan (`publishedPlan`) where a case gives nothing
+ *  else, one value for as long as the tree it is drawn over is the same, as the page's is.
+ *  `client` is the query client, by default one whose reads never go stale. `container` is the
+ *  element the body is drawn in, by default one the test adds to the page. `redraw` draws the
+ *  same body again where it is mounted, over another `root` and `reads`, as the slot does when
+ *  the issue's reads change. The rest is what the slot hands the body beside the tree
+ *  (`BodyGiven`): no due date, no steps read's answer and no words filter unless a case gives
+ *  them; the issue's read is `issueRead`'s. */
 function renderBody(
   root: TreeNode,
   {
@@ -305,14 +343,17 @@ function renderBody(
     published,
     reads = ANSWERED,
     reveal,
+    sizes,
     written,
-  }: {
+    ...beside
+  }: BodyGiven & {
     client?: QueryClient;
     container?: HTMLElement;
     plan?: readonly TreeNode[];
     published?: PublishedReferences;
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
+    sizes?: Readonly<Record<string, string>>;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -322,11 +363,16 @@ function renderBody(
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
   const artifacts = new Map<string, Artifact>();
-  if (written !== undefined) {
+  const blockIds =
+    written ??
+    (sizes === undefined
+      ? undefined
+      : (plan ?? root.children).map((one) => one.id.slice(`${PLAN}#b-`.length)));
+  if (blockIds !== undefined) {
     artifacts.set(PLAN, { id: PLAN_ARTIFACT, slug: PLAN } as Artifact);
     client.setQueryData(
-      ["artifact", PLAN_ARTIFACT, "blocks"],
-      written.map((id) => ({ id }))
+      artifactBlocksQuery(PLAN_ARTIFACT).queryKey,
+      blockIds.map((id) => taskBlock(id, sizes?.[id]))
     );
   }
   const publications = new WeakMap<TreeNode, PublishedReferences>();
@@ -335,7 +381,13 @@ function renderBody(
     publications.set(shown, held);
     return held;
   };
-  const draw = (shown: TreeNode, held: PlanReads, names: PublishedReferences): ReactNode => (
+  const theIssue = issueRead();
+  const draw = (
+    shown: TreeNode,
+    held: PlanReads,
+    names: PublishedReferences,
+    { due, filtered = false, stepsRead }: BodyGiven
+  ): ReactNode => (
     <ReferenceNamesProvider>
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -349,11 +401,14 @@ function renderBody(
                   <PlanFilterBody
                     artifacts={artifacts}
                     context={new Set()}
+                    due={due}
                     emptyLine={EMPTY_STATE_LINES.plan}
+                    filtered={filtered}
                     filtering
                     focusReveal
                     holdsEscape={false}
                     isClosed={false}
+                    issue={theIssue}
                     namesLine={NO_FAILED_READS}
                     onEditing={() => {}}
                     plan={plan ?? shown.children}
@@ -362,6 +417,7 @@ function renderBody(
                     reveal={reveal}
                     root={shown}
                     rootRow={false}
+                    stepsRead={stepsRead}
                   />
                 </ViewStage>
               </FocusedNodeProvider>
@@ -372,12 +428,13 @@ function renderBody(
     </ReferenceNamesProvider>
   );
   const view = render(
-    draw(root, reads, published ?? publishedFor(root)),
+    draw(root, reads, published ?? publishedFor(root), beside),
     container === undefined ? {} : { container }
   );
   return {
     ...view,
-    redraw: (shown, held, names) => view.rerender(draw(shown, held, names ?? publishedFor(shown))),
+    redraw: (shown, held, names, given) =>
+      view.rerender(draw(shown, held, names ?? publishedFor(shown), given ?? beside)),
   };
 }
 
@@ -408,9 +465,45 @@ async function showSteps(view: RenderResult): Promise<void> {
   await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
 }
 
-// The Plan filter opens on the chart, and its one control switches to the ordered steps: one bar
-// per task, starting after every task it needs has ended, each bar labelled with the task's
-// first line, and a task with no size a short bar marked No size.
+const MINUTE = 60_000;
+
+/** The clock of the cases that fix one: the moment v-plan reads the chart at. */
+const NOW = Date.parse("2026-11-24T19:00:00Z");
+
+/** One shape of a row as the chart marks it (`selector`: `[data-plan-bar]`, `[data-plan-actual]`
+ *  or `[data-plan-overrun]`), from and to in epoch milliseconds, or null where the row draws
+ *  none. */
+function shapeOf(row: Element, selector: string): { from: number; to: number } | null {
+  const shape = row.querySelector(selector);
+  if (shape === null) return null;
+  return {
+    from: Date.parse(shape.getAttribute("data-from") ?? ""),
+    to: Date.parse(shape.getAttribute("data-to") ?? ""),
+  };
+}
+
+/** Where a row's now line stands, in epoch milliseconds. */
+function nowOf(row: Element): number {
+  return Date.parse(row.querySelector("[data-plan-now]")?.getAttribute("data-at") ?? "");
+}
+
+/** How long after now a row's planned bar starts, in milliseconds. */
+function sinceNow(row: Element): number {
+  return (shapeOf(row, "[data-plan-bar]")?.from ?? Number.NaN) - nowOf(row);
+}
+
+/** What a row's facts say of its estimate: their first part. */
+function estimateOf(row: Element): string | undefined {
+  return row.querySelector("[data-plan-facts] > span")?.textContent ?? undefined;
+}
+
+/** Every task of the three-task plans below holds a size of 30 minutes. */
+const HALF_HOURS = { t1: "30m", t2: "30m", t3: "30m" } as const;
+
+// The Plan filter opens on the chart, and its one control switches to the ordered steps: one row
+// per task, its planned bar starting where every task it needs ends, each row labelled with the
+// task's first line and saying its estimate. Every task holds a size of 30 minutes in the plan's
+// blocks, so each has a known end and the arrows join two drawn bars.
 test("the plan opens on the chart: one bar per step, each after every step it needs", () => {
   setViewport(1440);
   // The plan writes the third task first: the third needs the first, and the second the third.
@@ -419,8 +512,8 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     task("t1", { parentLine: serves("r1", "The page draws the conversation") }),
     task("t2", { needs: ["t3"], parentLine: serves("r1", "The page draws the conversation") }),
   ]);
-  const view = renderBody(whole);
-  let start: string | null = null;
+  const view = renderBody(whole, { sizes: HALF_HOURS });
+  let start: number | undefined;
   try {
     expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(1);
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
@@ -430,20 +523,33 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
       "false"
     );
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
-    // One bar per step, and each starts one unit after the step it needs: today's model holds
-    // no size, so a bar is one unit long and its row says so.
+    // One planned bar per step, 30 minutes long, each starting where the step it needs ends:
+    // the first, which needs nothing and has no Legion task, at now. Its row says its estimate.
+    // The axis runs from now to the last bar's end, so the bars stand at its start, a third of
+    // the way along and two thirds.
+    const bars = ["t1", "t3", "t2"].map((id) => shapeOf(rowOf(view, id), "[data-plan-bar]"));
+    expect(bars.map((bar) => (bar === null ? null : bar.to - bar.from))).toEqual([
+      30 * MINUTE,
+      30 * MINUTE,
+      30 * MINUTE,
+    ]);
+    expect([bars[0]?.from, bars[1]?.from, bars[2]?.from]).toEqual([
+      nowOf(rowOf(view, "t1")),
+      bars[0]?.to,
+      bars[1]?.to,
+    ]);
     expect(
       ["t1", "t3", "t2"].map((id) => [
-        rowOf(view, id).getAttribute("data-plan-start"),
         rowOf(view, id).querySelectorAll("[data-plan-bar]").length,
-        rowOf(view, id).querySelector("[data-plan-no-size]")?.textContent,
+        estimateOf(rowOf(view, id)),
         rowOf(view, id).querySelector("[data-plan-bar]")?.getAttribute("style"),
       ])
     ).toEqual([
-      ["0", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 0%")],
-      ["1", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 33.3")],
-      ["2", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 66.6")],
+      [1, "30m", expect.stringContaining("left: 0%")],
+      [1, "30m", expect.stringContaining("left: 33.3")],
+      [1, "30m", expect.stringContaining("left: 66.6")],
     ]);
+    expect(view.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
     // The row is named by what it draws, which begins with the task's first line, and says
     // what the step needs and the statement it serves, as a chip holding a link to that
     // statement.
@@ -471,7 +577,7 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     ).toEqual([D("t1")]);
     // A curve for each need between two bars.
     expect(view.container.querySelectorAll("[data-plan-link]")).toHaveLength(2);
-    start = rowOf(view, "t2").getAttribute("data-plan-start");
+    start = sinceNow(rowOf(view, "t2"));
   } finally {
     view.unmount();
   }
@@ -480,12 +586,12 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
   // draw; no curve joins it to a bar that is not drawn.
   const filtered = renderBody(
     { ...whole, children: whole.children.filter((one) => one.id === D("t2")), held: 1 },
-    { plan: whole.children }
+    { filtered: true, plan: whole.children, sizes: HALF_HOURS }
   );
   try {
     expect(rowIds(filtered.container)).toEqual([D("t2")]);
     const last = rowOf(filtered, "t2");
-    expect(last.getAttribute("data-plan-start")).toBe(start);
+    expect(sinceNow(last)).toBe(start ?? Number.NaN);
     expect(last.querySelector("[data-plan-bar]")?.getAttribute("style")).toContain("left: 66.6");
     expect(
       [...last.querySelectorAll("[data-plan-need]")].map((one) => [
@@ -500,13 +606,16 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
   // A need whose chip the tree's names read has not answered yet (`answered: false`, no
   // reading): the row names no need and draws no "needs" with nothing after it, and the curves
   // still join the bars, whatever the names.
-  const unanswered = renderBody({
-    ...whole,
-    children: whole.children.map((one) => ({
-      ...one,
-      chips: one.chips.map((chip) => ({ ...chip, answered: false, reading: undefined })),
-    })),
-  });
+  const unanswered = renderBody(
+    {
+      ...whole,
+      children: whole.children.map((one) => ({
+        ...one,
+        chips: one.chips.map((chip) => ({ ...chip, answered: false, reading: undefined })),
+      })),
+    },
+    { sizes: HALF_HOURS }
+  );
   try {
     for (const blockId of ["t3", "t2"]) {
       const row = rowOf(unanswered, blockId);
@@ -989,10 +1098,11 @@ function issueRead(verification?: Artifact): IssueDetails {
   };
 }
 
-/** A plan task's block, as the plan document's blocks read holds it. */
-function taskBlock(id: string): ArtifactBlock {
+/** A plan task's block, as the plan document's blocks read holds it, with its `size` attribute
+ *  where a case gives one. */
+function taskBlock(id: string, size?: string): ArtifactBlock {
   return {
-    attributes: [],
+    attributes: size === undefined ? [] : [{ kind: "string", name: "size", value: size }],
     from: 0,
     id,
     references: { asks: 0, comments: 0 },
@@ -1002,15 +1112,25 @@ function taskBlock(id: string): ArtifactBlock {
   };
 }
 
+/** The issue's steps read with no Legion task, as the read answers an issue Legion never ran. */
+const NO_STEPS: IssueSteps = { issue: KEY, tasks: [] };
+
 /** A query client holding every read the issue's tree is built from (`useIssueTree.ts`), each
- *  answered and never stale, so none is sent: the plan's two tasks, and the spec's blocks, either
- *  of which a case may leave unheld for its read to go to `api.getArtifactBlocks`. */
+ *  answered and never stale, so none is sent: the plan's blocks (`planBlocks`, its two tasks
+ *  unless a case gives others), and the spec's blocks, either of which a case may leave unheld
+ *  for its read to go to `api.getArtifactBlocks`; and the issue's steps read (`steps`), answered
+ *  with no task unless a case holds another answer, or none (`null`), which the view then sends
+ *  once it is drawn. */
 function slotClient({
+  planBlocks = [taskBlock("t1"), taskBlock("t2")],
   planHeld = true,
   specHeld = true,
+  steps = NO_STEPS,
 }: {
+  planBlocks?: readonly ArtifactBlock[];
   planHeld?: boolean;
   specHeld?: boolean;
+  steps?: IssueSteps | null;
 } = {}): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1035,13 +1155,9 @@ function slotClient({
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
-  if (planHeld) {
-    client.setQueryData(artifactBlocksQuery(PLAN_ARTIFACT).queryKey, [
-      taskBlock("t1"),
-      taskBlock("t2"),
-    ]);
-  }
+  if (planHeld) client.setQueryData(artifactBlocksQuery(PLAN_ARTIFACT).queryKey, [...planBlocks]);
   if (specHeld) client.setQueryData(artifactBlocksQuery(SPEC_ARTIFACT).queryKey, []);
+  if (steps !== null) client.setQueryData(issueStepsQuery(KEY).queryKey, steps);
   return client;
 }
 
@@ -1050,18 +1166,30 @@ type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void
 
 /** Draws the Plan view's slot (`slots/view-plan.tsx`) for `shown` over `client`, in the stage the
  *  page draws a view in (`slots/stage.tsx`), with the providers the page draws every slot under
- *  (`slots/providers.tsx`). */
-function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
-  const route = { key: KEY, kind: "issue" } as const;
+ *  (`slots/providers.tsx`). `at` is the address the router holds and the slot's route for it,
+ *  where a case gives one; where none is given the router holds no address the page reads, and
+ *  the slot is handed the issue's own route. `onAddressDrawn` is the stage's call the slot tells
+ *  whether it draws the address's node, where a case listens for it. */
+function renderSlot(
+  client: QueryClient,
+  shown: IssueDetails,
+  at?: { readonly path: string; readonly route: IssueRoute },
+  onAddressDrawn?: (drawn: boolean) => void
+): DrawnSlot {
+  const route = at?.route ?? ({ key: KEY, kind: "issue" } as const);
   const draw = (issue: IssueDetails): ReactNode => (
-    <MemoryRouter>
+    <MemoryRouter {...(at === undefined ? {} : { initialEntries: [at.path] })}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
             <ProvidersSlot issue={issue} route={route}>
               <IssueScope />
               <ViewStage>
-                <ViewPlanSlot issue={issue} route={route} />
+                <ViewPlanSlot
+                  issue={issue}
+                  route={route}
+                  {...(onAddressDrawn === undefined ? {} : { onAddressDrawn })}
+                />
               </ViewStage>
             </ProvidersSlot>
           </MarginProvider>
@@ -1266,7 +1394,8 @@ function failed(asked: PlanRead[], ...reads: PlanRead[]): PlanReads {
 
 /** The reads as the slot hands them on where each of `lines` failed before it first answered:
  *  which failure it is, and whether it runs again, as a read asked again does; and whether a
- *  read is still out (`out`), as a line that runs again is. */
+ *  read is still out (`out`), as a line that runs again is. The plan's and the spec's blocks
+ *  reads hold no answer (`held`), so no row is drawn under the lines. */
 function failedAs(
   asked: PlanRead[],
   lines: readonly { failure: number; read: PlanRead; retrying: boolean }[],
@@ -1274,6 +1403,7 @@ function failedAs(
 ): PlanReads {
   return {
     failed: lines.map((line) => ({ ...line, retry: () => asked.push(line.read) })),
+    held: false,
     out,
     state: "failed",
   };
@@ -1694,7 +1824,8 @@ test("a Retry drawn while the element around the view holds the focus takes it",
 test("a row lets go of its mark when the focus leaves the chart for another control, at once or once the press has ended", async () => {
   setViewport(1440);
   const view = renderBody(
-    issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2", { needs: ["t3"] })])
+    issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2", { needs: ["t3"] })]),
+    { sizes: HALF_HOURS }
   );
   try {
     const chart = view.getByRole("button", { name: PLAN_WORDS.chart });
@@ -1739,17 +1870,22 @@ test("tasks that need each other are one line at their place, and rows at that p
     second,
     task("t1", { parentLine: serves("r1", "The page draws the conversation") }),
   ]);
-  // The address names the cycle's second task.
-  const view = renderBody(root, { reveal: [root, second] });
+  // The address names the cycle's second task. Every task holds 30 minutes.
+  const view = renderBody(root, {
+    reveal: [root, second],
+    sizes: { t1: "30m", t4: "30m", t5: "30m", t6: "30m" },
+  });
   try {
-    // The chart: the step the cycle needs, the cycle's line, and two units in the step after it.
+    // The chart: the step the cycle needs, the cycle's line, and the step after it, whose bar
+    // starts where the cycle's task it needs ends: t5 plans from its dependencies outside the
+    // cycle, which are none, so from now, and ends 30 minutes on.
     const drawn = [
       ...view.container.querySelectorAll(
         "[data-plan-chart] :is([data-plan-bar-row], [data-plan-cycle])"
       ),
     ].map((row) => row.getAttribute("data-node-id") ?? "cycle");
     expect(drawn).toEqual([D("t1"), "cycle", D("t6")]);
-    expect(rowOf(view, "t6").getAttribute("data-plan-start")).toBe("2");
+    expect(sinceNow(rowOf(view, "t6"))).toBe(30 * MINUTE);
     expect(rowOf(view, "t6").querySelector("[data-plan-need]")?.textContent).toBe("Task t5");
     const lines = [...view.container.querySelectorAll("[data-plan-cycle]")];
     expect(lines).toHaveLength(1);
@@ -1855,13 +1991,20 @@ test("a task whose needs names a task the plan does not hold keeps the plan's ow
     issue([
       task("t2", { needs: ["t9"], parentLine: serves("r1", "The page draws the conversation") }),
       task("t1"),
-    ])
+    ]),
+    { sizes: { t1: "30m", t2: "30m" } }
   );
   try {
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1")]);
-    expect(["t2", "t1"].map((id) => rowOf(view, id).getAttribute("data-plan-start"))).toEqual([
-      "0",
-      "0",
+    // Both plan from now, and the need of a task the plan does not hold makes t2 wait on nothing.
+    expect(
+      ["t2", "t1"].map((id) => [
+        sinceNow(rowOf(view, id)),
+        rowOf(view, id).getAttribute("data-plan-reason"),
+      ])
+    ).toEqual([
+      [0, null],
+      [0, null],
     ]);
     expect(view.container.querySelectorAll("[data-plan-need]")).toHaveLength(0);
     expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(0);
@@ -1882,13 +2025,11 @@ test("a task stands just above the first task that needs it, not at the top", ()
   // which places the first just above it.
   const view = renderBody(
     issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2"), task("t1")]),
-    { written: ["t1", "t2", "t3"] }
+    { sizes: HALF_HOURS, written: ["t1", "t2", "t3"] }
   );
   try {
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1"), D("t3")]);
-    expect(["t2", "t1", "t3"].map((id) => rowOf(view, id).getAttribute("data-plan-start"))).toEqual(
-      ["0", "0", "1"]
-    );
+    expect(["t2", "t1", "t3"].map((id) => sinceNow(rowOf(view, id)))).toEqual([0, 0, 30 * MINUTE]);
   } finally {
     view.unmount();
   }
@@ -1910,8 +2051,8 @@ test("the written order reads the cached blocks and sends no blocks read of its 
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1"), D("t3")]);
     await act(async () => {
       client.setQueryData(
-        ["artifact", PLAN_ARTIFACT, "blocks"],
-        ["t3", "t1", "t2"].map((id) => ({ id }))
+        artifactBlocksQuery(PLAN_ARTIFACT).queryKey,
+        ["t3", "t1", "t2"].map((id) => taskBlock(id))
       );
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 0);
@@ -2006,5 +2147,834 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
     expect(alone?.querySelector("[data-plan-facts]")?.textContent).not.toContain(PLAN_WORDS.needs);
   } finally {
     view.unmount();
+  }
+});
+
+// The Gantt chart (dispatch://INFRA-5519): the shapes it draws, what a row says where it draws no
+// planned bar, the axis and its clock, the due mark, the keys and the kinds of row; and through the
+// slot, what it draws while each of its reads is out, refused or moved by a refresh (check
+// v-reads).
+
+// R4: the chart allows one tick for each 48 px of its axis column, and never more than 12: no tick
+// on a column too narrow for one label, four on the column a 1024 px window draws beside the
+// Contents pane, and 12 from 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
+  expect([47, 228, 624, 700].map(axisTicksFor)).toEqual([0, 4, 12, 12]);
+});
+
+/** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
+ *  zone, with no handler of the page's: for the shapes of rows given as the chart's own type
+ *  rather than made from a plan. */
+function renderChart(
+  rows: readonly GanttRow[],
+  { due, now }: { due?: string; now: number }
+): RenderResult {
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const layout = planChart(planOrder(rows), { due, now, ticks: 12, timeZone });
+  return render(
+    <GanttChart
+      heading={PLAN_WORDS.steps}
+      holdsEscape={false}
+      land={undefined}
+      layout={layout}
+      onAxisTicks={() => {}}
+      onEnterRow={() => {}}
+      onFocusRow={() => {}}
+      onLand={() => {}}
+      placeRow={() => () => {}}
+      releaseFocus={() => () => {}}
+      renderCycle={() => null}
+      renderFacts={() => null}
+      renderLabel={(row) => row.label}
+      reveal={undefined}
+      rowMarks={(key) => ({ "data-node-id": key, "data-node-row": "" })}
+      timeZone={timeZone}
+    />
+  );
+}
+
+/** The drawn row of `key` in a chart, whatever kind of row it is. */
+function chartRow(view: RenderResult, key: string): HTMLElement {
+  const row = view.container.querySelector<HTMLElement>(`[data-plan-bar-row="${CSS.escape(key)}"]`);
+  if (row === null) throw new Error(`the chart draws no row of ${key}`);
+  return row;
+}
+
+// R2: while a row is open and now is past its planned end, the overrun runs from its planned end
+// to now in the page's orange.
+test("the overrun is drawn from the planned end to now, in the page's orange", () => {
+  const view = renderChart(
+    [{ dependsOn: [], estimate: 30, key: "X", label: "X", start: NOW - 120 * MINUTE }],
+    { now: NOW }
+  );
+  try {
+    const row = chartRow(view, "X");
+    expect(shapeOf(row, "[data-plan-overrun]")).toEqual({ from: NOW - 90 * MINUTE, to: NOW });
+    expect(row.querySelector("[data-plan-overrun]")?.getAttribute("class")).toContain(
+      pageWaitingBg
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// R3: an arrow is in the warning colour only where the actual times break its order: X started
+// while Y, which X is blocked by, had not ended. Z, blocked by Y too and not started, draws its
+// arrow in the quiet grey.
+test("an arrow in the warning colour carries `data-plan-link-warning` and the page's orange", () => {
+  const view = renderChart(
+    [
+      {
+        dependsOn: [],
+        end: NOW - 30 * MINUTE,
+        estimate: 60,
+        key: "Y",
+        label: "Y",
+        start: NOW - 120 * MINUTE,
+      },
+      {
+        dependsOn: ["Y"],
+        estimate: 30,
+        key: "X",
+        label: "X",
+        start: NOW - 60 * MINUTE,
+      },
+      { dependsOn: ["Y"], estimate: 30, key: "Z", label: "Z" },
+    ],
+    { now: NOW }
+  );
+  try {
+    const arrow = (key: string) => view.container.querySelector(`[data-plan-link="Y ${key}"]`);
+    expect(
+      ["X", "Z"].map((key) => [
+        arrow(key)?.hasAttribute("data-plan-link-warning"),
+        arrow(key)?.getAttribute("class"),
+      ])
+    ).toEqual([
+      [true, pageGanttLinkWarning],
+      [false, pageGanttLink],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// R4: a tick at the start of a day names its date, and each other tick its hour, on the reader's
+// wall clock: here from 21:00 to 02:00 the next day, a tick each hour.
+test("a tick at local midnight names its date and each other tick its hour", () => {
+  const local = (day: number, hour: number) => new Date(2026, 10, day, hour).toISOString();
+  const view = renderChart(
+    [{ dependsOn: [], estimate: 300, key: "A", label: "A", plansFrom: Date.parse(local(24, 21)) }],
+    { now: Date.parse(local(24, 21)) }
+  );
+  try {
+    expect(
+      [...view.container.querySelectorAll("[data-plan-head] [data-plan-tick]")].map((tick) => [
+        tick.getAttribute("data-at"),
+        tick.textContent,
+      ])
+    ).toEqual([
+      [local(24, 21), "21:00"],
+      [local(24, 22), "22:00"],
+      [local(24, 23), "23:00"],
+      [local(25, 0), "Nov 25"],
+      [local(25, 1), "01:00"],
+      [local(25, 2), "02:00"],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// R2, R6: a row that draws no planned bar says why in its track, in muted words: a task with no
+// size says "No estimate", and a task that waits on a row whose end is not known says "Waits on"
+// and that row's label, the task's own line.
+test("a row with no planned bar says why in its track: Waits on and a label, or No estimate", () => {
+  setViewport(1440);
+  const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]), {
+    sizes: { t2: "30m" },
+  });
+  try {
+    expect(
+      ["t1", "t2"].map((id) => {
+        const row = rowOf(view, id);
+        return [
+          row.querySelector("[data-plan-bar]"),
+          row.getAttribute("data-plan-reason"),
+          row.getAttribute("data-plan-waits-on"),
+          row.querySelector("[data-plan-track]")?.textContent,
+        ];
+      })
+    ).toEqual([
+      [null, "no-estimate", null, PLAN_WORDS.no_estimate],
+      [null, "waits", D("t1"), `${PLAN_WORDS.waits_on} Task t1`],
+    ]);
+    expect([estimateOf(rowOf(view, "t1")), estimateOf(rowOf(view, "t2"))]).toEqual([
+      PLAN_WORDS.no_estimate,
+      "30m",
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// R4: the chart takes now again each minute (`useMinute`), so a minute later the now line, the
+// overrun of a task open past its planned end and that task's end, which is now while it is open,
+// each stand one minute on. The task's Legion task started an hour ago, and it holds 30 minutes.
+test("the now line, the overrun and an open row's end move when a minute passes", async () => {
+  setViewport(1440);
+  await onFakeClock(async () => {
+    setSystemTime(new Date(NOW));
+    const view = renderBody(issue([task("t1")]), {
+      sizes: { t1: "30m" },
+      stepsRead: {
+        issue: KEY,
+        tasks: [
+          {
+            needs: null,
+            steps: [
+              stepRecord({
+                ended_at: null,
+                id: "t1-run",
+                result: "",
+                started_at: new Date(NOW - 60 * MINUTE).toISOString(),
+                task: "t1",
+              }),
+            ],
+            task: "t1",
+          },
+        ],
+      },
+    });
+    try {
+      const row = rowOf(view, "t1");
+      const moving = () => [
+        nowOf(row),
+        shapeOf(row, "[data-plan-overrun]")?.to,
+        Date.parse(row.getAttribute("data-plan-end") ?? ""),
+      ];
+      expect(shapeOf(row, "[data-plan-actual]")).toEqual({ from: NOW - 60 * MINUTE, to: NOW });
+      expect(shapeOf(row, "[data-plan-overrun]")?.from).toBe(NOW - 30 * MINUTE);
+      expect(moving()).toEqual([NOW, NOW, NOW]);
+      await jump(MINUTE);
+      expect(moving()).toEqual([NOW + MINUTE, NOW + MINUTE, NOW + MINUTE]);
+    } finally {
+      view.unmount();
+      setSystemTime();
+    }
+  });
+});
+
+// R4, R6: the issue's due date is a mark at the end of that day on the reader's clock, with
+// "Due" and the date in the head row and its line across each row's track; with no due date the
+// chart draws none.
+test("a due date draws the due mark with Due and its date, and no due date draws none", () => {
+  setViewport(1440);
+  const root = issue([task("t1")]);
+  const view = renderBody(root, { due: "2026-11-25", sizes: { t1: "30m" } });
+  try {
+    const end = new Date(2026, 10, 26).toISOString();
+    const head = view.container.querySelector("[data-plan-head] [data-plan-due]");
+    expect([head?.textContent, head?.getAttribute("data-at")]).toEqual([
+      `${PLAN_WORDS.due} Nov 25`,
+      end,
+    ]);
+    expect(
+      [...rowOf(view, "t1").querySelectorAll("[data-plan-due]")].map((mark) =>
+        mark.getAttribute("data-at")
+      )
+    ).toEqual([end]);
+    view.redraw(root, ANSWERED, undefined, {});
+    expect(view.container.querySelectorAll("[data-plan-due]")).toHaveLength(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** Each fact a row's body draws under Steps (`NodeFacts`), as its label and its value. */
+function stepFactsOf(row: HTMLElement): [string, string][] {
+  return [...row.querySelectorAll("[data-node-body] dt")].map((term) => [
+    term.textContent ?? "",
+    term.nextElementSibling?.textContent ?? "",
+  ]);
+}
+
+// Under Steps a task's row says its estimate as its row in the chart does, and a task that holds
+// no size says "No estimate": a fact of the row's body, which the focused row draws.
+test("under Steps a task says its estimate, and a task with no size says No estimate", async () => {
+  setViewport(1440);
+  const view = renderBody(issue([task("t1"), task("t2")]), { sizes: { t1: "45m" } });
+  try {
+    await showSteps(view);
+    act(() => rowOf(view, "t1").focus());
+    expect(stepFactsOf(rowOf(view, "t1"))).toEqual([[nodeFactLabel("size"), "45m"]]);
+    act(() => rowOf(view, "t2").focus());
+    expect(stepFactsOf(rowOf(view, "t2"))).toEqual([
+      [nodeFactLabel("size"), PLAN_WORDS.no_estimate],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// R8: the chart registers the outline's keys under the ids the outline registers them with, each
+// once, so `?` names each once: its one tab stop's key, and j, Down, k, Up, Home, End, f, Enter
+// and Escape.
+test("the chart registers its one tab stop and the outline's nine keys under the outline's ids", () => {
+  setViewport(1440);
+  const view = renderBody(issue([task("t1")]), { sizes: { t1: "30m" } });
+  try {
+    const enter = treeEnterKey({ moveTo: () => {}, rows: () => [] }).id;
+    const issueKeys = appKeymap.describe().filter((binding) => binding.scope === "issue");
+    const keysOf = (id: string) =>
+      issueKeys.filter((binding) => binding.id === id).map((binding) => [...binding.keys]);
+    expect(
+      [
+        enter,
+        "tree-next",
+        "tree-previous",
+        "tree-first",
+        "tree-last",
+        "tree-link",
+        "tree-edit",
+        "tree-leave",
+      ].map((id) => [id, keysOf(id)])
+    ).toEqual([
+      [enter, [["Tab", "Shift+Tab"]]],
+      ["tree-next", [["j", "ArrowDown"]]],
+      ["tree-previous", [["k", "ArrowUp"]]],
+      ["tree-first", [["Home"]]],
+      ["tree-last", [["End"]]],
+      ["tree-link", [["f"]]],
+      ["tree-edit", [["Enter"]]],
+      ["tree-leave", [["Escape"]]],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// R6, R8: each kind of row's key, label, what the focus on it puts in Details, where Enter on it
+// goes, and whether it is a row under Steps and under a words filter. A Legion task that no plan
+// task stands behind - Legion's run and another - puts nothing in Details, so the issue's own
+// facts come back; Enter on it goes nowhere, and it is no row under Steps or under a words
+// filter. A cycle's row stands for the task the address names, else its first.
+test("each kind of row takes the focus, Details and Enter as its kind says", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const own = task("t1");
+  const first = task("t5", { needs: ["t6"] });
+  const root = issue([own, first, task("t6", { needs: ["t5"] })]);
+  const running = (id: string, legionTask: string) =>
+    stepRecord({ ended_at: null, id, result: "", task: legionTask });
+  const stepsRead: IssueSteps = {
+    issue: KEY,
+    tasks: [
+      { needs: null, steps: [running("default-run", "default")], task: "default" },
+      { needs: null, steps: [running("spike-run", "spike")], task: "spike" },
+    ],
+  };
+  const sizes = { t1: "30m" };
+  const view = renderBody(root, { sizes, stepsRead });
+  try {
+    const place = view.container.querySelector("[data-place]");
+    const focused = () => place?.getAttribute("data-focused");
+    const path = () => place?.getAttribute("data-path");
+    const words = (row: Element) => row.querySelector("[data-node-words]")?.textContent;
+    const cycle = view.container.querySelector<HTMLElement>("[data-plan-cycle-row]");
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t5"), "default", "spike"]);
+    expect(
+      [D("t1"), "default", "spike"].map((key) => [
+        words(chartRow(view, key)),
+        estimateOf(chartRow(view, key)),
+        chartRow(view, key).querySelectorAll("[data-plan-actual]").length,
+      ])
+    ).toEqual([
+      ["Task t1", "30m", 0],
+      [PLAN_WORDS.legion_run, PLAN_WORDS.no_estimate, 1],
+      ["spike", PLAN_WORDS.no_estimate, 1],
+    ]);
+    expect([
+      cycle?.getAttribute("data-plan-cycle-row"),
+      cycle?.getAttribute("data-node-id"),
+      cycle?.querySelector("[data-plan-cycle]")?.textContent?.startsWith(PLAN_WORDS.cycle),
+    ]).toEqual([`${D("t5")} ${D("t6")}`, D("t5"), true]);
+
+    // A task's row and the cycle's put their task in Details, and Enter goes to it in the
+    // conversation; every other row puts the issue's own facts back, and Enter goes nowhere.
+    const entered: [string, string | null | undefined, string | null | undefined][] = [];
+    for (const [key, row] of [
+      [D("t1"), chartRow(view, D("t1"))],
+      ["default", chartRow(view, "default")],
+      ["spike", chartRow(view, "spike")],
+      ["cycle", cycle],
+    ] as const) {
+      act(() => chartRow(view, D("t1")).focus());
+      act(() => row?.focus());
+      const before = path();
+      await user.keyboard("{Enter}");
+      entered.push([key, focused(), path() === before ? "nowhere" : path()]);
+    }
+    expect(entered).toEqual([
+      [D("t1"), D("t1"), conversationPath(own)],
+      ["default", "", "nowhere"],
+      ["spike", "", "nowhere"],
+      ["cycle", D("t5"), conversationPath(first)],
+    ]);
+    // Under Steps the tasks are rows and the cycle the line above them; no other row is drawn.
+    await showSteps(view);
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t5"), D("t6")]);
+    expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+  // Under a words filter that leaves the own task alone, the chart draws it and no row that no
+  // task stands behind.
+  const filtered = renderBody(
+    { ...root, children: [own], held: 1 },
+    { filtered: true, plan: root.children, sizes, stepsRead }
+  );
+  try {
+    expect(rowIds(filtered.container)).toEqual([D("t1")]);
+  } finally {
+    filtered.unmount();
+  }
+});
+
+/** The view's empty tree: busy while a read is out. */
+function emptyTree(view: RenderResult): Element | null {
+  return view.container.querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`);
+}
+
+/** The page's names read, answered with no name, which every case through the slot sends. */
+function spyNames() {
+  return spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+}
+
+// Check v-reads: while the plan's blocks read is out, no row says "No estimate"; once it answers,
+// each task whose size is of the written form shows its estimate as `estimateWords` writes it,
+// its planned bar as long, and the task with a value of another form and the task with no size
+// say "No estimate" and draw no planned bar.
+test("while the plan's blocks read is out no row says No estimate, and once it answers each size reads as `estimateWords` writes it", async () => {
+  setViewport(1440);
+  const planAnswer = Promise.withResolvers<ArtifactBlock[]>();
+  const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(((id: string) =>
+    id === PLAN_ARTIFACT ? planAnswer.promise : Promise.resolve([])) as never);
+  const names = spyNames();
+  const view = renderSlot(slotClient({ planHeld: false }), issueRead());
+  try {
+    await waitFor(() => expect(blocks).toHaveBeenCalledWith(PLAN_ARTIFACT));
+    await settled();
+    expect(rowIds(view.container)).toEqual([]);
+    expect(view.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
+    await act(async () =>
+      planAnswer.resolve([
+        taskBlock("t1", "45m"),
+        taskBlock("t2", "2h"),
+        taskBlock("t3", "1h30m"),
+        taskBlock("t4", "3d"),
+        taskBlock("t5"),
+      ])
+    );
+    const ids = ["t1", "t2", "t3", "t4", "t5"];
+    await waitFor(() =>
+      expect(ids.map((id) => estimateOf(rowOf(view, id)))).toEqual([
+        "45m",
+        "2h",
+        "1h30m",
+        PLAN_WORDS.no_estimate,
+        PLAN_WORDS.no_estimate,
+      ])
+    );
+    expect(
+      ids.map((id) => {
+        const bar = shapeOf(rowOf(view, id), "[data-plan-bar]");
+        return bar === null ? rowOf(view, id).getAttribute("data-plan-reason") : bar.to - bar.from;
+      })
+    ).toEqual([45 * MINUTE, 120 * MINUTE, 90 * MINUTE, "no-estimate", "no-estimate"]);
+  } finally {
+    view.unmount();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// With both documents' blocks answered and the steps read out, the view draws no row - no task
+// drawn as one Legion never ran before Legion's runs are in - and its tree reads busy.
+test("with the blocks answered and the steps read out, the view draws no row and its tree is busy", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
+  const names = spyNames();
+  const view = renderSlot(slotClient({ steps: null }), issueRead());
+  try {
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
+    await settled();
+    expect(rowIds(view.container)).toEqual([]);
+    expect(view.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
+    expect(emptyTree(view)?.getAttribute("aria-busy")).toBe("true");
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+/** The steps read of Legion's run and of t1, each still running for the last hour. */
+function runningSteps(): IssueSteps {
+  const started = new Date(Date.now() - 60 * MINUTE).toISOString();
+  return {
+    issue: KEY,
+    tasks: [
+      {
+        needs: null,
+        steps: [stepRecord({ ended_at: null, id: "default-run", result: "", started_at: started })],
+        task: "default",
+      },
+      {
+        needs: null,
+        steps: [
+          stepRecord({ ended_at: null, id: "t1-run", result: "", started_at: started, task: "t1" }),
+        ],
+        task: "t1",
+      },
+    ],
+  };
+}
+
+// Check v-reads, R6: the steps read refused before it first answered draws a failed line of its
+// own, "Could not load Legion's runs.", with a Retry, over the chart; both documents' blocks have
+// answered, so it hides no row, and no row has an actual bar. Its Retry asks the steps read alone
+// again, and once that read answers the line leaves, and the actual bars and Legion's run are
+// drawn.
+test("a refused steps read draws its own line over the chart with no actual bar, and its Retry asks the steps read alone again", async () => {
+  setViewport(1440);
+  const again = Promise.withResolvers<IssueSteps>();
+  let stepsReads = 0;
+  const listSteps = spyOn(api, "listSteps").mockImplementation((() => {
+    stepsReads += 1;
+    return stepsReads === 1 ? Promise.reject(new Error("refused")) : again.promise;
+  }) as never);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const view = renderSlot(slotClient({ steps: null }), issueRead());
+  try {
+    const line = await waitFor(() => {
+      const found = view.container.querySelector('[data-plan-unreadable="steps"]');
+      if (found === null) throw new Error("the view says nothing of the refused steps read");
+      return found;
+    });
+    expect([line.querySelector("p")?.textContent, retryOf(view, "steps").textContent]).toEqual([
+      STATE_LINES.steps_unreadable,
+      CONTROL_LABELS.retry,
+    ]);
+    expect(view.container.querySelectorAll("[data-plan-unreadable]")).toHaveLength(1);
+    expect(
+      (line.compareDocumentPosition(
+        view.container.querySelector("[data-plan-chart]") ?? document.body
+      ) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+      "the steps read's line is not drawn over the chart"
+    ).toBe(true);
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+    expect(view.container.querySelectorAll("[data-plan-actual]")).toHaveLength(0);
+
+    await userEvent.click(retryOf(view, "steps"));
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(2));
+    await settled();
+    expect(listSteps.mock.calls).toEqual([[KEY], [KEY]]);
+    expect(blocks, "the Retry of the steps read read a document's blocks").not.toHaveBeenCalled();
+    expect(retryOf(view, "steps").getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => again.resolve(runningSteps()));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull()
+    );
+    await settled();
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t2"), "default"]);
+    expect(
+      [D("t1"), "default"].map(
+        (key) => chartRow(view, key).querySelectorAll("[data-plan-actual]").length
+      )
+    ).toEqual([1, 1]);
+    expect(chartRow(view, "default").querySelector("[data-node-words]")?.textContent).toBe(
+      PLAN_WORDS.legion_run
+    );
+    expect(view.container.contains(document.activeElement), "the focus left the view").toBe(true);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// Check v-reads: an issue that runs the default plan, with no plan task and a steps read that
+// holds Legion's task `default` alone, draws the switch and one row, Legion's run.
+test("an issue whose steps read holds only the task default draws the switch and one row, Legion's run", async () => {
+  setViewport(1440);
+  const names = spyNames();
+  const started = new Date(Date.now() - 60 * MINUTE).toISOString();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      steps: {
+        issue: KEY,
+        tasks: [
+          {
+            needs: null,
+            steps: [
+              stepRecord({ ended_at: null, id: "default-run", result: "", started_at: started }),
+            ],
+            task: "default",
+          },
+        ],
+      },
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(rowIds(view.container)).toEqual(["default"]));
+    expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(1);
+    const run = chartRow(view, "default");
+    expect([
+      run.querySelector("[data-node-words]")?.textContent,
+      shapeOf(run, "[data-plan-actual]")?.from,
+      estimateOf(run),
+    ]).toEqual([PLAN_WORDS.legion_run, Date.parse(started), PLAN_WORDS.no_estimate]);
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+  } finally {
+    view.unmount();
+    names.mockRestore();
+  }
+});
+
+// An issue with no plan task and a steps read with no task draws the empty line and no switch,
+// after the one steps read the view sends.
+test("an issue with no plan task and no Legion task draws the empty line and no switch, after one steps read", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(slotClient({ planBlocks: [], steps: null }), issueRead());
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+    expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
+    expect(listSteps.mock.calls).toEqual([[KEY]]);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// An address that names a task, with the steps read out: no row, and the view tells the stage
+// nothing; once the steps read answers, the rows are drawn, the task's row takes the focus, and
+// the view tells the stage it draws the task only then, with the task's row drawn.
+test("an address naming a task lands on its row once the steps read answers, and the view tells the stage only then", async () => {
+  setViewport(1440);
+  const steps = Promise.withResolvers<IssueSteps>();
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+  const names = spyNames();
+  const told: [boolean, boolean][] = [];
+  const view = renderSlot(
+    slotClient({ steps: null }),
+    issueRead(),
+    { path: `/issues/${KEY}/plan#b-t2`, route: { key: KEY, kind: "plan" } },
+    (drawn) => told.push([drawn, document.querySelector("[data-plan-bar-row]") !== null])
+  );
+  try {
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
+    await settled();
+    expect(rowIds(view.container)).toEqual([]);
+    expect(told, "the view told the stage before the steps read answered").toEqual([]);
+    await act(async () => steps.resolve(NO_STEPS));
+    await waitFor(() => expect(focusedRow()).toBe(D("t2")));
+    expect(told.length).toBeGreaterThan(0);
+    expect(told, "the view told the stage before its rows were drawn").toEqual(
+      told.map(() => [true, true])
+    );
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// Check v-reads, R4: the slot hands the body the issue's due date (`due_date`), which draws the
+// due mark at the end of that day on the reader's clock; an issue read with no due date draws
+// none.
+test("the issue's due date draws the due mark, and an issue with no due date draws none", async () => {
+  setViewport(1440);
+  const names = spyNames();
+  const view = renderSlot(slotClient(), { ...issueRead(), due_date: "2026-11-25" });
+  try {
+    const end = new Date(2026, 10, 26).toISOString();
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-plan-head] [data-plan-due]")?.getAttribute("data-at")
+      ).toBe(end)
+    );
+    expect(
+      [...rowOf(view, "t1").querySelectorAll("[data-plan-due]")].map((mark) =>
+        mark.getAttribute("data-at")
+      )
+    ).toEqual([end]);
+    view.redraw({ ...issueRead(), due_date: null });
+    await waitFor(() => expect(view.container.querySelectorAll("[data-plan-due]")).toHaveLength(0));
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+  } finally {
+    view.unmount();
+    names.mockRestore();
+  }
+});
+
+// A refresh that reaches the steps read - here one that names it exactly, as an event of the
+// issue that comes with a phase moving does (`changesSteps`) - starts the Steps tab's catch-up: a
+// read at once and again at 2 s. The view mounted over a steps read its cache holds sent none.
+test("a refresh that reaches the steps read asks it again at once, and again at the catch-up's 2 s", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient();
+  const view = renderSlot(client, issueRead());
+  try {
+    await waitFor(() => expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]));
+    expect(listSteps, "the view read the steps its cache held").not.toHaveBeenCalled();
+    await onFakeClock(async () => {
+      act(() => refreshQueries(client, [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }]));
+      await tick(0);
+      expect(listSteps).toHaveBeenCalledTimes(1);
+      await tick(2_000);
+      expect(listSteps).toHaveBeenCalledTimes(2);
+    });
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+/** The Plan view's hold on the steps read alone (`slots/view-plan.tsx`): its observer, never
+ *  enabled, and its catch-up, which reads once as it starts only where the read is unread. */
+function PlanStepsRead(): ReactNode {
+  useQuery({ ...issueStepsQuery(KEY), enabled: false, retry: false });
+  useStepsCatchUp(KEY, true, "once-if-unread");
+  return null;
+}
+
+// Every refresh that reaches the steps read - one naming it exactly, one naming every `["issue"]`
+// read by its prefix, and a refresh of the whole cache - starts the catch-up: a read at once and
+// at 2, 5, 15, 45, 120 and 300 s, and none after. The read the cache held is not read as the hold
+// starts.
+test("each refresh that reaches the steps read, exact, by a prefix or of the whole cache, starts the catch-up at 0, 2, 5, 15, 45, 120 and 300 s", async () => {
+  const refreshes: readonly (readonly RefreshTarget[] | undefined)[] = [
+    [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }],
+    [{ exact: false, queryKey: ["issue"] }],
+    undefined,
+  ];
+  for (const targets of refreshes) {
+    const which = targets === undefined ? "the whole cache" : JSON.stringify(targets);
+    const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(issueStepsQuery(KEY).queryKey, NO_STEPS);
+    try {
+      await onFakeClock(async () => {
+        const view = render(
+          <QueryClientProvider client={client}>
+            <PlanStepsRead />
+          </QueryClientProvider>
+        );
+        try {
+          await jump(0);
+          expect(
+            listSteps,
+            `${which}: the hold read the steps its cache held`
+          ).not.toHaveBeenCalled();
+          act(() => refreshQueries(client, targets));
+          await jump(0);
+          const reads = [listSteps.mock.calls.length];
+          for (const wait of [2_000, 3_000, 10_000, 30_000, 75_000, 180_000, 300_000]) {
+            await jump(wait);
+            reads.push(listSteps.mock.calls.length);
+          }
+          expect(reads, `${which}: the reads after the refresh`).toEqual([1, 2, 3, 4, 5, 6, 7, 7]);
+        } finally {
+          view.unmount();
+        }
+      });
+    } finally {
+      listSteps.mockRestore();
+    }
+  }
+});
+
+// The view's reads follow events, never the age of an answer: mounted again past the steps
+// read's 30 s of freshness with no event between, it sends no steps read and draws its rows as
+// before; nor does it read at 2, 5 or 15 s after the mount.
+test("the view mounted again past 30 s with no event between sends no steps read", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient({ steps: null });
+  client.setQueryDefaults(issueStepsQuery(KEY).queryKey, { staleTime: 30_000 });
+  try {
+    const first = renderSlot(client, issueRead());
+    try {
+      await waitFor(() => expect(rowIds(first.container)).toEqual([D("t1"), D("t2")]));
+      expect(listSteps).toHaveBeenCalledTimes(1);
+    } finally {
+      first.unmount();
+    }
+    await onFakeClock(async () => {
+      setSystemTime(new Date(Date.now() + 31_000));
+      const again = renderSlot(client, issueRead());
+      try {
+        await tick(0);
+        expect(rowIds(again.container)).toEqual([D("t1"), D("t2")]);
+        await tick(15_000);
+        expect(
+          listSteps,
+          "the view mounted again read the steps by their age"
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        again.unmount();
+      }
+    });
+  } finally {
+    setSystemTime();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// A refresh marked the steps read stale while the view was not mounted; the view mounted reads it
+// once, and starts no catch-up: no read at 2, 5 or 15 s after it.
+test("a steps read a refresh marked stale while the view was not mounted is read once as it mounts, with no catch-up", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient();
+  refreshQueries(client, [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }]);
+  expect(client.getQueryState(issueStepsQuery(KEY).queryKey)?.isInvalidated).toBe(true);
+  try {
+    await onFakeClock(async () => {
+      const view = renderSlot(client, issueRead());
+      try {
+        await tick(0);
+        expect(listSteps).toHaveBeenCalledTimes(1);
+        await tick(15_000);
+        expect(
+          listSteps,
+          "the view mounted over a stale read started a catch-up"
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    listSteps.mockRestore();
+    names.mockRestore();
   }
 });

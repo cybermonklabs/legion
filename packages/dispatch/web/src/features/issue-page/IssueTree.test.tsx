@@ -27,6 +27,7 @@ import {
 } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
@@ -36,6 +37,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
@@ -9626,6 +9628,13 @@ function renderAddressedBody(
   });
   seedBodyReads(client, { comments });
   for (const queryKey of unread) client.removeQueries({ queryKey });
+  // The issue's steps read the Plan view sends as it is drawn (`slots/view-plan.tsx`), answered
+  // with no Legion task.
+  answerRequests(
+    http.get("/api/v1/issues/:key/steps", ({ params }) =>
+      Response.json({ issue: params.key, tasks: [] })
+    )
+  );
   const held: { navigate?: NavigateFunction } = {};
   let drawn = issue;
   const draw = () => (
