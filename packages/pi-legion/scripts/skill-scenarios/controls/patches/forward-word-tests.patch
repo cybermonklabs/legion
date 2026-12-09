@@ -37,6 +37,20 @@ diff --git a/packages/daemon/internal/prompts/roles/core/tester.md b/packages/da
 @@ -12,2 +12,1 @@
 -- Reject checks that only read back authored prompt, skill or source wording, or assert fixed strings.
  - **Findings at once.** Send each finding that needs implementation to the implementer with the steps or command that show it. Use the shared neutral-cleanup procedure for a fix that changes no behaviour.
+diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
+--- a/packages/daemon/internal/prompts/roles/architect.md
++++ b/packages/daemon/internal/prompts/roles/architect.md
+@@ -29,2 +29,2 @@
+-- **A check only where it can show a real failure.** A check proves the outcome, not one method. Its `negative_control` names the failure that it shows. One model run is no check. Reject checks that only read back authored prompt, skill or source wording, or assert fixed strings. Write no check for each sentence, and no negative control for each clause. The steps to run a check go in the plan.
++- **A check only where it can show a real failure.** A check proves the outcome, not one method. Its `negative_control` names the failure that it shows. One model run is no check. Write no check for each sentence, and no negative control for each clause. The steps to run a check go in the plan.
+ - **A check that CI proves names its exact run.** In `ci_check`, name the check run of the job that runs the proof, as GitHub writes it. For a job of a called workflow, that is `<caller> / <job>`. Never name a roll-up, which can pass when the jobs that it did not select were skipped.
+diff --git a/packages/daemon/internal/prompts/roles/planner.md b/packages/daemon/internal/prompts/roles/planner.md
+--- a/packages/daemon/internal/prompts/roles/planner.md
++++ b/packages/daemon/internal/prompts/roles/planner.md
+@@ -12,2 +12,2 @@
+-  - **The tests.** First research which kinds of test most robustly prove this class of thing. Consider example tests, property-based tests, mutation testing of the tests, a model checked with TLA+, or a formal policy model. Then choose the test that proves each requirement, its level, where it runs and its cost in CI. Reject checks that only read back authored prompt, skill or source wording, or assert fixed strings. Each test is written before the code that it proves. A fixture retains only fields the code uses. Extend an existing test where it fits.
++  - **The tests.** First research which kinds of test most robustly prove this class of thing. Consider example tests, property-based tests, mutation testing of the tests, a model checked with TLA+, or a formal policy model. Then choose the test that proves each requirement, its level, where it runs and its cost in CI. Each test is written before the code that it proves. A fixture retains only fields the code uses. Extend an existing test where it fits.
+   - **The order.** Small tasks that each end in a passing state. Deliver the most value soonest with the least coordination. Retire the most risk first, in increments that each give something usable. Run them in parallel where nothing orders them. Use a sequence where parallel work would cost more in coordination and merges than it saves. A task needs another only when it uses that task's output or changes the same file.
 diff --git a/packages/pi-legion/agents/spec-reviewer.md b/packages/pi-legion/agents/spec-reviewer.md
 --- a/packages/pi-legion/agents/spec-reviewer.md
 +++ b/packages/pi-legion/agents/spec-reviewer.md
