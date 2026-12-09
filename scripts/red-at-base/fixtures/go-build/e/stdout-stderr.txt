@@ -1,0 +1,5 @@
+go: downloading example.com/absent v1.0.0
+# example.com/offline
+needs_download_e2e_test.go:8:2: module lookup disabled by GOPROXY=off
+FAIL	example.com/offline [setup failed]
+FAIL

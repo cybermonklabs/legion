@@ -1,7 +1,8 @@
-// Command go-verdict is scripts/red-at-base.sh's reader of one `go test -json` run, as that
-// script's header says: it takes the -run regex and the run's exit status, reads the stream on
-// stdin, writes the run's text to stderr and "<VERDICT><tab><what decided it>" to stdout. The
-// script builds it from a copy in its own directory under TMPDIR when its list holds a go line.
+// Command go-verdict reads one Go run for scripts/red-at-base.sh. Its json mode takes the -run
+// regex and exit status, reads go test -json on stdin, and writes the run's text to stderr.
+// Its build-log mode takes a build's subject and exit status and reads its plain log on stdin.
+// Both write "<VERDICT><tab><what decided it>" to stdout. A successful build-log writes nothing.
+// The script builds this helper under TMPDIR for lists that hold go or e2e lines.
 package main
 
 import (
@@ -126,6 +127,61 @@ func (sel selector) selects(name string) bool {
 
 var compileError = regexp.MustCompile(`^[^ \t#].*:[0-9]+:[0-9]+: `)
 
+// A filesystem refusal is environmental even when Go prefixes the operation with file:line:col.
+// Match the operation and errno, not a module name or a particular GOMODCACHE path. A missing
+// file, invalid import or other package-loading error is not a write refusal.
+var filesystemRefusal = regexp.MustCompile(`(?:^|: )(?:mkdir|open|creat|rename|write|remove|unlink|chmod|chown) .+: (?:read-only file system|permission denied|operation not permitted)$`)
+
+func unavailableBuild(out string) bool {
+	return strings.Contains(out, "GOPROXY=off") ||
+		strings.Contains(out, "toolchain not available") ||
+		filesystemRefusal.MatchString(out)
+}
+
+// buildFailure classifies only compiler/package-loader output, never output from a test.
+// Both JSON build events and an e2e driver's plain build log use these rules.
+func buildFailure(build []string, subject string) string {
+	for _, out := range build {
+		if unavailableBuild(out) {
+			return "NO-TEST\t" + subject + " cannot build in this environment: " + out
+		}
+	}
+	// A name declared twice can come from the base's copy of a test file the change renames.
+	// No list can exclude that file. The script removes committed deletions before building.
+	for _, out := range build {
+		if strings.Contains(out, "redeclared") || strings.Contains(out, "other declaration of") {
+			return "NO-TEST\t" + subject + " declares one name twice, which no list of files can avoid: " + out
+		}
+	}
+	for _, out := range build {
+		if compileError.MatchString(out) {
+			return "BUILD-FAILED\t" + out
+		}
+	}
+	for _, out := range build {
+		if out != "" && !strings.HasPrefix(out, "#") {
+			return "BUILD-FAILED\t" + out
+		}
+	}
+	return "BUILD-FAILED\tthe test build failed"
+}
+
+func buildLog(subject string, status int, stream io.Reader) string {
+	if status == 0 {
+		return ""
+	}
+	var build []string
+	scanner := bufio.NewScanner(stream)
+	scanner.Buffer(make([]byte, 0, 64<<10), 64<<20)
+	for scanner.Scan() {
+		build = append(build, scanner.Text())
+	}
+	if err := scanner.Err(); err != nil {
+		return "NO-TEST\tthe tool could not read the build's log: " + err.Error()
+	}
+	return buildFailure(build, subject)
+}
+
 func verdict(regex string, status int, stream io.Reader, text io.Writer) string {
 	var sel selector
 	for _, alternative := range splitRegexp(regex) {
@@ -158,7 +214,7 @@ func verdict(regex string, status int, stream io.Reader, text io.Writer) string 
 			if first == "" && strings.TrimSpace(line) != "" {
 				first = line
 			}
-			if offline == "" && strings.Contains(line, "GOPROXY=off") {
+			if offline == "" && unavailableBuild(line) {
 				offline = line
 			}
 			continue
@@ -166,11 +222,7 @@ func verdict(regex string, status int, stream io.Reader, text io.Writer) string 
 		switch e.Action {
 		case "build-output":
 			io.WriteString(text, e.Output)
-			out := strings.TrimRight(e.Output, "\n")
-			build = append(build, out)
-			if offline == "" && (strings.Contains(out, "GOPROXY=off") || strings.Contains(out, "toolchain not available")) {
-				offline = out
-			}
+			build = append(build, strings.TrimRight(e.Output, "\n"))
 		case "build-fail":
 			built = false
 		case "output":
@@ -214,31 +266,11 @@ func verdict(regex string, status int, stream io.Reader, text io.Writer) string 
 	if err := scanner.Err(); err != nil {
 		return "NO-TEST\tthe tool could not read the run's stream: " + err.Error()
 	}
-	if offline != "" && fail == "" && pass == "" {
-		return "NO-TEST\tthe build needs what the module cache does not hold, and the tool reads no network: " + offline
+	if offline != "" && len(started) == 0 && fail == "" && pass == "" {
+		return "NO-TEST\tthe build cannot run in this environment: " + offline
 	}
 	if !built {
-		// A name declared twice is no failure of the line's files: the base's own copy of a test
-		// file the change renames away declares it as well, and no list of files can leave that
-		// copy out. red-at-base.sh removes such a copy where the change's commits remove the file,
-		// and this guard reads what that leaves: a rename not committed, or a directory the line
-		// writes another way.
-		for _, out := range build {
-			if strings.Contains(out, "redeclared") || strings.Contains(out, "other declaration of") {
-				return "NO-TEST\tthe build declares one name twice, which no list of files can avoid: " + out
-			}
-		}
-		for _, out := range build {
-			if compileError.MatchString(out) {
-				return "BUILD-FAILED\t" + out
-			}
-		}
-		for _, out := range build {
-			if out != "" && !strings.HasPrefix(out, "#") {
-				return "BUILD-FAILED\t" + out
-			}
-		}
-		return "BUILD-FAILED\tthe test build failed"
+		return buildFailure(build, "the build")
 	}
 	if fail != "" {
 		return "RED\t" + fail
@@ -276,14 +308,23 @@ func verdict(regex string, status int, stream io.Reader, text io.Writer) string 
 }
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: go-verdict <regex> <exit status of go test> < <its -json stream>")
+	if len(os.Args) != 4 || (os.Args[1] != "json" && os.Args[1] != "build-log") {
+		fmt.Fprintln(os.Stderr, "usage: go-verdict json <regex> <exit status> < <go test -json stream>")
+		fmt.Fprintln(os.Stderr, "       go-verdict build-log <subject> <exit status> < <plain build log>")
 		os.Exit(2)
 	}
-	status, err := strconv.Atoi(os.Args[2])
+	status, err := strconv.Atoi(os.Args[3])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "go-verdict: the exit status is no number:", os.Args[2])
+		fmt.Fprintln(os.Stderr, "go-verdict: the exit status is no number:", os.Args[3])
 		os.Exit(2)
 	}
-	fmt.Println(verdict(os.Args[1], status, os.Stdin, os.Stderr))
+	var result string
+	if os.Args[1] == "json" {
+		result = verdict(os.Args[2], status, os.Stdin, os.Stderr)
+	} else {
+		result = buildLog(os.Args[2], status, os.Stdin)
+	}
+	if result != "" {
+		fmt.Println(result)
+	}
 }

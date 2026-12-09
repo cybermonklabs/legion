@@ -1,0 +1,191 @@
+{
+  "verdict_fields": "decoder_verdict and consumer_verdict are test expectations, not results observed during capture.",
+  "repository_stream_names": {"stdout.log": "stdout.txt", "stderr.log": "stderr.txt", "stdout-stderr.log": "stdout-stderr.txt"},
+  "source": {
+    "commit": "663e581e96a3420940940f1ba1816391390d5c28",
+    "tree": "ca0888b78ab490f68c516f587e847a8f709f8dd7",
+    "path": "scripts/red-at-base.test.sh",
+    "sha256": "7b83ea822f0ca25d614d3aa2a7ad1f1290845496e752a547182eeb87dbf6ef7b",
+    "unchanged_after_capture": true,
+    "literal_decoding": "The write helper at lines 91-94 emits the quoted body and one trailing newline. Ranges below refer to this immutable source, not current line numbers."
+  },
+  "go": {
+    "version": "go1.27.3",
+    "distribution": "https://go.dev/dl/go1.27.3.linux-amd64.tar.gz",
+    "archive_sha256": "65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40",
+    "host": "linux/amd64",
+    "target": "linux/amd64",
+    "CGO_ENABLED": "1 (official default, no override)"
+  },
+  "capture": {
+    "date": "2026-12-09",
+    "checkpoint_sha256": "187042968459024694e2ffa60ccff240cec4c107df6d0bba289f7abe0610cda4",
+    "cwd": "/scratch/controls",
+    "root": "/scratch/controls/capture",
+    "environment": {
+      "GOCACHE": "/scratch/controls/capture/gocache",
+      "GOPATH": "/scratch/controls/capture/gopath",
+      "GOFLAGS": "unset",
+      "GOMAXPROCS": "unset",
+      "GOTOOLCHAIN": "unset"
+    },
+    "rocache": "Empty dedicated read-only filesystem, reached through /scratch/controls/capture/rocache. Both UID 0 and UID 1000 mkdir probes returned errno 30, EROFS. Mode bits alone were not used.",
+    "writable_caches": "emptycache and missingcache started empty. emptycache was emptied again before e.",
+    "emptyproxy": "Empty directory exposed only through file:// for c.",
+    "streams": "The original stdout.log, stderr.log and stdout-stderr.log streams are stored under the repository_stream_names above because the repository ignores *.log. Their bytes, including trailing newlines, are unchanged. stdout-stderr is the received ordering, not a reconstruction. No capture header or path substitution is inserted into those bytes.",
+    "execution": "All nine direct-argv invocations completed without cancellation. No classifier or e2e script was run during capture."
+  },
+  "literals": {
+    "go.mod": {"lines": [101, 103], "bytes": 36, "sha256": "927a41cfd1951a02462ea0d717b302ac8848cc5fb521d32621fd0e49387a93b5"},
+    "calc/calc.go": {"lines": [109, 114], "bytes": 144, "sha256": "14feb23d71f7a6765e76851d0ffb927c5b43668938b4a7fc4365d4f9c115fcef"},
+    "calc/mul_test.go": {"lines": [331, 339], "bytes": 132, "sha256": "5bfc3444c205b56224428574782bf07f916696e241e627a4a15bec7417da7f5e"},
+    "e2edriver/driver.go": {"lines": [156, 158], "bytes": 53, "sha256": "029571d2694b2a62bf4d72ade8d4045e7dd68d5951b4d1d865d3dd5064035dea"},
+    "e2edriver/ready_e2e_test.go": {"lines": [159, 169], "bytes": 127, "sha256": "98d2ad8df9d0b084f7df7075d6e666c28dc878af5a020a74a0ff673075fad1c3"},
+    "e2edriver/fresh_e2e_test.go": {"lines": [591, 601], "bytes": 138, "sha256": "d77cdbd412ce55a8180ced34d428a9824044abd7806358ec7af078d3f6319333"},
+    "e2ebroken/broken.go": {"lines": [170, 172], "bytes": 47, "sha256": "f2b897892b65b3d464092e7a40e13ab5299f92414b78d6603c8db9d4c074971c"},
+    "e2ebroken/broken_e2e_test.go": {"lines": [173, 183], "bytes": 140, "sha256": "b6e13e4c7cf980173bc6970fc940b264987d1ca7d19a24c4708ccb8d20f87438"},
+    "offline/go.mod": {"lines": [439, 443], "bytes": 71, "sha256": "447a4496849f30e99f0c25a5c1dc22c560affbe58574cf00facfeb7148a0dac6"},
+    "offline/go.sum": {"lines": [444, 445], "bytes": 155, "sha256": "43352d54956ccd38a3254f3a98d211315dc4fb692e91d9ad94be7fb92c7349aa"},
+    "offline/offline_test.go": {"lines": [446, 458], "bytes": 170, "sha256": "f8fa7a30fa3af82bf7e90d4bfdefe5f049bce0b51b3cb0348e741c1358d596e4"}
+  },
+  "fixtures": {
+    "offline": {"literals": ["offline/go.mod", "offline/go.sum", "offline/offline_test.go"]},
+    "driver": {
+      "go.mod": "Exact copy of offline/go.mod",
+      "go.sum": "Exact copy of offline/go.sum",
+      "needs_download_e2e_test.go": {
+        "from": "offline/offline_test.go",
+        "prefix": "//go:build e2e\n\n",
+        "bytes": 186,
+        "sha256": "68aef74c4477d002cdf6579019e97c4fefc5951b16607609df1faf4a819bb04e"
+      }
+    },
+    "controls/go-source-error": {"literals": ["go.mod", "calc/calc.go", "calc/mul_test.go"], "note": "The renamed neg_test.go is excluded, matching the consumer's committed deletion."},
+    "controls/e2e-positive": {"literals": ["go.mod", "e2edriver/driver.go", "e2edriver/ready_e2e_test.go"]},
+    "controls/e2e-source-error": {"literals": ["go.mod", "e2edriver/driver.go", "e2edriver/ready_e2e_test.go", "e2edriver/fresh_e2e_test.go"]},
+    "controls/e2e-broken-base": {"literals": ["go.mod", "e2ebroken/broken.go", "e2ebroken/broken_e2e_test.go"]}
+  },
+  "cases": [
+    {
+      "id": "a",
+      "fixture": "offline",
+      "argv": ["env", "GOWORK=off", "GOPROXY=off", "GOMODCACHE=/scratch/controls/capture/rocache", "go", "-C", "/scratch/controls/capture/offline", "test", "-json", "-run", "^TestNeedsADownload$", "."],
+      "exit": 1,
+      "completion": "completed",
+      "decoder_verdict": "NO-TEST",
+      "original_streams": {
+        "stdout.log": {"bytes": 711, "sha256": "775fbccd895521ba97134626ef08afaf8c22cb833cc8ebf738fc154141e30f01"},
+        "stderr.log": {"bytes": 42, "sha256": "7e51f561a8b64314d1b2127cc2eb2cf44089fa66cfac0e18d980dcdb335c6b1e"},
+        "stdout-stderr.log": {"bytes": 753, "sha256": "fd98b0b01a3c0d9a89be693bae85ac20de5979ece46af1409c6b2596f55a3700"}
+      }
+    },
+    {
+      "id": "b",
+      "fixture": "offline",
+      "argv": ["env", "GOWORK=off", "GOPROXY=off", "GOMODCACHE=/scratch/controls/capture/emptycache", "go", "-C", "/scratch/controls/capture/offline", "test", "-json", "-run", "^TestNeedsADownload$", "."],
+      "exit": 1,
+      "completion": "completed",
+      "decoder_verdict": "NO-TEST",
+      "original_streams": {
+        "stdout.log": {"bytes": 680, "sha256": "903f37a25db9ab110d9011ea745b5dc6114609d4db343df3a71752fb480e828b"},
+        "stderr.log": {"bytes": 42, "sha256": "7e51f561a8b64314d1b2127cc2eb2cf44089fa66cfac0e18d980dcdb335c6b1e"},
+        "stdout-stderr.log": {"bytes": 722, "sha256": "e336ac8b89ebb0fa4bfa1b561dee9ceda4b4c6133b055d1d3879ae76c18307d1"}
+      }
+    },
+    {
+      "id": "c",
+      "fixture": "offline",
+      "argv": ["env", "GOWORK=off", "GOPROXY=file:///scratch/controls/capture/emptyproxy", "GOMODCACHE=/scratch/controls/capture/missingcache", "go", "-C", "/scratch/controls/capture/offline", "test", "-json", "-run", "^TestNeedsADownload$", "."],
+      "exit": 1,
+      "completion": "completed",
+      "decoder_verdict": "BUILD-FAILED",
+      "note": "An ordinary missing-module/load error, despite the setup-failed frame.",
+      "original_streams": {
+        "stdout.log": {"bytes": 781, "sha256": "713d2c64070dbe5226a490d9e97500dd175aa293489e2445790bbc65a4908d21"},
+        "stderr.log": {"bytes": 42, "sha256": "7e51f561a8b64314d1b2127cc2eb2cf44089fa66cfac0e18d980dcdb335c6b1e"},
+        "stdout-stderr.log": {"bytes": 823, "sha256": "614ff566a83e5342b791d5c175fa7034b93ed00882fa1e612097aa49107c34d2"}
+      }
+    },
+    {
+      "id": "d",
+      "fixture": "driver",
+      "argv": ["env", "GOWORK=off", "GOPROXY=off", "GOMODCACHE=/scratch/controls/capture/rocache", "go", "-C", "/scratch/controls/capture/driver", "test", "-c", "-tags", "e2e", "-o", "/scratch/controls/capture/driver.test", "."],
+      "exit": 1,
+      "completion": "completed",
+      "decoder_verdict": "NO-TEST",
+      "original_streams": {
+        "stdout.log": {"bytes": 45, "sha256": "8ccc355c73d2d47100c1996b7652845f9651cf2c92db213c01b5c06f30f040c6"},
+        "stderr.log": {"bytes": 165, "sha256": "c3db455a05949e9482458f6da316a83098ac6534cfcca2fe06439729d9fa5f32"},
+        "stdout-stderr.log": {"bytes": 210, "sha256": "196fde7b67d3ef3a90867cab354c8969ab9575d5bbe4c14fe06d0e9e2fcf4414"}
+      }
+    },
+    {
+      "id": "e",
+      "fixture": "driver",
+      "argv": ["env", "GOWORK=off", "GOPROXY=off", "GOMODCACHE=/scratch/controls/capture/emptycache", "go", "-C", "/scratch/controls/capture/driver", "test", "-c", "-tags", "e2e", "-o", "/scratch/controls/capture/driver.test", "."],
+      "exit": 1,
+      "completion": "completed",
+      "decoder_verdict": "NO-TEST",
+      "original_streams": {
+        "stdout.log": {"bytes": 45, "sha256": "8ccc355c73d2d47100c1996b7652845f9651cf2c92db213c01b5c06f30f040c6"},
+        "stderr.log": {"bytes": 134, "sha256": "8e7df8c08cde948928712bb4614fb009df00a855ed2bd7e08286ff3f9d3fd00e"},
+        "stdout-stderr.log": {"bytes": 179, "sha256": "d18962e0633892fc0545b09223772c2a4ac309a4d3ae5de3b9228a359db261f9"}
+      }
+    },
+    {
+      "id": "go-source-error",
+      "fixture": "controls/go-source-error",
+      "argv": ["env", "GOWORK=off", "GOPROXY=off", "GOMODCACHE=/scratch/controls/capture/rocache", "go", "-C", "/scratch/controls/capture/controls/go-source-error/calc", "test", "-json", "-count=1", "-run", "^TestMulOfTwoAndThree$", "."],
+      "exit": 1,
+      "completion": "completed",
+      "decoder_verdict": "BUILD-FAILED",
+      "original_streams": {
+        "stdout.log": {"bytes": 863, "sha256": "b4c3769a3c0c8d57927e13887616b5336987d15e533b40f663045a5d8b7156f7"},
+        "stderr.log": {"bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        "stdout-stderr.log": {"bytes": 863, "sha256": "b4c3769a3c0c8d57927e13887616b5336987d15e533b40f663045a5d8b7156f7"}
+      }
+    },
+    {
+      "id": "e2e-positive",
+      "fixture": "controls/e2e-positive",
+      "argv": ["env", "GOWORK=off", "GOPROXY=off", "GOMODCACHE=/scratch/controls/capture/rocache", "go", "-C", "/scratch/controls/capture/controls/e2e-positive/e2edriver", "test", "-c", "-tags", "e2e", "-gcflags=-e", "-o", "/dev/null", "."],
+      "exit": 0,
+      "completion": "completed",
+      "decoder_verdict": null,
+      "note": "Successful compile only. The consumer must run the script to get a line verdict.",
+      "original_streams": {
+        "stdout.log": {"bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        "stderr.log": {"bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        "stdout-stderr.log": {"bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+      }
+    },
+    {
+      "id": "e2e-source-error",
+      "fixture": "controls/e2e-source-error",
+      "argv": ["env", "GOWORK=off", "GOPROXY=off", "GOMODCACHE=/scratch/controls/capture/rocache", "go", "-C", "/scratch/controls/capture/controls/e2e-source-error/e2edriver", "test", "-c", "-tags", "e2e", "-gcflags=-e", "-o", "/dev/null", "."],
+      "exit": 1,
+      "completion": "completed",
+      "decoder_verdict": "BUILD-FAILED",
+      "original_streams": {
+        "stdout.log": {"bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        "stderr.log": {"bytes": 111, "sha256": "73e8eb66388fe9d7c16e68e1af606c3ddb7461d4fcbc7d9426828f68691ab86e"},
+        "stdout-stderr.log": {"bytes": 111, "sha256": "73e8eb66388fe9d7c16e68e1af606c3ddb7461d4fcbc7d9426828f68691ab86e"}
+      }
+    },
+    {
+      "id": "e2e-broken-base",
+      "fixture": "controls/e2e-broken-base",
+      "argv": ["env", "GOWORK=off", "GOPROXY=off", "GOMODCACHE=/scratch/controls/capture/rocache", "go", "-C", "/scratch/controls/capture/controls/e2e-broken-base/e2ebroken", "test", "-c", "-tags", "e2e", "-o", "/dev/null", "."],
+      "exit": 1,
+      "completion": "completed",
+      "decoder_verdict": "BUILD-FAILED",
+      "consumer_verdict": "NO-TEST",
+      "note": "The raw compiler error is not a line-induced failure. The consumer's existing pre-copy base check must refuse this line as NO-TEST, without reaching the post-copy driver classifier.",
+      "original_streams": {
+        "stdout.log": {"bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        "stderr.log": {"bytes": 112, "sha256": "75cd06908040a6f9733bc3bc69ce8586df09eb63de0fc7337c587aa1c9f85f82"},
+        "stdout-stderr.log": {"bytes": 112, "sha256": "75cd06908040a6f9733bc3bc69ce8586df09eb63de0fc7337c587aa1c9f85f82"}
+      }
+    }
+  ]
+}

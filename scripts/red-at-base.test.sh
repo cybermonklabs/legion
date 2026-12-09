@@ -21,7 +21,8 @@
 #   checkout, a case that passes, a case the script does not have, two cases in one line, a case
 #   that skips, one that prints its start and no result, one that dies after its start, a driver
 #   that the line's Go file keeps from building at the base, a base whose own driver does not
-#   build, and a driver that builds after the copy) and cmd (a script that reads the base and exits
+#   build, a driver that builds after the copy, and unavailable-dependency drivers under private
+#   writable and inherited read-only caches) and cmd (a script that reads the base and exits
 #   non-zero, a command that exits 0, a command and a directory the base lacks, a script the line
 #   does not copy, an interpreter that is not there, an interpreter the line's own file lacks, a
 #   command that exits 127 itself, a script bash finds on PATH, the line's own TMPDIR, a bash
@@ -45,6 +46,10 @@
 #   cmd line with no field -- and one with no command after it; a TMPDIR inside the checkout is
 #   refused before any test runs, and a file named through a symlink of the base that leads out of
 #   the worktree is refused mid-run, after the lines before it have printed.
+# - genuine captured Go JSON and plain build logs exercise the shared decoder, retaining source
+#   errors as BUILD-FAILED and filesystem/offline refusals as NO-TEST;
+# - only the offline-policy fixtures get private empty writable GOMODCACHE directories, to reach
+#   GOPROXY=off. Other cases inherit the caller's module cache, which Bazel mounts read-only.
 set -euo pipefail
 
 # Hermetic: the developer's global and system git configuration (commit.gpgsign, core.hooksPath)
@@ -179,6 +184,26 @@ import "testing"
 func TestThree(t *testing.T) {
 	if Three() != 3 {
 		t.Fatal("three is not three")
+	}
+}'
+# This separate driver builds at the base without an external dependency. The line later copies
+# a module requirement and the captured unavailable-dependency test into it, so a refusal must
+# come from the post-copy driver check, not the base preflight.
+write e2eoffline/go.mod 'module example.com/offline
+
+go 1.22'
+write e2eoffline/driver.go 'package offline
+
+func Ready() bool { return true }'
+write e2eoffline/ready_e2e_test.go '//go:build e2e
+
+package offline
+
+import "testing"
+
+func TestReady(t *testing.T) {
+	if !Ready() {
+		t.Fatal("not ready")
 	}
 }'
 # Programs of the base exercise PATH lookup, a failed exec, and the command's own exit status.
@@ -401,8 +426,22 @@ import (
 func TestLoggedTranscript(t *testing.T) {
 	fmt.Println("--- FAIL: ExampleNestedProcess (0.00s)")
 	fmt.Println("--- FAIL: TestLoggedTranscript (0.00s)")
+	fmt.Println("offline_test.go:6:2: mkdir /module-cache/cache: read-only file system")
+	fmt.Println("offline_test.go:6:2: open /module-cache/cache/download/dependency.lock: permission denied")
+	fmt.Println("offline_test.go:6:2: module lookup disabled by GOPROXY=off")
+	fmt.Println("go: toolchain not available")
 	if Neg(1) != -1 {
 		t.Fatal("Neg(1) is not -1")
+	}
+}
+
+func TestFailingLoggedTranscript(t *testing.T) {
+	fmt.Println("offline_test.go:6:2: mkdir /module-cache/cache: read-only file system")
+	fmt.Println("offline_test.go:6:2: open /module-cache/cache/download/dependency.lock: permission denied")
+	fmt.Println("offline_test.go:6:2: module lookup disabled by GOPROXY=off")
+	fmt.Println("go: toolchain not available")
+	if Add(2, 2) != 4 {
+		t.Fatal("Add(2, 2) is not 4")
 	}
 }'
 # An untagged test, new beside the base's tagged files, and a test in a package the base lacks.
@@ -434,8 +473,9 @@ func TestFreshPackageReadsTwo(t *testing.T) {
 		t.Fatalf("version.txt holds %q (%v)", version, err)
 	}
 }'
-# A module of its own whose test needs a module nobody downloaded: its go.sum names the module, so
-# the build asks for the download that GOPROXY=off refuses, and the line reads no test.
+# A module of its own whose test needs a module nobody downloaded. Its go.sum lets Go try the
+# module lookup. A private writable cache reaches GOPROXY=off; the inherited read-only cache can
+# refuse the write first. Both mean no test ran, not a source error at the base.
 write offline/go.mod 'module example.com/offline
 
 go 1.22
@@ -456,6 +496,14 @@ func TestNeedsADownload(t *testing.T) {
 		t.Fatal("the answer is not 42")
 	}
 }'
+# The e2e consumer uses the same dependency and test body as the genuine driver capture, adding
+# only the e2e build tag. The base has a buildable driver before these files are copied.
+cp -- "${repo}/offline/go.mod" "${repo}/e2eoffline/go.mod"
+cp -- "${repo}/offline/go.sum" "${repo}/e2eoffline/go.sum"
+{
+  printf '//go:build e2e\n\n'
+  cat "${repo}/offline/offline_test.go"
+} >"${repo}/e2eoffline/needs_download_e2e_test.go"
 # A module of its own that the base's go.work does not list, and a test of it that the base fails.
 write apart/go.mod 'module example.com/apart
 
@@ -620,13 +668,16 @@ write scripts/e2e/scratch-driver.sh '#!/usr/bin/env bash
 # The cases of SCRATCH_DRIVER_E2E_CASES, commas between them, each run by the e2e test binary of its
 # package, which the script builds before the case starts.
 set -euo pipefail
+[[ -z ${RED_AT_BASE_TEST_MARK:-} ]] || : >"$RED_AT_BASE_TEST_MARK"
 root=$(git rev-parse --show-toplevel)
 work=$(mktemp -d "${TMPDIR:-/tmp}/scratch-driver.XXXXXX")
 trap '"'"'rm -rf -- "$work"'"'"' EXIT
 for case in ${SCRATCH_DRIVER_E2E_CASES//,/ }; do
+  test="Test${case^}"
   case $case in
   fresh | ready) package=e2edriver ;;
   broken) package=e2ebroken ;;
+  needs-download) package=e2eoffline; test=TestNeedsADownload ;;
   *)
     echo "scratch-driver.sh: no case is named $case" >&2
     exit 2
@@ -637,7 +688,7 @@ for case in ${SCRATCH_DRIVER_E2E_CASES//,/ }; do
     exit 1
   }
   echo "== $case"
-  "$work/driver" -test.count=1 -test.run "^Test${case^}\$" || {
+  "$work/driver" -test.count=1 -test.run "^${test}\$" || {
     echo "FAIL $case: the driver failed"
     exit 1
   }
@@ -864,6 +915,47 @@ expect_nothing_left() {
     fail "the checkout changed: $(diff <(printf '%s\n' "$checkout_before") <(snapshot) | head -n 5 | tr '\n' ' ')"
 }
 
+# ---- genuine decoder fixtures --------------------------------------------------------------------
+# Build the actual helper from a writable source copy, as the tool does. The data retains each
+# original stream, without headers or rewritten paths; provenance.json records their commands,
+# source identities, exit statuses and hashes.
+readonly captured_builds="${project_root}/scripts/red-at-base/fixtures/go-build"
+readonly decoder_module="${scratch}/decoder-module"
+readonly decoder="${scratch}/go-verdict"
+cp -R -- "${project_root}/scripts/red-at-base" "$decoder_module"
+env -u GOFLAGS GOWORK=off GOTOOLCHAIN=local GOPROXY=off \
+  go -C "$decoder_module" build -o "$decoder" ./go-verdict
+
+# captured_verdict <id> <verdict or empty> <diagnostic text> <helper argument>...:
+# replay the received-order log, not a reconstructed or expected compiler message.
+captured_verdict() {
+  local id=$1 expected=$2 diagnostic=$3
+  shift 3
+  case_name="captured Go build: $id"
+  status=0
+  output="$("$decoder" "$@" <"${captured_builds}/${id}/stdout-stderr.txt" 2>"${scratch}/err")" || status=$?
+  show
+  expect_status 0
+  if [[ -z $expected ]]; then
+    [[ -z $output ]] || fail "expected no failure verdict for the successful build, got \"$output\""
+  else
+    [[ $output == "$expected"$'\t'* ]] || fail "expected $expected, got \"$output\""
+    [[ $output == *"$diagnostic"* ]] || fail "expected the actual diagnostic \"$diagnostic\", got \"$output\""
+  fi
+}
+
+captured_verdict a NO-TEST 'read-only file system' json '^TestNeedsADownload$' 1
+captured_verdict b NO-TEST 'GOPROXY=off' json '^TestNeedsADownload$' 1
+captured_verdict c BUILD-FAILED 'no such file or directory' json '^TestNeedsADownload$' 1
+captured_verdict d NO-TEST 'read-only file system' build-log 'the captured driver' 1
+captured_verdict e NO-TEST 'GOPROXY=off' build-log 'the captured driver' 1
+captured_verdict go-source-error BUILD-FAILED 'undefined: Mul' json '^TestMulOfTwoAndThree$' 1
+captured_verdict e2e-positive '' '' build-log 'the captured driver' 0
+captured_verdict e2e-source-error BUILD-FAILED 'undefined: Fresh' build-log 'the captured driver' 1
+# These are genuine compiler-error bytes, not a line verdict. The e2ebroken consumer below must
+# still report NO-TEST: its pre-copy base check refuses the line before check_line_driver runs.
+captured_verdict e2e-broken-base BUILD-FAILED 'undefined: Three' build-log 'the captured base build' 1
+
 # ---- the controls pass in the checkout -----------------------------------------------------------------
 # A line that must read red at the base proves the tool right only if its test passes at the change,
 # so the base and not the test is what fails. Each test below runs in the checkout first.
@@ -917,6 +1009,9 @@ expect_verdict 3 NO-TEST 'no tests to run'
 expect_nothing_left
 
 case_name='go: each verdict of a go line'
+# The offline-policy row must reach the proxy refusal rather than the sandbox's cache write
+# refusal. This empty writable cache belongs only to this fixture run, never the inherited cache.
+mkdir -- "${scratch}/offline-policy-cache"
 run_tool "$(list go \
   'go calc ^TestMulOfTwoAndThree$ calc/mul_test.go' \
   'go calc ^TestNeedsADatabase$ calc/skip_test.go' \
@@ -936,7 +1031,7 @@ run_tool "$(list go \
   "go calc ^TestUnicode\$/^a${nbsp}b\$ calc/unicode_test.go" \
   'go calc ^TestExitsInsideItself$ calc/exit_test.go' \
   'go offline ^TestNeedsADownload$ offline/go.mod offline/go.sum offline/offline_test.go' \
-  'go apart ^TestApartReadsTwo$ apart/go.mod apart/apart_test.go')"
+  'go apart ^TestApartReadsTwo$ apart/go.mod apart/apart_test.go')" GOMODCACHE="${scratch}/offline-policy-cache"
 expect_status 1
 expect_lines 19
 expect_verdict 1 BUILD-FAILED 'undefined: Mul'
@@ -972,6 +1067,24 @@ expect_verdict 17 RED 'TestExitsInsideItself started and did not end'
 expect_verdict 18 NO-TEST 'GOPROXY=off'
 # The base's go.work does not list this module, and the tool reads each module's own go.mod.
 expect_verdict 19 RED 'TestApartReadsTwo'
+expect_nothing_left
+
+case_name='go: a single unavailable-dependency line inherits the read-only module cache and cannot read all-red'
+run_tool "$(list offline-inherited \
+  'go offline ^TestNeedsADownload$ offline/go.mod offline/go.sum offline/offline_test.go')"
+expect_status 1
+expect_lines 1
+expect_verdict 1 NO-TEST 'offline_test.go:'
+expect_nothing_left
+
+case_name='go: selected-test output that looks like build diagnostics is still a test result'
+run_tool "$(list diagnostic-output \
+  'go calc ^TestLoggedTranscript$ calc/transcript_test.go' \
+  'go calc ^TestFailingLoggedTranscript$ calc/transcript_test.go')"
+expect_status 1
+expect_lines 2
+expect_verdict 1 GREEN '--- PASS: TestLoggedTranscript'
+expect_verdict 2 RED '--- FAIL: TestFailingLoggedTranscript'
 expect_nothing_left
 
 case_name='go: a test added to a file the change renames reads no red'
@@ -1231,6 +1344,28 @@ expect_verdict 2 NO-TEST 'does not build in e2ebroken with -tags e2e'
 # A driver that builds after the copy runs the script, and the case decides.
 expect_verdict 3 GREEN 'ok ready'
 expect_nothing_left
+
+# No GOMODCACHE argument is supplied for the inherited row. Bazel makes that shared cache
+# read-only. Only the other offline-policy fixture gets an empty private writable cache.
+for cache_kind in inherited private; do
+  case_name="e2e: an unavailable post-copy driver with the $cache_kind module cache never starts the script"
+  cache_environment=()
+  if [[ $cache_kind == private ]]; then
+    mkdir -- "${scratch}/offline-driver-cache"
+    cache_environment+=("GOMODCACHE=${scratch}/offline-driver-cache")
+  fi
+  driver_mark="${scratch}/unavailable-driver-${cache_kind}.mark"
+  run_tool "$(list "e2e-unavailable-${cache_kind}" \
+    'e2e scripts/e2e/scratch-driver.sh needs-download scripts/e2e/scratch-driver.sh e2eoffline/go.mod e2eoffline/go.sum e2eoffline/needs_download_e2e_test.go')" \
+    "RED_AT_BASE_TEST_MARK=$driver_mark" "${cache_environment[@]}"
+  expect_status 1
+  expect_lines 1
+  # The base has no needs_download_e2e_test.go. Quoting that file proves this is the post-copy
+  # refusal, not an older pre-copy failure. The script records its start before building anything.
+  expect_verdict 1 NO-TEST 'needs_download_e2e_test.go:'
+  [[ ! -e $driver_mark ]] || fail 'the script started despite an unavailable driver'
+  expect_nothing_left
+done
 
 case_name='a list of red lines, a BUILD-FAILED among them, exits 0; comments and blank lines are passed over'
 run_tool "$(list red \

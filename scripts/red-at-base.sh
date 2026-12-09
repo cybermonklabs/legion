@@ -66,15 +66,17 @@
 #          go -C <dir> test -json -count=1 -run <regex> .
 #        and the tool reads go's stream of events, in which each result is an event of its own,
 #        apart from what a test prints: a test that prints "--- FAIL: X" and passes reads as passed.
-#        Its reader of the stream is a Go program of its own (scripts/red-at-base/go-verdict), which
-#        it builds once, before the first line runs, when the list holds a go line.
+#        Its reader of the stream is a Go program of its own (scripts/red-at-base/go-verdict).
+#        The tool builds it once, when a go line or an e2e driver needs it.
 #        Before it copies the files, the tool asks go list which Go files the base builds in <dir>.
 #        When the base builds one there, the tool builds the base package's test binary (go test
 #        -c), and a base that does not build there reads NO-TEST, so that a build that fails after
 #        the copy is the failure of the line's files. When it builds none, because <dir> is new or a
 #        build constraint leaves out each of its files, the line's files are the whole package.
-#        A build of the run that fails is BUILD-FAILED. Otherwise only the results of the tests the
-#        regex selects count. The regex is read as the testing package reads it: split at each / and
+#        A source or package-loading error in the copied files is BUILD-FAILED. An explicit
+#        offline/toolchain refusal or an environmental filesystem write refusal is NO-TEST, even
+#        when Go prefixes it with file:line:col. Otherwise only the tests the regex selects
+#        count. The regex is read as the testing package reads it: split at each / and
 #        | outside [] and (), into alternatives of one pattern for each level of a test's name, and
 #        each pattern rewritten as the testing package rewrites names (each blank, U+00A0 among
 #        them, becomes _, and an unprintable character its Go escape). A test is selected when its
@@ -114,10 +116,12 @@
 #        each directory that holds a Go file of the line: before the copy, where the base builds a
 #        Go file there with the tag e2e, it builds the base's own driver, and a base whose driver
 #        does not build there without the line's files makes the line NO-TEST, as a go line's
-#        does; after the copy, a driver that does not build is the failure of the line's files,
-#        BUILD-FAILED, and the script does not run. That line names what the base lacks, as go's
-#        errors name it (undefined: <name>, <type> has no field or method <name>, unknown field
-#        <name> of <type>), and go's first error. A driver that builds runs the script, and its
+#        does; after the copy, a source or package-loading error is BUILD-FAILED, and the script
+#        does not run. As for a go line, explicit offline/toolchain and environmental filesystem
+#        write refusals are NO-TEST instead. The same Go helper classifies both builds.
+#        A BUILD-FAILED line names what the base lacks, as go's errors name it (undefined: <name>,
+#        <type> has no field or method <name>, unknown field <name> of <type>), and go's first error.
+#        A driver that builds runs the script, and its
 #        cases decide. A line with no Go file has no driver to build, and only its cases decide.
 #   cmd  a command: its words are what follows the field --, run as they are, with no shell, in
 #        <dir> of the worktree, after the line's files are copied. <name> names the line and
@@ -145,6 +149,9 @@
 # tool needs no network - a module the module cache does not hold fails the run (NO-TEST) instead
 # of a download, and bun runs with --no-install - and go reads each module's own go.mod, so that a
 # package of a module no go.work lists builds as well as one of a module a go.work lists.
+# GOMODCACHE is inherited unchanged, including a sandbox's read-only module cache. Only offline
+# policy fixtures in scripts/red-at-base.test.sh supply private writable caches under their own
+# scratch directory, to exercise GOPROXY=off rather than a filesystem refusal.
 # The tool's two Go programs, each a directory of scripts/red-at-base beside it (a module of their
 # own, which no Go workspace of the repository lists), are built from a copy in the tool's own
 # directory with the caller's GOCACHE, and with no GOFLAGS, GOWORK off and no switch of toolchain
@@ -499,8 +506,8 @@ first_error() {
 }
 
 # The tool's Go programs, each built the first time a line needs it, into the tool's own directory
-# from a copy of their module there: go-verdict, the reader of go's stream, and command-launch, the
-# launcher of a cmd line's command, as the header says.
+# from a copy of their module there: go-verdict, the JSON/build-log classifier, and command-launch,
+# the launcher of a cmd line's command, as the header says.
 readonly programs="${tmp}/programs"
 readonly go_reader="${programs}/bin/go-verdict"
 readonly command_launcher="${programs}/bin/command-launch"
@@ -581,22 +588,27 @@ missing_symbols() {
     END { print out }' "$log"
 }
 
-# check_line_driver <dir>: result set to BUILD-FAILED when the e2e driver in dir, the package's test
-# binary with the tag e2e, does not build with the line's files copied in; every error is printed
-# (-gcflags=-e), so that the line names all the base lacks. A build that says a name is redeclared
-# is NO-TEST instead, since no list of files can avoid that error (the header's "What the change
-# removed").
+# check_line_driver <dir>: classify a failed post-copy e2e driver build with the same Go helper
+# as a go line. Environmental refusals and duplicate declarations are NO-TEST. Source/load errors
+# are BUILD-FAILED. Every compiler error is printed (-gcflags=-e), so the line names all the base
+# lacks, and the script runs only when every driver builds.
 check_line_driver() {
-  local dir=$1 lacks
+  local dir=$1 lacks classified
+  [[ -x $go_reader ]] || build_program go-verdict "Go build classifier"
   run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c -tags e2e -gcflags=-e -o /dev/null .
   ((status != 0)) || return 0
-  if grep -q -E 'redeclared|other declaration of' -- "$log"; then
-    result="NO-TEST"$'\t'"the e2e driver in $dir declares one name twice, which no list of files can avoid: $(first_error)"
+  classified="$("$go_reader" build-log "the e2e driver in $dir" "$status" <"$log")" || classified=''
+  if [[ -z $classified ]]; then
+    result="NO-TEST"$'\t'"the tool could not read the e2e driver build log in $dir"
+    return 0
+  fi
+  if [[ $classified != BUILD-FAILED$'\t'* ]]; then
+    result=$classified
     return 0
   fi
   lacks="$(missing_symbols)"
   ((${#lacks} <= 600)) || lacks="${lacks:0:600}..."
-  result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
+  result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: ${classified#*$'\t'}"
 }
 
 # bun_verdict <exit status>: "<VERDICT><tab><what decided it>" for a bun test run of one file, read
@@ -762,7 +774,7 @@ command_verdict() {
 echo "red-at-base.sh: ${#kinds[@]} lines of $list, at the base $base ($base_commit), from the checkout $repo" >&2
 for kind in "${kinds[@]}"; do
   case $kind in
-  go) [[ -x $go_reader ]] || build_program go-verdict "reader of go test's stream" ;;
+  go) [[ -x $go_reader ]] || build_program go-verdict "Go event reader and build classifier" ;;
   cmd) [[ -x $command_launcher ]] || build_program command-launch "command launcher" ;;
   esac
 done
@@ -801,7 +813,7 @@ for i in "${!kinds[@]}"; do
     go)
       run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
       # The reader writes the run's text to stderr, and its verdict to stdout.
-      result="$("$go_reader" "$test" "$status" <"$log")" || result=''
+      result="$("$go_reader" json "$test" "$status" <"$log")" || result=''
       echo "   exit $status" >&2
       ;;
     bun)

@@ -1,0 +1,5 @@
+go: downloading example.com/absent v1.0.0
+# example.com/offline
+needs_download_e2e_test.go:8:2: mkdir /scratch/controls/capture/rocache/cache: read-only file system
+FAIL	example.com/offline [setup failed]
+FAIL

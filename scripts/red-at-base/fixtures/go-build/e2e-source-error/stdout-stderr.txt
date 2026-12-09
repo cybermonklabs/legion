@@ -1,0 +1,2 @@
+# example.com/scratch/e2edriver [example.com/scratch/e2edriver.test]
+./fresh_e2e_test.go:8:5: undefined: Fresh

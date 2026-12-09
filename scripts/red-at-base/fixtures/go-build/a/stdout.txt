@@ -1,0 +1,6 @@
+{"ImportPath":"example.com/absent","Action":"build-output","Output":"# example.com/offline\n"}
+{"ImportPath":"example.com/absent","Action":"build-output","Output":"offline_test.go:6:2: mkdir /scratch/controls/capture/rocache/cache: read-only file system\n"}
+{"ImportPath":"example.com/absent","Action":"build-fail"}
+{"Time":"2026-12-09T02:31:37.237512716Z","Action":"start","Package":"example.com/offline"}
+{"Time":"2026-12-09T02:31:37.237653849Z","Action":"output","Package":"example.com/offline","Output":"FAIL\texample.com/offline [setup failed]\n","OutputType":"frame"}
+{"Time":"2026-12-09T02:31:37.237694456Z","Action":"fail","Package":"example.com/offline","Elapsed":0,"FailedBuild":"example.com/absent"}

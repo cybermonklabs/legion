@@ -48,8 +48,11 @@ harness_test(
 # scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
 # with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
 # GOWORK=off, under the job's build cache (GOCACHE), which the sandbox keeps writable
-# (.github/actions/bazel-test); the Go and the Bun it runs are the ones the job installs from the
-# daemon's go.mod and .bun-version (both in its data).
+# (.github/actions/bazel-test). The inherited module cache stays read-only. Only the offline-policy
+# fixtures supply empty writable GOMODCACHE directories under their own scratch directory, to reach
+# GOPROXY=off instead of a cache-write refusal. The harness also replays genuine captured Go logs.
+# The Go and Bun it runs are the ones the job installs from the daemon's go.mod and .bun-version
+# (both in its data).
 harness_test(
     name = "red_at_base_test",
     timeout = "long",
@@ -58,6 +61,7 @@ harness_test(
         "red-at-base.sh",
         "//:.bun-version",
         "//packages/daemon:go.mod",
+        "//scripts/red-at-base:build_fixtures",
         "//scripts/red-at-base:srcs",
     ],
 )

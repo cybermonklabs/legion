@@ -1,0 +1,6 @@
+{"ImportPath":"example.com/absent","Action":"build-output","Output":"# example.com/offline\n"}
+{"ImportPath":"example.com/absent","Action":"build-output","Output":"offline_test.go:6:2: module lookup disabled by GOPROXY=off\n"}
+{"ImportPath":"example.com/absent","Action":"build-fail"}
+{"Time":"2026-12-09T02:31:38.004553677Z","Action":"start","Package":"example.com/offline"}
+{"Time":"2026-12-09T02:31:38.004728878Z","Action":"output","Package":"example.com/offline","Output":"FAIL\texample.com/offline [setup failed]\n","OutputType":"frame"}
+{"Time":"2026-12-09T02:31:38.004769597Z","Action":"fail","Package":"example.com/offline","Elapsed":0,"FailedBuild":"example.com/absent"}

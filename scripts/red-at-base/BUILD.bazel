@@ -6,6 +6,13 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# Original Go JSON/build logs and their source/command provenance, replayed by the harness.
+filegroup(
+    name = "build_fixtures",
+    srcs = glob(["fixtures/go-build/**"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

@@ -82,6 +82,10 @@ Include those storage conditions in the new pilot's startup and whole-action rea
 
 A Go test that runs the host go in the checkout (`testcheckout`, `cmdtest`) runs in the sandbox too.
 There the module cache is read-only, and every `go_test` runs with `GOPROXY=off` (`bazel/go/defs.bzl`), so its go fails at once, naming the module, where it would download one; `.github/actions/bazel-test` keeps the job's `GOCACHE` writable (`--sandbox_writable_path`).
+Only the offline-policy fixtures of `//scripts:red_at_base_test` supply empty writable `GOMODCACHE` directories under their own scratch directory.
+Those fixtures exercise the `GOPROXY=off` refusal rather than a filesystem write refusal.
+The harness's other cases inherit the read-only module cache, including the unavailable-dependency Go line and e2e driver.
+The tool does not make the inherited cache writable.
 A job whose Go tests run the host go names the workspace modules they build in setup-bazel's `go-modules`, and setup-bazel's step "Fill the module cache the host go of the job's Go tests reads" loads every package and test of those modules, with no build tag and with every tag of `//BUILD.bazel`'s `gazelle:build_tags` line: first with `GOPROXY=off`, and where that names a module the cache lacks, again through the job's proxy, and then once more with `GOPROXY=off`, whose verdict fails the step.
 So it fetches only what the job's Go family lacks, the trees Go reads to rule out an ambiguous import among them too; a `go mod download` would fetch again the zip of every module the restore brought (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips).
 In a 2-CPU pod, `packages/envoy` took 89 s and 1.1 GB from an empty module cache, and 23 s on the full one.

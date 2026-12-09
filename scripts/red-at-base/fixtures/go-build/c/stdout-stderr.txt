@@ -1,0 +1,7 @@
+go: downloading example.com/absent v1.0.0
+{"ImportPath":"example.com/absent","Action":"build-output","Output":"# example.com/offline\n"}
+{"ImportPath":"example.com/absent","Action":"build-output","Output":"offline_test.go:6:2: example.com/absent@v1.0.0: reading file:///scratch/controls/capture/emptyproxy/example.com/absent/@v/v1.0.0.zip: no such file or directory\n"}
+{"ImportPath":"example.com/absent","Action":"build-fail"}
+{"Time":"2026-12-09T02:31:38.559384384Z","Action":"start","Package":"example.com/offline"}
+{"Time":"2026-12-09T02:31:38.559495025Z","Action":"output","Package":"example.com/offline","Output":"FAIL\texample.com/offline [setup failed]\n","OutputType":"frame"}
+{"Time":"2026-12-09T02:31:38.559537946Z","Action":"fail","Package":"example.com/offline","Elapsed":0,"FailedBuild":"example.com/absent"}

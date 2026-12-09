@@ -1,0 +1,1 @@
+go: downloading example.com/absent v1.0.0

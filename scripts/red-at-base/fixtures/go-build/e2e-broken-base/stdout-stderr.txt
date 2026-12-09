@@ -1,0 +1,2 @@
+# example.com/scratch/e2ebroken [example.com/scratch/e2ebroken.test]
+./broken_e2e_test.go:8:5: undefined: Three

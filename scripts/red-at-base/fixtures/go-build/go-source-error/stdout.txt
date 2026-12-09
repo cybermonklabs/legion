@@ -1,0 +1,6 @@
+{"ImportPath":"example.com/scratch/calc [example.com/scratch/calc.test]","Action":"build-output","Output":"# example.com/scratch/calc [example.com/scratch/calc.test]\n"}
+{"ImportPath":"example.com/scratch/calc [example.com/scratch/calc.test]","Action":"build-output","Output":"./mul_test.go:6:5: undefined: Mul\n"}
+{"ImportPath":"example.com/scratch/calc [example.com/scratch/calc.test]","Action":"build-fail"}
+{"Time":"2026-12-09T02:32:06.34536989Z","Action":"start","Package":"example.com/scratch/calc"}
+{"Time":"2026-12-09T02:32:06.345619155Z","Action":"output","Package":"example.com/scratch/calc","Output":"FAIL\texample.com/scratch/calc [build failed]\n","OutputType":"frame"}
+{"Time":"2026-12-09T02:32:06.345738001Z","Action":"fail","Package":"example.com/scratch/calc","Elapsed":0,"FailedBuild":"example.com/scratch/calc [example.com/scratch/calc.test]"}
