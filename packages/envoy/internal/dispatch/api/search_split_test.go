@@ -32,7 +32,7 @@ import (
 // The head's side is the weighted statements built from searchQueryBody and
 // searchQueryMeaningBody over search's own keyword legs (searchKeywordLegsSQL), each arm ranked by
 // ts_rank_cd: the bodies a search at a cut (searchAsOfQuery, searchAsOfMeaningQuery) and the
-// related-item check (relatedKeywordQuery, relatedMeaningQuery) run. A search of the present does
+// related-item check (relatedKeywordQuery, relatedMeaningStatements) run. A search of the present does
 // not run them: it ranks its keyword half by BM25 in a read of its own before its statement
 // (readBM25), which has no ranking in its keyword arms for this split to measure.
 //

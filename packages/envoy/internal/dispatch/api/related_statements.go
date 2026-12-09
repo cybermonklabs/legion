@@ -2,16 +2,14 @@ package api
 
 import "fmt"
 
-// This file holds the related-item check's own SQL: the eight statements it runs
-// (relatedKeywordQuery and relatedKeywordExcludingQuery, relatedMeaningQuery and
-// relatedMeaningExcludingQuery and the two project-scoped counterparts of each, paired into
-// relatedKeywordStatement, relatedMeaningStatement, relatedMeaningScopedStatement and
-// relatedMeaningJoinedStatement) and the fragments below that they are built from. Two
-// fragments they also read live elsewhere: relatedQOpener, which every one of them opens with
-// (related_terms.go), and relatedExcludedOwners, which the four excluding statements take
-// (related_excluded_owners.go). They sit here together, apart from the Go of the check that
-// runs them (suggestions.go), so that each can be read, measured and compared with search's own
-// statements (search.go) on its own.
+// This file holds the related-item check's own SQL: the statements it runs (relatedKeywordQuery
+// and relatedKeywordExcludingQuery, paired into relatedKeywordStatement, and the meaning
+// statements of relatedMeaningStatements, in three project scopes over each walk, each plain and
+// excluding) and the fragments below that they are built from. Two fragments they also read live
+// elsewhere: relatedQOpener, which every one of them opens with (related_terms.go), and
+// relatedExcludedOwners, which the excluding statements take (related_excluded_owners.go). They
+// sit here together, apart from the Go of the check that runs them (suggestions.go), so that each
+// can be read, measured and compared with search's own statements (search.go) on its own.
 
 var (
 	// relatedKeywordLegs is search's keyword legs (searchKeywordLegs) ranked by the chosen
@@ -27,35 +25,18 @@ var (
 	// acting credential to $12.
 	relatedKeywordExcludingQuery = relatedQOpener + relatedTermWeights(9) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), 12)
-	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
-	// keyword legs with the meaning arms, over the same lexemes and the text's embedding.
-	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf and $14
-	// the acting credential. It is composed three times, as search's own is: scoped on the
-	// candidate row's own `e.project_key = $2`, scoped on the owner each meaning arm joins, and
-	// unscoped, with no project predicate in any arm (meaningProjectScope). These are over the
-	// binary graphs (meaningWalkBinary); relatedMeaningStatements holds them over each walk.
-	relatedMeaningQuery       = relatedMeaningQueryOver("", 14, meaningEveryProject, meaningWalkBinary)
-	relatedMeaningScopedQuery = relatedMeaningQueryOver("", 14, meaningOneProject, meaningWalkBinary)
-	relatedMeaningJoinedQuery = relatedMeaningQueryOver("", 14, meaningOneProjectJoined, meaningWalkBinary)
-	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
-	// which moves the acting credential to $15, and its two scoped counterparts.
-	relatedMeaningExcludingQuery       = relatedMeaningQueryOver(relatedExcludedOwners(14), 15, meaningEveryProject, meaningWalkBinary)
-	relatedMeaningScopedExcludingQuery = relatedMeaningQueryOver(relatedExcludedOwners(14), 15, meaningOneProject, meaningWalkBinary)
-	relatedMeaningJoinedExcludingQuery = relatedMeaningQueryOver(relatedExcludedOwners(14), 15, meaningOneProjectJoined, meaningWalkBinary)
-	// relatedKeywordStatement and relatedMeaningStatement are what relatedSearch runs; a check
-	// that names a project runs relatedMeaningScopedStatement in place of the second once the
-	// embeddings project_key fill has finished, and relatedMeaningJoinedStatement until it has
-	// (relatedMeaningStatementFor), each over the walk the check's process reads.
-	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
-	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
-	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
-	relatedMeaningJoinedStatement = relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery}
-	// relatedMeaningStatements is the check's three meaning statements over each walk: over the
-	// binary graphs the three above, and over the float graph the same, whose comment and document
-	// arms walk embeddings_cosine, as the release before ran them.
-	relatedMeaningStatements = [...]relatedMeaningScopes{
+	// relatedKeywordStatement is what relatedSearch runs as the check's stage 1.
+	relatedKeywordStatement = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
+	// relatedMeaningStatements is the check's stage 2 over each walk (relatedMeaningScopesOver):
+	// search's meaning query, which fuses the same keyword legs with the meaning arms, over the
+	// same lexemes and the text's embedding, its comment and document arms over the binary graphs
+	// or, as the release before ran them, over embeddings_cosine. A check that names a project
+	// runs the scoped one once the embeddings project_key fill has finished, and the joined one
+	// until it has, and one that names none the unscoped one (relatedMeaningStatementFor), each
+	// over the walk the check's process reads.
+	relatedMeaningStatements = [len(meaningWalks)]relatedMeaningScopes{
 		meaningWalkFloat:  relatedMeaningScopesOver(meaningWalkFloat),
-		meaningWalkBinary: {relatedMeaningStatement, relatedMeaningScopedStatement, relatedMeaningJoinedStatement},
+		meaningWalkBinary: relatedMeaningScopesOver(meaningWalkBinary),
 	}
 )
 
@@ -71,7 +52,12 @@ type relatedMeaningScopes struct {
 	every, scoped, joined relatedStatement
 }
 
-// relatedMeaningScopesOver is the check's three meaning statements over walk.
+// relatedMeaningScopesOver is the check's three meaning statements over walk. Parameters:
+// searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf and $14 the acting
+// credential; an excluding form takes the owners the check leaves out at $14
+// (relatedExcludedOwners), which moves the acting credential to $15. Each is composed three times,
+// as search's own is: scoped on the candidate row's own `e.project_key = $2`, scoped on the owner
+// each meaning arm joins, and unscoped, with no project predicate in any arm (meaningProjectScope).
 func relatedMeaningScopesOver(walk meaningWalk) relatedMeaningScopes {
 	over := func(scope meaningProjectScope) relatedStatement {
 		return relatedStatement{

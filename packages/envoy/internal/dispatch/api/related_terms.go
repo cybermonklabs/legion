@@ -53,7 +53,7 @@ const searchTermStatsLease = "search-term-stats"
 // websearch_to_tsquery, no issue named by key, since no issue key is the whole text, and none of
 // search's three filters, which this check never narrows by. It names search's own columns so the
 // two bodies it shares with search read one q whichever opener wrote it.
-// The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it.
+// The check's queries (relatedKeywordQuery, relatedMeaningStatements) open with it.
 const relatedQOpener = `
 with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys,
                   ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since),

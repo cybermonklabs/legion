@@ -1101,14 +1101,15 @@ func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStat
 			})
 		}
 	}
+	binary := relatedMeaningStatements[meaningWalkBinary]
 	pairs = append(pairs, []meaningStatementPair{
-		{"relatedMeaningQuery", relatedMeaningQuery, mainAt4975RelatedMeaningQuery, related("", false), nil, false},
-		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, mainAt4975RelatedMeaningScopedQuery, related(f.project, false), nil, false},
-		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, mainAt4975RelatedMeaningJoinedQuery, related(f.project, false), nil, false},
-		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, mainAt4975RelatedMeaningExcludingQuery, related("", true), nil, false},
-		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, mainAt4975RelatedMeaningScopedExcludingQuery,
+		{"relatedMeaningQuery", binary.every.plain, mainAt4975RelatedMeaningQuery, related("", false), nil, false},
+		{"relatedMeaningScopedQuery", binary.scoped.plain, mainAt4975RelatedMeaningScopedQuery, related(f.project, false), nil, false},
+		{"relatedMeaningJoinedQuery", binary.joined.plain, mainAt4975RelatedMeaningJoinedQuery, related(f.project, false), nil, false},
+		{"relatedMeaningExcludingQuery", binary.every.excluding, mainAt4975RelatedMeaningExcludingQuery, related("", true), nil, false},
+		{"relatedMeaningScopedExcludingQuery", binary.scoped.excluding, mainAt4975RelatedMeaningScopedExcludingQuery,
 			related(f.project, true), nil, false},
-		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, mainAt4975RelatedMeaningJoinedExcludingQuery,
+		{"relatedMeaningJoinedExcludingQuery", binary.joined.excluding, mainAt4975RelatedMeaningJoinedExcludingQuery,
 			related(f.project, true), nil, false},
 	}...)
 	for at := range pairs {

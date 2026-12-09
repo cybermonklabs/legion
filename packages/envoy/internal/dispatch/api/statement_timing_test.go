@@ -41,7 +41,7 @@ const (
 //
 //   - Protocol 1 pairs, whose two sides one schema runs: the issue list unpaged and paged, the
 //     project list, agentLastActivity, the issue's children, the five statements of search's
-//     document arm - searchQuery, searchQueryMeaning, relatedKeywordQuery, relatedMeaningQuery
+//     document arm - searchQuery, searchQueryMeaning, relatedKeywordQuery, relatedMeaningStatements
 //     and relatedProbeSQL - the newest event under each priority, which the priorities read's
 //     walking statement (priorityReadWalkQuery) reads among its parts, with a report of the
 //     newest event alone with its walk keyed (priorityNewestEventKeyedWalkQuery) and one of
@@ -271,7 +271,7 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true)},
 		[]benchtime.Statement{read, {SQL: present.meaning[meaningWalkBinary].meaningScoped,
 			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
-	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
+	// relatedKeywordQuery and relatedMeaningStatements are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
 	// a fraction of a second of a statement of about ten, whose other four arms, fusion, page
 	// and snippet are the same text on both sides: what the arm saves sits inside the run-to-run
@@ -309,7 +309,7 @@ func TestStatementTimings(t *testing.T) {
 	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
 		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: slices.Concat(relatedMeaningArguments, documentSearchSeen()),
 			Setup: meaningSetup},
-		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
+		benchtime.Statement{SQL: relatedMeaningStatements[meaningWalkBinary].scoped.excluding, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
 
 	runner.Pair(t, "relatedProbeSQL",
 		benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments},
@@ -745,7 +745,7 @@ select count(*) from document_arm`
 
 // relatedDocumentKeywordLeg is the document arm of the related-item check's keyword legs alone:
 // searchDocumentKeywordLeg under relatedCoordinationRank, the rank relatedKeywordQuery and
-// relatedMeaningQuery rank their arms by, which makes it the after side of that arm's pair. It
+// relatedMeaningStatements rank their arms by, which makes it the after side of that arm's pair. It
 // is built here rather than beside those two statements because this measurement is its only
 // reader, and a server would otherwise build it at start for nothing.
 var relatedDocumentKeywordLeg = searchDocumentKeywordLeg(relatedCoordinationRank)
