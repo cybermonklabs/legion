@@ -188,9 +188,9 @@ margin=300
 window=300
 deadline_ms=9500
 # The fastest mint measured on the devbox (hawk-token's Python start and one refresh grant) took
-# 2006 ms, so a waiter left with less than this after its wait starts none: it could not finish,
-# and each attempt is another keyring read.
-min_mint_ms=2000
+# 2006 ms, and 2600 ms leaves room for process start under load, so a waiter left with less than
+# this after its wait starts none: it could not finish, and each attempt is another keyring read.
+min_mint_ms=2600
 case "${1-}" in
 "") preflight= ;;
 --preflight) preflight=1 ;;
@@ -272,7 +272,11 @@ if [ -n "$preflight" ]; then
   key=$(/usr/bin/env "${command[@]}" 2>"$err" {lock}>&-) || status=$?
 else
   left_ms
-  [ "$left" -ge "$min_mint_ms" ] || no_key timeout "waited $((deadline_ms - left)) ms for another call's mint and took the lock with $left ms of the call's $deadline_ms ms left, under the $min_mint_ms ms a mint needs"
+  if [ "$left" -le 0 ]; then
+    no_key timeout "waited $((deadline_ms - left)) ms for another call's mint and took the lock at the call's $deadline_ms ms deadline or after it"
+  elif [ "$left" -lt "$min_mint_ms" ]; then
+    no_key timeout "waited $((deadline_ms - left)) ms for another call's mint and took the lock with $left ms of the call's $deadline_ms ms left, under the $min_mint_ms ms a mint needs"
+  fi
   printf -v mint_s '%d.%03d' $((left / 1000)) $((left % 1000))
   key=$("$timeout" --kill-after=0.2 "$mint_s" /usr/bin/env "${command[@]}" 2>"$err" {lock}>&-) || status=$?
 fi
