@@ -194,7 +194,9 @@ func heldStartStack(t *testing.T, root, inputs string, evidence *heldEvidence) *
 	if err != nil || json.Unmarshal(raw, &records) != nil || len(records) != 1 || records[0].Addr == "" {
 		t.Fatal("canonical log reader did not identify the writer's listener")
 	}
-	heldCheckProcess(t, pid, filepath.Join(s.exports["DEV_BROKER_DIR"], "bin/broker"), filepath.Join(inputs, "bin/broker"))
+	if !heldCheckProcess(t, pid, filepath.Join(s.exports["DEV_BROKER_DIR"], "bin/broker"), filepath.Join(inputs, "bin/broker")) {
+		t.Fatal("actual cipherd process is not the supplied executable")
+	}
 	s.writer = heldProcessClient(t, s.stack, s.base, records[0].Addr, s.writerDB)
 	s.writer.pid = pid
 	s.processes = append(s.processes, s.writer)
@@ -230,11 +232,82 @@ func heldProcessEnvironment(t *testing.T, pid int) map[string]string {
 	return values
 }
 
-func heldCheckProcess(t *testing.T, pid int, command, supplied string) {
+func heldCheckProcess(t *testing.T, pid int, command, supplied string) bool {
 	t.Helper()
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil || string(raw) != command+"\x00" || heldDigest(t, command) != heldDigest(t, supplied) {
-		t.Fatal("actual cipherd process is not the supplied executable")
+	if err != nil || string(raw) != command+"\x00" {
+		return false
+	}
+	// Open the proc image itself: reopening its readlink target could hash a
+	// replacement on disk rather than the executable this process is running.
+	return heldDigest(t, fmt.Sprintf("/proc/%d/exe", pid)) == heldDigest(t, supplied)
+}
+
+func TestHeldProcessIdentityRejectsMismatchedLiveImage(t *testing.T) {
+	t.Parallel()
+	supplied, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	image := filepath.Join(work, "live-image")
+	copyImage := exec.CommandContext(t.Context(), "cp", shell, image)
+	if output, err := copyImage.CombinedOutput(); err != nil {
+		t.Fatalf("copy live shell image: %v\n%s", err, output)
+	}
+	// Only Bash runs. The test executable is a trusted byte source, never a
+	// subprocess; argv[0] deliberately names it while Bash waits on owned stdin.
+	cmd := exec.Command(image)
+	cmd.Args[0] = supplied
+	cmd.Dir, cmd.Env = work, []string{}
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	process := cmdtest.Start(t, "held identity live-image control", cmd)
+	pid := cmd.Process.Pid
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil || string(raw) != supplied+"\x00" {
+		t.Fatal("live-image control did not retain the exact trusted argv")
+	}
+	if heldCheckProcess(t, pid, supplied, supplied) {
+		t.Fatal("accepted a different live image whose argv names the trusted executable")
+	}
+	if !heldCheckProcess(t, pid, supplied, shell) {
+		t.Fatal("rejected the actual live image with the exact expected argv")
+	}
+	if heldCheckProcess(t, pid, shell, shell) {
+		t.Fatal("accepted matching image bytes without the exact expected argv")
+	}
+	// Replace the running image's pathname with the trusted executable. The
+	// process still runs the original Bash inode, even after it is unlinked.
+	replacement := filepath.Join(work, "replacement")
+	if err := os.Symlink(supplied, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, image); err != nil {
+		t.Fatal(err)
+	}
+	if heldDigest(t, image) != heldDigest(t, supplied) {
+		t.Fatal("replacement pathname does not contain the trusted executable bytes")
+	}
+	if !heldCheckProcess(t, pid, supplied, shell) {
+		t.Fatal("reopening a replaced pathname lost the original live image")
+	}
+	if heldCheckProcess(t, pid, supplied, supplied) {
+		t.Fatal("accepted replacement pathname bytes instead of the live image")
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	process.WaitExit(t, "closing its owned stdin")
+	if !cmd.ProcessState.Success() {
+		t.Fatal("live-image control did not exit successfully")
 	}
 }
 
@@ -300,7 +373,9 @@ func (s *heldStack) peer(t *testing.T, name string, proxy *heldPGProxy, override
 		addr, _, ok = listeningIn(process.Output.String())
 		return ok
 	})
-	heldCheckProcess(t, process.Cmd.Process.Pid, filepath.Join(s.inputs, "bin/broker"), filepath.Join(s.inputs, "bin/broker"))
+	if !heldCheckProcess(t, process.Cmd.Process.Pid, filepath.Join(s.inputs, "bin/broker"), filepath.Join(s.inputs, "bin/broker")) {
+		t.Fatal("actual cipherd process is not the supplied executable")
+	}
 	peer := heldProcessClient(t, process, valuesOr(s.env, values, "BROKER_PUBLIC_URL"), addr, proxy)
 	peer.pid = process.Cmd.Process.Pid
 	s.processes = append(s.processes, peer)

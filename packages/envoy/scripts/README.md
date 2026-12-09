@@ -1436,6 +1436,9 @@ The first broker's listening address is read through `lib/check-stack.sh::log_re
 The processes share that database and public audience; each HTTP client stays pinned to its intended process.
 Only the broker-move scenarios deliberately give a writer a different audience.
 Recorded writer and receiver PIDs identify the actual `cipherd` processes, not the canonical launcher shell.
+The driver checks each process's exact NUL-terminated command line separately from the digest of its live `/proc/<pid>/exe` image against the supplied executable.
+It opens that proc image directly, rather than reopening the resolved pathname, so replacing an executable on disk cannot stand in for the running image.
+`TestHeldProcessIdentityRejectsMismatchedLiveImage` exercises a live Bash process whose `argv[0]` names the trusted executable, checks the independent argv requirement, and repeats the image checks after replacing the running executable's pathname.
 
 The main matrix leaves `BROKER_PROJECT_ACCESS_URL` unset.
 It needs no Dispatch access API.
