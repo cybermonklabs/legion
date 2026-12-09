@@ -33,18 +33,22 @@ import (
 // whose shape moved. A route, a schema or a field added since the fork point is no regression
 // and is not read.
 //
-// Two moves are no regression. One is a field that now names the values it takes, as an `enum`
+// Three moves are no regression. One is a field that now names the values it takes, as an `enum`
 // over the type it had, where the fork point named none, in a schema this build answers and never
-// takes - reachable from no request body and no parameter of its document (requestSchemas). Every
+// takes - reachable from no request body and no parameter of its document (carriedSchemas). Every
 // value such a field is sent is a value of the type a reader of the fork point's document reads,
 // so nothing it read is gone; it is logged, naming the schema, the field and the values
 // (compareSchemas). The same enum on a schema a request takes refuses values the fork point
-// took, and fails as any other move does. The other is an answer the fork point declared as JSON
-// of no shape (an Opaque row, opaqueJSON) that this build's table now names a shape for: a reader
-// of the fork point's document read it as whatever JSON it was sent, so it reads every answer of
-// the shape now named, and it is logged, naming the operation and the shape (compareAnswer). A
-// request body the fork point took as JSON of no shape is held as before, since a shape named on
-// it refuses bodies the fork point took.
+// took, and fails as any other move does. Another is an existing enum widened to a strict superset
+// at a field's root or on its direct array items, with no other change of shape, in a schema
+// requests take and no answer carries. Every value the fork point took is still taken, and no
+// answer sends a reader a value it did not know; it is logged, naming the schema, the field and
+// the added values (compareSchemas). The third is an answer the fork point declared as JSON of
+// no shape (an Opaque row, opaqueJSON) that this build's table now names a shape for: a reader of
+// the fork point's document read it as whatever JSON it was sent, so it reads every answer of the
+// shape now named, and it is logged, naming the operation and the shape (compareAnswer). A request
+// body the fork point took as JSON of no shape is held as before, since a shape named on it
+// refuses bodies the fork point took.
 //
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
@@ -104,9 +108,13 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 			}
 		}
 	}
-	failures, narrowings := compareSchemas(t, base, now, requestSchemas(t, rendered))
+	requested, answered := carriedSchemas(t, rendered)
+	failures, narrowings, widenings := compareSchemas(t, base, now, requested, answered)
 	for _, narrowing := range narrowings {
 		t.Log(narrowing)
+	}
+	for _, widening := range widenings {
+		t.Log(widening)
 	}
 	for _, failure := range failures {
 		t.Error(failure)
@@ -195,22 +203,22 @@ func TestAnAnswerTheForkPointLeftOpaqueNarrowsAndNoOtherAnswerMoves(t *testing.T
 	}
 }
 
-// TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne holds compareSchemas to its one allowance
-// both ways, over this build's own render moved by hand: a fork point whose GraphNode.kind and
-// GraphNodeRead.kind named no values reads the enum they name now as narrowings, logged, and the
-// same enum added to a string field of a schema a request takes fails, naming that field. It
-// reads no history, so it runs wherever the tag is given.
+// TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne holds compareSchemas to its narrowing
+// allowance both ways, over this build's own render moved by hand: a fork point whose
+// GraphNode.kind and GraphNodeRead.kind named no values reads the enum they name now as
+// narrowings, logged, and the same enum added to a string field of a schema a request takes
+// fails, naming that field. It reads no history, so it runs wherever the tag is given.
 func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	t.Parallel()
 	rendered := renderOpenAPI(t, apiV1)
-	requested := requestSchemas(t, rendered)
+	requested, responses := carriedSchemas(t, rendered)
 	if len(requested) == 0 {
 		t.Fatal("no schema is reachable from a request body or a parameter, so the walk read nothing")
 	}
 	answered := []string{"GraphNode", "GraphNodeRead"}
 	for _, name := range answered {
-		if requested[name] {
-			t.Fatalf("%s is reachable from a request, so it is no answered-only schema to narrow", name)
+		if requested[name] || !responses[name] {
+			t.Fatalf("%s is not reachable only from answers, so it is no answered-only schema to narrow", name)
 		}
 	}
 	documentSchemas := func(document map[string]any) map[string]any {
@@ -256,7 +264,7 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 		}
 		return decodeServedDocument(t, what, raw)
 	}
-	failures, narrowings := compareSchemas(t, encode("the fork point", before), encode("this build", after), requested)
+	failures, narrowings, widenings := compareSchemas(t, encode("the fork point", before), encode("this build", after), requested, responses)
 	for _, narrowing := range narrowings {
 		t.Log(narrowing)
 	}
@@ -274,27 +282,364 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	if len(narrowings) != len(answered) {
 		t.Errorf("compareSchemas reads %d narrowings, want the %d of %v: %v", len(narrowings), len(answered), answered, narrowings)
 	}
+	if len(widenings) != 0 {
+		t.Errorf("an enum added where the fork point named none is no widening: %v", widenings)
+	}
+}
+
+// TestAnEnumWidensOnlyARequestOnlyFieldAtItsRootOrDirectItems holds compareSchemas to its
+// widening allowance over this build's own render moved by hand. An existing enum can take
+// more values only on a request-only schema, only at the field's root or direct array items,
+// and with no other change of shape. It reads no history, so it runs wherever the tag is given.
+func TestAnEnumWidensOnlyARequestOnlyFieldAtItsRootOrDirectItems(t *testing.T) {
+	t.Parallel()
+	rendered := renderOpenAPI(t, apiV1)
+	requested, answered := carriedSchemas(t, rendered)
+	for _, name := range []string{"CreateAgentTokenInput", "UpdateAgentTokenScopesInput"} {
+		if !requested[name] || answered[name] {
+			t.Fatalf("%s must be reachable from requests and no answers before widening scopes", name)
+		}
+	}
+	if !answered["GraphNode"] || requested["GraphNode"] {
+		t.Fatal("GraphNode must be reachable from answers and no requests for the answered-field control")
+	}
+	decode := func(t *testing.T) map[string]any {
+		t.Helper()
+		var document map[string]any
+		if err := json.Unmarshal(rendered, &document); err != nil {
+			t.Fatalf("decode this build's render: %v", err)
+		}
+		return document
+	}
+	encode := func(t *testing.T, document map[string]any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(document)
+		if err != nil {
+			t.Fatalf("encode a moved document: %v", err)
+		}
+		return raw
+	}
+	property := func(document map[string]any, name, field string) map[string]any {
+		return openAPIAt(document, "components", "schemas", name, "properties", field)
+	}
+	dropForceStart := func(t *testing.T, enum map[string]any) {
+		t.Helper()
+		values, _ := enum["enum"].([]any)
+		index := slices.IndexFunc(values, func(value any) bool { return value == "force-start" })
+		if index < 0 {
+			t.Fatal("the scopes enum must name force-start before the fork point drops it")
+		}
+		enum["enum"] = append(values[:index:index], values[index+1:]...)
+	}
+	// Prefer a field the table already declares, in schema and field order.
+	document := decode(t)
+	var rootSchema, rootField string
+	for _, name := range slices.Sorted(maps.Keys(requested)) {
+		if answered[name] {
+			continue
+		}
+		properties := openAPIAt(document, "components", "schemas", name, "properties")
+		for _, field := range slices.Sorted(maps.Keys(properties)) {
+			values, _ := property(document, name, field)["enum"].([]any)
+			if len(values) >= 2 {
+				rootSchema, rootField = name, field
+				break
+			}
+		}
+		if rootSchema != "" {
+			break
+		}
+	}
+	syntheticRoot := rootSchema == ""
+	if syntheticRoot {
+		rootSchema, rootField = "CreateAgentTokenInput", "comparator_enum"
+	}
+	addAnswer := func(t *testing.T, document map[string]any) {
+		t.Helper()
+		paths := openAPIAt(document, "paths")
+		for _, path := range slices.Sorted(maps.Keys(paths)) {
+			item := openAPIAt(paths, path)
+			for _, method := range slices.Sorted(maps.Keys(item)) {
+				operation := openAPIAt(item, method)
+				if responses := openAPIAt(operation, "responses"); responses != nil {
+					responses["299"] = map[string]any{
+						"description": "A schema shared with a request.",
+						"content": map[string]any{"application/json": map[string]any{
+							"schema": map[string]any{"$ref": "#/components/schemas/CreateAgentTokenInput"},
+						}},
+					}
+					return
+				}
+			}
+		}
+		t.Fatal("no operation has responses for the shared-schema control")
+	}
+	for _, row := range []struct {
+		name      string
+		schema    string
+		field     string
+		move      func(t *testing.T, before, after map[string]any)
+		widening  bool
+		shared    bool
+		assertion string
+	}{
+		{
+			name: "array_items", schema: "CreateAgentTokenInput", field: "scopes", widening: true,
+			move: func(t *testing.T, before, _ map[string]any) {
+				dropForceStart(t, openAPIAt(property(before, "CreateAgentTokenInput", "scopes"), "items"))
+			},
+			assertion: "direct array-items expansion must be a widening and no failure",
+		},
+		{
+			name: "updated_array_items", schema: "UpdateAgentTokenScopesInput", field: "scopes", widening: true,
+			move: func(t *testing.T, before, _ map[string]any) {
+				dropForceStart(t, openAPIAt(property(before, "UpdateAgentTokenScopesInput", "scopes"), "items"))
+			},
+			assertion: "updated token scopes expansion must be a widening and no failure",
+		},
+		{
+			name: "root_enum", schema: rootSchema, field: rootField, widening: true,
+			move: func(t *testing.T, before, after map[string]any) {
+				if syntheticRoot {
+					for _, document := range []map[string]any{before, after} {
+						openAPIAt(document, "components", "schemas", rootSchema, "properties")[rootField] =
+							map[string]any{"type": "string", "enum": []any{"one", "two"}}
+					}
+				}
+				field := property(before, rootSchema, rootField)
+				values := field["enum"].([]any)
+				field["enum"] = values[:len(values)-1]
+			},
+			assertion: "root enum expansion must be a widening and no failure",
+		},
+		{
+			name: "answered_field_control", schema: "GraphNode", field: "kind",
+			move: func(t *testing.T, before, _ map[string]any) {
+				field := property(before, "GraphNode", "kind")
+				values, _ := field["enum"].([]any)
+				if len(values) < 2 {
+					t.Fatal("GraphNode.kind must have at least two enum values for the answered-field control")
+				}
+				field["enum"] = values[:len(values)-1]
+			},
+			assertion: "answered-field expansion must fail and report no widening",
+		},
+		{
+			name: "shared_request_and_answer", schema: "CreateAgentTokenInput", field: "scopes", shared: true,
+			move: func(t *testing.T, before, after map[string]any) {
+				addAnswer(t, before)
+				addAnswer(t, after)
+				dropForceStart(t, openAPIAt(property(before, "CreateAgentTokenInput", "scopes"), "items"))
+			},
+			assertion: "shared request/answer expansion must fail and report no widening",
+		},
+		{
+			name: "removed_value", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, _, after map[string]any) {
+				dropForceStart(t, openAPIAt(property(after, "CreateAgentTokenInput", "scopes"), "items"))
+			},
+			assertion: "removing a requested enum value must fail and report no widening",
+		},
+		{
+			name: "replaced_value", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, _, after map[string]any) {
+				items := openAPIAt(property(after, "CreateAgentTokenInput", "scopes"), "items")
+				dropForceStart(t, items)
+				items["enum"] = append(items["enum"].([]any), "another-scope")
+			},
+			assertion: "adding a value while removing another must fail and report no widening",
+		},
+		{
+			name: "new_items_enum", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, before, _ map[string]any) {
+				delete(openAPIAt(property(before, "CreateAgentTokenInput", "scopes"), "items"), "enum")
+			},
+			assertion: "a newly added array-items enum must fail and report no widening",
+		},
+		{
+			name: "reordered_only", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, _, after map[string]any) {
+				slices.Reverse(openAPIAt(property(after, "CreateAgentTokenInput", "scopes"), "items")["enum"].([]any))
+			},
+			assertion: "reordering without an added value must fail and report no widening",
+		},
+		{
+			name: "duplicate_only", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, _, after map[string]any) {
+				items := openAPIAt(property(after, "CreateAgentTokenInput", "scopes"), "items")
+				values := items["enum"].([]any)
+				items["enum"] = append(values, values[0])
+			},
+			assertion: "duplicating an enum value must fail and report no widening",
+		},
+		{
+			name: "items_items", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, before, after map[string]any) {
+				for _, document := range []map[string]any{before, after} {
+					field := property(document, "CreateAgentTokenInput", "scopes")
+					field["items"] = map[string]any{"type": "array", "items": field["items"]}
+				}
+				dropForceStart(t, openAPIAt(property(before, "CreateAgentTokenInput", "scopes"), "items", "items"))
+			},
+			assertion: "items.items enum expansion must fail and report no widening",
+		},
+		{
+			name: "items_property", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, before, after map[string]any) {
+				for _, document := range []map[string]any{before, after} {
+					field := property(document, "CreateAgentTokenInput", "scopes")
+					field["items"] = map[string]any{"type": "object", "properties": map[string]any{"scope": field["items"]}}
+				}
+				dropForceStart(t, openAPIAt(property(before, "CreateAgentTokenInput", "scopes"), "items", "properties", "scope"))
+			},
+			assertion: "an enum under a property of items must fail and report no widening",
+		},
+		{
+			name: "oneOf_member", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, before, after map[string]any) {
+				dropForceStart(t, openAPIAt(property(before, "CreateAgentTokenInput", "scopes"), "items"))
+				for _, document := range []map[string]any{before, after} {
+					field := property(document, "CreateAgentTokenInput", "scopes")
+					field["items"] = map[string]any{"oneOf": []any{field["items"]}}
+				}
+			},
+			assertion: "an enum in a oneOf member must fail and report no widening",
+		},
+		{
+			name: "superset_and_format", schema: "CreateAgentTokenInput", field: "scopes",
+			move: func(t *testing.T, before, after map[string]any) {
+				dropForceStart(t, openAPIAt(property(before, "CreateAgentTokenInput", "scopes"), "items"))
+				openAPIAt(property(after, "CreateAgentTokenInput", "scopes"), "items")["format"] = "scope"
+			},
+			assertion: "a superset with another shape change must fail and report no widening",
+		},
+		{
+			name: "JSON_values_reordered", schema: "CreateAgentTokenInput", field: "comparator_enum", widening: true,
+			move: func(t *testing.T, before, after map[string]any) {
+				values := []any{nil, false, float64(1), "1", []any{"one", "two"}, map[string]any{"one": float64(1), "two": float64(2)}}
+				openAPIAt(before, "components", "schemas", "CreateAgentTokenInput", "properties")["comparator_enum"] =
+					map[string]any{"enum": values}
+				current := slices.Clone(values)
+				slices.Reverse(current)
+				openAPIAt(after, "components", "schemas", "CreateAgentTokenInput", "properties")["comparator_enum"] =
+					map[string]any{"enum": append(current, true)}
+			},
+			assertion: "a strict superset must compare JSON values rather than enum positions",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			before, after := decode(t), decode(t)
+			row.move(t, before, after)
+			baseRaw, nowRaw := encode(t, before), encode(t, after)
+			requested, answered := carriedSchemas(t, nowRaw)
+			if row.shared {
+				baseRequested, baseAnswered := carriedSchemas(t, baseRaw)
+				if !baseRequested[row.schema] || !baseAnswered[row.schema] || !requested[row.schema] || !answered[row.schema] {
+					t.Fatal("the shared-schema control must be reachable from requests and answers in both moved documents")
+				}
+			}
+			failures, narrowings, widenings := compareSchemas(t,
+				decodeServedDocument(t, "the fork point", baseRaw),
+				decodeServedDocument(t, "this build", nowRaw), requested, answered)
+			if row.widening {
+				if len(failures) != 0 || len(widenings) != 1 || !strings.HasPrefix(widenings[0], row.schema+"."+row.field+" adds enum values ") {
+					t.Errorf("%s: failures %v; widenings %v", row.assertion, failures, widenings)
+				}
+				if row.field == "scopes" && (len(widenings) != 1 || !strings.Contains(widenings[0], `["force-start"]`)) {
+					t.Errorf("%s: the widening must name the added force-start value: %v", row.assertion, widenings)
+				}
+			} else if len(failures) != 1 || !strings.HasPrefix(failures[0], row.schema+"."+row.field+" was ") || len(widenings) != 0 {
+				t.Errorf("%s: failures %v; widenings %v", row.assertion, failures, widenings)
+			}
+			if len(narrowings) != 0 {
+				t.Errorf("%s: an existing enum change is no narrowing: %v", row.assertion, narrowings)
+			}
+		})
+	}
 }
 
 // compareSchemas holds every schema the fork point declared to this build's (now), field by
-// field: a failure for each schema, field or requirement that is gone and each shape that moved,
-// and apart from them each narrowing, a field of a schema no request takes (requested names
-// those a request does) whose shape is the fork point's with an enum added (narrowedToEnum).
-func compareSchemas(t *testing.T, base, now servedDocument, requested map[string]bool) (failures, narrowings []string) {
+// field: a failure for each schema, field or requirement that is gone and each shape that moved.
+// Apart from them it reports each narrowing, a field of a schema no request takes whose shape is
+// the fork point's with an enum added (narrowedToEnum), and each widening, an existing enum at a
+// field's root or on its direct array items that is now a strict superset with no other change.
+// A widening qualifies only when requested names the schema and answered does not: this build
+// still takes every value the fork point took, and sends no reader an answer with an unknown value.
+func compareSchemas(t *testing.T, base, now servedDocument, requested, answered map[string]bool) (failures, narrowings, widenings []string) {
 	t.Helper()
+	widenedEnum := func(base, current string) (string, bool) {
+		var was, is map[string]any
+		if err := json.Unmarshal([]byte(base), &was); err != nil {
+			return "", false
+		}
+		if err := json.Unmarshal([]byte(current), &is); err != nil {
+			return "", false
+		}
+		encode := func(value any) string {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				t.Fatalf("encode an enum or its shape: %v", err)
+			}
+			return string(encoded)
+		}
+		wasItems, _ := was["items"].(map[string]any)
+		isItems, _ := is["items"].(map[string]any)
+		locations := [][2]map[string]any{{was, is}, {wasItems, isItems}}
+		for _, location := range locations {
+			before, beforeNamed := location[0]["enum"].([]any)
+			after, afterNamed := location[1]["enum"].([]any)
+			if !beforeNamed || !afterNamed {
+				continue
+			}
+			oldValues, newValues := map[string]bool{}, map[string]bool{}
+			for _, value := range before {
+				oldValues[encode(value)] = true
+			}
+			var added []any
+			for _, value := range after {
+				key := encode(value)
+				if !oldValues[key] && !newValues[key] {
+					added = append(added, value)
+				}
+				newValues[key] = true
+			}
+			if len(added) == 0 {
+				continue
+			}
+			missing := false
+			for value := range oldValues {
+				if !newValues[value] {
+					missing = true
+					break
+				}
+			}
+			if missing {
+				continue
+			}
+			delete(location[0], "enum")
+			delete(location[1], "enum")
+			equal := encode(was) == encode(is)
+			location[0]["enum"], location[1]["enum"] = before, after
+			if equal {
+				return encode(added), true
+			}
+		}
+		return "", false
+	}
 	for _, name := range slices.Sorted(maps.Keys(base.schemas)) {
 		declared := base.schemas[name]
-		answered, held := now.schemas[name]
+		currentSchema, held := now.schemas[name]
 		if !held {
 			failures = append(failures, fmt.Sprintf("the schema %s was declared at the fork point and is declared no longer", name))
 			continue
 		}
-		if len(declared.properties) == 0 && declared.whole != answered.whole {
-			failures = append(failures, fmt.Sprintf("the schema %s was %s at the fork point and is %s now", name, declared.whole, answered.whole))
+		if len(declared.properties) == 0 && declared.whole != currentSchema.whole {
+			failures = append(failures, fmt.Sprintf("the schema %s was %s at the fork point and is %s now", name, declared.whole, currentSchema.whole))
 		}
 		for _, field := range slices.Sorted(maps.Keys(declared.properties)) {
 			shape := declared.properties[field]
-			current, kept := answered.properties[field]
+			current, kept := currentSchema.properties[field]
 			switch {
 			case !kept:
 				failures = append(failures, fmt.Sprintf("%s.%s was a field at the fork point and has disappeared", name, field))
@@ -305,16 +650,23 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 						name, field, shape, enum, name))
 					continue
 				}
+				if requested[name] && !answered[name] {
+					if added, widened := widenedEnum(shape, current); widened {
+						widenings = append(widenings, fmt.Sprintf("%s.%s adds enum values %s to the fork point's shape; requests still take every value the fork point took and no answer carries %s, so a reader of the fork point loses nothing",
+							name, field, added, name))
+						continue
+					}
+				}
 				failures = append(failures, fmt.Sprintf("%s.%s was %s at the fork point and is %s now", name, field, shape, current))
 			}
 		}
 		for _, field := range declared.required {
-			if !slices.Contains(answered.required, field) {
+			if !slices.Contains(currentSchema.required, field) {
 				failures = append(failures, fmt.Sprintf("%s.%s was required at the fork point and is required no longer", name, field))
 			}
 		}
 	}
-	return failures, narrowings
+	return failures, narrowings, widenings
 }
 
 // narrowedToEnum reports whether current, a field's shape now (schemaShape), is base, its shape at
@@ -348,65 +700,71 @@ func narrowedToEnum(t *testing.T, base, current string) (string, bool) {
 	return string(values), true
 }
 
-// requestSchemas is every component schema a request of document may carry: each one a `$ref`
-// of an operation's parameters or request body reaches, through the `$ref`s of every component
-// it reaches in turn. A schema outside it is one this build only answers.
-func requestSchemas(t *testing.T, document []byte) map[string]bool {
+// carriedSchemas is every component schema requests and answers of document may carry, kept
+// apart: each one a `$ref` of an operation's parameters and request body, or responses, reaches,
+// through the `$ref`s of every component it reaches in turn. A request-only schema is reached
+// from a parameter or request body and from no answer.
+func carriedSchemas(t *testing.T, document []byte) (requested, answered map[string]bool) {
 	t.Helper()
 	var raw struct {
 		Paths      map[string]map[string]json.RawMessage `json:"paths"`
 		Components map[string]map[string]json.RawMessage `json:"components"`
 	}
 	if err := json.Unmarshal(document, &raw); err != nil {
-		t.Fatalf("decode the document for the schemas a request takes: %v", err)
+		t.Fatalf("decode the document for the schemas requests and answers carry: %v", err)
 	}
-	var pending []json.RawMessage
+	var requests, responses []json.RawMessage
 	for _, item := range raw.Paths {
 		for key, value := range item {
 			if key == "parameters" {
 				// Parameters a path item declares for every operation under it.
-				pending = append(pending, value)
+				requests = append(requests, value)
 				continue
 			}
 			var operation struct {
 				Parameters  json.RawMessage `json:"parameters"`
 				RequestBody json.RawMessage `json:"requestBody"`
+				Responses   json.RawMessage `json:"responses"`
 			}
 			if err := json.Unmarshal(value, &operation); err != nil {
 				continue
 			}
-			pending = append(pending, operation.Parameters, operation.RequestBody)
+			requests = append(requests, operation.Parameters, operation.RequestBody)
+			responses = append(responses, operation.Responses)
 		}
 	}
-	reached := map[string]bool{}
-	seen := map[string]bool{}
-	for len(pending) > 0 {
-		next := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		if len(next) == 0 {
-			continue
+	reach := func(pending []json.RawMessage) map[string]bool {
+		reached := map[string]bool{}
+		seen := map[string]bool{}
+		for len(pending) > 0 {
+			next := pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+			if len(next) == 0 {
+				continue
+			}
+			var value any
+			if err := json.Unmarshal(next, &value); err != nil {
+				t.Fatalf("decode a part of the document a request or answer carries: %v", err)
+			}
+			walkOpenAPI(value, "", func(_ string, object map[string]any) {
+				ref, isRef := object["$ref"].(string)
+				if !isRef {
+					return
+				}
+				section, name, found := strings.Cut(strings.TrimPrefix(ref, "#/components/"), "/")
+				if !found || seen[ref] {
+					return
+				}
+				seen[ref] = true
+				if section == "schemas" {
+					reached[name] = true
+				}
+				pending = append(pending, raw.Components[section][name])
+			})
 		}
-		var value any
-		if err := json.Unmarshal(next, &value); err != nil {
-			t.Fatalf("decode a part of the document a request carries: %v", err)
-		}
-		walkOpenAPI(value, "", func(_ string, object map[string]any) {
-			ref, isRef := object["$ref"].(string)
-			if !isRef {
-				return
-			}
-			section, name, found := strings.Cut(strings.TrimPrefix(ref, "#/components/"), "/")
-			if !found || seen[ref] {
-				return
-			}
-			seen[ref] = true
-			if section == "schemas" {
-				reached[name] = true
-			}
-			pending = append(pending, raw.Components[section][name])
-		})
+		return reached
 	}
-	return reached
+	return reach(requests), reach(responses)
 }
 
 func baselineOpenAPI(t *testing.T, root, commit string) []byte {
