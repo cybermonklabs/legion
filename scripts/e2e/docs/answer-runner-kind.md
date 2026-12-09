@@ -15,6 +15,8 @@ ANSWER_RUNNER_KIND_CONTROL=3 bash scripts/e2e/answer-runner-kind.sh
 
 Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq, sha256sum and `timeout`.
 The branch's worker image must exist at its `sha-<12 hex of HEAD>` tag before the proof runs.
+A run through `e2e.yaml` builds that image first, in its `head-worker-image` job (`.github/ci-notes/ci-job-worker-image.md`).
+A local run needs the tag published already.
 The script reads that tag's digest and installs the pinned kind binary, unless `LEGION_E2E_KIND` names one.
 
 The daemon runs inside the worker image with the production `run` function in a tagged Go test binary.
