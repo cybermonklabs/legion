@@ -4,8 +4,8 @@
       "frames": [
         {
           "type": "snapshot",
-          "seq": "167",
-          "changed_at": "2026-12-06T18:53:35.772409Z",
+          "seq": "170",
+          "changed_at": "2026-12-09T17:09:18.300446Z",
           "body": {
             "issue": "CORE-1",
             "project": "CORE",
@@ -367,6 +367,47 @@
       "frames": [
         {
           "type": "delta",
+          "seq": "2",
+          "changed_at": null,
+          "set": {},
+          "items": {},
+          "maps": {},
+          "counts": {},
+          "revs": {}
+        }
+      ],
+      "resume": {
+        "seq": "1",
+        "revs": {
+          "items": {
+            "agents": {
+              "019a5200-0001-7a00-8000-000000000001": "eab5b37876507506",
+              "019a5200-0003-7a00-8000-000000000003": "399f31d66e39aa2a"
+            }
+          },
+          "maps": {
+            "last_activity": {},
+            "last_seen": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "counts": {},
+          "fields": {
+            "complete": "5b5c98ef514dbfa5",
+            "listener": "4539379743e73c34",
+            "total": "af63af4c8601a015"
+          }
+        }
+      },
+      "view": {
+        "kind": "agents",
+        "query": "id=019a5200-0001-7a00-8000-000000000001&id=019a5200-0003-7a00-8000-000000000003&id=e2e-seed"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "delta",
           "seq": "3",
           "changed_at": null,
           "set": {},
@@ -455,7 +496,7 @@
               "proven": true
             },
             "notify": false,
-            "created_at": "2026-12-06T18:53:39.156693Z",
+            "created_at": "2026-12-09T17:09:22.32616Z",
             "payload": {
               "login": "alice",
               "state": {
@@ -498,7 +539,7 @@
               "proven": true
             },
             "notify": false,
-            "created_at": "2026-12-06T18:53:39.156693Z",
+            "created_at": "2026-12-09T17:09:22.32616Z",
             "payload": {
               "login": "alice",
               "state": {
