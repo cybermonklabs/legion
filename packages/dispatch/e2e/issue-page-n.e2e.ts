@@ -181,6 +181,7 @@ import {
   openSpecDocument,
   outlineSheetAct,
   pageOffThePalette,
+  RECIPIENTS_POPOVER,
   REPLY_INSIDE_BOX,
   ROW_ACTS,
   ROW_COPIED_WORD,
@@ -3199,24 +3200,28 @@ async function colourRowFacts(page: Page, issueKey: string, id: string): Promise
  * words; the spec at the address whose `?mark=` is the short id of the first thread and of its twin
  * (`seedColourStates`), with the page's list of the two over the editor (`ItemMatches`); that spec
  * with its question card's Decline to answer dialog open over the page, pressed open as a reader
- * opens it; that spec with the settled question's card drawing its reply, Write a reply, its
- * earlier wording and its Referenced by, opened on the comment that cites it, and with the asker's
- * popover of the open question open, its Reaches list holding bob as its one follower, and bob's
- * Unfollow confirmation open over the page, not confirmed; Conversation with Details at the facts
- * of the settled question's row, its earlier wording opened; the issue's address of a comment with
- * that short id, with the same list in the outline's place; and each of the four views and Threads
- * at its address (`openPageState`), a view with no loading line left.
+ * opens it and drawn inside the page's root; that spec with the settled question's card drawing
+ * its reply, Write a reply, its earlier wording and its Referenced by, opened on the comment that
+ * cites it, and with the asker's popover of the open question open, its Reaches list holding bob
+ * as its one follower, its colours read in both schemes while it is open (`expectPageColours`),
+ * and then bob's Unfollow confirmation open over the page, inside that popover, not confirmed;
+ * Conversation with Details at the facts of the settled question's row, its earlier wording
+ * opened; the issue's address of a comment with that short id, with the same list in the
+ * outline's place; and each of the four views and Threads at its address (`openPageState`), a
+ * view with no loading line left. Answers the portals the state leaves open, which each reading
+ * of its colours reads too (`pageOffThePalette`): the open question's popover
+ * (`RECIPIENTS_POPOVER`) in `settled-question`, and none in any other state.
  */
 async function openColourState(
   page: Page,
   seeded: ColourSeed,
   state: (typeof COLOUR_STATES)[number],
   where: string
-): Promise<void> {
+): Promise<readonly string[]> {
   if (state === "dashboard") {
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectDashboardDrawn(page, where);
-    return;
+    return [];
   }
   if (state === "documents") {
     await gotoIssue(page, presetPath(seeded.key, "documents"));
@@ -3224,7 +3229,7 @@ async function openColourState(
       documentsRows(page).first(),
       `${where} draws no row of Documents' list`
     ).toBeVisible();
-    return;
+    return [];
   }
   if (state === "document") {
     const issue = await getIssue(seeded.key);
@@ -3240,11 +3245,11 @@ async function openColourState(
       openedEditor(page),
       `${where}: the opened document's editor draws none of its words`
     ).toContainText("The measurements behind the first requirement.");
-    return;
+    return [];
   }
   if (state === "document-matches" || state === "item-matches") {
     await openPageState(page, seeded.key, { kind: state });
-    return;
+    return [];
   }
   if (state === "decline-dialog") {
     await openPageState(page, seeded.key, { kind: "document-matches" });
@@ -3254,7 +3259,13 @@ async function openColourState(
       page.getByRole("dialog", { exact: true, name: ASK_DECLINE_WORDS.decline }),
       `${where} draws no Decline to answer dialog`
     ).toBeVisible();
-    return;
+    // The dialog is drawn in the card, in no portal, so the page's root, which the readings of
+    // the page's colours read, holds it.
+    await expect(
+      issuePage(page).getByRole("dialog", { exact: true, name: ASK_DECLINE_WORDS.decline }),
+      `${where}: the Decline to answer dialog is drawn outside the page's root`
+    ).toBeVisible();
+    return [];
   }
   if (state === "settled-question") {
     await gotoIssue(page, await specAddress(seeded.key));
@@ -3263,8 +3274,10 @@ async function openColourState(
     // question's earlier wording, its Referenced by, opened on the comment that cites it, and its
     // thread (`thread-<id>`): its replies, one deleted, the fold over the oldest, and
     // "Write a reply", the one in the document, since the open question takes none. The asker's
-    // popover of the open question draws its Reaches list, opened as a reader opens it, and
-    // Unfollow on bob's chip there opens its confirmation, which stays open for the readings.
+    // popover of the open question draws its Reaches list, opened as a reader opens it, on the
+    // page's body, outside the page's root (`RECIPIENTS_POPOVER`): its colours are read while it
+    // is open, and Unfollow on bob's chip there then opens its confirmation inside it, which
+    // stays open, with the popover, for the state's readings.
     const document = openedArtifact(page);
     await expect(
       openedEditor(page),
@@ -3321,18 +3334,19 @@ async function openColourState(
       follower.getByRole("link"),
       `${where}: the open question's one follower is not ${bob.actor.id}`
     ).toHaveAttribute("href", livePath(bob.actor.id));
+    await expectPageColours(page, `${where} with the Reaches list open`, [RECIPIENTS_POPOVER]);
     await follower.getByRole("button", { exact: true, name: "Unfollow" }).click();
     await expect(
       page.getByRole("dialog", { exact: true, name: "Unfollow" }),
       `${where}: Unfollow on the open question's follower opens no confirmation`
     ).toBeVisible();
-    return;
+    return [RECIPIENTS_POPOVER];
   }
   if (state === "reworded-facts") {
     const slug = (await getArtifact(seeded.specArtifactId)).slug;
     const facts = await colourRowFacts(page, seeded.key, blockNodeId(slug, SETTLED_QUESTION_BLOCK));
     await openEarlierWording(facts, where);
-    return;
+    return [];
   }
   if (state === "loading") {
     await gotoIssue(page, presetPath(seeded.key, "verification"));
@@ -3341,7 +3355,7 @@ async function openColourState(
       body.getByRole("status").and(body.locator(VIEW_LOADING)),
       `${where} draws no loading line while the view's reads are out`
     ).toBeVisible();
-    return;
+    return [];
   }
   if (state !== "conversation") {
     await openPageState(page, seeded.key, { kind: "view", preset: state });
@@ -3349,7 +3363,7 @@ async function openColourState(
       issuePage(page).locator(VIEW_LOADING),
       `${where} still draws a loading line`
     ).toHaveCount(0);
-    return;
+    return [];
   }
   const facts = await colourRowFacts(page, seeded.key, seeded.answeredAskId);
   const references = facts.locator("[data-node-references]");
@@ -3391,6 +3405,7 @@ async function openColourState(
     historyEntries(page).first(),
     `${where}: Details draws no entry of the history`
   ).toBeVisible();
+  return [];
 }
 
 /** Opens the earlier wording of the reworded question `within` draws (`AskEditHistory`), so its
@@ -3506,22 +3521,49 @@ const COLOUR_PART_BOUNDS: Readonly<Record<(typeof COLOUR_STATE_PARTS)[number]["n
   "the four views and Threads": 140_000,
 };
 
+/** Reads every colour of the page, of Details and of each of `portals` (`pageOffThePalette`), in
+ *  light and then in dark, each reading soft, so one run names every element and colour off the
+ *  palette. `styles.css` eases a control's colours over 150 ms, so transitions are turned off
+ *  before the scheme changes, as `e2e/accessibility.e2e.ts` does, and the pointer rests in the
+ *  window's top left corner, so no element is read in its hover colours. The page is left in the
+ *  dark scheme. */
+async function expectPageColours(
+  page: Page,
+  where: string,
+  portals: readonly string[]
+): Promise<void> {
+  await page.addStyleTag({
+    content: "*, *::before, *::after { transition: none !important; }",
+  });
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await nextFrames(page);
+    await page.mouse.move(0, 0);
+    expect
+      .soft(
+        await pageOffThePalette(page, scheme, portals),
+        `${where} in the ${scheme} scheme draws a colour that is no page colour`
+      )
+      .toEqual([]);
+  }
+}
+
 // R13 (c-page-colours, INV-3): every colour an element of the new page or of Details computes -
 // its text, its ground and each border it draws - is one of B's `PAGE_COLORS` in the scheme
 // drawn, a transparent one, or one a person or an agent chose (`CHOSEN_COLOURS`, none), on R7's
 // seed with the header's pull request link and a twin of a comment (`seedColourStates`), in each
-// of `COLOUR_STATES` at 1440 px and at 390 px, in light and in dark (`pageOffThePalette`). Each
-// reading is soft, so one run names every element and colour off the palette in every state.
-// `styles.css` eases a control's colours over 150 ms, so each load turns transitions off before
-// its scheme changes, as `e2e/accessibility.e2e.ts` does, and the pointer rests in the window's
-// top left corner, so no element is read in its hover colours.
+// of `COLOUR_STATES` at 1440 px and at 390 px, in light and in dark (`pageOffThePalette`), and so
+// is every colour of each popover a state leaves open on the page's body, outside the page's root
+// (the portals `openColourState` answers), read while it is open. Each reading is soft, so one run
+// names every element and colour off the palette in every state.
 // The row is in four parts (`COLOUR_STATE_PARTS`), each a row titled by its part's name, on a
 // seed of its own, that reads its part's states at both widths, so that each stays well inside
 // its bound beside a shard's other workers; together the parts read every state once, which
 // `e2e/__tests__/colour-state-parts.test.ts` holds.
 // SLOW(>=2s): R7's seed in each part, and in each a load of every state of its part at both
 // widths, Details' lists opened where its states open them, and two readings of every element
-// of the page and of Details after each load.
+// of the page, of Details and of each popover its state leaves open after each load, with two
+// more in `settled-question` while its Reaches list is open.
 test.describe("every colour of the page and of Details is a page colour", () => {
   for (const part of COLOUR_STATE_PARTS) {
     test(part.name, async ({ browser }) => {
@@ -3541,25 +3583,12 @@ test.describe("every colour of the page and of Details is a page colour", () => 
             const release =
               state === "loading" ? await holdVerificationReads(page, seeded) : undefined;
             try {
-              await openColourState(page, seeded, state, where);
+              const portals = await openColourState(page, seeded, state, where);
               await expect(
                 page.getByTestId("issue-pull-request"),
                 `${where}: the header draws no pull request link`
               ).toBeVisible();
-              await page.addStyleTag({
-                content: "*, *::before, *::after { transition: none !important; }",
-              });
-              for (const scheme of ["light", "dark"] as const) {
-                await page.emulateMedia({ colorScheme: scheme });
-                await nextFrames(page);
-                await page.mouse.move(0, 0);
-                expect
-                  .soft(
-                    await pageOffThePalette(page, scheme),
-                    `${where} in the ${scheme} scheme draws a colour that is no page colour`
-                  )
-                  .toEqual([]);
-              }
+              await expectPageColours(page, where, portals);
             } finally {
               await page.emulateMedia({ colorScheme: "light" });
               await release?.();

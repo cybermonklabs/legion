@@ -893,10 +893,16 @@ export function DecisionsFilterBody({
               {...pageChrome}
             >
               <FoldMark open={footShown} />{" "}
-              <span data-decisions-count="" {...authorText}>
-                {parts.agents.length}
-              </span>{" "}
-              {parts.agents.length === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many}
+              {/* The count and label share an inline formatting context so their space remains
+                  when touch styles make this button flex. */}
+              <span>
+                <span data-decisions-count="" {...authorText}>
+                  {parts.agents.length}
+                </span>{" "}
+                {parts.agents.length === 1
+                  ? DECISIONS_WORDS.agents_one
+                  : DECISIONS_WORDS.agents_many}
+              </span>
             </button>
           </div>
           {footShown ? (

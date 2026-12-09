@@ -54,7 +54,7 @@ import { bringOnScreen, CLEARANCE, FOOT_HEIGHT_PROPERTY } from "./identity-block
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
-import { NodeGlyph } from "./NodeGlyph";
+import { NodeGlyph, UnsureMark } from "./NodeGlyph";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
@@ -823,11 +823,12 @@ export const NODE_EDITED_MARKS: Readonly<Record<string, string>> = freeze({
  * What stands at the right end of the row's first line (R9, R34, the prototype's `.mg`): the
  * node's kind as one tag - its word and its shape, in its colour - where it has a typed kind,
  * then who made it, by a name and a shape, and when, in the page's short form, all on one line;
- * and under them its state, by a word and a shape, with the one word a decision the model marks
- * unsure says of itself, on a second, smaller line (ruling 5). All of it is grey but the tag, the
- * reader's own name and a state that asks something of the reader. A node the model holds no
- * author for draws none here: its body says so (`NodeBody`, ruling 5). From 761 px up it is a
- * column as wide as its first line; on a phone it is one small line under the words (ruling 4).
+ * and under them its state, by a word and a shape, with the word and the shape a decision the
+ * model marks unsure says of itself (`UnsureMark`), after a middle dot where a state stands before
+ * it, on a second, smaller line (ruling 5). All of it is grey but the tag, the reader's own name
+ * and a state that asks something of the reader. A node the model holds no author for draws none
+ * here: its body says so (`NodeBody`, ruling 5). From 761 px up it is a column as wide as its
+ * first line; on a phone it is one small line under the words (ruling 4).
  */
 export function RowMargin({
   author,
@@ -950,9 +951,10 @@ export function RowMargin({
             </span>
           )}
           {node.unsure === true ? (
-            <span data-node-unsure="" {...pageChrome}>
-              {CONTROL_LABELS.unsure}
-            </span>
+            <>
+              {node.state === undefined ? null : <span {...pageChrome}> · </span>}
+              <UnsureMark />
+            </>
           ) : null}
         </div>
       )}

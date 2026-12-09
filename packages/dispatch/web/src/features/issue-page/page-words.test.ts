@@ -252,6 +252,8 @@ test("no two types share a glyph token, and no two states of one surface share o
     ...decisionTokens,
     ...statementTokens,
     ...Object.values(GLYPH_TOKENS.authors),
+    // The one shape of a decision's doubt, which no state, type or author shares (R9).
+    GLYPH_TOKENS.unsure,
   ];
   expect(new Set(everyToken).size).toBe(everyToken.length);
 });
@@ -267,9 +269,11 @@ test("every glyph token has an accessible name", () => {
     GLYPH_TOKENS.no_check,
     // One shape per kind of author, so a person and an agent never share one (R9).
     ...Object.values(GLYPH_TOKENS.authors),
+    // The one shape of a decision's doubt, drawn beside the page's word for it (R9).
+    GLYPH_TOKENS.unsure,
   ];
   for (const token of tokens) {
-    expect(GLYPH_NAMES[token]).toMatch(/\S/);
+    expect(GLYPH_NAMES[token], `the shape ${token} has no accessible name`).toMatch(/\S/);
   }
   expect(Object.keys(GLYPH_NAMES).sort()).toEqual([...tokens].sort());
   // A state's shape is named by its type and then its state, the state in lower case.
@@ -289,6 +293,8 @@ test("every glyph token has an accessible name", () => {
   expect(GLYPH_NAMES["plan-task"]).toBe("plan task");
   expect(GLYPH_NAMES[GLYPH_TOKENS.authors.person]).toBe("Written by a person");
   expect(GLYPH_NAMES[GLYPH_TOKENS.authors.agent]).toBe("Written by an agent");
+  // A decision's doubt is named by the word it is drawn beside.
+  expect(GLYPH_NAMES[GLYPH_TOKENS.unsure]).toBe(CONTROL_LABELS.unsure);
 });
 
 /** A line for each key of `table` that `named` does not hold, and for each name of `named` that
@@ -318,6 +324,9 @@ test("every glyph token key is one the page's own tables name, and no other", ()
       "states",
       "statements",
       "types",
+      // The shape of a decision's doubt, named as the word it is drawn beside is
+      // (`CONTROL_LABELS.unsure`).
+      "unsure",
     ]),
     ...keyOffenders("GLYPH_TOKENS.types", GLYPH_TOKENS.types, NODE_TYPES),
     ...keyOffenders("GLYPH_TOKENS.authors", GLYPH_TOKENS.authors, Object.keys(AUTHOR_KIND_WORDS)),

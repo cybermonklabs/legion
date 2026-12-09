@@ -76,6 +76,7 @@ import {
   userHeaders,
   withOpenedAsk,
 } from "./api";
+import { startAskBack } from "./ask-card";
 import { barAction, selectEditorText } from "./editor";
 import { nextFrames } from "./frames";
 import {
@@ -2375,8 +2376,8 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
     }
 
     // c-documents (4) at the press, on Dashboard at 1440 px and at 390 px, over four refused
-    // sends. The open question's item holds two over one box: Answer, which refuses while no
-    // option is picked and no words are written, and Ask back, which sends the box to the asker
+    // sends. The open question's item starts with Answer, which refuses while no option is picked
+    // and no words are written. Ask back, once picked from its menu, sends the box to the asker
     // as a reply and refuses an empty box (`inbox/draft-store.ts`). The thread of a question the
     // planner asked, the reader answered and the planner replied under holds the third: the
     // Reply of its reply box (`inbox/AskThread.tsx`'s `AskReplyComposer`), which refuses an empty
@@ -2384,7 +2385,7 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
     // the fourth: the Send of its reply box (`conversation/MentionComposer.tsx`), which refuses
     // an empty box (`conversation/composer-words.ts`). The seed writes no thread Dashboard lists,
     // so the row writes both here, after the walk, whose count of the seed's rows they would
-    // change. Before any act each send carries its reason as its description, and the screen
+    // change. Each send carries its reason as its description before it is pressed, and the screen
     // draws it nowhere; a press draws it on a line under the box, and the description still
     // holds it. The reading leaves out a hidden description only, so once the lines are drawn it
     // reads all four.
@@ -2425,6 +2426,9 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       const commentReplyBox = commentThread.getByRole("textbox", { exact: true, name: "Reply" });
       await expectReasonsAtThePress(page, where, [
         refusedSend(question, answerBox, ASK_FORM_WORDS.answer, ASK_FORM_WORDS.refused.answer),
+      ]);
+      await startAskBack(question);
+      await expectReasonsAtThePress(page, where, [
         refusedSend(question, answerBox, ASK_FORM_WORDS.ask_back, ASK_FORM_WORDS.refused.empty),
         refusedSend(askThread, askReplyBox, "Reply", ASK_FORM_WORDS.refused.empty),
         refusedSend(commentThread, commentReplyBox, "Send", COMPOSER_WORDS.refusals.empty),

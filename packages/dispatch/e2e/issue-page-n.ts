@@ -133,18 +133,50 @@ export function zoomCrumbs(page: Page): Locator {
  *  draws that colour on here, by its selector. */
 const CHOSEN_COLOURS: readonly string[] = [];
 
-/** Each colour an element of the new page (`[data-issue-page]`) or of Details' drawer
- *  (`aside[data-details]`) draws that is none of B's `PAGE_COLORS` in `scheme`, not transparent,
- *  on no element of `CHOSEN_COLOURS`, and under neither of R13's two exceptions (part N's R13),
- *  named with the element and the property it is drawn in (`offPalette`). The exceptions are a
- *  page colour drawn part transparent as a modal dialog's backdrop, and the focus indicator as a
- *  border of the element that holds the focus. A closed Details is hidden and draws nothing. */
-export async function pageOffThePalette(page: Page, scheme: "dark" | "light"): Promise<string[]> {
-  return offPalette(
-    await drawnColours(page, [SELECTORS.issuePage, SELECTORS.detailsDrawer], CHOSEN_COLOURS),
-    scheme,
-    ["modal-backdrop", "focus-border"]
+/** The popover the asker's name opens on a question's card (`AskAsker`): the dialog that holds
+ *  the card's Recipients list, the list `openAskRecipients` answers. `PanelTrigger` draws it
+ *  through `AnchoredPanel`, in a portal on the page's body, outside `[data-issue-page]`. Unfollow's
+ *  confirmation is drawn inside that list (`AskRecipients`), so inside the popover too. */
+export const RECIPIENTS_POPOVER = '[role="dialog"]:has([aria-label="Recipients"])';
+
+/** Each colour an element of the new page (`[data-issue-page]`), of Details' drawer
+ *  (`aside[data-details]`) or of each of `portals` draws that is none of B's `PAGE_COLORS` in
+ *  `scheme`, not transparent, on no element of `CHOSEN_COLOURS`, and under neither of R13's two
+ *  exceptions (part N's R13), named with the element and the property it is drawn in
+ *  (`offPalette`). The exceptions are a page colour drawn part transparent as a modal dialog's
+ *  backdrop, and the focus indicator as a border of the element that holds the focus. A closed
+ *  Details is hidden and draws nothing. A portal is the selector of a popover the page opened and
+ *  drew on the page's body, outside both of the page's roots (`RECIPIENTS_POPOVER`), which the
+ *  caller keeps open. `drawnColours` passes over a root that selects nothing, so the reading fails
+ *  unless each portal is open, as one drawn element, both before it and after it. */
+export async function pageOffThePalette(
+  page: Page,
+  scheme: "dark" | "light",
+  portals: readonly string[]
+): Promise<string[]> {
+  await expectPortalsOpen(page, portals, "before");
+  const colours = await drawnColours(
+    page,
+    [SELECTORS.issuePage, SELECTORS.detailsDrawer, ...portals],
+    CHOSEN_COLOURS
   );
+  await expectPortalsOpen(page, portals, "after");
+  return offPalette(colours, scheme, ["modal-backdrop", "focus-border"]);
+}
+
+/** Fails unless each of `portals` selects one element and that element is drawn. The locator is
+ *  strict, so a selector that selects two elements fails, as one that selects none does. */
+async function expectPortalsOpen(
+  page: Page,
+  portals: readonly string[],
+  when: "after" | "before"
+): Promise<void> {
+  for (const portal of portals) {
+    await expect(
+      page.locator(portal),
+      `${portal} is not open, as one drawn element, ${when} its colours are read`
+    ).toBeVisible();
+  }
 }
 
 /** Holds each read of `reads`, by its path, from the page's next request on. `seen` names each

@@ -61,7 +61,7 @@ import { CLEARANCE } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
-import { NodeGlyph } from "../NodeGlyph";
+import { NodeGlyph, UnsureMark } from "../NodeGlyph";
 import { NodeEdges, useRowOnScreen } from "../NodeRow";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
@@ -1407,14 +1407,9 @@ function DecisionCell({
                       </span>
                     ),
                 },
-                {
-                  key: "unsure",
-                  part: decision.unsure ? (
-                    <span data-node-unsure="" {...pageChrome}>
-                      {CONTROL_LABELS.unsure}
-                    </span>
-                  ) : null,
-                },
+                // How sure its agent was, by the word and the shape every place a decision is
+                // drawn gives that doubt (`UnsureMark`).
+                { key: "unsure", part: decision.unsure ? <UnsureMark /> : null },
               ])}
             </p>
             <WholeOf decision={decision} />

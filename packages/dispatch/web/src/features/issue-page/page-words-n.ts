@@ -242,6 +242,13 @@ export default {
       versions: "Versions",
       versions_for: "Versions for",
     },
+    GLYPH_TOKENS: {
+      /** The shape a decision the model marks unsure draws beside the word
+       *  `CONTROL_LABELS.unsure` (R9, `NodeGlyph.tsx`'s `UnsureMark`), which `glyphNames` names
+       *  it by. It is no state of the decision: one that waits for review and is unsure draws
+       *  both shapes. */
+      unsure: "decision-unsure",
+    },
   },
   unasked: [
     VIEW_LOADING_LINES,

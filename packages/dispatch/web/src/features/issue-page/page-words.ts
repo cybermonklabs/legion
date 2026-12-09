@@ -1454,6 +1454,9 @@ export const FILE_WORDS = joinWords("FILE_WORDS", {
  *
  * `authors` holds one token per kind of author (R9), drawn beside the author's name: the shape
  * says what kind of author made the node, and the name beside it says who.
+ *
+ * `unsure`, which part N adds (`page-words-n.ts`), is the shape of a decision the model marks
+ * unsure, drawn beside the word `CONTROL_LABELS.unsure` (R9) and apart from the decision's state.
  */
 export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
   authors: {
@@ -1569,6 +1572,9 @@ function glyphNames(): Readonly<Record<string, string>> {
   for (const kind of keysOf(GLYPH_TOKENS.authors)) {
     names[GLYPH_TOKENS.authors[kind]] = `${CONTROL_LABELS.written_by} ${AUTHOR_KIND_WORDS[kind]}`;
   }
+  // The doubt a decision's agent holds of it is named by the page's one word for that doubt,
+  // the word the shape is drawn beside.
+  names[GLYPH_TOKENS.unsure] = CONTROL_LABELS.unsure;
   return names;
 }
 
@@ -1577,7 +1583,7 @@ function glyphNames(): Readonly<Record<string, string>> {
  * reader who cannot see the shape still has to hear what it says. A type's shape is named by
  * the type; a state's shape by the type it stands on and then its state word, as in
  * "Check: passed"; the author's shape by the page's own words for who wrote a node and what
- * kind of author it is.
+ * kind of author it is; and a decision's doubt by the page's word for it.
  */
 export const GLYPH_NAMES: Readonly<Record<string, string>> = freeze(glyphNames());
 
