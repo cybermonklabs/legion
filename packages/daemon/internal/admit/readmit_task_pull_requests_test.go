@@ -64,7 +64,7 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 			if i == 0 {
 				state = record.TaskDone
 			}
-			if err := records.MoveTask(ctx, tx, child, 1, id, first, state); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, id), first, state); err != nil {
 				t.Fatal(err)
 			}
 			pr.Run = &record.HeadRun{Anchor: record.Judgement{HeadSHA: pr.HeadSHA}}

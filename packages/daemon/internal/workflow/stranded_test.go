@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// strandedStore is the issue record, the admission slots, the open runs and the queued supervise
-// rows Stranded reads; every claim's stored row is the one its role run reads back.
+// strandedStore is the issue record, the admission slots, the runs and the queued supervise rows
+// Stranded reads; every claim's stored row is the one its role run reads back.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
@@ -56,6 +56,12 @@ func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue, strin
 // role is the role's own claim.
 func (s *strandedStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
 	return s.runs, nil
+}
+
+// Runs is the latest run of each place Stranded reads its claims' steps from (record.Store.Runs):
+// each of the fixture's runs is open, and so the latest of its place, so it is OpenRuns' answer.
+func (s *strandedStore) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
+	return s.OpenRuns(ctx, tx, issues)
 }
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }

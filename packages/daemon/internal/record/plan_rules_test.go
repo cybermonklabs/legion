@@ -98,11 +98,31 @@ func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 // (ChildrenWait.Owner, PlanTask.ID) and running (StandingOfTask), and the phase is the start the
 // issue's wait holds (ChildrenWait.Start), whatever the plan's count of tasks. Another running task
 // at that phase, a task of the owner's name at another generation and a run with no plan rows,
-// whose wait can name no task, hold none.
+// whose wait can name no task, hold none. Each id is the one the store's read of the plan gives
+// (PlanTask.ID), as the workflow reads it: the plan of planIssue holds a, b and h at generation 1,
+// and a at generation 2.
 func TestStartHeldByChildren(t *testing.T) {
 	t.Parallel()
+	st := migratedStore(t)
+	ids := map[uint64]map[string]TaskID{}
+	inTx(t, st, func(tx pgx.Tx) {
+		for generation, tasks := range map[uint64][]string{1: {"a", "b", "h"}, 2: {"a"}} {
+			v := PlanVersion{Issue: planIssue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+				GivenBy: planOwner, GivenAt: planGivenAt}
+			rows := make([]PlanTask, 0, len(tasks))
+			for _, task := range tasks {
+				rows = append(rows, PlanTask{Issue: planIssue, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+					State: TaskWaiting})
+			}
+			putPlan(t, tx, v, rows, nil)
+			ids[generation] = map[string]TaskID{}
+			for _, task := range tasks {
+				ids[generation][task] = taskOf(t, tx, planIssue, generation, task).ID
+			}
+		}
+	})
 	idOf := func(task string, generation uint64) TaskID {
-		return TaskID{issue: planIssue, generation: generation, id: task}
+		return ids[generation][task]
 	}
 	wait := &ChildrenWait{Owner: idOf("a", 1), Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}
 	waiting := Issue{Key: planIssue, Generation: 1, Phase: phase.AwaitingChildren, ChildrenWait: wait}

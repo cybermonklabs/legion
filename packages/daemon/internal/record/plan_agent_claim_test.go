@@ -8,8 +8,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// New starts use the stored plan name for one task and several tasks alike. Existing runs keep
-// the full claim their start recorded, including a release-before run on a role's own claim.
+// New starts use the stored plan name for one task and several tasks alike, and a step whose row
+// holds no name, which a release before plan_steps.agent writes, starts on its role's own claim, as
+// that release started it. Existing runs keep the full claim their start recorded, including a
+// release-before run on a role's own claim.
 func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
@@ -19,31 +21,30 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 		row          pods.RunningRow
 		steps        []PlanStep
 		legacy, next claim.Agent
-		refused      bool
 	}{
 		{"role-owned", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Agent: "implementer", At: 1},
-			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}}, "implementer", "implementer", false},
+			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}}, "implementer", "implementer"},
 		{"numbered", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Agent: "implementer-2", At: 1},
-			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}}, "implementer-2", "implementer-2", false},
+			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}}, "implementer-2", "implementer-2"},
 		{"keyed name outside the role", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
-			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}}, "implementer", "impl-b", false},
+			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}}, "implementer", "impl-b"},
 		{"keyed cross-role numbered name", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", Key: "a", Agent: "implementer-2", At: 1},
-			[]PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing", AgentKey: "a", Agent: "implementer-2"}}, "tester", "implementer-2", false},
-		{"unnamed legacy plan cannot start new work", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", At: 1},
-			[]PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing"}}, "tester", "", true},
+			[]PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing", AgentKey: "a", Agent: "implementer-2"}}, "tester", "implementer-2"},
+		{"unnamed legacy plan starts new work on its role's own claim", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "tester", At: 1},
+			[]PlanStep{{Task: "b", Position: 1, Role: "tester", Type: "testing"}}, "tester", "tester"},
 		{"owner acceptance", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "acceptance", Key: "owner", At: 1},
-			[]PlanStep{{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner"}}, "architect", "architect", false},
+			[]PlanStep{{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner"}}, "architect", "architect"},
 		{"retro of the last implementation", pods.RunningRow{Task: "b", Kind: PlaceRetro, Role: "implementer", Agent: "implementer-2", At: 3},
 			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 				{Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
 				{Task: "b", Position: 3, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
-				{Task: "b", Position: 4, Role: "tester", Type: "testing", Agent: "tester"}}, "implementer-2", "implementer-2", false},
+				{Task: "b", Position: 4, Role: "tester", Type: "testing", Agent: "tester"}}, "implementer-2", "implementer-2"},
 		{"retro of a keyed implementation", pods.RunningRow{Task: "b", Kind: PlaceRetro, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
-			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}}, "implementer", "impl-b", false},
+			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}}, "implementer", "impl-b"},
 		{"owner retro without implementation", pods.RunningRow{Task: "b", Kind: PlaceRetro},
-			[]PlanStep{{Task: "b", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"}}, "architect", "architect", false},
+			[]PlanStep{{Task: "b", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"}}, "architect", "architect"},
 		{"merge ignores the carried implementation", pods.RunningRow{Task: "b", Kind: PlaceMerge, Role: "implementer", Key: "b", Agent: "impl-b", At: 1},
-			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}}, "merger", "merger", false},
+			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "b", Agent: "impl-b"}}, "merger", "merger"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step := stepOfRow(tc.row)
@@ -53,16 +54,10 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 				role = claim.RoleArchitect
 			}
 			entry, err := StepRunClaim(project, key, role, planned, found)
-			if tc.refused {
-				if err == nil || entry != "" {
-					t.Fatalf("an unnamed plan step gave claim %s, %v, want refusal", entry, err)
-				}
-			} else {
-				want, tokenErr := claim.AgentToken(project, key, tc.next)
-				must(t, tokenErr)
-				if err != nil || entry != want {
-					t.Fatalf("StepRunClaim = %s, %v, want %s", entry, err, want)
-				}
+			want, tokenErr := claim.AgentToken(project, key, tc.next)
+			must(t, tokenErr)
+			if err != nil || entry != want {
+				t.Fatalf("StepRunClaim = %s, %v, want %s", entry, err, want)
 			}
 			for _, name := range []claim.Agent{tc.legacy, tc.next} {
 				if name == "" {

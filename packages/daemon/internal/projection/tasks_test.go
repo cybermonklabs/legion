@@ -3,7 +3,6 @@ package projection
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -19,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_projection_test", m.Run)) }
 
 func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
 	t.Helper()

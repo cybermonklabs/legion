@@ -20,7 +20,7 @@ import (
 
 func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *testing.T) {
 	t.Parallel()
-	pool, engine := migratedPool(t), returnEngine()
+	pool, engine := attestationPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"planner", "implementer"}, agents: []claim.Agent{"planner", "implementer"}, state: record.TaskPassed, place: stepPlace(2)},
@@ -355,7 +355,7 @@ type attestationFixture struct {
 
 func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture {
 	t.Helper()
-	f := &attestationFixture{t: t, pool: migratedPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}}
+	f := &attestationFixture{t: t, pool: attestationPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}}
 	f.issue = stepRoot(t, f.pool, phase.Testing)
 	seedTasks(t, f.pool, f.issue.Key, 1, tasks...)
 	ids := make([]string, len(tasks))
@@ -416,7 +416,7 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 }
 
 // assertAttestationRun fails unless run generation of key selects task attestation
-// (record.RunRetro.TaskAttestations), so a migrated fixture cannot walk a legacy-mode run
+// (record.RunRetro.TaskAttestations), so a test on attestationPool cannot walk a legacy-mode run
 // unseen.
 func assertAttestationRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
@@ -631,7 +631,13 @@ func TestAMultiInputReviewCompletedBeforeItsRejectionRequestsAndAcceptsClarifica
 	}
 }
 
-func TestAttestationReturnsAndRereadsWaitForOpenChildren(t *testing.T) {
+// An unbound open Dispatch child of an issue whose plan holds several tasks holds no start of
+// them (root R29: only affected tasks wait, and an open child stops no unrelated parent task):
+// the attestation return of the failed input a, and the reread of its attester c after a's fix,
+// each start at once while the child is open, and the wait holds neither start
+// (record.StartHeldByChildren). Each starts exactly once, in its agent's own session, and the
+// child's close starts neither again.
+func TestAnUnboundOpenChildHoldsNoAttestationReturnOrReread(t *testing.T) {
 	t.Parallel()
 	for _, boundary := range []string{"return", "reread"} {
 		t.Run(boundary, func(t *testing.T) {
@@ -644,7 +650,7 @@ func TestAttestationReturnsAndRereadsWaitForOpenChildren(t *testing.T) {
 				mirrorChild(t, f.pool, cwChild, f.issue.Key, "todo", 1)
 			}
 			mustTake(t, "the failed attestation", f.complete("c", claim.RoleTester, "test-c", "fail", "failed-a", "a"))
-			held := "a"
+			started, role, agent := "a", claim.RoleImplementer, claim.Agent("impl-a")
 			if boundary == "reread" {
 				mirrorChild(t, f.pool, cwChild, f.issue.Key, "todo", 1)
 				// The implementation was already active when the child opened: its agent took the
@@ -657,19 +663,33 @@ func TestAttestationReturnsAndRereadsWaitForOpenChildren(t *testing.T) {
 				fact.Commit, fact.HandoffRecord = "fixed-a", "fixed-a-report"
 				fact.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", claim.RoleImplementer).Entry.Entry
 				mustTake(t, "the already-running fix", applyFactsRaw(t, f.pool, f.engine)("fixed-a", fact))
-				held = "c"
+				// C's join of the fixed work ends while the child is open.
+				c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+				cPull := f.pulls["c"]
+				cPull.HeadSHA = "rejoined-c"
+				seedPR(t, f.pool, cPull)
+				joined := intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "c", Branch: c.BranchOf(f.issue.Key), Needs: c.Needs,
+					Attempt: c.JoinAttempt, Head: "rejoined-c", SourceHeads: map[string]string{"a": "fixed-a"}, Inputs: map[string]string{"a": "fixed-a"}}
+				mustTake(t, "the join while the child is open", applyFactsRaw(t, f.pool, f.engine)("open-child-join", joined))
+				started, role, agent = "c", claim.RoleTester, "test-c"
 			}
-			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-			onTask(t, f.pool, f.engine, f.issue.Key, held, func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-				if !record.StartHeldByChildren(s.issue, s.plan, held, s.walk.placePhase()) {
-					t.Fatalf("the %s crossed the open-child start boundary: issue %+v, task %+v", boundary, s.issue.ChildrenWait, tasks[held])
+			startedOnce := func(when string) {
+				t.Helper()
+				tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+				starts := startsOfTask(t, f.pool, f.issue.Key, role, started)
+				if tasks[started].Counts.Pass != 1 || len(starts) != 1 || starts[0].FreshSession ||
+					startClaim(t, f.issue.Key, starts[0]) != agentClaim(t, f.issue.Key, agent) {
+					t.Fatalf("%s, the %s of %s stands %+v with the starts %+v, want one start in its agent's own session",
+						when, boundary, started, tasks[started], starts)
+				}
+			}
+			onTask(t, f.pool, f.engine, f.issue.Key, started, func(_ context.Context, _ pgx.Tx, s TaskScope) error {
+				if record.StartHeldByChildren(s.issue, s.plan, started, s.walk.placePhase()) {
+					t.Fatalf("the %s of %s is held by the unbound open child: issue %+v", boundary, started, s.issue.ChildrenWait)
 				}
 				return nil
 			})
-			if held == "a" && len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")) != 0 ||
-				held == "c" && len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleTester, "c")) != 0 {
-				t.Fatal("an open child allowed the returned or reread step to start")
-			}
+			startedOnce("while the child is open")
 			mirrorChild(t, f.pool, cwChild, f.issue.Key, "done", 2)
 			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := f.engine.store.Issue(ctx, tx, f.issue.Key)
@@ -678,24 +698,9 @@ func TestAttestationReturnsAndRereadsWaitForOpenChildren(t *testing.T) {
 				}
 				return f.engine.ReturnFromChildren(ctx, tx, *issue)
 			})
-			if held == "c" {
-				c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-				pr := f.pulls["c"]
-				pr.HeadSHA = "rejoined-c"
-				seedPR(t, f.pool, pr)
-				joined := intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "c", Branch: c.BranchOf(f.issue.Key), Needs: c.Needs,
-					Attempt: c.JoinAttempt, Head: "rejoined-c", SourceHeads: map[string]string{"a": "fixed-a"}, Inputs: map[string]string{"a": "fixed-a"}}
-				mustTake(t, "the join after the child's close", applyFactsRaw(t, f.pool, f.engine)("child-released-join", joined))
-			}
-			tasks = tasksOf(t, f.pool, f.engine, f.issue.Key)
-			role, agent := claim.RoleImplementer, claim.Agent("impl-a")
-			if held == "c" {
-				role, agent = claim.RoleTester, "test-c"
-			}
-			starts := startsOfTask(t, f.pool, f.issue.Key, role, held)
-			if waiting := issueOf(t, f.pool, f.engine, f.issue.Key); tasks[held].Counts.Pass != 1 || waiting.ChildrenWait != nil || len(starts) != 1 ||
-				starts[0].FreshSession || startClaim(t, f.issue.Key, starts[0]) != agentClaim(t, f.issue.Key, agent) {
-				t.Fatalf("the child's close duplicated a return or failed to preserve the existing session/start: %+v, %+v", tasks[held], starts)
+			startedOnce("after the child's close")
+			if waiting := issueOf(t, f.pool, f.engine, f.issue.Key); waiting.ChildrenWait != nil {
+				t.Fatalf("%s after the child's close holds the wait %+v, want none", f.issue.Key, waiting.ChildrenWait)
 			}
 		})
 	}
@@ -888,7 +893,7 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 // task a of LEGION-208: no commit" and the task never leaves the coder's step).
 func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
+	pool := attestationPool(t)
 	engine := returnEngine()
 	coder := deploymentRoles()
 	coder.Roles["coder"] = plan.RoleDef{Name: "coder", Type: plan.TypeImplementation}
