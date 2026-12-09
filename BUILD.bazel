@@ -353,7 +353,7 @@ exports_files(
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
-        ".github/workflows/browser-image.yaml",
+        ".github/workflows/ci-image-build.yaml",
         ".github/workflows/ci-job-envoy-go.yaml",
         ".github/workflows/ci-job-envoy-go-race.yaml",
         ".github/workflows/ci-job-lint.yaml",
@@ -430,6 +430,15 @@ filegroup(
 filegroup(
     name = "github_docker",
     srcs = glob([".github/docker/**"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The pgvector-textsearch image's build recipe, which ci_images.recipe_sha256 hashes whole:
+# every file of .github/pgvector-textsearch, for the harnesses that hash it.
+# keep
+filegroup(
+    name = "github_pgvector_textsearch",
+    srcs = glob([".github/pgvector-textsearch/**"]),
     visibility = ["//.github/scripts:__pkg__"],
 )
 

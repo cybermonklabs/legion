@@ -1995,12 +1995,14 @@ while read -r -u 3 name path; do
   browser_row "$root"
   stage_run_reader "$root" "$real_reader" other
   rm "$root/$path"
-  reader_refuses "$root" "a tree without $path" "$path" "tree-without-$name"
   if [ "$name" = workflow ]; then
+    reader_refuses "$root" "a tree without $path" "$path" "tree-without-$name"
     check "the named missing shared workflow gets conditional compatibility advice" \
       "$(contains "$reader_out" "$MERGE_MAIN")"
     check "and that advice reaches the row step" \
       "$(contains "$(cat "$prepare_dir/prepare.row.log")" "$MERGE_MAIN")"
+  else
+    reader_refuses "$root" "a tree without $path" "$path" "tree-without-$name" no-merge
   fi
 done 3<<LIST
 workflow $BUILT_WORKFLOW
