@@ -1528,9 +1528,9 @@ test("a fetch that names no purpose reads initial while the page-load scope is o
 // installs on the page) by the closing rule of the page's load: the reads its press mounts - the
 // thread a click opens, the drawer Shift+M opens - read `interactive`, and a mount once it has
 // closed reads `background`. A key typed into a field opens none, so a read that typing leads to
-// is the page's own unless its component says otherwise. The page shown again (or hidden) and the
-// network back close a person's scope at once: what TanStack refetches on its own then is the
-// page's, though a press brought the window forward.
+// is the page's own unless its component says otherwise. Visibility and online events close an
+// unowned scope at once, as these settled reads leave it, but not one a fetch or component holds.
+// TanStack's automatic refetches declare background at the query cache even while a scope is open.
 test("a person's click or key mounts reads that read interactive, and typing into a field, the page shown again or the network back leaves no scope open", async () => {
   jest.useFakeTimers();
   const server = purposeServer();

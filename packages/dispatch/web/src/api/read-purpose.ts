@@ -15,18 +15,19 @@
  * 2. what the call in progress that started it says (`readingAs`), when it started inside one: a
  *    `fetchQuery`, `prefetchQuery` or `ensureQueryData` of the app's is a person's unless its
  *    caller says otherwise, as is every `invalidateQueries`, `refetchQueries` and `resetQueries`;
- *    an automatic caller says `background` (`readInBackground`);
+ *    an automatic caller says `background` (`readInBackground`), as do TanStack's query-cache
+ *    callbacks for focus and reconnect;
  * 3. a page TanStack reads more of (`fetchNextPage`), which only a person's Show more asks for
  *    unless its caller says otherwise as above;
  * 4. the scope open as it starts: the page's first load (`initial`), or a person's press or
  *    navigation (`interactive`), each closing by the rule below;
- * 5. else `background`: TanStack's focus and reconnect refetches, and every mount outside a
- *    scope. An interval refetch is `background` even inside a scope. TanStack starts it from a
- *    timer, whatever scope is open as the timer fires. A scope stays open while a person's read
- *    is out, and while what the page shows as it waits holds it (`useReadScopeHold`). A poll that
- *    fired then would take the person's purpose. It would not wait for the budget. Its requests
- *    would name `interactive`. So the callback of each interval TanStack sets runs as a call that
- *    says `background` on every client, as rule 2 reads such a call (`refetchingInBackground`).
+ * 5. else `background`: every mount outside a scope, including an unnamed fetch the network
+ *    paused before any scope opened. Interval, focus and reconnect refetches read `background`
+ *    even inside a scope. A scope stays open while a person's read is out, and while what the
+ *    page shows as it waits holds it (`useReadScopeHold`). An automatic refetch must not take that
+ *    person's purpose or skip the background budget. Each query-cache focus or reconnect callback
+ *    therefore declares `background` for the fetches it starts (`declaring`), and so does the
+ *    callback of each interval TanStack sets (`refetchingInBackground`).
  *
  * A call says its purpose for the fetches it starts while it runs, and for nothing after it: the
  * declaration lasts exactly as long as the synchronous call (TanStack starts a fetch, and calls its
@@ -34,8 +35,10 @@
  * started nothing leaves nothing behind for a later fetch to take, and no asynchronous "current
  * request" is kept anywhere. A fetch the network paused as it started (TanStack's `networkMode`
  * holds it offline) calls its function only once the network returns; it takes its call's purpose
- * as the call ends. A refetch `DispatchQueryClient` holds behind a read already out carries the
- * purpose of the call that asked for it to the fetch it starts once that read settles.
+ * as the call ends. An unnamed automatic fetch paused outside every scope records only that fact,
+ * without deciding its read: a later scope cannot claim it, but a person's promotion still can.
+ * A refetch `DispatchQueryClient` holds behind a read already out carries the purpose of the call
+ * that asked for it to the fetch it starts once that read settles.
  *
  * The scopes. The page-load scope opens as the page loads (`main.tsx`), and a person's scope
  * opens at each press or key (`watchReadGestures`; a key typed into a field is no press) and at
@@ -76,6 +79,10 @@
  *   the page's first render, which reads who is signed in, however long the page's script takes
  *   to load after `main.tsx` opened the scope. A person's scope starts it as it opens, so a press
  *   that mounts nothing closes its scope a wait later.
+ * - A visibility or online event closes a person's scope at once only when no joined fetch or
+ *   component hold keeps it open. Automatic refetches declare `background` at the query cache,
+ *   after TanStack has awaited paused mutations, without closing an owned scope or changing the
+ *   reads of promises it merely continues.
  *
  * A person's read that meets a background fetch of the same query still waiting to send - a
  * prefetch, a refetch or an invalidation that joins the fetch already out rather than starting
@@ -220,12 +227,14 @@ interface FetchRead {
 }
 
 /** A fetch out with no read decided yet (its promise), and what its read is decided as once its
- *  function first runs: promoted, where a person's read met it (`promote`), and moved to
- *  `targeted`, where a targeted refresh reached it (`retarget`). */
+ *  function first runs: promoted, where a person's read met it (`promote`), moved to `targeted`,
+ *  where a targeted refresh reached it (`retarget`), or outside every scope where an unnamed
+ *  automatic fetch paused before any scope opened (`unscoped`). Promotion still wins. */
 interface FetchMark {
   readonly fetch: Promise<unknown>;
   promoted: boolean;
   retargeted: boolean;
+  unscoped: boolean;
 }
 
 /** The promise of `query`'s fetch that is out, fetching or paused by the network, else undefined:
@@ -352,8 +361,9 @@ class ReadScope {
     }, READ_SCOPE_QUIET_MS);
   }
 
-  /** Closes the scope at once. */
-  end(): void {
+  /** Closes an unowned scope at once; a joined fetch or component hold keeps it open. */
+  endIfUnowned(): void {
+    if (this.#out > 0 || this.#holds > 0) return;
     this.#open = false;
     this.#disarm();
   }
@@ -384,8 +394,8 @@ export class ReadPurposes {
   readonly #reads = new WeakMap<Query, FetchRead>();
   /** What befell each query's fetch out before its read was decided - the network paused it as
    *  it started - which its read is decided with (`#decide`): a person's read met it (`promote`),
-   *  or a targeted refresh reached it (`retarget`). A mark goes once its query is idle or leaves
-   *  the cache, so no settled fetch's promise is held by it. */
+   *  a targeted refresh reached it (`retarget`), or no scope was open as an unnamed automatic fetch
+   *  paused. A mark goes once its query is idle or leaves the cache, so it holds no settled promise. */
   readonly #marks = new WeakMap<Query, FetchMark>();
   /** The read the synchronous call in progress declares for the fetches it starts (`declaring`),
    *  and the queries whose fetch began during it. */
@@ -397,6 +407,15 @@ export class ReadPurposes {
   constructor(client: QueryClient, api: WriteOnlyApiClient) {
     this.#api = api;
     readPurposes.set(client, this);
+    const cache = client.getQueryCache();
+    // QueryClient awaits paused mutations before calling these cache methods. Declare background
+    // only for the actual cache callback: fresh fetches take it, including paused starts as the
+    // call ends, while continued promises keep their reads and marks. Preserve the cache's method
+    // and receiver; no declaration covers the mutation wait or an explicit call during that wait.
+    for (const method of ["onOnline", "onFocus"] as const) {
+      const automatic = cache[method];
+      cache[method] = () => this.declaring(BACKGROUND_READ, () => automatic.call(cache));
+    }
     // One subscription for the client: a fetch that begins inside a declaring call or an
     // interval's callback is noted for it, a query that leaves the cache releases its fetch's read
     // and drops its mark (`#marks`), a query left idle drops its mark, a change after which a
@@ -404,7 +423,7 @@ export class ReadPurposes {
     // is open - TanStack adds the observer to its query before it fetches, and joins a fetch
     // already out - promotes that fetch, as a person's imperative read does (the module's comment
     // says why).
-    client.getQueryCache().subscribe((event) => {
+    cache.subscribe((event) => {
       if (event.type === "removed") {
         this.#reads.get(event.query)?.release();
         this.#marks.delete(event.query);
@@ -434,9 +453,21 @@ export class ReadPurposes {
         // The retryer exists by its pause notice. An explicitly requested fetch joins now,
         // before the scope can close while the network holds its first query-function call.
         const fetch = fetchOut(event.query);
-        const purpose = undecidedMeta(event.query, read)?.read;
-        if (fetch !== undefined && (purpose === "initial" || purpose === "interactive")) {
-          this.#scope()?.join(fetch);
+        const meta = undecidedMeta(event.query, read);
+        const scope = this.#scope();
+        if (fetch !== undefined && (meta?.read === "initial" || meta?.read === "interactive")) {
+          scope?.join(fetch);
+        } else if (
+          fetch !== undefined &&
+          read?.fetch !== fetch &&
+          meta?.read === undefined &&
+          meta?.fetchMore === undefined &&
+          this.#declaredRead() === undefined &&
+          scope === undefined
+        ) {
+          // Keep only the absence of a scope at this unnamed fetch's pause. Deciding every paused
+          // read now would let an undecided recovery fetch answer a targeted refresh too early.
+          this.#markOf(event.query, fetch).unscoped = true;
         }
       }
     });
@@ -571,9 +602,9 @@ export class ReadPurposes {
     else this.#interactive = new ReadScope("interactive", true);
   }
 
-  /** Closes a person's scope at once: what follows is the page's own. */
+  /** Closes a person's unowned scope at a browser event; a fetch or component hold keeps it open. */
   endInteractive(): void {
-    this.#interactive?.end();
+    this.#interactive?.endIfUnowned();
   }
 
   /** Holds every scope open now until the answered function is called. */
@@ -613,7 +644,7 @@ export class ReadPurposes {
   #markOf(query: Query, fetch: Promise<unknown>): FetchMark {
     const known = this.#marks.get(query);
     if (known?.fetch === fetch) return known;
-    const mark: FetchMark = { fetch, promoted: false, retargeted: false };
+    const mark: FetchMark = { fetch, promoted: false, retargeted: false, unscoped: false };
     this.#marks.set(query, mark);
     return mark;
   }
@@ -622,8 +653,8 @@ export class ReadPurposes {
     // Read as what `ReadFetchMeta` says, since TanStack names no type to merge it into; only
     // Dispatch writes its `read` and `origin` (`readFetchMeta`).
     const meta = (query?.state.fetchMeta ?? null) as ReadFetchMeta | null;
-    // A person's read met this very fetch, or a targeted refresh reached it, before its read was
-    // decided (`promote`, `retarget`). A mark left by a fetch that this one replaced goes too.
+    // A person's read met this fetch, a targeted refresh reached it, or no scope was open at its
+    // unnamed pause. A mark left by a fetch that this one replaced goes too.
     const mark = query === undefined ? undefined : this.#marks.get(query);
     const marked = fetch !== undefined && mark?.fetch === fetch ? mark : undefined;
     if (query !== undefined) this.#marks.delete(query);
@@ -639,6 +670,8 @@ export class ReadPurposes {
       if (declared.purpose === "background") origin = attemptOrigin(declared);
     } else if (meta?.fetchMore !== undefined) {
       purpose = "interactive";
+    } else if (marked?.unscoped === true) {
+      purpose = "background";
     } else {
       purpose = scope?.purpose ?? "background";
     }
@@ -863,8 +896,8 @@ function typedIntoAField(event: Event): boolean {
 /**
  * Opens a person's scope on `client` at each press or key that reaches `page` (a key typed into a
  * field is none), in the event's capture phase at the window, before any handler of the page runs.
- * The page shown again or hidden, and the network back, close it at once: the refetches TanStack
- * starts on its own at that moment are the page's, though a press brought the window forward.
+ * Visibility and online events close an unowned scope at once, but a joined fetch or component
+ * hold keeps it open. TanStack's automatic refetches declare background at the query cache.
  * Answers what stops watching. `main.tsx` watches the page's window for its life.
  */
 export function watchReadGestures(client: QueryClient, page: Window): () => void {
