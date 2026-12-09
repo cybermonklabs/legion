@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The search coverage counts' fill runs up to four of its short transactions at once, and each
   recount, which runs beside the writes it counts, up to two, each on a connection of the shared
-  pool: the refresh's batches of issues, then the repairs of the 1,792 primary-key ranges of the
+  pool: the refresh's batches of issues, then the repairs of the 6,208 primary-key ranges of the
   window, document version, result and handoff ledgers. Each range takes a transaction lock of
   its own, so two processes' passes repair each range one after the other while they repair
   different ranges at once, and a range's count follows the commit of the repair before it. A

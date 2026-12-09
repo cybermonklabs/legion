@@ -5551,7 +5551,7 @@ its census answers `0`.
 The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes keep the counts as well;
 rolled back past it, the triggers stay and write delta rows that no process folds, a few for each write statement, until a release with the counts loop runs again.
 
-Migration `20261209031040_search_coverage_window_parts` adds an insert-only window-class ledger keyed by kind and one of 256 fixed id ranges.
+Migration `20261209031040_search_coverage_window_parts` adds an insert-only window-class ledger keyed by kind and one of the kind's fixed id ranges (`search_coverage_part_bounds`): 4,096 of `document_block`, 1,024 of `comment_block`, 256 of `message_block` and 64 of `ask_part`.
 It replaces the embeddings counting function with the same delta and issue-refresh behavior plus ledger inserts, and the truncate function with the same behavior plus ledger deletion.
 No trigger, table, column or existing function signature is removed, so the previous build's writes, folds and absolute recounts still work during a roll.
 A `SHARE` lock on `embeddings` waits for writers that ran the old body before the replacement commits; a 500 ms lock timeout makes a busy attempt retry.
@@ -6929,7 +6929,10 @@ one statement deletes every delta row its snapshot sees and adds their sums to t
 The recount counts every class from its rows again, so a write that fired no trigger, one made with its table's triggers disabled or under `session_replication_role = replica`, is in the counts after the next recount, within 11 minutes of the write.
 It first refreshes stale issue state rows and recounts the issue and the component, each in its own transaction under the counts advisory lock.
 The component is counted whole: an import replaces a source's components, one for each of at most 1,000 notes, so `components` does not grow with time.
-Window kinds use `search_coverage_window_parts`, an insert-only ledger of each class's effects in each of 256 fixed id ranges per kind.
+Window kinds use `search_coverage_window_parts`, an insert-only ledger of each class's effects in each of a kind's fixed id ranges: 4,096 of `document_block`, 1,024 of `comment_block`, 256 of `message_block` and 64 of `ask_part` (`embedqueue`'s `windowPartCounts`).
+A range's repair reads the row of each window it counts, a random page of `embeddings` each, so on a cold cache it costs about one random read a window; at 256 ranges a kind, a `document_block` range held about 11,500 windows at `coverage-scale.sh`'s scale 4 and ran past the 3.5-second budget below at a server's first start.
+So each kind has the fewest ranges, a power of two, that hold at most 1,000 windows each on average at scale 4, four times production's counts: 721 to 801 windows a range there, and 180 to 200 at production's.
+A window's id starts with its owner's random uuid, and each kind's bounds are hex prefixes at one step, so a kind's ranges hold about equal shares, and every window of one owner falls in one range.
 The embeddings triggers write the ledger and the original delta rows in the writer's transaction, taking no row lock on a shared counter.
 Each repair counts one range through `embeddings_pkey` and replaces only that range's visible ledger rows, at one snapshot and under that range's own advisory lock, which it takes before it counts, so its snapshot follows the commit of any earlier repair of the range, another process's included, and two repairs of one range never both count it.
 An open writer's row changes and ledger inserts are both invisible to that snapshot: its inserts survive the repair and apply when it commits.
@@ -6938,18 +6941,18 @@ The document versions, the results and the handoffs use `search_coverage_row_par
 `artifact_versions`, `check_results` and `handoffs` gain a row with every version, run result or handoff written and keep it, and one count of the whole of `artifact_versions` ran past the 3.5-second budget below at 865,656 versions.
 Their insert and delete triggers write that ledger beside the delta rows, and each repair counts one range through the table's primary key and replaces that range's visible ledger rows at one snapshot, under that range's own advisory lock.
 The ids are random uuids (`gen_random_uuid()`), so a range holds about 1/256 of its table: 2,353 versions on average at production's 602,385, and 3,381 at the 865,656 of `coverage-scale.sh`'s scale 4.
-A fill runs at most four of its transactions at once (`countsPassWorkers`), and a recount at most two (`countsRecountWorkers`), each on a connection of the shared pool: the refresh's batches of at most 10 issues, each page of stale issues found before its batches start, and then the 1,792 range repairs, the window kinds' first.
+A fill runs at most four of its transactions at once (`countsPassWorkers`), and a recount at most two (`countsRecountWorkers`), each on a connection of the shared pool: the refresh's batches of at most 10 issues, each page of stale issues found before its batches start, and then the 6,208 range repairs, the window kinds' first.
 A recount runs beside the writes it counts, and its reads write too: the first read of a row version no vacuum has seen prunes its page and sets its hint bits, which dirties the page, and once `shared_buffers` is full the recount's own backends write those pages out to make room.
 Where every page of `embeddings` holds such a version, at `coverage-scale.sh`'s scale 4, the load writers' transactions and the fold beside a recount of four at once took up to 1.04 s each, where beside a recount on one connection none took over 93 ms; beside a recount of two, the fold took at most 69 ms and one writer 1.24 s, waiting on a WAL write (`IO WalWrite`) while both recount transactions wrote out data pages (`IO DataFileWrite`), and the fill, which runs once and leaves nothing to serve until it ends, keeps four.
-Each holds its connection for one transaction of at most 4 seconds and takes no other connection while it holds it, so a pass holds at most four of the shared pool's 63 connections at once, and at most four of the database's backends work for it.
+Each runs one transaction on its connection, under the client budgets below, and takes no other connection while it holds it, so a pass runs at most four transactions on the shared pool's 63 connections at once.
 The issue and the component are recounted once every refresh has ended, and the reconciliation below runs once every range repair has ended.
 A failed range is retried once; a second failure stops the pass from starting another transaction, and once the ones it started have ended the pass ends without reconciliation or a completed-fill marker.
-After all 1,792 range transactions commit, 1,024 of the window kinds and 768 of the three row kinds, one short reconciliation takes the counts lock, replaces the base of those seven kinds with their ledgers' sums and deletes their visible deltas at the same snapshot.
+After all 6,208 range transactions commit, 5,440 of the window kinds and 768 of the three row kinds, one short reconciliation takes the counts lock, replaces the base of those seven kinds with their ledgers' sums and deletes their visible deltas at the same snapshot.
 A fold cannot overlap that base replacement, while writers still insert ledger and delta rows together; base plus visible deltas therefore remains exact.
 The reconciliation first takes `ACCESS SHARE` on `artifact_versions`, `embeddings`, `check_results` and `handoffs`, so a truncate cannot clear a ledger between its snapshot and its base writes.
 No repair holds the counts lock across a scan of a counted table.
-Every counts transaction has a 3.5-second whole-work deadline, including lock acquisition and commit, and a separate half-second rollback budget.
-Its local statement timeout ends a running statement, but no server-wide whole-transaction timeout ends a transaction left idle by a stalled client.
+Every counts transaction has a client budget of 3.5 seconds for its whole work from before its `BEGIN`, lock acquisition and commit included (`countsWorkTimeout`), and a separate client budget of 0.5 seconds for its rollback (`countsRollbackMargin`); its statements run under a local statement timeout of the work's remaining time.
+These budgets bound how long the client waits, not how long the transaction stays open: no server-wide whole-transaction timeout backs them, so a transaction whose budget passed ends only once its backend handles the statement timeout, the rollback or the lost connection, which a backend waiting on storage can do later while it works beside the pass's next transactions, and nothing on the server ends a transaction a stalled client leaves idle.
 The whole recount has a five-minute deadline (`coverageRecountTimeout`), not a five-minute transaction, and starts six minutes after the preceding start.
 A failed fold is logged at ERROR and runs again at the next period;
 a failed recount is logged at ERROR and runs again after the fill's backoff.
@@ -6963,6 +6966,9 @@ The row repairs log no drift of their own.
 
 The window ranges use `search_coverage_part_bounds` and the same collation-aware comparisons as the trigger's `search_coverage_part`.
 The first window range has no lower bound and the last no upper bound, so non-UUID ids belong to exactly one range too.
+`width_bucket` over a text array steps from the array's start to each bound it compares, so a flat array of 4,095 bounds would cost every written window row a walk of the whole array.
+`search_coverage_part` therefore finds a `document_block` or `comment_block` id's range in two literal arrays of at most 63 bounds: one holding every 64th bound, then the one holding the 63 bounds after the bound it found.
+Both count the kind's bounds at or below the id in the id's collation, as `width_bucket` over `search_coverage_part_bounds` does, so they give every id the same range; `message_block` and `ask_part` read their flat 255 and 63 bounds.
 A row range is every uuid whose first byte is its number, the ids the trigger's `search_coverage_row_part` gives that number: from the byte followed by zeros to the byte followed by `f`s.
 Each repair's custom and generic plans keep the finite id bounds in the primary-key index condition; visibility-map changes and an embedder change do not turn it into a full-window or full-table scan.
 The report's oldest-row probes still use `embeddings_window_unembedded_since` and `embeddings_window_embedded_since`, under `planCoverage`'s local settings.

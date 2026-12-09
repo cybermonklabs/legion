@@ -61,15 +61,17 @@ func TestTheFirstWindowRepairLogsOneSummaryAndNoWarningsForEmptyParts(t *testing
 		t.Fatalf("first pass logged %d summaries, want one", len(summaries))
 	}
 	attrs := attrsOf(summaries[0])
-	if !attrs["complete"].Bool() || attrs["parts_with_drift"].Int64() != 1024 || attrs["empty_parts_with_drift"].Int64() != 1024 {
-		t.Fatalf("first pass summary = %v, want all 1,024 empty parts filled", attrs)
+	if !attrs["complete"].Bool() || attrs["parts_with_drift"].Int64() != int64(windowParts) || attrs["empty_parts_with_drift"].Int64() != int64(windowParts) {
+		t.Fatalf("first pass summary = %v, want all %d empty parts filled", attrs, windowParts)
 	}
 	totals := attrs["drift_by_class"].Any().([]windowDriftTotal)
 	if len(totals) != 12 {
 		t.Fatalf("summary has %d classes, want three per window kind: %+v", len(totals), totals)
 	}
 	for _, total := range totals {
-		want := int64(254)
+		// Each part of a kind holds one row: one part the embedded row, one the dead row and every
+		// other part an unembedded live row.
+		want := int64(windowPartCounts[total.Kind] - 2)
 		if total.Matched || total.Dead {
 			want = 1
 		}
@@ -168,19 +170,20 @@ func TestWindowLedgerKeepsEveryClassAndPartMove(t *testing.T) {
 	}
 	seedWindowStates(t, database.Pool)
 	check()
-	insertPartRows(t, database.Pool, "document_block", "", "01", "7f#one", "ff", "日本語#one")
+	// "001" and "fff" are document_block's first and last bounds; "7ff#one" lies in a middle part.
+	insertPartRows(t, database.Pool, "document_block", "", "001", "7ff#one", "fff", "日本語#one")
 	check()
-	embedRowAs(t, database.Pool, "document_block", "01", configuredIdentity)
+	embedRowAs(t, database.Pool, "document_block", "001", configuredIdentity)
 	check()
-	updateRow(t, database.Pool, "document_block", "01", `id = 'ff#move', dead = true`)
+	updateRow(t, database.Pool, "document_block", "001", `id = 'fff#move', dead = true`)
 	check()
-	updateRow(t, database.Pool, "document_block", "ff#move", `kind = 'ask_part', id = 'ask/80#move', model = $3`, foreignIdentity)
+	updateRow(t, database.Pool, "document_block", "fff#move", `kind = 'ask_part', id = 'ask/80#move', model = $3`, foreignIdentity)
 	check()
 	updateRow(t, database.Pool, "ask_part", "ask/80#move", `embedded_hash = 'stale', text_snapshot = E' \t'`)
 	check()
 	updateRow(t, database.Pool, "ask_part", "ask/80#move", `text_snapshot = 'Text again', embedded_hash = content_hash, model = null`)
 	check()
-	mustExec(t, database.Pool, `delete from embeddings where id in ('', 'ff', 'ask/80#move')`)
+	mustExec(t, database.Pool, `delete from embeddings where id in ('', 'fff', 'ask/80#move')`)
 	check()
 	var before, after int
 	mustScan := func(into *int) {
@@ -219,20 +222,37 @@ func TestWindowPartBoundsMatchEveryCollatedRange(t *testing.T) {
 	}
 	for _, kind := range windowCoverageKinds {
 		prefix := map[string]string{"document_block": "", "comment_block": "comment/", "message_block": "message/", "ask_part": "ask/"}[kind]
+		parts := windowPartCounts[kind]
 		var bounds []string
 		if err := database.Pool.QueryRow(ctx, `select search_coverage_part_bounds($1)`, kind).Scan(&bounds); err != nil {
 			t.Fatal(err)
 		}
-		want := make([]string, 255)
+		// The bounds are hex prefixes at one step: as many digits as the kind's parts need, two up
+		// to 256 parts and three up to 4,096, each part that many prefixes wide.
+		digits := 2
+		if parts > 256 {
+			digits = 3
+		}
+		step := (1 << (4 * digits)) / parts
+		want := make([]string, parts-1)
 		for i := range want {
-			want[i] = fmt.Sprintf("%s%02x", prefix, i+1)
+			want[i] = fmt.Sprintf("%s%0*x", prefix, digits, (i+1)*step)
 		}
 		if !slices.Equal(bounds, want) {
-			t.Fatalf("%s bounds differ from the fixed hex ranges", kind)
+			t.Fatalf("%s bounds differ from the fixed hex ranges of its %d parts", kind, parts)
 		}
-		ids := append(slices.Clone(want), "", "!", " ", "0", "日本語", "é", "Z", "document_block/oracle#current", "comment/oracle#current")
-		for i := range 256 {
-			ids = append(ids, fmt.Sprintf("%s%02x000000-0000-4000-8000-000000000000#b1", prefix, i))
+		// A window id led by a uuid at each part's lower bound, in part order.
+		led := make([]string, parts)
+		for part := range led {
+			led[part] = fmt.Sprintf("%s%0*x%s-0000-4000-8000-000000000000#b1", prefix, digits, part*step, strings.Repeat("0", 8-digits))
+		}
+		ids := append(slices.Clone(want), "", "!", " ", "0", "日本語", "é", "Z", "document_block/oracle#current", "comment/oracle#current",
+			prefix, prefix+"0", prefix+"f", prefix+"g", prefix+"1-0", prefix+"A0")
+		ids = append(ids, led...)
+		// An id just after each bound and the bound one character short, just before it, so every
+		// bound, the coarse and the leaf ones of search_coverage_part among them, has an id on each side.
+		for _, bound := range want {
+			ids = append(ids, bound+"#x", bound[:len(bound)-1])
 		}
 		for _, collation := range collations {
 			collate := pgx.Identifier{collation}.Sanitize()
@@ -245,9 +265,14 @@ func TestWindowPartBoundsMatchEveryCollatedRange(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx, query, kind, ids).Scan(&wrong); err != nil || wrong != 0 {
 				t.Fatalf("%s under %s: %d ids bucketed outside their range (%v)", kind, collation, wrong, err)
 			}
-			query = `select count(*) from generate_series(1, 254) n
+			query = `select count(*) from unnest($2::text[]) with ordinality as led (id, n)
+				where search_coverage_part($1, id collate ` + collate + `) <> n - 1`
+			if err := database.Pool.QueryRow(ctx, query, kind, led).Scan(&wrong); err != nil || wrong != 0 {
+				t.Fatalf("%s under %s: %d uuid-led ids outside the part their first digits name (%v)", kind, collation, wrong, err)
+			}
+			query = `select count(*) from generate_series(1, $2::int) n
 				where (search_coverage_part_bounds($1))[n] collate ` + collate + ` >= (search_coverage_part_bounds($1))[n+1] collate ` + collate
-			if err := database.Pool.QueryRow(ctx, query, kind).Scan(&wrong); err != nil || wrong != 0 {
+			if err := database.Pool.QueryRow(ctx, query, kind, parts-2).Scan(&wrong); err != nil || wrong != 0 {
 				t.Fatalf("%s under %s: %d bounds are not sorted (%v)", kind, collation, wrong, err)
 			}
 		}
@@ -266,7 +291,7 @@ func TestWindowRepairFollowsDisabledTriggersAtBothEdgesAndBounds(t *testing.T) {
 			if err := q.QueryRow(ctx, `select search_coverage_part_bounds($1)`, kind).Scan(&bounds); err != nil {
 				t.Fatal(err)
 			}
-			insertPartRows(t, q, kind, "", bounds[0], bounds[126], bounds[254], "日本語#edge")
+			insertPartRows(t, q, kind, "", bounds[0], bounds[len(bounds)/2], bounds[len(bounds)-1], "日本語#edge")
 			updateRow(t, q, kind, kind+"/oracle#current", `dead = true, embedded_hash = 'a restored older hash'`)
 			mustExec(t, q, `delete from embeddings where kind = $1 and id = $2`, kind, kind+"/oracle#foreign")
 		}
@@ -285,6 +310,7 @@ func TestWindowRepairSnapshotsKeepCrossPartWritesAndOldBuildFolds(t *testing.T) 
 			t.Parallel()
 			database := storetest.Open(t)
 			ctx := context.Background()
+			// document_block's parts 0x400 and 0xc00.
 			insertPartRows(t, database.Pool, "document_block", "40000000#delete", "c0000000#embed")
 			fillCounts(t, database)
 			writer, err := database.Pool.Begin(ctx)
@@ -296,18 +322,19 @@ func TestWindowRepairSnapshotsKeepCrossPartWritesAndOldBuildFolds(t *testing.T) 
 			mustExec(t, writer, `update embeddings set dead = true where kind = 'document_block'`)
 			committed, folded := false, 0
 			counts := quietCounts(database)
+			parts := windowPartCounts["document_block"]
 			counts.partRepaired = func(kind string, part int) {
 				if kind != "document_block" {
 					return
 				}
-				at := map[string]int{"before both": 0, "between parts": 128, "after both": 255}[commitAt]
+				at := map[string]int{"before both": 0, "between parts": parts / 2, "after both": parts - 1}[commitAt]
 				if !committed && part == at {
 					if err := writer.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}
 					committed = true
 				}
-				if part%16 == 0 {
+				if part%(parts/16) == 0 {
 					runOldCountsStatement(t, database, mainFoldStatement)
 					folded++
 				}
@@ -351,8 +378,9 @@ func TestWindowRepairWorksBesideAnOldBuildRecountAndAnotherPass(t *testing.T) {
 	})
 	counts := quietCounts(database)
 	oldRuns := 0
+	parts := windowPartCounts["document_block"]
 	counts.partRepaired = func(kind string, part int) {
-		if kind == "document_block" && (part == 0 || part == 128 || part == 255) {
+		if kind == "document_block" && (part == 0 || part == parts/2 || part == parts-1) {
 			runOldCountsStatement(t, database, mainWindowRecountStatement, windowCoverageKinds)
 			runOldCountsStatement(t, database, mainFoldStatement)
 			oldRuns++
@@ -388,10 +416,11 @@ func TestAnIncompleteWindowPassNeverReconcilesOrMarksFilled(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	insertPartRows(t, database.Pool, "document_block", "00000000#one", "ff000000#two")
+	// document_block's first part and its last, the one that refuses its repair.
+	insertPartRows(t, database.Pool, "document_block", "00000000#one", "fff00000#two")
 	// A permanent per-part failure after several parts have committed. Two attempts both fail.
-	mustExec(t, database.Pool, `alter table search_coverage_window_parts add constraint refuse_repair
-		check (kind <> 'document_block' or part <> 255) not valid`)
+	mustExec(t, database.Pool, fmt.Sprintf(`alter table search_coverage_window_parts add constraint refuse_repair
+		check (kind <> 'document_block' or part <> %d) not valid`, windowPartCounts["document_block"]-1))
 	counts := quietCounts(database)
 	if err := counts.fill(ctx); err == nil {
 		t.Fatal("fill succeeded despite a part that cannot be repaired")
@@ -438,15 +467,16 @@ func TestWindowPartPlansKeepTheirPrimaryKeyBounds(t *testing.T) {
 		for _, prepare := range state.prepare {
 			mustExec(t, database.Pool, prepare)
 		}
+		last := windowPartCounts["document_block"] - 1
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-			for _, part := range []int{0, 1, 127, 254, 255} {
+			for _, part := range []int{0, 1, last / 2, last - 1, last} {
 				tx, err := database.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
 				mustExec(t, tx, partSettings)
 				plan := explaintest.ExplainBuffered(t, ctx, tx, explaintest.Statement{
-					SQL: statementForWindowPart(part), Args: []any{"document_block", part},
+					SQL: statementForWindowPart("document_block", part), Args: []any{"document_block", part},
 				}, mode, "json")
 				_ = tx.Rollback(ctx)
 				found := false
@@ -457,7 +487,7 @@ func TestWindowPartPlansKeepTheirPrimaryKeyBounds(t *testing.T) {
 					found = true
 					cond := node.IndexCond
 					if node.Type != "Index Scan" || node.Index != "embeddings_pkey" || !strings.Contains(cond, "kind =") ||
-						(part != 0 && !strings.Contains(cond, "id >=")) || (part != 255 && !strings.Contains(cond, "id <")) {
+						(part != 0 && !strings.Contains(cond, "id >=")) || (part != last && !strings.Contains(cond, "id <")) {
 						t.Fatalf("%s, %s, part %d: repair lost its primary-key range:\n%s", state.name, mode, part, plan)
 					}
 				}

@@ -159,8 +159,8 @@ func TestAPassRunsItsWorkersTransactionsAtOnceAndNoMore(t *testing.T) {
 			t.Errorf("the pass had %d transactions open at once and %d open once it returned, want at most %d and none", most, open, countsPassWorkers)
 		}
 	}
-	if _, _, started, _ := tracer.reading("window part"); started != len(windowCoverageKinds)*256 {
-		t.Errorf("the fill ran %d window part statements, want one for each of the %d parts", started, len(windowCoverageKinds)*256)
+	if _, _, started, _ := tracer.reading("window part"); started != windowParts {
+		t.Errorf("the fill ran %d window part statements, want one for each of the %d parts", started, windowParts)
 	}
 	requireWindowLedger(t, database)
 	requireMainsAnswer(t, database, "after a fill of four transactions at once")
@@ -210,30 +210,32 @@ func TestAPartWaitsForItsOwnLockAloneAndReplacesWhatItsHolderCommitted(t *testin
 	// Not parallel: the held part's repair waits under the counts transaction's 1 s lock_timeout.
 	database := storetest.Open(t)
 	ctx := context.Background()
-	insertPartRows(t, database.Pool, "document_block", "07000000#a", "08000000#a")
+	// document_block's parts are its ids' first three hex digits: 070 and 071.
+	const held, next = 0x070, 0x071
+	insertPartRows(t, database.Pool, "document_block", "07000000#a", "07100000#a")
 	fillCounts(t, database)
 	withTableTriggersOff(t, database, "embeddings", func(q querier) {
-		insertPartRows(t, q, "document_block", "08000000#b")
+		insertPartRows(t, q, "document_block", "07100000#b")
 	})
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	mustExec(t, holder, partLock(windowPartsLedger, "document_block", 7))
-	mustExec(t, holder, `delete from search_coverage_window_parts where kind = 'document_block' and part = 7`)
+	mustExec(t, holder, partLock(windowPartsLedger, "document_block", held))
+	mustExec(t, holder, `delete from search_coverage_window_parts where kind = 'document_block' and part = $1`, held)
 	mustExec(t, holder, `insert into search_coverage_window_parts (kind, part, model, matched, dead, items)
-		values ('document_block', 7, '', false, false, 1000)`)
+		values ('document_block', $1, '', false, false, 1000)`, held)
 	ended := make(chan error, 1)
 	go func() { ended <- quietCounts(database).recount(ctx) }()
-	testwait.Until(t, "the recount to wait for part 7's lock and to repair part 8 meanwhile (waiters, part 8's items)", func() ([2]int64, bool) {
+	testwait.Until(t, "the recount to wait for the held part's lock and to repair the next part meanwhile (waiters, the next part's items)", func() ([2]int64, bool) {
 		waiters, err := storetest.LockWaiters(ctx, holder)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var items int64
 		if err := database.Pool.QueryRow(ctx, `select coalesce(sum(items), 0)::bigint from search_coverage_window_parts
-			where kind = 'document_block' and part = 8`).Scan(&items); err != nil {
+			where kind = 'document_block' and part = $1`, next).Scan(&items); err != nil {
 			t.Fatal(err)
 		}
 		return [2]int64{int64(waiters), items}, waiters == 1 && items == 2
@@ -241,7 +243,7 @@ func TestAPartWaitsForItsOwnLockAloneAndReplacesWhatItsHolderCommitted(t *testin
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the recount once part 7's lock was given back", ended); err != nil {
+	if err := testwait.Receive(t, "the recount once the held part's lock was given back", ended); err != nil {
 		t.Fatalf("the recount: %v", err)
 	}
 	requireWindowLedger(t, database)

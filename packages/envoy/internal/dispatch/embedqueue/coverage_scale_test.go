@@ -904,9 +904,9 @@ func timeCountsRun(t *testing.T, timer *statementTimer, what string, run func() 
 			groups = append(groups, groupTime{group: name, took: statement.took})
 		}
 	}
-	if len(groups) != len(countsGroups)+1 || parts != 4*256 {
-		t.Fatalf("%s: the tracer timed %d group statements and %d parts, want %d and 1024: %v",
-			what, len(groups), parts, len(countsGroups)+1, groups)
+	if len(groups) != len(countsGroups)+1 || parts != windowParts {
+		t.Fatalf("%s: the tracer timed %d group statements and %d parts, want %d and %d: %v",
+			what, len(groups), parts, len(countsGroups)+1, windowParts, groups)
 	}
 	measured.groups = append(append([]groupTime{refresh}, groups...), windows)
 	return measured

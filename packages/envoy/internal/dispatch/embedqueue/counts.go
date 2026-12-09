@@ -51,17 +51,19 @@ const (
 // lengthen it, so cmd/dispatch refuses DISPATCH_TEST_COVERAGE_FILL_BACKOFF above it.
 const CoverageFirstBackoff = 10 * time.Second
 
-// coverageRecountTimeout bounds a complete pass, not a transaction. The pass repairs all 256
-// ranges of each window kind and of each kind counted by parts (rowPartKinds), 1,792 ranges, at
-// most countsRecountWorkers at once (countsPassWorkers in a fill), before reconciling them. Its
-// five-minute budget leaves six minutes between starts (recountSchedule), so a completed pass
-// follows an untriggered write within eleven minutes. Scale measurements must check the pass as
-// well as its individual transactions.
+// coverageRecountTimeout bounds a complete pass, not a transaction. The pass repairs the 5,440
+// ranges of the window kinds (windowPartCounts) and the 256 of each kind counted by parts
+// (rowPartKinds), 6,208 ranges, at most countsRecountWorkers at once (countsPassWorkers in a
+// fill), before reconciling them. Its five-minute budget leaves six minutes between starts
+// (recountSchedule), so a completed pass follows an untriggered write within eleven minutes.
+// Scale measurements must check the pass as well as its individual transactions.
 const coverageRecountTimeout = 5 * time.Minute
 
-// countsWorkTimeout budgets a transaction's whole work, with countsRollbackMargin for rollback:
-// four seconds in all. These wall-clock bounds also apply when a test drives the pass's schedule
-// with a fake clock. No server-wide whole-transaction timeout backs these client deadlines.
+// countsWorkTimeout is a counts transaction's client budget for its whole work, from before its
+// Begin, and countsRollbackMargin the further client budget for its rollback. They bound how long
+// the client waits, not how long the transaction stays open (countsTransaction): no server-wide
+// whole-transaction timeout backs them. These wall-clock budgets also apply when a test drives the
+// pass's schedule with a fake clock.
 const (
 	countsWorkTimeout    = 3500 * time.Millisecond
 	countsRollbackMargin = 500 * time.Millisecond
@@ -210,10 +212,14 @@ var errFillTimedOut = errors.New("the search coverage counts fill ran past its t
 // errFillMadeToFail is what a fill answers while coverageFillFailures is above 0.
 var errFillMadeToFail = errors.New("the search coverage counts fill was made to fail (DISPATCH_TEST_COVERAGE_FILL_FAILURES)")
 
-// countsTransaction bounds the whole transaction, not just each statement. Work has at most
-// 3.5 wall-clock seconds from before Begin; rollback has the remaining half-second margin.
-// The local statement_timeout also ends a running statement, but no server-wide whole-transaction
-// timeout ends a transaction left idle by a stalled client.
+// countsTransaction budgets the client's wait for the whole transaction, not just for each
+// statement: its work has 3.5 wall-clock seconds from before Begin (countsWorkTimeout), its
+// rollback a further half second (countsRollbackMargin), and its statements run under a local
+// statement_timeout of the work's remaining time. When a budget passes the client stops waiting;
+// the server ends the transaction only once its backend handles the statement timeout, the
+// rollback or the lost connection, which a backend waiting on storage can do later. No server-wide
+// whole-transaction timeout backs these budgets, nor ends a transaction a stalled client leaves
+// idle.
 // The pass deadline is supplied separately because a fake clock keeps its deadline to itself.
 // prelude, the transaction's lock and any local settings its statements need, runs in the bounds'
 // round trip and before fn, so fn's snapshot sees the commit of the lock's previous holder. Every
@@ -255,17 +261,17 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 // countsPassWorkers bounds the transactions one fill or recount runs at once (passTransactions):
 // a fill runs this many, and a recount countsRecountWorkers.
 // A pass's time is its rows': at scale 4 of coverage-scale.sh's corpus, 3,980,264 items, a fill on
-// one connection spent 50.0 s of its 76.9 s in the 1,024 window part statements, about 12.7 µs a
-// window row, each row's heap page a random one of the table's, and 20.5 s in the refresh's
-// statements, where a part transaction's other round trips took 0.65 ms on a test Postgres. So the
+// one connection spent 50.0 s of its 76.9 s in the window part statements, about 12.7 µs a window
+// row, each row's heap page a random one of the table's, and 20.5 s in the refresh's statements,
+// where a part transaction's other round trips took 0.65 ms on a test Postgres. So the
 // pass runs its independent transactions side by side: the refresh's batches, each locking its
 // own issues' state rows, and the parts' repairs, each writing its own part's ledger rows under
 // its own lock (partLock). Four is the CPUs of the coverage-scale Job, whose database server runs
-// beside the test. Each transaction holds one connection of the shared pool (store.Pool, 63 at
-// sharedPoolSize) for at most countsWorkTimeout and countsRollbackMargin, takes no other
-// connection while it holds it, and waits on no other transaction of the pass, so a pass holds at
-// most four of the 63 at any moment, each given back within 4 s, and cannot deadlock the pool; and
-// it keeps at most four of the database server's backends busy at once.
+// beside the test. Each transaction runs on one connection of the shared pool (store.Pool, 63 at
+// sharedPoolSize) under countsWorkTimeout and countsRollbackMargin, takes no other connection
+// while it holds it, and waits on no other transaction of the pass, so a pass runs at most four
+// transactions at any moment and cannot deadlock the pool. A backend still ending a transaction
+// whose budget passed (countsTransaction) works beside them.
 const countsPassWorkers = 4
 
 // countsRecountWorkers is how many transactions a recount runs at once, fewer than a fill's: a
@@ -549,17 +555,59 @@ func partLock(ledger, kind string, part int) string {
 // alone in 331 ms and with this test in 199 ms.
 const windowHasText = `(substr(text_snapshot, 1, 64) ~ '[^[:space:]]' or text_snapshot ~ '[^[:space:]]')`
 
+// windowPartCounts is how many fixed primary-key ranges, parts, each window kind is repaired in,
+// each part in a transaction of its own (repairParts); search_coverage_part_bounds names one bound
+// fewer for each kind, the lower bound of every part but the first. A part's statement reads each
+// of its rows' heap tuple (it tests embedding, embedded_hash, content_hash and text_snapshot), a
+// random page of embeddings each, so on a cold cache it costs about one random read a row. At 256
+// parts a kind, a document_block part held about 11,500 rows at scale 4 of coverage-scale.sh's
+// corpus and ran past countsWorkTimeout at a server's first start there, its cache cold and its
+// boot passes reading beside it. So each kind has the fewest parts, a power of two, that hold at
+// most 1,000 rows each on average at scale 4 of the corpus (testdata/coverage_corpus.sql,
+// production's counts of 2026-11-17 times 4), about 200 or fewer at production's counts:
+//
+//   - document_block: 4,096 parts, 721 rows a part of 2,953,020 at scale 4 and 180 of 738,255 at
+//     production's;
+//   - comment_block: 1,024, 721 of 738,220 and 180 of 184,555;
+//   - message_block: 256, 756 of 193,544 and 189 of 48,386;
+//   - ask_part: 64, 801 of 51,264 and 200 of 12,816.
+//
+// A window's id starts with its owner's random uuid after the kind's prefix, and the bounds are hex
+// prefixes at one step, so the parts hold about equal shares; every window of an owner is in one
+// part. More parts cost their transactions' other round trips: the scale-4 fill countsPassWorkers
+// describes measured 0.65 ms of them a part transaction on a test Postgres, at which 5,440 parts
+// would take about 3.5 s of one connection. The trigger's lookup of a written row's part
+// (search_coverage_part, migration 20261209031040) reads at most two literal arrays of 63 bounds
+// for document_block and comment_block, not the kind's whole array of bounds.
+var windowPartCounts = map[string]int{
+	"document_block": 4096,
+	"comment_block":  1024,
+	"message_block":  256,
+	"ask_part":       64,
+}
+
+// windowParts is how many parts the window kinds have together (windowPartCounts), every one of
+// which a complete pass repairs.
+var windowParts = func() (parts int) {
+	for _, kind := range windowCoverageKinds {
+		parts += windowPartCounts[kind]
+	}
+	return parts
+}()
+
 // windowPartStatement replaces the ledger of one fixed primary-key range at one snapshot.
 // Trigger rows visible there are replaced by the exact count. An open writer's rows and its
 // ledger inserts are both invisible; its inserts survive and apply when it commits.
-// Separate edge statements leave every finite bound in Index Cond, including generic plans.
-func windowPartStatement(part int) string {
+// Separate edge statements leave every finite bound in Index Cond, including generic plans: the
+// first part's has no lower bound and the last part's no upper bound, and each takes its part's
+// bounds from search_coverage_part_bounds by the part's number ($2), whatever the kind's count.
+func windowPartStatement(first, last bool) string {
 	rangeSQL := `id >= (search_coverage_part_bounds($1::text))[$2::int]
 		        and id < (search_coverage_part_bounds($1::text))[$2::int + 1]`
-	if part == 0 {
+	if first {
 		rangeSQL = `id < (search_coverage_part_bounds($1::text))[1]`
-	} else if part == 255 {
-		rangeSQL = `id >= (search_coverage_part_bounds($1::text))[255]`
+	} else if last {
+		rangeSQL = `id >= (search_coverage_part_bounds($1::text))[$2::int]`
 	}
 	return `
 	with counted (model, matched, dead, items) as materialized (
@@ -582,13 +630,16 @@ func windowPartStatement(part int) string {
 	where coalesce(c.items, 0) <> coalesce(m.items, 0)`
 }
 
-var windowPartStatements = [3]string{windowPartStatement(0), windowPartStatement(1), windowPartStatement(255)}
+// windowPartStatements are windowPartStatement's three forms: the first part's, a middle part's
+// and the last part's.
+var windowPartStatements = [3]string{windowPartStatement(true, false), windowPartStatement(false, false), windowPartStatement(false, true)}
 
-func statementForWindowPart(part int) string {
-	if part == 0 {
+// statementForWindowPart is the statement of part of kind (windowPartStatements).
+func statementForWindowPart(kind string, part int) string {
+	switch part {
+	case 0:
 		return windowPartStatements[0]
-	}
-	if part == 255 {
+	case windowPartCounts[kind] - 1:
 		return windowPartStatements[2]
 	}
 	return windowPartStatements[1]
@@ -623,12 +674,12 @@ type windowDriftTotal struct {
 }
 
 // repairParts repairs every part of both ledgers, each in a transaction of its own under its own
-// lock (partLock), the pass's transactions (passTransactions): the 1,024 window parts, the kind of
-// most rows first, then the 768 row parts, whose counts read the primary key alone. A part whose
-// transaction fails is tried once more, and a second failure ends the pass before it reconciles,
-// once the parts already running have ended. As a window part's repair commits it logs a warning
-// for each drifted class of a part that held ledger rows, and once every part it started has
-// ended it logs the window repairs' one summary.
+// lock (partLock), the pass's transactions (passTransactions): the 5,440 window parts
+// (windowPartCounts), the kind of most rows first, then the 768 row parts, whose counts read the
+// primary key alone. A part whose transaction fails is tried once more, and a second failure ends
+// the pass before it reconciles, once the parts already running have ended. As a window part's
+// repair commits it logs a warning for each drifted class of a part that held ledger rows, and
+// once every part it started has ended it logs the window repairs' one summary.
 func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline time.Time) error {
 	type class struct {
 		kind, model   string
@@ -667,14 +718,14 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 	}
 	startEach := func() {
 		for _, kind := range windowCoverageKinds {
-			for part := range 256 {
+			for part := range windowPartCounts[kind] {
 				var drift []windowPartDrift
 				repair := func(ctx context.Context) error {
 					drift = drift[:0]
 					// No other index bounds both kind and id: partSettings keep this range scan
 					// independent of statistics or of the share of rows whose vectors are current.
 					return countsTransaction(ctx, c, deadline, d.Store, partSettings+"; "+partLock(windowPartsLedger, kind, part), func(ctx context.Context, tx pgx.Tx) error {
-						rows, err := tx.Query(ctx, statementForWindowPart(part), kind, part)
+						rows, err := tx.Query(ctx, statementForWindowPart(kind, part), kind, part)
 						if err != nil {
 							return err
 						}
@@ -719,7 +770,7 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 	startEach()
 	err := pass.wait()
 	// The summary includes the committed repairs of an incomplete pass too. Its caller logs the
-	// error; complete tells an operator these totals do not describe all 1,024 parts.
+	// error; complete tells an operator these totals do not describe all of the window parts.
 	summary := make([]windowDriftTotal, 0, len(totals))
 	for _, total := range totals {
 		summary = append(summary, *total)
@@ -746,7 +797,7 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 		return 0
 	})
 	d.log().Info("dispatch embedqueue: window coverage ledger repair summary",
-		"complete", repaired == len(windowCoverageKinds)*256, "parts_with_drift", parts, "empty_parts_with_drift", emptyParts, "drift_by_class", summary)
+		"complete", repaired == windowParts, "parts_with_drift", parts, "empty_parts_with_drift", emptyParts, "drift_by_class", summary)
 	return err
 }
 

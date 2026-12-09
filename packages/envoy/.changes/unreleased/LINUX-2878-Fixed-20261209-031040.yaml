@@ -1,12 +1,17 @@
 kind: Fixed
 body: |-
   The coverage recount repairs window counts one fixed primary-key range per transaction, using
-  an insert-only class ledger kept by the existing counting triggers. It reconciles the ledger
-  into the counts only after every range succeeds, so concurrent writers and folds remain exact
-  and the next complete pass still repairs writes made with triggers disabled. No embeddings
-  scan holds the counts advisory lock. Every counts transaction has a 3.5-second whole-work
-  deadline and a separate half-second rollback budget. The additive migration leaves the
-  previous build's writes, folds and recounts valid during a roll.
+  an insert-only class ledger kept by the existing counting triggers. Each window kind has the
+  fewest ranges, a power of two, that hold at most 1,000 windows each on average at four times
+  production's counts: 4,096 of document windows, 1,024 of comment windows, 256 of message windows
+  and 64 of ask part windows, about 200 windows or fewer a range at production's counts. It
+  reconciles the ledger into the counts only after every range succeeds, so concurrent writers
+  and folds remain exact and the next complete pass still repairs writes made with triggers
+  disabled. No embeddings scan holds the counts advisory lock. Every counts transaction has a
+  client budget of 3.5 seconds for its whole work and a separate half-second client budget for its
+  rollback; these bound the client's wait, and no server-wide timeout ends the transaction itself.
+  The additive migration leaves the previous build's writes, folds and recounts valid during a
+  roll.
 time: 2026-12-09T03:10:40Z
 custom:
     Issue: LINUX-2878
