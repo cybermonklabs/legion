@@ -20,12 +20,14 @@ import (
 	"testing"
 )
 
-// maxSocketPath is the longest unix socket path goos takes: its sockaddr_un's sun_path less the
-// terminating zero, so Go answers anything longer with `invalid argument` at bind, listen or dial
-// (SockaddrUnix.sockaddr in the syscall package's syscall_linux.go and syscall_bsd.go), and a tmux
-// server socket with `Filename too long` (docs/testing.md). Linux's sun_path holds 108 bytes
-// (UNIX_PATH_MAX in the kernel's include/uapi/linux/un.h) and macOS's 104 (xnu's bsd/sys/un.h).
-// Any other system gets macOS's 103, the smaller of the two. Dir asks for runtime.GOOS's.
+// maxSocketPath is the longest unix socket path this helper holds a test to on goos. A unix
+// socket path must fit its sockaddr_un's sun_path less the terminating zero, or Go answers
+// `invalid argument` at bind, listen or dial (SockaddrUnix.sockaddr in the syscall package's
+// syscall_linux.go and syscall_bsd.go), and a tmux server socket `Filename too long`
+// (docs/testing.md). Linux's sun_path holds 108 bytes (UNIX_PATH_MAX in the kernel's
+// include/uapi/linux/un.h), so linux gets 107; macOS's holds 104 (xnu's bsd/sys/un.h), so macOS
+// gets 103. Any other system also gets 103: a cap that is safe wherever sun_path holds at least
+// 104 bytes, not that system's measured maximum. Dir asks for runtime.GOOS's.
 func maxSocketPath(goos string) int {
 	if goos == "linux" {
 		return 107
