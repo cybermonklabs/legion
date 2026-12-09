@@ -71,20 +71,23 @@ trap cleanup EXIT
 # network beside the node, its worker stream bound on that container's own address: the pods reach
 # the kind network's containers, while a host firewall can drop what they send the host at the
 # network's gateway. It reads the cluster through kind's internal kubeconfig, whose server is the
-# node's address on that network, and the store by the Postgres container's name there. The
-# driver's output reaches the terminal, and so the transcript, and driver-EXPECT.log in the work
-# directory, which the check reads and the run removes with that directory. drive fails, naming
-# WHO, when the driver fails, and when the driver printed no `--- PASS` line of its test's own
-# (lib/go-tests-passed.sh), since a driver that skipped, or whose -test.run matched no test,
+# node's address on that network, and the store by the Postgres container's name there. The store's
+# URL reaches the container through a file of the run's own that only its user reads (--env-file),
+# not through docker's arguments, which every user of the machine can read while the container
+# runs. The driver's output reaches the terminal, and so the transcript, and driver-EXPECT.log in
+# the work directory, which the check reads and the run removes with that directory. drive fails,
+# naming WHO, when the driver fails, and when the driver printed no `--- PASS` line of its test's
+# own (lib/go-tests-passed.sh), since a driver that skipped, or whose -test.run matched no test,
 # exits 0. The test's name reaches the container's script as its first argument, after the
 # binary, so the pattern and the check read one name.
 drive() {
   local name=TestTheControllerOrphanSweepLive missing
+  (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg" >"$work/driver.env")
   docker run --rm --name "$driver" --cpus 2 --memory 2g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -e HOME=/tmp \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work" -e LEGION_E2E_EXPECT="$1" \
-    -e LEGION_E2E_STORE_DSN="postgres://postgres:p@$pg:5432/postgres?sslmode=disable" \
+    --env-file "$work/driver.env" \
     mirror.gcr.io/library/busybox:1.37 sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=30m -test.v -test.run "^$1\$"' "$2" "$name" 2>&1 |
     tee "$work/driver-$1.log" || fail "$3 failed"
   missing=$(go_tests_passed "$work/driver-$1.log" "$name") ||

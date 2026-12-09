@@ -1,0 +1,56 @@
+# lib/source-scan.ts
+
+`scanSources(tree, scripts, assumptions)` reads each of `scripts` as bash parses it, and names, for every `.` or `source` command a script runs, the file the shell reads there.
+Where it cannot name the file, it refuses the command by name and says why.
+It answers `{ read, refused }`: every file it read, and each refusal as `<path>:<line>: <command>: <why>`, or `<path>: <why>` for a script it cannot parse.
+A refusal is never a skip: a source whose file is not known fails the row that asks for no refusal, so a library the scan could not read is never read as clean.
+
+It reads shell through the syntax tree that `shfmt --to-json` prints.
+A source is therefore a command in any command position: after `;`, `&&` or `||`, in a branch, a loop, a block or a function, in a substitution or a test, behind `builtin` or `command`, and in the text of a trap.
+Text inside quotes or a heredoc is no command.
+The scan walks the scripts in the order the shell runs them and carries what each variable, each argument of the running function, `$0`, `${BASH_SOURCE[0]}` and the working directory hold, so a source is read through what the shell holds at that line, and not through an assignment below it or in a subshell.
+The header of `lib/source-scan.ts` lists each rule.
+`lib/source-scan.test.ts` holds each one on scripts planted in a tree of its own, laid out as the checkout is, and its "known limits" rows show what the scan does not follow.
+
+`assumptions` says what the scan takes as given about the environment its scripts run in.
+`unset` names variables of the environment to read as unset, so a script's `${NAME:-default}` reads its default.
+`programs` names variables that name a program to run, so a command named by one is that program and never `source`.
+
+## What it needs
+
+The scan builds its parser, `shfmt`, with `go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1`, into a directory of its own, once per process, and removes that directory when the process exits.
+So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `go` on `PATH` (`SOURCE_SCAN_GO` names another binary) and the Go module proxy, or a module cache that already holds that version.
+Go checks the module against its checksum database, and the build runs with `GOTOOLCHAIN=local`.
+Where it cannot build `shfmt`, the scan throws, naming the `go install` command and why it failed, and every row that scans fails by that name.
+In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with the host's Go, as `lib/held-port.test.ts` does, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
+
+## The start scan
+
+`lib/start-settings.test.ts` holds one rule: no start of an e2e script gives a service a secret in its command line, which every user of the machine reads for as long as the process runs.
+Its rows are of three kinds.
+
+- The first group drives `lib/rig.sh`'s `start_with_settings`, and `start_held` with `--setting`, with a sentinel password.
+  It reads, for each, every argument vector of the chain (a `python3` and an `env` first on `PATH` record theirs and exec the real programs), the live `/proc/<pid>/cmdline` of the service and of what it started, and the service's own `/proc/<pid>/environ`.
+  The service must hold the password in its environment, and no other of the driver's, and no argument vector may hold it.
+  The same two starts written the old way (`env -i NAME=value` after `start_process` or after `--`) are the controls, which must leak the sentinel, so a clean reading is known to mean something.
+  The rows run on Linux with `bash`, `python3`, `env` and `sleep`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
+
+- The second reads every script of `scripts/e2e` and `scripts/e2e/lib`, and every file a source in one of them reaches, through the scan, for a start whose arguments carry a secret-named setting.
+  A start is a `start_held`, `start_kept` or `start_process`, a `held-port.py exec`, an `env -i`, or a `docker run` or `docker create`.
+  A name is a secret's where it ends in `DATABASE_URL`, `DSN`, `TOKEN`, `PASSWORD`, `SECRET`, `PEM`, `PEM_B64`, `SEED` or `_KEY`; a name that ends in `_FILE` is a path.
+  `--setting NAME=value` and `--pass NAME` give the name alone, so they pass, and so does a `docker run -e NAME` whose value docker reads from its own environment.
+  A settings array spliced into a start (`"${settings[@]}"`) counts as each setting it holds.
+  The row names each start by its file and line.
+  Another row holds that the scan refuses nothing but the one `eval` of `plan-pointer-drive.sh`, which reads a stand-in's recorded arguments back by design, so a new library that the scan cannot read fails the suite.
+
+- The third plants trees of its own and holds the scan to the shapes it must find and the ones it must leave alone.
+
+A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.
+A `docker run` gives a container a generated password through `--env-file`, a file of the run's own that only its user reads (`umask 077`).
+
+## The line reader
+
+`lib/script-functions.ts` has a line reader of its own, `sourcedLibraries`, which finds the libraries whose functions a harness extracts from a script.
+It resolves the path each `.` or `source` line writes against the checkout (`$root`) or the script's own directory, and reads no word it cannot resolve without running the shell.
+A library it misses leaves its helpers out of the names `nameMissingHelpers` knows, so a call of one ends as a bare exit 127.
+It is no guard for secrets: the scan above reads what that reader cannot.
