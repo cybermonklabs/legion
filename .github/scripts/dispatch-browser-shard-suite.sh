@@ -9,10 +9,14 @@
 #
 # <shard> is this leg's number out of the job's legs, the shard job's `${{ matrix.shard }}`: it
 # is the `--shard` numerator below, and it names the blob report this leg writes, the row count
-# file beside it and the title of the sampler's readings. <lane> is the run's lane, the
-# workflow's own `lane` input, `pull-request`, `full` or `references`: it decides which projects
-# run, whether the run is held to the `@pr` rows and whether it is held to the references lane's
-# spec files, and an unknown one ends this script below.
+# file beside it and the title of the sampler's readings. <lane> is the run's lane: the
+# workflow's own `lane` input where it is `pull-request` or `full`, and `references` for the
+# reference rows, which the pull-request lane's legs run after their own rows in a run of their
+# own (the targets `e2e_references_shard_<n>`). It decides which projects run, whether the run is
+# held to the `@pr` rows and whether it is held to the references lane's spec files, and an
+# unknown one ends this script below. A references run follows the pull-request run in one job,
+# which left its reports, record, stacks' run directories and traces where this run writes its own
+# and uploaded them already: this run removes them first, before anything of its own is written.
 # <connections> is the connection limit each stack's Postgres must allow, which the binaries job
 # reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
 # has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
@@ -23,8 +27,7 @@
 #
 # All four are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out
-# of check-ci-filters.sh's reduction of what a go command compiles.
+# gives.
 #
 # The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
 # is the root the Playwright config path and the reporter path below are read from.
@@ -68,6 +71,11 @@ export TMPDIR="$RUNNER_TEMP"
 # record step after this one keeps each stack's postgres.log, which holds every reset's own lines
 # (e2e/seed.ts) and the plan of any slow statement of one, whatever the leg did.
 export DISPATCH_E2E_KEEP_LOGS=1
+# A references run follows the pull-request run in one job, which left its output here, uploaded
+# already (the header says what), so the lane clears it before it writes any of its own.
+if [ "$lane" = references ]; then
+  rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP"/dispatch-e2e-run-* e2e/test-results
+fi
 # The two directories this step's output is sorted into, each of them one artifact
 # below: the leg's report, which the merge job reads, and the record of what the run
 # left behind. One directory per artifact because only the first line of a multi-line
@@ -152,19 +160,17 @@ case "$lane" in
     # The eleven spec files the reference framework's Verification document names, the
     # nine of the reading list's walk (e2e/reading-rows.ts), and main's parse-count walk,
     # which holds every page those rows draw to no parse of a stored text on the page's
-    # own thread, and the one place they are written: ci.yaml's dispatch-references job
-    # runs them on a pull request that changes what they test and whose run does not run
-    # the full lane, whose `chromium` project holds every one of them, so that document's
+    # own thread, and the one place they are written: dispatch-browser.yaml's shard job runs
+    # them after the pull-request rows, on the legs of a pull request whose run does not run the
+    # full lane, whose `chromium` project holds every one of them, so that document's
     # checks read CI at the head rather than a run of an hour and a half by hand. Every
     # Chromium row of them, `@pr` or not, so no grep. Each is a Playwright file
     # filter, a regular expression matched against a spec's absolute path, and each
-    # matches the one file of that name under e2e/ and no other. A file added to this
-    # list joins the `dispatch_references` filter, kept by hand in
-    # .github/ci-gates/dispatch-references.py, which names these files and what they test:
-    # .github/scripts/check-ci-filters.sh (rule 24) fails naming
-    # an entry here that filter does not match, read from the directory of the
-    # dispatch-browser.yaml step that runs this script. A reading spec this list does not
-    # name runs on no pull request, so the walk's gate reads this arm the same way and
+    # matches the one file of that name under e2e/ and no other. The rows' targets name the same
+    # data as every lane's (packages/dispatch's :e2e_data), so a file added to this list needs no
+    # entry anywhere else to be read by them, and surface-lists.test.ts holds the list's files to
+    # the sources the covered writing boxes draw. A reading spec this list does not name runs on
+    # no pull request, so the walk's gate reads this arm the same way and
     # fails naming it (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
     projects="--project=chromium"
     lane_grep=""
@@ -241,5 +247,7 @@ sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwrig
 # The sampler's two readings, titled with this leg so a run's notices say which
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.
-"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "shard $shard"
+title="shard $shard"
+[ "$lane" != references ] || title="shard $shard references"
+"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title"
 exit "$status"
