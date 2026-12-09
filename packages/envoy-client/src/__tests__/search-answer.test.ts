@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
-  SEARCH_DEGRADED_MEANING_BUSY,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   type SearchAsk,
   type SearchResponse,
@@ -62,17 +61,24 @@ describe("searchAnswer: degraded wording", () => {
     expect(details.degraded).toBe("meaning_timeout");
   });
 
-  test("labels keyword results of a search that found every meaning slot held", () => {
-    const search = {
-      ...fakeSearchResponse([hit], { took_ms: 9 }),
-      degraded: SEARCH_DEGRADED_MEANING_BUSY,
-    };
+  test("a busy search's answer prints the keyword-only warning that released clients print", () => {
+    // A search that found every meaning-search slot held answers its keyword hits alone, marked
+    // with the value Dispatch answers it with (packages/envoy's
+    // TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly). Clients already released look
+    // `degraded` up in a map of two values, the one below and meaning_timeout, with the words
+    // below, and drop any other value from both their text and their details, so a value of its
+    // own would reach them as no warning at all. This formatter keeps that map and that lookup
+    // unchanged, so what it prints here is what they print.
+    const busy = "embedder_unavailable";
+    const search = { ...fakeSearchResponse([hit], { took_ms: 9 }), degraded: busy };
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text.split("\n").slice(0, 2)).toEqual([
       '1 result for "astrolabe" (9 ms)',
-      "Searched by keyword only: meaning search was busy, so a hit that uses other words may be missing.",
+      "Searched by keyword only: meaning search was unavailable for this request.",
     ]);
-    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_BUSY);
+    expect(details.degraded).toBe(busy);
+    // The constant Dispatch's Go value is generated from is that released string.
+    expect(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE).toBe(busy);
   });
 
   test("labels keyword results at a cut after the meaning statement times out", () => {

@@ -6917,7 +6917,8 @@ It holds the ranked results as each result's kind and id in rank order, with no 
 or `embed_failed`, an embedder's error or a wrong number of vectors.
 The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found:
 the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
-A search that found no meaning-search slot free within its 2 s wait and answered by its keyword half alone, with `degraded: "meaning_busy"` or `503 SEARCH_BUSY` where that found nothing, holds no reason: the table checks `fallback_reason` against the five above, and the record names that fallback by its `shape`, `keyword-busy`, and its `meaning_slot` step, which ends `timed_out`.
+A search that found no meaning-search slot free within its 2 s wait and answered by its keyword half alone, with `degraded: "embedder_unavailable"` or `503 SEARCH_BUSY` where that found nothing, holds no reason: the table checks `fallback_reason` against the five above, and the record names that fallback by its `shape`, `keyword-busy`, and its `meaning_slot` step, which ends `timed_out`.
+Its answer carries the value an embedder failure's carries, which every released client reads as keyword-only, so the record's `shape` is what tells a busy search (`keyword-busy`) from one whose embedder failed (`keyword-degraded`).
 `embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none:
 a keyword-only one, one that fell back, and one that ran no statement.
 `steps` lists each step that ran, in order, as `{name, us, outcome}`:
@@ -7515,7 +7516,7 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `keyword-busy` (keywords because the process's four meaning slots stayed held through the search's 2 s wait for one, which calls no embedder: its hits are marked `degraded: "meaning_busy"`, and where it found none the search answers `503 SEARCH_BUSY`), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done);
+  `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `keyword-busy` (keywords because the process's four meaning slots stayed held through the search's 2 s wait for one, which calls no embedder: its hits are marked `degraded: "embedder_unavailable"`, as `keyword-degraded`'s are, so this shape is what tells the two apart, and where it found none the search answers `503 SEARCH_BUSY`), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done);
   `none` for a query of stop words alone, which runs no statement.
   A line an older build wrote can name a shape followed by `+broadened`, for a query that matched nothing and ran a second time over its rarest words, or `busy`, for a meaning search it answered `503 SEARCH_BUSY` at once because every meaning slot was held, which ran no statement.
   A search at a past time (`as_of`) names `keyword`, `keyword-degraded` or `keyword-busy` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done).
@@ -8903,7 +8904,7 @@ Each item below names a path with its method and identity, then its purpose.
   It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
   Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically, and whose message says the result is unknown, not empty.
   The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
-  A search finding all four meaning slots held waits up to 2 s for one, then answers by keywords alone, `degraded: "meaning_busy"`, or `503 SEARCH_BUSY` (`Retry-After: 1`) where they found nothing.
+  A search finding all four meaning slots held waits up to 2 s for one, then answers by keywords alone, `degraded: "embedder_unavailable"`, or `503 SEARCH_BUSY` (`Retry-After: 1`) if they found none.
   Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
   This route declares `q`, `project`, `limit` and `offset` alone.
   `number_project`, `status`, `author`, `updated_since`, `keywords_only` and `kind` are declared on `GET /api/v1/search/results` below, and a client sends a search carrying one of them there.

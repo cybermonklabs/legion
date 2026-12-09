@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
-  SEARCH_DEGRADED_MEANING_BUSY,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -2015,7 +2014,6 @@ test("the operator forms are offered, and the answer says which the query uses",
 test.each([
   [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
   [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],
-  [SEARCH_DEGRADED_MEANING_BUSY, "was busy"],
 ])("shows hits with a notice after %s", async (degraded, message) => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({

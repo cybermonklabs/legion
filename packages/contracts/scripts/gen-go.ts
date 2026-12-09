@@ -90,7 +90,6 @@ import {
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
-  SEARCH_DEGRADED_MEANING_BUSY,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
@@ -534,17 +533,18 @@ const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 const SearchTotalCap = ${SEARCH_TOTAL_CAP}
 
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
-// meaning search could not run for this request and search fell back to keyword-only ranking.
+// the meaning half did not run for this request, because no query embedding came back or because
+// every meaning-search slot stayed held through the search's short wait for one, and search fell
+// back to keyword-only ranking. A busy search shares it because every released client reads it as
+// keyword-only (packages/envoy-client's search-answer.test.ts holds that); its search record tells
+// the two apart by its shape (the api package's searchShapeKeywordDegraded and
+// searchShapeKeywordBusy).
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE)}
 
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TIMEOUT)}
-
-// SearchDegradedMeaningBusy marks keyword results of a search that waited for a meaning slot and
-// found none free, so its meaning half never ran.
-const SearchDegradedMeaningBusy = ${JSON.stringify(SEARCH_DEGRADED_MEANING_BUSY)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a

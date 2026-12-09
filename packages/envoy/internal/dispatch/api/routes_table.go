@@ -478,7 +478,7 @@ func searchRefusalDescription() string {
 	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. ", searchStatementBound) +
 		fmt.Sprintf("After a meaning statement times out, a single bounded keyword read can return hits with degraded=%s. ", contracts.SearchDegradedMeaningTimeout) +
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result. Try later or narrow the query. " +
-		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, ", meaningSlotWait, contracts.SearchDegradedMeaningBusy) +
+		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, as when no query embedding came back, ", meaningSlotWait, contracts.SearchDegradedEmbedderUnavailable) +
 		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran and its result is unknown. ", searchBusyRetryAfterSeconds) +
 		"A search of the present asked while the search table is still filling with the items written before it existed, while the fill's record of its progress is missing, or while the table's search indexes are still being built after a deploy, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. The index build took 18 to 20 minutes at production's size, so after a first rollout expect that refusal for up to about 30 minutes. " +
 		"A q Postgres's query parser cannot hold, more than about 30 dashes before one word, returns 400 INVALID_QUERY."

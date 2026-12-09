@@ -1796,9 +1796,10 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 //
 // keyword-busy is the keyword statement an interactive search runs because every meaning slot
 // stayed held through its wait for one (runKeywordBusy), whether that answered hits or 503
-// SEARCH_BUSY. The record holds that fallback by this shape alone and leaves fallback_reason null:
-// search_records checks fallback_reason against a fixed list of values, and this path adds none
-// to it.
+// SEARCH_BUSY. Its hits are marked degraded embedder_unavailable, as keyword-degraded's are, so
+// this shape is what tells a busy search from an embedder failure. The record holds that fallback
+// by this shape alone and leaves fallback_reason null: search_records checks fallback_reason
+// against a fixed list of values, and this path adds none to it.
 const (
 	searchShapeKeyword           = "keyword"
 	searchShapeKeywordDegraded   = "keyword-degraded"
@@ -2199,6 +2200,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	run := s.runKeywordOnlyDegraded
+	// busy is whether every meaning slot stayed held through an interactive search's wait for one,
+	// so run is runKeywordBusy and the meaning half never runs. Its answer is marked as an embedder
+	// failure's is, so this, not the answer's degraded, is what says the search was busy
+	// (TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty).
+	busy := false
 	switch {
 	case parameters.keywordsOnly:
 		run = s.runKeywordsOnly
@@ -2211,7 +2217,6 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		// waits up to meaningSlotWait and, if none comes free, runs its keyword statement alone
 		// (runKeywordBusy).
 		slots := s.meaningSearchSlots()
-		admitted := true
 		if parameters.waitForMeaning {
 			if err := slots.waitForAnswerer(ctx); err != nil {
 				return model.SearchResponse{}, err
@@ -2222,7 +2227,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			switch {
 			case errors.Is(err, errMeaningSlotsBusy):
 				step.end(searchOutcomeTimedOut)
-				admitted = false
+				busy = true
 				run = s.runKeywordBusy
 			case err != nil:
 				step.endWith(ctx, err)
@@ -2231,7 +2236,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 				step.end(searchOutcomeOK)
 			}
 		}
-		if admitted {
+		if !busy {
 			defer slots.release()
 			// embedQuery records its own step and why the search fell back where it did.
 			vector, err := s.embedQuery(ctx, parameters.text)
@@ -2259,7 +2264,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	// A search that found no meaning slot and whose keyword statement found nothing does not know
 	// whether anything matches, since its meaning half never ran (runKeywordBusy).
-	if response.Total == 0 && response.Degraded == contracts.SearchDegradedMeaningBusy {
+	if busy && response.Total == 0 {
 		return model.SearchResponse{}, searchBusyError()
 	}
 	step = trace.start(searchStepPostMarks)
@@ -2532,29 +2537,34 @@ func (s *server) stampSearchPostMarks(ctx context.Context, results []model.Searc
 // query's own embedding failing) do identically. runSearch has already run the numnode check
 // before ever reaching here. It names its shape on the request line first (noteShape).
 func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
-	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable)
+	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordDegraded)
 }
 
 // runKeywordBusy is the keyword-only fallback of an interactive search that waited
 // meaningSlotWait for a meaning slot and found none free (meaningSlots.waitInteractive): its
-// keyword statement under the whole bound, marked meaning_busy, so a caller knows a hit that uses
-// other words may be missing. It calls no embedder and runs no meaning statement. A page of no
-// hit is no answer, since the meaning half never ran: runSearch answers 503 SEARCH_BUSY instead
+// keyword statement under the whole bound, marked degraded embedder_unavailable, so a caller
+// knows a hit that uses other words may be missing. That is the value an embedder failure's
+// answer carries, and not one of its own, because every released client already reads it as
+// keyword-only and drops a value it does not know, warning of nothing (packages/envoy-client's
+// search-answer.test.ts holds that); its shape is what tells the two apart. It calls no embedder
+// and runs no meaning statement. A page of no hit is no answer, since the meaning half never ran:
+// runSearch answers 503 SEARCH_BUSY instead
 // (searchBusyError), as runMeaningSearchWithFallback answers 503 SEARCH_TIMEOUT for an empty read
 // after a meaning statement ran out. It names its shape on the request line first (noteShape),
 // which is how the search's record holds this fallback (searchShapeKeywordBusy).
 func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
-	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordBusy, contracts.SearchDegradedMeaningBusy)
+	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordBusy)
 }
 
 // runKeywordFallback runs the keyword statement under the whole bound for a search that wanted
 // meaning and cannot have it, naming shape on the request line first (noteShape), and marks a
-// response it answers with degraded, why the search answered by keywords alone.
-func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape, degraded string) (model.SearchResponse, error) {
+// response it answers degraded embedder_unavailable: the meaning half did not run for this
+// request.
+func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (model.SearchResponse, error) {
 	parameters.noteShape(ctx, shape)
 	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
 	if err == nil {
-		response.Degraded = degraded
+		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
 	}
 	return response, err
 }

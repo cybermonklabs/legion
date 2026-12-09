@@ -201,10 +201,15 @@ func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, 
 
 // With all four meaning slots held, an interactive search waits meaningSlotWait in line for one,
 // then searches by keywords alone without calling the embedder, and answers its hits marked
-// degraded meaning_busy, on both versions of the route. The keyword-only request takes no slot
-// and answers at once. The related-item check's work waits for a slot within its own deadline.
-// Once the slots are given back, a search runs by meaning again and is not marked.
-func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedBusy(t *testing.T) {
+// degraded embedder_unavailable, on both versions of the route: the value every released client
+// already reads as keyword-only, where a value of its own would be dropped by those clients and
+// warn them of nothing (packages/envoy-client's search-answer.test.ts, "a busy search's answer
+// prints the keyword-only warning that released clients print"). Its record tells it from an
+// embedder failure by its shape, keyword-busy.
+// The keyword-only request takes no slot and answers at once. The related-item check's work waits
+// for a slot within its own deadline. Once the slots are given back, a search runs by meaning
+// again and is not marked.
+func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T) {
 	// Not parallel: captureLog swaps the default logger.
 	e := newPassingSearchEmbedder()
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
@@ -227,8 +232,8 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedBusy(t *testing.T) {
 			Items    []model.SearchResult `json:"items"`
 			Degraded string               `json:"degraded"`
 		}](t, response)
-		if answer.Degraded != contracts.SearchDegradedMeaningBusy {
-			t.Errorf("%s answered degraded %q, want %q", path, answer.Degraded, contracts.SearchDegradedMeaningBusy)
+		if answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
+			t.Errorf("%s answered degraded %q, want %q, which released clients print as keyword-only", path, answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 		}
 		hits := append(answer.Results, answer.Items...)
 		if !slices.ContainsFunc(hits, func(r model.SearchResult) bool { return r.Kind == "issue" && r.ID == issue.Key }) {
@@ -285,7 +290,10 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedBusy(t *testing.T) {
 // With all four meaning slots held, a search whose keyword statement finds nothing answers 503
 // SEARCH_BUSY with Retry-After: 1, not an empty page: its meaning half never ran, so an empty
 // page would read as "nothing matches" when the search does not know. Its record names the
-// keyword-busy shape and the wait that ran out.
+// keyword-busy shape and the wait that ran out. The refusal keys on that wait and not on the
+// answer's degraded, which a busy search shares with an embedder failure: the same search on a
+// server with no embedder, whose keyword half finds nothing just as well, answers its empty page
+// marked embedder_unavailable.
 func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 	t.Parallel()
 	e := newPassingSearchEmbedder()
@@ -300,6 +308,24 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 		srv.detached.wait()
 		record := oneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
 		requireKeywordBusyRecord(t, srv, database, path, record.ID, searchOutcomeFailed)
+	}
+
+	unembedded, _, _, plain := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, unembedded, "EMPTY", "Lighthouse roster", "The keeper logs the tide.")
+	awaitBackgroundWrites(t, plain)
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		response := serveSearch(unembedded, searchAs(path+"?q=astrolabe", "alice", ""))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s with no embedder answered %d %s, want 200 with an empty page: only a busy search refuses SEARCH_BUSY", path, response.Code, response.Body)
+		}
+		answer := decodeBody[struct {
+			Results  []model.SearchResult `json:"results"`
+			Items    []model.SearchResult `json:"items"`
+			Degraded string               `json:"degraded"`
+		}](t, response)
+		if hits := append(answer.Results, answer.Items...); len(hits) != 0 || answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
+			t.Errorf("%s with no embedder answered %+v degraded %q, want no hits marked %q", path, hits, answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+		}
 	}
 }
 
