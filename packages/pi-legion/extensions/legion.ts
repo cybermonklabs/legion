@@ -64,6 +64,7 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
@@ -1187,10 +1188,13 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   // A successful `ready_for_update`: the worker has pushed what it wants kept and waits for the
-  // process its claim runs in to be replaced. The reminder must not continue the turn it answered
-  // in — the work that continuation did would go with the pod, and the daemon would see no turn
-  // end.
+  // process its claim runs in to be replaced. Nothing may continue the turn it answered in — the
+  // work that continuation did would go with the pod, and the daemon would see no turn end. The
+  // phase reminder holds back through its `update-answered` input, in a session it reminds; the
+  // mark, made for every session that answered, is what keeps pi-envoy's turn-end stale-ask check
+  // from continuing that turn (`@legion/pi-shared/update-answered`).
   const onUpdateAnswered = (context: SessionContext): void => {
+    markUpdateAnswered(context.sessionManager.getSessionId());
     if (remindedSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
