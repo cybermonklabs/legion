@@ -513,6 +513,26 @@ The first starts waited 0, 0 and 30 minutes and the later starts 0, 60 and 0, so
 ACME-1 reached the line at P0 and took a slot at once, and was done 90 minutes later; ACME-2 reached it at P1 and took a slot at once, and was done 120 minutes later.
 The queue of `acme/repo-1` shows one merge of 30 minutes and one removal of 20 minutes for a conflict, and the two groups the record holds of the pull request 11 are one group built again.
 
+## rule-judge
+
+This window names no rule in its `expect` section: `recorded-window` reads it in `internal/windowjudge`, whose tests and `legion-sim run --merge recorded-window` judge the canonical evaluator's verdicts at every moment of its replay and find no rule break.
+ACME-1 to ACME-3 stand at `in_progress` from 10:00 and never at `todo`, so none reaches Legion's line and no work of theirs runs: the record shows none, and `neverStarted` is 3.
+Their board ranks are `a0`, `a1` and `a2`, and the start of ACME-3 waits on ACME-1, which is not done (`blockedBy`).
+The pull request 10 of ACME-1 enters the queue at 11:00 and merges at 11:10, and 30 of ACME-2 enters at 12:00 and merges at 12:10, each a stay of ten minutes, so the queue's median and 90th percentile to a merge are 10 minutes.
+The pull request 11 of ACME-3 stands at 10's head, which it shares with a queued entry from 11:00, and 20, of no issue, stands at a head that git's verdict puts in conflict with 10's.
+The record holds no complete read of the repository, so the rule judge names R8's give-way unjudged.
+No other measure has a fact, so each stands at 0.
+
+## give-way
+
+This window, like `rule-judge`, names no rule of its own and is read by `recorded-window` in `internal/windowjudge`.
+ACME-1 to ACME-3 stand at `in_progress` throughout, so `neverStarted` is 3.
+Their pull requests 10, 20 and 30 enter the queue at 10:20, 10:50 and 11:10 and each merges ten minutes later, so the queue's median and 90th percentile to a merge are 10 minutes.
+The repository's `completeReads` fall every ten minutes from 10:00 to 14:00, but for a gap from 10:30 to 11:00.
+From the first instant past 10:45 the window has read nothing of the queue and approvals for more than 15 minutes, so it gives way, and 20 asks to enter the queue at 10:50, inside the gap.
+The read at 11:00 ends the gap, and the window judges every head again.
+No other measure has a fact, so each stands at 0.
+
 ## every-recorded-rule
 
 ACME-1 runs four quarter hours from 10:00 — implementing, merging, a conflict back to implementing at 10:30, and merging again — and is done at 11:00.

@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	inflate "github.com/klauspost/compress/gzip"
@@ -196,8 +198,10 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 
 // Read reads a window file from path (either gzip-compressed JSON or uncompressed JSON), checks
 // its sha256 against expectedSHA256 when expectedSHA256 is non-empty, and refuses any format
-// number other than Format (3) or any unknown JSON field. It returns the decoded Window, whose
-// path sets hold the plain increasing indices again, and the file's lower-case hex sha256 digest.
+// number other than Format (3), any unknown JSON field, and a repository's complete reads out of
+// time order or holding the zero time (Repository.CheckCompleteReads). It returns the decoded
+// Window, whose path sets hold the plain increasing indices again, and the file's lower-case hex
+// sha256 digest.
 //
 // The file and its JSON text are each read whole into memory, so that the text is read by the
 // fast reading of decode.go, and by json/v2 where that reading leaves it (decodeJSON).
@@ -241,6 +245,11 @@ func Read(path, expectedSHA256 string) (Window, string, error) {
 	}
 	if w.Format != Format {
 		return Window{}, "", fmt.Errorf("window: %s has format %d, want %d; build the window again", path, w.Format, Format)
+	}
+	for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
+		if err := w.Repositories[name].CheckCompleteReads(); err != nil {
+			return Window{}, "", fmt.Errorf("window: %s: the repository %s: %w", path, name, err)
+		}
 	}
 	return w, gotSHA, nil
 }

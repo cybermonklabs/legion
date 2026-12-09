@@ -211,7 +211,7 @@ func TestRecordedWindowWithoutGitKeepsConflictsAndMissingFactsUnread(t *testing.
 		t.Fatal("no directional conflict question was exercised")
 	}
 	r := &Rule{}
-	got := r.judge(in, at)
+	got, _ := r.judge(in, at)
 	want := prepared.ProveCarry(bridge.CarryLookups{}).Judge(nil)
 	if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) || len(r.readers) != 0 {
 		t.Fatalf("a run without clones supplied conflict answers: %+v, %v", got, r.ObservationErr())
@@ -242,11 +242,11 @@ func TestRuleChangesNothingAboutTheRun(t *testing.T) {
 					t.Fatal(err)
 				}
 				if plain.EntryVerdicts != nil || plain.EntryVerdictCounts != nil || plain.OtherVerdictCounts != nil ||
-					plain.EntryVerdictBound != 0 || plain.Questions != nil {
+					plain.EntryVerdictBound != 0 || plain.Questions != nil || plain.RuleJudgement != nil {
 					t.Fatal("a rule without a hook gained observations")
 				}
 				observed.EntryVerdicts, observed.EntryVerdictCounts, observed.OtherVerdictCounts = nil, nil, nil
-				observed.EntryVerdictBound, observed.Questions = 0, nil
+				observed.EntryVerdictBound, observed.Questions, observed.RuleJudgement = 0, nil, nil
 				observed.Rules[sim.Merge] = plain.Rules[sim.Merge]
 				if !reflect.DeepEqual(plain, observed) {
 					t.Fatalf("seed %d: observation changed the run\nplain: %+v\nobserved: %+v", seed, plain, observed)
@@ -904,7 +904,7 @@ func TestRecordedWindowMemoisesCarryAndConflictAnswersAndSkipsUnknownBase(t *tes
 	if len(planned) == 0 {
 		t.Fatal("fixture planned no carry questions")
 	}
-	first := r.judge(in, at)
+	first, _ := r.judge(in, at)
 	if r.ObservationErr() != nil {
 		t.Fatal(r.ObservationErr())
 	}
@@ -917,11 +917,11 @@ func TestRecordedWindowMemoisesCarryAndConflictAnswersAndSkipsUnknownBase(t *tes
 	if err := r.readers[repository].executor.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if second := r.judge(in, at); r.ObservationErr() != nil || !reflect.DeepEqual(first, second) {
+	if second, _ := r.judge(in, at); r.ObservationErr() != nil || !reflect.DeepEqual(first, second) {
 		t.Fatalf("memoised evaluation called closed Git: %v", r.ObservationErr())
 	}
 	in.BaseSHA = ""
-	_ = r.judge(in, at)
+	_, _ = r.judge(in, at)
 	if r.ObservationErr() != nil {
 		t.Fatalf("unknown base was sent to Git: %v", r.ObservationErr())
 	}
@@ -1030,7 +1030,7 @@ func TestRecordedWindowPropagatesFatalRefusalAndExecutorErrorWithoutPanic(t *tes
 							p.ApprovalReads = p.Approvals
 						}
 					}
-					_ = r.judge(in, at)
+					_, _ = r.judge(in, at)
 					return nil
 				}}
 			})
@@ -1123,7 +1123,8 @@ func TestRecordedWindowGapKindsAffectOnlyNamedFacts(t *testing.T) {
 		}
 		pulls := []sim.QueuePull{{Number: 10, Head: "h0000001"}, {Number: 20, Head: "h0000004"}}
 		in, missing := r.snapshot(q, pulls, map[int]enteredHead{10: {head: "h0000001", at: entered}}, at)
-		r.record(q, pulls, r.judge(in, at), missing, at)
+		evaluation, _ := r.judge(in, at)
+		r.record(q, pulls, evaluation, missing, at)
 		if err := r.ObservationErr(); err != nil {
 			t.Fatal(err)
 		}
@@ -1391,7 +1392,7 @@ func TestRecordedWindowGitGapsWithholdCoveredConflictAnswers(t *testing.T) {
 				}
 			}
 			want := proved.Judge(known)
-			got := r.judge(in, at)
+			got, _ := r.judge(in, at)
 			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("covered memoized answers reached the judge: err=%v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
 			}
@@ -1401,7 +1402,7 @@ func TestRecordedWindowGitGapsWithholdCoveredConflictAnswers(t *testing.T) {
 					delete(reader.conflicts, bridge.ConflictKeyOf(in.BaseSHA, q))
 				}
 			}
-			got = r.judge(in, at)
+			got, _ = r.judge(in, at)
 			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("a covered question consulted Git: %v", r.ObservationErr())
 			}
@@ -1495,7 +1496,8 @@ func TestRecordedWindowGitGapWithholdsCoveredCarryAnswers(t *testing.T) {
 			for key, answer := range known {
 				reader.conflicts[key] = answer
 			}
-			got, want := r.judge(in, at), proved.Judge(known)
+			got, _ := r.judge(in, at)
+			want := proved.Judge(known)
 			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("covered carry consulted Git or changed unanswered evaluation: %v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
 			}
@@ -1510,7 +1512,7 @@ func TestRecordedWindowGitGapWithholdsCoveredCarryAnswers(t *testing.T) {
 			for _, q := range planned {
 				reader.carry[q] = bridge.ForwardMergeAnswer{Pair: q.Pair, ForwardMergeOnly: true, ConflictMerges: []string{}}
 			}
-			if got := r.judge(in, at); r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
+			if got, _ := r.judge(in, at); r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("covered carry memo reached the prover: %v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
 			}
 		})
@@ -1558,7 +1560,7 @@ func TestRecordedWindowReposFilterOnlyObservations(t *testing.T) {
 		unchanged := all
 		for _, result := range []*sim.Result{&only, &unchanged} {
 			result.EntryVerdicts, result.EntryVerdictCounts, result.OtherVerdictCounts = nil, nil, nil
-			result.EntryVerdictBound, result.Questions = 0, nil
+			result.EntryVerdictBound, result.Questions, result.RuleJudgement = 0, nil, nil
 		}
 		only.Rules[sim.Merge] = unchanged.Rules[sim.Merge]
 		if !reflect.DeepEqual(only, unchanged) {
@@ -1571,7 +1573,7 @@ func TestRecordedWindowReposFilterOnlyObservations(t *testing.T) {
 	both := run("recorded-window+repos=" + other + "," + repository + "+build=2")
 	plain := run("github-queue+build=2")
 	both.EntryVerdicts, both.EntryVerdictCounts, both.OtherVerdictCounts = nil, nil, nil
-	both.EntryVerdictBound, both.Questions, both.Rules[sim.Merge] = 0, nil, plain.Rules[sim.Merge]
+	both.EntryVerdictBound, both.Questions, both.RuleJudgement, both.Rules[sim.Merge] = 0, nil, nil, plain.Rules[sim.Merge]
 	if !reflect.DeepEqual(both, plain) {
 		t.Fatal("repos was forwarded to github-queue or changed its parameters")
 	}

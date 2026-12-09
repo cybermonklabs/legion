@@ -216,7 +216,7 @@ func TestRealEvaluationOfRivalsBreaksNoRule(t *testing.T) {
 	if len(r.Known) > 0 {
 		t.Errorf("known failures %v on an evaluator of the one rank", r.Known)
 	}
-	for _, key := range []string{"R3 holdersReady", "R3 holdersHigher", "R3 holdersConflict", "R7 stackNeverHoldsItself", "R6 highestNeverHeld", "R8 giveWayOnlyPastReadGap"} {
+	for _, key := range []string{"R3 holdersReady", "R3 holdersHigher", "R3 holdersConflict", "R3 lowerWaits", "R7 stackNeverHoldsItself", "R6 highestNeverHeld", "R8 giveWayOnlyPastReadGap"} {
 		if r.Checked[key] == 0 {
 			t.Errorf("%s was not evaluated: checked %v", key, r.Checked)
 		}
@@ -299,52 +299,70 @@ func TestRankBaseLacksItsMissingFeaturesInCauseOrder(t *testing.T) {
 	}
 }
 
-// capOrder is a cap of 1 under which #1, of issue freed, took the free place and #2, of issue
-// waiting, waits for the cap, both ready, judged on base with issues beside ACME-1 to ACME-4.
-func capOrder(freed, waiting string, issues map[string]bridge.IssueFacts, base RankBase) RuleInput {
+// capOrder is a cap of 1 with #1 of issue freed and #2 of issue waiting, both ready, whose changes
+// are clean against each other, beside issues, judged on base with the canonical evaluation, in which
+// #1 takes the free place and #2 waits for the cap: the old rank puts #1 first, or ranks the two equal
+// and the lower number goes first.
+func capOrder(t *testing.T, freed, waiting string, issues map[string]bridge.IssueFacts, base RankBase) RuleInput {
+	t.Helper()
 	in := ruleRepo(readyPull(1, freed), readyPull(2, waiting))
 	maps.Copy(in.Issues, issues)
-	input := ruleInput(in, verdictsOf(verdict(1, bridge.Free), verdict(2, bridge.WaitsForCap)), nil)
+	answers := pairAnswers(in.BaseSHA, bridge.VerdictClean, [2]string{"head1", "head2"}, [2]string{"head2", "head1"})
+	e := judgedBy(t, in, 1, answers)
+	wantVerdict(t, e, 1, bridge.Free)
+	wantVerdict(t, e, 2, bridge.WaitsForCap)
+	input := ruleInput(in, e, answers)
 	input.QueueCap, input.Base = 1, base
 	return input
 }
 
-func TestKnownCauseIsTheFirstFeatureWhoseAbsenceAloneExplainsTheVerdict(t *testing.T) {
+func TestKnownCauseIsTheFirstFeatureWhoseReturnBreaksTheVerdict(t *testing.T) {
 	t.Parallel()
-	// #2 of X-1 at board rank a waits while #1 of Y-1 at board rank b took the place. The one rank puts
-	// #2 first; ranking two projects' issues equal would make them equal, and ranking priority first
-	// would put #1, of P1, above #2, of P2: each absence alone explains the verdict.
-	issues := map[string]bridge.IssueFacts{
+	const site = "R26 capByRank #1 #2"
+	// #2 of X-1 at board rank a and P2 waits while #1 of Y-1 at board rank b and P1 took the place,
+	// as the old rank orders them, by priority. The one rank puts #2 first. Returning the one board
+	// order across projects to the old rank still leaves priority first, so it is the return of
+	// board-first rank that puts #2 first: the cause is priority first, not the projects' tie, since
+	// the two issues are of two priorities (rankCause).
+	twoPriorities := map[string]bridge.IssueFacts{
 		"X-1": {Project: "X", Rank: "a", Priority: new(2)},
 		"Y-1": {Project: "Y", Rank: "b", Priority: new(1)},
 	}
-	const site = "R26 capByRank #1 #2"
-	r := CheckRules(capOrder("Y-1", "X-1", issues, RankBase{}))
+	r := CheckRules(capOrder(t, "Y-1", "X-1", twoPriorities, RankBase{}))
 	wantBreaks(t, r)
-	wantKnown(t, r, CauseCrossProject, site)
+	wantKnown(t, r, CausePriorityFirst, site)
 	if r.Checked["R26 capByRank"] != 1 {
 		t.Errorf("capByRank checked %d times, want once: a known failure is evaluated, never an agreement", r.Checked["R26 capByRank"])
 	}
-	r = CheckRules(capOrder("Y-1", "X-1", issues, RankBase{CrossProject: true}))
+	r = CheckRules(capOrder(t, "Y-1", "X-1", twoPriorities, RankBase{CrossProject: true}))
 	wantBreaks(t, r)
 	wantKnown(t, r, CausePriorityFirst, site)
-	r = CheckRules(capOrder("Y-1", "X-1", issues, oneRankBase))
+	r = CheckRules(capOrder(t, "Y-1", "X-1", twoPriorities, oneRankBase))
 	wantBreaks(t, r, site)
 	wantKnown(t, r, CausePriorityFirst)
+
+	// At one priority the old rank ties two projects' issues, and the lower number takes the place;
+	// returning the one board order across projects puts #2 first.
+	onePriority := map[string]bridge.IssueFacts{
+		"X-1": {Project: "X", Rank: "a", Priority: new(1)},
+		"Y-1": {Project: "Y", Rank: "b", Priority: new(1)},
+	}
+	r = CheckRules(capOrder(t, "Y-1", "X-1", onePriority, RankBase{}))
+	wantBreaks(t, r)
+	wantKnown(t, r, CauseCrossProject, site)
 }
 
-func TestKnownCauseFallsBackToTheFirstFeatureWhoseReturnBreaksTheVerdict(t *testing.T) {
+func TestKnownCauseWalksFromTheOldRankAcrossTwoMissingFeatures(t *testing.T) {
 	t.Parallel()
-	// #2 of P-2 (board a, P2) blocks P-3 (board z, P0); #1 of P-1 (board b, P1) took the place. The
-	// one rank puts #2 first by P-2's board rank; ranking priority first still puts it first by
-	// P-3's priority, and dropping the blocked_by raise still puts it first by board rank. Only the
-	// base's rank, without both, puts #1 first; returning board-first rank to it puts #2 first again.
+	// #2 of P-2 (board a, P2) blocks P-3 (board z, P0); #1 of P-1 (board b, P1) took the place, as the
+	// old rank orders them, by priority. The one rank puts #2 first by P-2's board rank. The base lacks
+	// board-first rank and the blocked_by raise; returning board-first rank to its rank puts #2 first.
 	issues := map[string]bridge.IssueFacts{
 		"P-1": {Project: "P", Rank: "b", Priority: new(1)},
 		"P-2": {Project: "P", Rank: "a", Priority: new(2)},
 		"P-3": {Project: "P", Rank: "z", Priority: new(0)},
 	}
-	input := capOrder("P-1", "P-2", issues, RankBase{CrossProject: true, TieBreak: true})
+	input := capOrder(t, "P-1", "P-2", issues, RankBase{CrossProject: true, TieBreak: true})
 	input.Record.BlockedBy = map[string][]string{"P-3": {"P-2"}}
 	r := CheckRules(input)
 	wantBreaks(t, r)
@@ -353,11 +371,14 @@ func TestKnownCauseFallsBackToTheFirstFeatureWhoseReturnBreaksTheVerdict(t *test
 
 func TestViolationTheOldRankAlsoBreaksIsABreak(t *testing.T) {
 	t.Parallel()
-	// #1 took the place over #2 by readiness alone: #2 is ready and #1 is not, which no rank explains.
-	input := capOrder("ACME-2", "ACME-1", nil, RankBase{})
+	// #1 took the place over #2 though #2 is ready and #1 is not, which no rank explains: the evaluator
+	// gives ready heads places first.
 	failing := readyPull(1, "ACME-2")
 	failing.PassedChecks, failing.FailedChecks = nil, []string{"ci"}
-	input.Snapshot.PullRequests[0] = failing
+	in := ruleRepo(failing, readyPull(2, "ACME-1"))
+	answers := pairAnswers(in.BaseSHA, bridge.VerdictClean, [2]string{"head1", "head2"}, [2]string{"head2", "head1"})
+	input := ruleInput(in, verdictsOf(verdict(1, bridge.Free), verdict(2, bridge.WaitsForCap)), answers)
+	input.QueueCap, input.Base = 1, RankBase{}
 	r := CheckRules(input)
 	wantBreaks(t, r, "R26 capByRank #1 #2")
 	wantKnown(t, r, CauseCrossProject)
@@ -365,18 +386,31 @@ func TestViolationTheOldRankAlsoBreaksIsABreak(t *testing.T) {
 
 func TestViolationWhoseOldRankNeedsAnUnrecordedFactIsAGap(t *testing.T) {
 	t.Parallel()
-	// #2 of A-1 (board m) blocks A-9 (board a); #1 of A-2 (board m) took the place. The one rank puts
-	// #2 first by A-9. The base lacks only the blocked_by raise, so its rank compares A-1 and A-2 at one
-	// board place by creation time, which the record does not hold.
+	// #2 of A-1 (board m) blocks A-9 (board a); #1 of A-2 (board m) took the place, the lower number of
+	// two the old rank ties. The one rank puts #2 first by A-9. The base lacks only the blocked_by
+	// raise, so its rank compares A-1 and A-2 at one board place by creation time, which the record does
+	// not hold.
 	issues := map[string]bridge.IssueFacts{
 		"A-1": {Project: "A", Rank: "m"},
 		"A-2": {Project: "A", Rank: "m"},
 		"A-9": {Project: "A", Rank: "a"},
 	}
-	input := capOrder("A-2", "A-1", issues, RankBase{CrossProject: true, BoardFirst: true, TieBreak: true})
+	input := capOrder(t, "A-2", "A-1", issues, RankBase{CrossProject: true, BoardFirst: true, TieBreak: true})
 	input.Record.BlockedBy = map[string][]string{"A-9": {"A-1"}}
 	r := CheckRules(input)
 	wantBreaks(t, r)
 	wantKnown(t, r, CauseBlockedBy)
 	wantGap(t, r, "R26", "capByRank", gapOldRank+gapCreation)
+}
+
+func TestTwoPullRequestsOfOneIssueAreNotRankedUnderTheCap(t *testing.T) {
+	t.Parallel()
+	// #1 and #2 of ACME-1 rank equal, so the order the cap gives them places is the implementation's.
+	r := CheckRules(capOrder(t, "ACME-1", "ACME-1", nil, oneRankBase))
+	wantBreaks(t, r)
+	for gap := range r.Unjudged {
+		if gap.Predicate == "capByRank" {
+			t.Errorf("gap %v: two pull requests of equal effective rank are not judged against each other", gap)
+		}
+	}
 }

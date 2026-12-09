@@ -3226,6 +3226,9 @@ func (r *run) result(opts Options) Result {
 			out.Questions = slices.Clone(reports)
 		}
 	}
+	if judge, ok := r.merge.(RuleJudge); ok {
+		out.RuleJudgement = judge.RuleJudgement().clone()
+	}
 	for _, key := range r.keys {
 		iss := r.issues[key]
 		done := iss.done

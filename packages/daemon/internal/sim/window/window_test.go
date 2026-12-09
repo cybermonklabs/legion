@@ -25,10 +25,10 @@ func at(t *testing.T, s string) time.Time {
 // Every section of a window file of the format this package writes (Format) — span, reach, parts,
 // caps, P0 bounds, boots, down spans, pauses, issues with all fact courses and recorded timelines,
 // repositories with base commits, queue settings, merge groups, pull requests, reviews, checks,
-// queue stays and verdicts, interned path sets, signals, unreadable inputs, raw file hashes, and
-// the validation section — writes to gzip-compressed JSON and reads back equal to what was
-// written, with a matching sha256, and the text Write writes is one the fast reading reads whole,
-// with no fall back to json/v2.
+// queue stays, verdicts and complete reads, interned path sets, signals, unreadable inputs, raw
+// file hashes, and the validation section — writes to gzip-compressed JSON and reads back equal
+// to what was written, with a matching sha256, and the text Write writes is one the fast reading
+// reads whole, with no fall back to json/v2.
 func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 	t.Parallel()
 	intern := NewPathInterner()
@@ -130,8 +130,9 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 						},
 					},
 				},
-				HeadSHAs:     []string{"1111111111111111111111111111111111111111", "4444444444444444444444444444444444444444"},
-				PairVerdicts: []PairVerdict{{PR1: 10, Head1: 0, PR2: 11, Head2: 1, Conflict: true, PathCount: 2}},
+				HeadSHAs:      []string{"1111111111111111111111111111111111111111", "4444444444444444444444444444444444444444"},
+				PairVerdicts:  []PairVerdict{{PR1: 10, Head1: 0, PR2: 11, Head2: 1, Conflict: true, PathCount: 2}},
+				CompleteReads: []time.Time{at(t, "2001-03-05T10:00:00Z"), at(t, "2001-03-05T10:05:00.5Z"), at(t, "2001-03-05T10:05:00.5Z")},
 			},
 		},
 		Paths:    intern.Paths,
@@ -321,5 +322,63 @@ func TestAWindowFileRefusesAnotherFormatOrAWrongSha256(t *testing.T) {
 	}
 	if got.Project != "ACME" || got.Format != Format {
 		t.Fatalf("Read uncompressed got project=%q format=%d", got.Project, got.Format)
+	}
+}
+
+// A repository's complete reads read back as their course in time order, two reads of one moment
+// included, and CompleteReadAt is the newest of them at or before a moment, none before the first.
+// Read refuses a course out of time order or holding the zero time, naming the repository and the
+// place, and a repository that holds none has no complete read at any moment.
+func TestAWindowFileHoldsEachRepositorysCompleteReadsInTimeOrder(t *testing.T) {
+	t.Parallel()
+	first, second := at(t, "2001-03-05T10:00:00Z"), at(t, "2001-03-05T10:20:00Z")
+	repo := &Repository{CompleteReads: []time.Time{first, second, second}}
+	for _, row := range []struct {
+		clock string
+		want  time.Time
+		found bool
+	}{
+		{"2001-03-05T09:59:59Z", time.Time{}, false},
+		{"2001-03-05T10:00:00Z", first, true},
+		{"2001-03-05T10:19:59Z", first, true},
+		{"2001-03-05T10:20:00Z", second, true},
+		{"2001-03-05T13:00:00Z", second, true},
+	} {
+		if got, found := repo.CompleteReadAt(at(t, row.clock)); found != row.found || !got.Equal(row.want) {
+			t.Errorf("CompleteReadAt(%s) = %v, %t; want %v, %t", row.clock, got, found, row.want, row.found)
+		}
+	}
+	if _, found := (&Repository{}).CompleteReadAt(second); found {
+		t.Error("a repository that holds no complete read has one")
+	}
+	dir := t.TempDir()
+	for _, row := range []struct {
+		name, reads, refusal string
+	}{
+		{"in time order", `["2001-03-05T10:00:00Z","2001-03-05T10:20:00Z","2001-03-05T10:20:00Z"]`, ""},
+		{"out of time order", `["2001-03-05T10:20:00Z","2001-03-05T10:00:00Z"]`,
+			"the repository acme/repo-1: completeReads stands out of time order at place 1"},
+		{"the zero time", `["2001-03-05T10:00:00Z","0001-01-01T00:00:00Z"]`,
+			"the repository acme/repo-1: completeReads holds no time at place 1"},
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(row.name, " ", "-")+".json")
+		text := `{"format":3,"project":"ACME","from":"2001-03-05T10:00:00Z","to":"2001-03-05T12:00:00Z",` +
+			`"tickInterval":"5m0s","repositories":{"acme/repo-1":{"baseBranch":"main","completeReads":` + row.reads + `}}}`
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		got, _, err := Read(path, "")
+		if row.refusal != "" {
+			if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Errorf("%s: Read gave %v; want a refusal naming %q", row.name, err, row.refusal)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: Read: %v", row.name, err)
+		}
+		if reads := got.Repositories["acme/repo-1"].CompleteReads; !reflect.DeepEqual(reads, repo.CompleteReads) {
+			t.Errorf("%s: Read gave the complete reads %v; want %v", row.name, reads, repo.CompleteReads)
+		}
 	}
 }

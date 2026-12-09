@@ -43,9 +43,6 @@ type ranker struct{ base RankBase }
 // oneRank is the spec's rank: R1's one board order across projects with R19's blocked_by raise.
 var oneRank = ranker{base: RankBase{CrossProject: true, BoardFirst: true, TieBreak: true, BlockedBy: true}}
 
-// without is r without the feature whose absence c names.
-func (r ranker) without(c Cause) ranker { return ranker{base: r.base.with(c, false)} }
-
 // with is r with the feature whose absence c names.
 func (r ranker) with(c Cause) ranker { return ranker{base: r.base.with(c, true)} }
 

@@ -1,6 +1,8 @@
 package sim
 
 import (
+	"fmt"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -37,21 +39,25 @@ type Result struct {
 	EntryVerdictCounts map[string]int `json:"entryVerdictCounts,omitempty"`
 	OtherVerdictCounts map[string]int `json:"otherVerdictCounts,omitempty"`
 	EntryVerdictBound  int            `json:"entryVerdictBound,omitempty"`
-	// Questions is the optional merge rule's account of the Git questions it planned at those
-	// steps, one for each repository it observes, in the order of their names. Report keeps the
-	// first seed's.
+	// Questions is the optional merge rule's account of the Git questions it planned at the
+	// moments it judged, one for each repository it observes, in the order of their names.
+	// Report keeps the first seed's.
 	Questions []QuestionReport `json:"questions,omitempty"`
+	// RuleJudgement is the optional merge rule's judgement of the verdicts it observed against
+	// assertions of the merge window's rules over the recorded facts (RuleJudge), nil for a
+	// rule that judges none. Report keeps the first seed's.
+	RuleJudgement *RuleJudgement `json:"ruleJudgement,omitempty"`
 }
 
-// QuestionReport is one repository's Git questions over a run's entry steps. Steps is the
-// entry steps observed, and Unplanned those with no read moment or no base commit, at which no
-// conflict question is listed. Asked is the conflict questions listed over the steps, a
-// question listed at several steps counted at each, and MaxPerStep the most listed at one step;
-// Distinct is the different questions among them. Covered is the listed questions a recorded
-// Git gap makes unknown, and Unanswered the others that had no answer, or an error answer, once
-// the run had asked its source of Git answers. CarryAsked and CarryDistinct count the
-// forward-merge carry questions likewise. A distinct count past the observer's bound stops
-// growing, and its Capped field says the count is then a lower bound.
+// QuestionReport is one repository's Git questions over the snapshots a run judged. Steps is the
+// judgements (RuleJudgement.Judgements, of this repository), and Unplanned those with no read
+// moment or no base commit, at which no conflict question is listed. Asked is the conflict
+// questions listed over the judgements, a question listed at several counted at each, and
+// MaxPerStep the most listed at one; Distinct is the different questions among them. Covered is
+// the listed questions a recorded Git gap makes unknown, and Unanswered the others that had no
+// answer, or an error answer, once the run had asked its source of Git answers. CarryAsked and
+// CarryDistinct count the forward-merge carry questions likewise. A distinct count past the
+// observer's bound stops growing, and its Capped field says the count is then a lower bound.
 type QuestionReport struct {
 	Repo                string `json:"repo"`
 	Steps               int    `json:"steps"`
@@ -76,7 +82,8 @@ const MaxEntryVerdicts = 50000
 // PullRequest is Entry; Kind "no-verdict" marks an entering pull request the evaluation gave
 // no verdict. At is the run's moment in RFC3339Nano. Kind, Unread and Line are otherwise the
 // evaluator's own words; Missing names feed fields unavailable for this reading.
-// QueueCap 0 means no cap; ApprovalMode "review" reads reviews, not an approval check.
+// QueueCap is the queue cap the snapshot was prepared with, a setting of the run, 0 for none;
+// ApprovalMode "review" reads reviews, not an approval check.
 type EntryVerdict struct {
 	Repo         string   `json:"repo"`
 	At           string   `json:"at"`
@@ -89,6 +96,135 @@ type EntryVerdict struct {
 	Line         string   `json:"line"`
 	QueueCap     uint     `json:"queueCap"`
 	ApprovalMode string   `json:"approvalMode"`
+}
+
+// MaxRuleBreaks is the most rule breaks a run keeps (RuleJudgement.Breaks), each printed whole.
+// An observer that finds one more fails the run through its ObservationErr, naming the bound and
+// the repository and moment where it was reached: no break is dropped and none is cut short.
+const MaxRuleBreaks = 10000
+
+// RuleJudgement is a merge rule's judgement of the verdicts the canonical evaluator returned at
+// the moments it judged, against assertions of the merge window's rules written again from the
+// spec over the recorded facts (R24). Checked and Unjudged are kept apart: a predicate the facts
+// of a moment settle counts in Checked whatever its answer, and one they leave open counts in
+// Unjudged under its reason, never as a pass. A violation one of the four known causes of the
+// evaluator's old rank explains counts in Known under its cause, a failure apart and never an
+// agreement; every other violation is a rule break, kept whole in Breaks, and fails the run
+// (Failure). A count of verdict kinds is never a count of rule breaks.
+type RuleJudgement struct {
+	// Base is what the run-time probe found of the evaluator's rank, once before the first
+	// moment, and OneRank whether it has every feature of the spec's one rank. FullConformance
+	// is OneRank: while the evaluator has the old rank, the run does not prove full
+	// conformance, whatever it finds.
+	Base            RankBase `json:"base"`
+	OneRank         bool     `json:"oneRank"`
+	FullConformance bool     `json:"fullConformance"`
+	// Caps is the queue cap each observed repository's snapshots were prepared with, 0 for
+	// none: settings of the run, the window's configured caps (R26), never recorded history.
+	Caps []QueueCapSetting `json:"caps"`
+	// Moments is the moments judged, one for each observed repository and instant; Between is
+	// those of them that fell between two steps of the queue, each a recorded merge boundary or
+	// read transition; Judgements is the evaluations judged, one more than Moments for each
+	// further step at an instant judged already that asked to enter the queue.
+	Moments    int `json:"moments"`
+	Between    int `json:"between"`
+	Judgements int `json:"judgements"`
+	// Checked counts each predicate of each rule the facts settled, whatever the answer;
+	// Unjudged counts each one a kind of missing fact left open, by its reason; Known counts
+	// the violations of each known cause of the old rank the evaluator lacks.
+	Checked  []RuleCheck  `json:"checked"`
+	Unjudged []RuleGap    `json:"unjudged"`
+	Known    []KnownCause `json:"known"`
+	// Breaks is every rule break, in the order found, and BreakBound the most a run keeps
+	// (MaxRuleBreaks).
+	Breaks     []RuleBreak `json:"breaks"`
+	BreakBound int         `json:"breakBound"`
+}
+
+// RankBase is which features of the spec's one rank (R1, R19) the evaluator has, as the run-time
+// probe found them: two projects' issues of one priority not tied (CrossProject), board rank
+// before priority (BoardFirst), two issues at one board place ordered (TieBreak), and an
+// unfinished blocked_by prerequisite raised to the rank of each issue it blocks (BlockedBy).
+type RankBase struct {
+	CrossProject bool `json:"crossProject"`
+	BoardFirst   bool `json:"boardFirst"`
+	TieBreak     bool `json:"tieBreak"`
+	BlockedBy    bool `json:"blockedBy"`
+}
+
+// QueueCapSetting is the queue cap a repository's snapshots were prepared with, 0 for none.
+type QueueCapSetting struct {
+	Repo string `json:"repo"`
+	Cap  uint   `json:"cap"`
+}
+
+// RuleCheck counts the evaluations of one predicate of one rule that the facts settled.
+type RuleCheck struct {
+	Rule      string `json:"rule"`
+	Predicate string `json:"predicate"`
+	Count     int    `json:"count"`
+}
+
+// RuleGap counts the evaluations of one predicate of one rule that one kind of missing fact,
+// Reason, left open.
+type RuleGap struct {
+	Rule      string `json:"rule"`
+	Predicate string `json:"predicate"`
+	Reason    string `json:"reason"`
+	Count     int    `json:"count"`
+}
+
+// KnownCause counts the violations one known cause of the evaluator's old rank explains, each a
+// known failure counted apart: Cause is one of the causes whose feature the probe found the
+// evaluator lacks (RankBase).
+type KnownCause struct {
+	Cause string `json:"cause"`
+	Count int    `json:"count"`
+}
+
+// RuleBreak is one verdict that breaks a predicate of a rule and that no known cause explains:
+// the repository and the moment (RFC3339Nano), the head the verdict is at, the pull request whose
+// verdict it is, the other pull request the predicate read (Holder, 0 for none), and Line, what
+// is wrong in plain words.
+type RuleBreak struct {
+	Rule        string `json:"rule"`
+	Predicate   string `json:"predicate"`
+	Repo        string `json:"repo"`
+	At          string `json:"at"`
+	Head        string `json:"head"`
+	PullRequest int    `json:"pullRequest"`
+	Holder      int    `json:"holder"`
+	Line        string `json:"line"`
+}
+
+// Failure is the error a run whose judgement holds a rule break ends with once its whole report
+// is out (RuleBreaksError), and nil for a judgement with none and for no judgement.
+func (j *RuleJudgement) Failure() error {
+	if j == nil || len(j.Breaks) == 0 {
+		return nil
+	}
+	return &RuleBreaksError{Breaks: len(j.Breaks)}
+}
+
+// clone is a copy of j that shares no slice with it, nil for nil.
+func (j *RuleJudgement) clone() *RuleJudgement {
+	if j == nil {
+		return nil
+	}
+	out := *j
+	out.Caps, out.Checked, out.Unjudged = slices.Clone(j.Caps), slices.Clone(j.Checked), slices.Clone(j.Unjudged)
+	out.Known, out.Breaks = slices.Clone(j.Known), slices.Clone(j.Breaks)
+	return &out
+}
+
+// RuleBreaksError is the failure of a run whose rule judge found Breaks rule breaks.
+type RuleBreaksError struct{ Breaks int }
+
+func (e *RuleBreaksError) Error() string {
+	if e.Breaks == 1 {
+		return "the rule judge found 1 rule break, printed whole in the run's report"
+	}
+	return fmt.Sprintf("the rule judge found %d rule breaks, each printed whole in the run's report", e.Breaks)
 }
 
 // IssueResult is one issue's run: when it first started, each of the cap's slots it took and

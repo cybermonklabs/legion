@@ -544,6 +544,9 @@ An earlier merge-forward conflict remains fitting evidence, but a successful mer
 
 The file holds each repository file path of the window once and each set of those paths as differences between neighbouring paths of that list, which is what keeps the window of a long busy record inside the size a file store takes.
 It names the format it was written in, and every command that reads a window refuses a file of an earlier format, naming it and saying to build the window again.
+A repository may hold `completeReads`: each moment at which a read of its merge queue and approvals began that completed in full, in time order, the read clock of the merge window's R8.
+The field is optional, and no collection writes it yet, so a collected window holds none and every reader names that clock unknown.
+Every command that reads a window refuses complete reads out of time order or holding the zero time, naming the repository and the place.
 `feed`, `run`, `score` and `forecast` take `--sha256`, which refuses a file that is not the one you mean.
 
 ## Export chronological recorded facts
@@ -570,12 +573,17 @@ The JSON identifies the input format, input digest, selected repositories and mo
 The output file is private (mode `0600`); an existing file, directory or symlink is refused.
 Standard output contains only a short mode/count/path/output-digest receipt, not the recorded facts.
 
-The store-free API is `internal/sim/windowfeed.New`, followed by `Moments(start, end)`, `At(moment)` or `Select(repo, moment, pulls, groups)`.
-It selects repositories in `New`, builds its moment index and its view index once each, on first use, and leaves the input window unchanged.
+The store-free API is `internal/sim/windowfeed.New`, followed by `Moments(start, end)`, `At(moment)`, `Select(repo, moment, pulls, groups)`, `CompleteRead(repo, moment)` or `Transitions(repo, start, end)`.
+It selects repositories in `New`, builds its moment index, its view index and its index of each repository's transitions once each, on first use, and leaves the input window unchanged.
+`New` refuses a repository whose complete reads are out of time order or hold the zero time.
 `Select` projects one selected repository at that moment as `At` does, keeping only the named pull requests and merge groups.
-Concurrent `Moments`, `At` and `Select` calls on one feed are safe, and the pull requests that link one issue share that issue's projection within one `At` or `Select` call.
+`CompleteRead` answers the newest complete read of a repository at or before the moment, none before the first, and whether the record holds any complete read of it at all.
+`Transitions` answers a repository's recorded merge boundaries and complete reads in `(start, end]`: each base commit the reader can select on the default branch, each pull request's merge and close, and each complete read.
+Concurrent `Moments`, `At`, `Select`, `CompleteRead` and `Transitions` calls on one feed are safe, and the pull requests that link one issue share that issue's projection within one `At` or `Select` call.
 Repository and pull-number order are presentation order, not merge-window rank.
 Each view includes the recorded default branch, its observed base SHA where branch attribution is explicit, observed pull requests and merge groups, queue stays, reviews, workflows and linked issue priority/rank courses.
+Where the repository's record holds complete reads, a view also holds the newest of them by its moment as `completeRead`, and names `complete_read` missing before the first.
+Each complete read is a moment of the index.
 Pull requests and groups remain in the view after a recorded close, merge or group end, so those boundary observations and workflow results remain readable.
 `open` and queue `member` are nullable; an unobserved value is not `false`.
 A pull with no recorded creation time names `created` missing.
@@ -619,9 +627,10 @@ Evaluator-side consumers must keep these unsupported inputs unknown:
 
 - `merge_after` completion, coverage and peers; recorded predecessor links alone do not supply them.
 
-- Queue settings history, capacity limits and complete queue-read coverage; taken settings are snapshots and observed group overlap is not a capacity limit.
+- Queue settings history and capacity limits; taken settings are snapshots and observed group overlap is not a capacity limit.
+  A repository whose record holds no complete reads also lacks complete queue-read coverage (`queue_cap_read_gaps`); one that holds them lacks the capacity alone (`queue_capacity`).
 
-`unreadable` and `missingAncestors` preserve the window's read gaps, with no invented repository read-clock or precise gap duration.
+`unreadable` and `missingAncestors` preserve the window's read gaps, with no invented repository read-clock or precise gap duration: a repository's read clock is its recorded complete reads alone.
 Per-repository views retain unqualified unreadable subjects conservatively because the format does not type their ownership or observation time; the export also retains the window-wide lists.
 The feed adds no collector, reader, window field, queue model or missing-data fallback.
 
@@ -755,16 +764,16 @@ The child's earlier creation does not move a blocker's completion or a link's re
   Version 37's cap on the queue's entries (R26) and its one order of rank across projects (R1) are parts the window's code does not run yet, so the rule models neither.
   Work is ready while it stands in the queue, or while an approving review stands on its head with no check failed there; an approval stands from its submission until its dismissal, where the window records one.
 
-- `recorded-window` observes the canonical merge-window evaluator immediately before recorded queue entries, but leaves every queue mutation to `github-queue`.
-  It uses no evaluator queue cap (`queueCap 0`) and review mode, not approval-check mode.
-  It accepts the same queue parameters as `github-queue`, plus `repos=<owner/name,...>` to select which repositories it observes.
+- `recorded-window` observes the canonical merge-window evaluator at every moment of the replay and judges its verdicts against the merge window's rules, but leaves every queue mutation to `github-queue`.
+  It prepares each snapshot under its repository's configured queue cap, a setting of the replay, and in review mode, not approval-check mode.
+  It accepts the same queue parameters as `github-queue`, plus `repos=<owner/name,...>` to select which repositories it observes and `caps=<owner/name:n,...>` or `caps=none` to set the caps.
 
 `github-queue` and `merge-window` take `order=<fifo|arrival>`, `build=<n>` and `merge=<n>`: the order of the queue, how many group runs it builds at once and how many entries it merges at once, the last two over the window's own settings.
 A repository's queue is the queue of its default branch, as the window's pull requests record it, and runs under that branch's settings.
 Where no pull request records the default branch, the window lists the base branch among the inputs it lacks, and the queue runs under no branch's settings: `build=` and `merge=` where the rule's name gives them, and GitHub's defaults otherwise.
 A read of a pull request's merge state stands on the base in force on the pull request's own base branch, and never on a commit of another branch.
 
-### Observe canonical verdicts at recorded entries
+### Judge canonical verdicts over recorded history
 
 ```sh
 "$TMPDIR/legion-sim" run --window w1.json.gz \
@@ -773,10 +782,11 @@ A read of a pull request's merge state stands on the base in force on the pull r
 ```
 
 The optional `repos` parameter is a comma-separated list of recorded `owner/name` repositories.
-With it, the observer takes no entry snapshot, retains no row and counts no verdict for any other repository.
+With it, the observer takes no snapshot, judges no moment, retains no row and counts no verdict for any other repository.
 Every repository's queue simulation still runs unchanged.
 A duplicate name or a name that is no recorded repository is refused with the reason.
 Without `repos`, the observer reads every recorded repository.
+The run exits 0 only where the rule judge finds no rule break (The rule judge, below).
 
 Repeat `--git <owner>/<repo>=<path>` for each captured clone.
 Bare clones, regular clones and linked worktrees are accepted.
@@ -789,9 +799,9 @@ A captured clone or an answers file is the only source of Git answers.
 With neither, every conflict and carry question of that repository stays unanswered.
 
 `internal/windowjudge` connects `windowfeed` to `github.com/sjawhar/envoy/mergewindowreplay`, outside the simulator's network- and store-free packages.
-It calls `Prepare` once per observed entry snapshot, asks `CarryQuestions`, derives approval proofs with `ProveCarry`, asks `Window.Questions`, then evaluates those answers with `Window.Judge`.
+It calls `Prepare` once per judged snapshot with the repository's queue cap, asks `CarryQuestions`, derives approval proofs with `ProveCarry`, asks `Window.Questions`, then evaluates those answers with `Window.Judge`.
 Snapshot building derives rank from recorded issue facts, never from the simulated queue's numeric rank.
-Repository facts use the entry's simulated moment; each pull request's facts use the recorded moment its own simulated work has reached.
+Repository facts use the judged moment; each pull request's facts use the recorded moment its own simulated work has reached.
 
 A gap in the record is not the merge window's unread repository state.
 The observer classifies each repository view's `unreadable` entries once and keeps their effects for that repository.
@@ -806,7 +816,7 @@ Only the facts named by a gap kind become unknown:
 | `git`, bare `owner/repo` | No effect: this is a recorded base-commit path reading, and the observer reads no recorded path set |
 | `git-pair`, `owner/repo#N+#M` | Conflict questions with N's and M's current heads as `Below` and `Head`, in either order, are not sent to Git and remain unanswered |
 | `commits`, `commit-pulls` | No extra effect: the feed's own `base_sha` missing field describes what is unknown of the base course |
-| `branch-rules`, `ruleset`, `ruleset-history` | No verdict change: these concern queue settings, the observer runs without a queue cap and reads no writer permission from settings, `queue_settings_history` stays missing, and the feed's `reviewer_permission` keeps reviews unread |
+| `branch-rules`, `ruleset`, `ruleset-history` | No verdict change: these concern queue settings, the observer's queue caps are settings of the replay and never read from settings, it reads no writer permission from settings, `queue_settings_history` stays missing, and the feed's `reviewer_permission` keeps reviews unread |
 | `base-branch` | No extra effect: the feed's `base_branch` missing field already makes each pull's base unknown |
 | `repository`, reason `renamed` | No effect: this is the old name, and facts remain under the canonical name |
 | `repository`, any other reason, subject exactly a recorded repository | That repository is unread (`ReadAt = nil`); the feed already drops a repository gap naming an unrecorded repository |
@@ -816,9 +826,10 @@ Only the facts named by a gap kind become unknown:
 
 The live repository read clock requires a completed read of the repository's queue and approvals, at the time that read was made.
 A moment with no such complete read in the preceding 15 minutes must give way under R8.
-The window records no such complete-read times: event times, individual merge-state reads and settings reads cannot supply them.
-Every snapshot therefore names `repository_read_times` missing: the record holds no complete-read times of the repository's queue and approvals, so R8's give-way and its 15-minute bound are unknown here.
-This named unknown has no evaluator effect; the observer keeps the snapshot's `ReadAt` and `QueueReadAt` at the entry moment unless another missing fact or a gap above clears `ReadAt`.
+Where a repository's record holds `completeReads`, the observer reads the repository and its merge queue at the newest complete read at or before the moment, and as not read yet before the first.
+A collected window holds no complete-read times: event times, individual merge-state reads and settings reads cannot supply them.
+For a repository without them every snapshot names `repository_read_times` missing: the record holds no complete-read times of the repository's queue and approvals, so R8's give-way and its 15-minute bound are unknown here.
+This named unknown has no evaluator effect; the observer keeps the snapshot's `ReadAt` and `QueueReadAt` at the moment itself unless another missing fact or a gap above clears `ReadAt`.
 Those projection clocks are not evidence of a recorded complete read, and the run does not invent a repository read-clock or a give-way history.
 
 Where a clone is given, `NewLocalExecutor` runs the canonical Git worker in private scratch against a temporary `file://` origin.
@@ -840,7 +851,7 @@ Unknown missing-field names make the repository unread instead of silently asser
 JSON output adds `entryVerdicts`, `entryVerdictCounts`, `otherVerdictCounts` and `entryVerdictBound`.
 `entryVerdicts` retains exactly one own row per waiting entry of each observed entry step: the verdict whose pull request number equals that entry's number.
 If the entering pull request is in no snapshot head, its row has kind `no-verdict` and line `the entering pull request is in no verdict of the snapshot`.
-Each row names the repository, entry moment and entering pull request, its head, the kind and line, unread facts, missing fields, queue cap and approval mode.
+Each row names the repository, entry moment and entering pull request, its head, the kind and line, unread facts, missing fields, the queue cap the snapshot was prepared with and the approval mode.
 `entryVerdictCounts` counts these own rows by kind.
 `otherVerdictCounts` counts every other verdict by kind for each waiting entry; the observer retains none of those other rows or their missing and unread lists.
 The text report prints the own counts, then `other rows (not printed):` with its counts, then each repository's questions line, then each own row under `merge window verdicts (first seed)`.
@@ -849,26 +860,83 @@ A run that would retain more fails through the observation-error path, naming th
 Nothing is dropped silently or truncated.
 For several seeds, these observations, counts and the bound belong to the first seed, not a sum over seeds.
 
-Rule-break rows are **NOT PRODUCED**: `not judged: no rule judge in this run`.
-Listed merges are **NOT PRODUCED**: this run has no merge lister.
-Neither absence is a measured count of zero, and these output channels do not establish the root replay controls.
+#### The rule judge
+
+The observer judges every verdict the canonical evaluator returns against assertions of the merge window's rules, written again from the spec over the recorded facts (`internal/windowjudge`'s `CheckRules`).
+The judge never asks the evaluator again for an expected answer.
+It judges these rules:
+
+- R1, R2 and R19: the effective delivery rank and the readiness that a hold or the cap's order reads, from the recorded issue binding, board rank, blocked_by links and the facts of each pull request at its head.
+
+- R3, R6 and R7: a conflict holder is ready, ranks above the pull request it holds, receives a conflict from it and is no layer of its stack; the top ready pull request is held by no one but a queue entry; and a shared head is judged once.
+
+- R4 and R25: a queued entry keeps its stay, and a pull request whose change conflicts with a queued entry is not freed past it.
+
+- R8: no new success where a pull request's issue link, issue or state was not read; a give-way exactly past 15 minutes with no complete read; and, reading two moments, each head that gave way judged again once the reads come back (`judgedAgainOnRecovery`).
+
+- R26: no entry freed into a full queue, and the cap's places taken by readiness and effective rank.
+
+- R5 and R9: the record holds no event deliveries, reconcile passes, labels, titles or branch names, so their predicates are named unjudged at every moment.
+
+It judges every moment of each observed repository, not only its entries.
+Each step of the queue is judged once for each instant, and again for each further step at that instant that asks to enter the queue; rows stay one for each entering pull request.
+Before a step the observer also judges the recorded moments that fell since the repository's last judged moment: the replay's first moment, each base commit the reader can select on the default branch, each pull request's recorded merge and close, each complete read, and each moment R8's give-way begins after a complete read that no later read follows within 15 minutes.
+At those moments the queue is the run's queue as the last step left it, no pull request waits to enter, and each pull request is read at the head the record shows at the recorded moment its own work had reached.
+Each such moment is judged once, so their number is bounded by the record's base commits, merges, closes and reads.
+Moments after a repository's last step are not judged: the replay asks the rule nothing after it.
+
+The facts only the record holds come from the judged moment too.
+An issue's unfinished start prerequisites are the blocked_by links standing then whose blocker's latest Dispatch status is not `done`, followed from the snapshot's issues to each issue they block and on.
+An issue a prerequisite blocks that the snapshot does not hold takes its project, board rank and resolved priority from the record at that moment, and stays out where the record holds none of them.
+A blocker with a standing link and no status recorded by then leaves the links unread, so the blocked_by raise is unjudged.
+The record holds no issue creation time, so a tie of two issues at one board place is unjudged.
+
+The judgement keeps four accounts apart:
+
+- `checked` counts each predicate the facts settled, whatever its answer.
+
+- `unjudged` counts each predicate a kind of missing fact left open, under its reason, and never as a pass.
+  On a record without complete reads, R8's give-way is unjudged for that reason.
+
+- `known` counts each violation that one of the four known causes of the evaluator's old rank explains, under its cause: two projects' issues of one priority ranked equal (`cross-project-tie`), priority before board rank (`priority-first`), two issues at one board place ranked equal (`board-place-tie`), and no blocked_by raise (`no-blocked-by-raise`).
+  A known failure is never an agreement and never a pass.
+
+- `breaks` lists every other violation whole: its rule, predicate, repository, moment, head, pull request, the other pull request it read and what is wrong in plain words.
+  A rule break fails the run, also at a moment that holds a known failure.
+
+Before the first moment the observer runs the run-time rank probe once on the bridge's evaluator: small synthetic snapshots whose verdicts show which features of the spec's one rank it has.
+A probe that finds no rank fails the run with its reason.
+While the evaluator lacks a feature, a violation its old rank explains is a known failure, and the run states that it does not prove full conformance; with every feature, every rank difference is a rule break.
+The bridge's snapshot carries no blocked_by, so the probe never finds the blocked_by raise, and no run proves full conformance yet.
+
+The window's configured queue caps (R26) are settings of the replay from its first moment, never recorded history: 6 for `cybermonklabs/legion`, 10 for `theorem-labs/agent-infra`, and no cap for any other repository.
+`caps=<owner/name:n,...>` sets them in their place and `caps=none` sets none; an entry that is no `owner/name:n` with a whole number of at least 1, a repository named twice and a repository the window does not record are refused.
+The cap's one removal of the queue's tail when a cap first applies is not replayed: the observer changes no entry of the run's queue.
+
+JSON output adds `ruleJudgement` for the first seed: `base`, the probe's `crossProject`, `boardFirst`, `tieBreak` and `blockedBy`; `oneRank` and `fullConformance`; `caps`, each observed repository's `repo` and `cap`, 0 for none; `moments`, `between` and `judgements`; `checked`, each `rule`, `predicate` and `count`; `unjudged`, each `rule`, `predicate`, `reason` and `count`; `known`, each `cause` the evaluator lacks with its `count`; `breaks`, each `rule`, `predicate`, `repo`, `at`, `head`, `pullRequest`, `holder` and `line`; and `breakBound`.
+The text report prints, before the measures, `rule judge (first seed): <moments> moments judged, <between> of them between two steps of the queue, <judgements> judgements`, the probe's answer, whether the run proves full conformance, `queue caps, settings of this run and not recorded history:` with each repository's cap, one `checked`, `unjudged` or `known failures` line for each count, `rule breaks: <n>, bound 10000`, and each rule break whole.
+A run keeps at most 10,000 rule breaks; one more fails the run through the observation-error path, naming the bound and the repository and moment where it was reached, and none is dropped.
+A run whose judge found a rule break prints its whole report, as text or JSON, and then exits 1 with `the rule judge found <n> rule breaks` on standard error.
+Unjudged coverage and known failures alone do not fail it.
+
+Listed merges are **NOT PRODUCED**: this run has no merge lister, and that absence is not a measured count of zero.
 These observations do not gate entry, replace the simulator's conflict model or establish full recorded-history parity.
-An all-NotJudged run can identify missing inputs; it proves nothing about whether the merge-window rule is correct on that history.
+A run that finds no rule break proves nothing of the predicates its moments leave unjudged: on a collected window, whose pull requests' state, reviews and checks stay unread, most verdicts are Not judged and the predicates that read readiness or rank are gaps.
 
 #### Git questions and their files
 
 The observer lists each snapshot's carry questions, and its directional conflict questions where the snapshot has a read moment and a base commit, whatever source of Git answers the repository has.
 It counts them for each observed repository; listing and counting them changes no verdict.
 JSON output adds `questions`, one entry for each observed repository in the order of their names, for the first seed only.
-`steps` is the entry steps observed, and `unplanned` those with no read moment or no base commit, at which no conflict question is listed.
-`asked` is the conflict questions listed over the steps, a question listed at several steps counted at each, and `maxPerStep` the most listed at one step.
+`steps` is the judgements, and `unplanned` those with no read moment or no base commit, at which no conflict question is listed.
+`asked` is the conflict questions listed over the judgements, a question listed at several counted at each, and `maxPerStep` the most listed at one.
 `distinct` is the different questions among them.
 `covered` is the listed questions a recorded Git gap makes unknown.
 `unanswered` is the other listed questions that had no answer, or only an error answer, once the run had asked its source of Git answers.
 `carryAsked` and `carryDistinct` count the forward-merge carry questions likewise.
 A distinct count holds at most 4,000,000 keys: the first 16 bytes of the SHA-256 of a question's base, below, head and protected commits, or of a carry's base, from and to commits.
 Past that bound the count stops growing, and `distinctCapped` or `carryDistinctCapped` says the number is a lower bound.
-The text report prints one line for each repository: `questions <repo>: <steps> entry steps, <unplanned> with no read moment or base, <asked> listed (<distinct> distinct), <covered> covered by a recorded Git gap, <unanswered> unanswered, carry <carryAsked> listed (<carryDistinct> distinct), most in one step <maxPerStep>`.
+The text report prints one line for each repository: `questions <repo>: <steps> judgements, <unplanned> with no read moment or base, <asked> listed (<distinct> distinct), <covered> covered by a recorded Git gap, <unanswered> unanswered, carry <carryAsked> listed (<carryDistinct> distinct), most in one judgement <maxPerStep>`.
 A capped count reads `distinct, at least: counting stopped at the bound` there.
 
 Repeat `--questions-out <owner>/<repo>=<path>` to write a repository's distinct questions to a new file after the first seed's run.

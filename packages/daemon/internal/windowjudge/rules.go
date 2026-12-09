@@ -20,6 +20,22 @@ import (
 // with its rule, its predicate and its reason, and never takes the fact as clean, equal, empty or
 // current. A violation is a rule break unless one of the four known causes of the evaluator's old
 // rank explains it (judgeRanked).
+//
+// The rules, the predicates that judge them, and what each leaves unjudged on the recorded week (as
+// windowjudge's snapshot reads it at this head: every pull request's reviews unread, no head branch,
+// no stack read, review mode, ReadAt set to the moment itself) and why:
+//
+//   - R1, R19 (rank): inside holdersHigher, lowerWaits, highestNeverHeld, capByRank, capWaitsOnlyWhenFull and R25's queued-top exemption; unjudged: a tie at one board place (no creation time recorded), a raise whose blocked_by links are not read, and the rank of a pull request that may be a stack layer (no head branches recorded).
+//   - R2 (ready): inside every predicate through readinessOf; unjudged: a pull request outside the queue, whose reviews are unread, and an approval that counts only through the carry.
+//   - R3 (window): holdersReady, holdersHigher, holdersConflict, lowerWaits; unjudged: what R2 and R1 leave open, and a pair with no directional answer.
+//   - R4 (entry): queuedKeepsItsStay; unjudged: a queued pull request whose queue place was not read at its head.
+//   - R5 (fresh): no predicate; unjudged at every moment: event deliveries and reconcile passes are not recorded.
+//   - R6 (names): highestNeverHeld, sharedHeadJudgedOnce, and lowerWaits's naming of the holder; unjudged: what R2 and R1 leave open.
+//   - R7 (stacks): stackNeverHoldsItself; stack rank inheritance is not derived (gapStack); unjudged: a relation only branches show, since no stack is read.
+//   - R8 (unknown): noSuccessOnUnread, giveWayOnlyPastReadGap, and recovery across moments through GaveWay; unjudged: the 15-minute give-way, since the record holds no complete-read times.
+//   - R9 (no signal): no predicate; unjudged at every moment: labels, titles and branch names are not recorded.
+//   - R25 (queue ahead): queuedConflictNeverFree; unjudged: a pair with no directional answer, or an entry whose queue place is unread.
+//   - R26 (cap, the replay's setting): capRespected, capByRank, capWaitsOnlyWhenFull; unjudged: a moment whose queue read is missing or stale, and places a move the queue has not read may take.
 
 // RecordFacts are facts only the record holds, read at the same moment as the snapshot. The record
 // holds no issue creation time, so a tie of two issues at one board place is unjudged (gapCreation).
@@ -180,6 +196,7 @@ func CheckRules(in RuleInput) RuleReport {
 	s.holdersReady()
 	s.holdersHigher()
 	s.holdersConflict()
+	s.lowerWaits()
 	s.stackNeverHoldsItself()
 	s.highestNeverHeld()
 	s.sharedHeadJudgedOnce()
@@ -187,6 +204,7 @@ func CheckRules(in RuleInput) RuleReport {
 	s.queuedKeepsItsStay()
 	s.capRespected()
 	s.capByRank()
+	s.capWaitsOnlyWhenFull()
 	s.noSuccessOnUnread()
 	s.giveWayOnlyPastReadGap()
 	return s.report
@@ -376,6 +394,45 @@ func (s *scene) site(rule, predicate, head string, pull, other int, line string)
 	return RuleBreak{Rule: rule, Predicate: predicate, Repo: s.in.Snapshot.Repo, At: s.in.Now, Head: head, Pull: pull, Holder: other, Line: line}
 }
 
+// pastReadGap is whether predicate of rule is not evaluated because the evaluator's input is past R8's
+// read gap, where "none of the window's holds applies, the cap of R26 included" (the model's
+// holdChecked). Where the record holds no complete-read times, ReadAt does not say whether the window
+// truly gave way, so the skip is a gap, never a silent pass.
+func (s *scene) pastReadGap(rule, predicate string) bool {
+	if !s.pastGap {
+		return false
+	}
+	if !s.in.Record.ReadTimesRecorded {
+		s.unjudged(rule, predicate, gapReadTimes)
+	}
+	return true
+}
+
+// conj is a Kleene conjunction of a predicate's terms that keeps the gap of its first open term.
+type conj struct {
+	t   tri
+	gap string
+}
+
+// allOf is the conjunction of no terms: yes.
+func allOf() conj { return conj{t: yes} }
+
+// and adds a term, open with gap where t is maybe.
+func (c *conj) and(t tri, gap string) {
+	if t == maybe && c.gap == "" {
+		c.gap = gap
+	}
+	c.t = c.t.and(t)
+}
+
+// result is the conjunction, with the gap only where it is open.
+func (c conj) result() (tri, string) {
+	if c.t != maybe {
+		return c.t, ""
+	}
+	return maybe, c.gap
+}
+
 // rankedCheck evaluates a rank-based predicate under one rank rule: yes where the verdict is
 // consistent with it, no where the verdict breaks it, and maybe, with the gap, where a fact is
 // missing.
@@ -416,19 +473,15 @@ func (s *scene) judgeRanked(b RuleBreak, evaluate rankedCheck) {
 	}
 }
 
-// causeOf is the known cause of a violation that the reconstructed rank old explains: the first
-// lacking feature, in causeOrder, whose absence alone from the spec's rank makes the verdict
-// consistent. Where no single absence does, it is the first lacking feature whose return to old
-// breaks the predicate again, as rankCause walks from the code's rank toward the model's; the spec's
-// rank, every feature returned, breaks it, so one does.
+// causeOf is the known cause of a violation that the reconstructed rank old explains, as
+// model_replay_test.go's rankCause finds it: walking from old toward the spec's rank, returning the
+// lacking features one at a time in causeOrder, the first whose return breaks the predicate again.
+// Two projects' issues of one priority tie only under a priority-first rank, so the walk keeps each
+// feature's absence where the code's rank has it. The spec's rank, every feature returned, breaks the
+// predicate, so where no earlier return does, the last feature is the cause.
 func causeOf(lacks []Cause, evaluate rankedCheck, old ranker) Cause {
-	for _, c := range lacks {
-		if got, _ := evaluate(oneRank.without(c)); got == yes {
-			return c
-		}
-	}
 	r := old
-	for _, c := range lacks {
+	for _, c := range lacks[:len(lacks)-1] {
 		r = r.with(c)
 		if got, _ := evaluate(r); got != yes {
 			return c

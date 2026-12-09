@@ -23,7 +23,9 @@ import (
 // <f>] [--json]`: it reads one window file, runs it under one rule of each kind picked by name,
 // once for each seed, and prints what the run rested on, what became of each issue, and each
 // measure of the spec's R4 with its mean, its 95% interval and its standard error over those
-// seeds.
+// seeds. A merge rule that judges the verdicts it observes (sim.RuleJudge) and finds a rule
+// break fails the run with exit status 1 once the whole report is printed
+// (sim.RuleJudgement.Failure).
 func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	var windowPath, sha256, admission, merge, priority, scenario, seeds, modelsPath string
 	var gitDirs, answers, questionsOut []string
@@ -98,11 +100,15 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			if asJSON {
 				encoder := json.NewEncoder(stdout)
 				encoder.SetIndent("", "  ")
-				return encoder.Encode(output)
+				if err := encoder.Encode(output); err != nil {
+					return err
+				}
+			} else {
+				printDemandDiagnostic(stdout, "record", output.RecordedR3)
+				printRun(stdout, report)
 			}
-			printDemandDiagnostic(stdout, "record", output.RecordedR3)
-			printRun(stdout, report)
-			return nil
+			// A rule break the merge rule's judge found fails the run, once its whole report is out.
+			return report.RuleJudgement.Failure()
 		},
 	}
 	cmd.Flags().StringVar(&windowPath, "window", "", "path to the window input file to run")
@@ -193,8 +199,8 @@ func seedsNamed(text string, seed uint64) ([]uint64, error) {
 // reads the window's reader built, the removals the reader's classifier named, one line for
 // each issue, the merge rule's own verdict of each entering pull request with the count of each
 // kind of the verdicts it prints no row of and one line of each repository's Git questions
-// (questionsLine), and each measure with its mean, its 95% interval and its standard error over
-// the seeds.
+// (questionsLine), the merge rule's judgement of the verdicts it observed (printRuleJudgement),
+// and each measure with its mean, its 95% interval and its standard error over the seeds.
 func printRun(stdout io.Writer, report sim.Report) {
 	picked := map[sim.Kind]sim.RuleUsed{}
 	for _, rule := range report.Picked {
@@ -278,6 +284,7 @@ func printRun(stdout io.Writer, report sim.Report) {
 			fmt.Fprintln(stdout, questionsLine(questions))
 		}
 	}
+	printRuleJudgement(stdout, report.RuleJudgement)
 	fmt.Fprintln(stdout, "measures:")
 	for _, measure := range report.Measures {
 		fmt.Fprintf(stdout, "  %s: mean %s, 95%% interval %s to %s, standard error %s\n",
@@ -286,14 +293,64 @@ func printRun(stdout io.Writer, report sim.Report) {
 	}
 }
 
-// questionsLine is one repository's account of the Git questions a run planned at its entry
-// steps, as the text output prints it. A distinct count that reached its bound says it is a
+// questionsLine is one repository's account of the Git questions a run planned at the snapshots
+// it judged, as the text output prints it. A distinct count that reached its bound says it is a
 // lower bound.
 func questionsLine(q sim.QuestionReport) string {
-	return fmt.Sprintf("questions %s: %d entry steps, %d with no read moment or base, %d listed (%s), "+
-		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%s), most in one step %d",
+	return fmt.Sprintf("questions %s: %d judgements, %d with no read moment or base, %d listed (%s), "+
+		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%s), most in one judgement %d",
 		q.Repo, q.Steps, q.Unplanned, q.Asked, distinctText(q.Distinct, q.DistinctCapped),
 		q.Covered, q.Unanswered, q.CarryAsked, distinctText(q.CarryDistinct, q.CarryDistinctCapped), q.MaxPerStep)
+}
+
+// printRuleJudgement writes the merge rule's judgement of the first seed's run, where it made
+// one: the moments it judged, the rank the run-time probe found and whether the run proves full
+// conformance, the queue caps as settings of the run, each predicate checked and each left
+// unjudged with its reason, each known cause of the evaluator's old rank with its count, and
+// each rule break whole, with the bound on them.
+func printRuleJudgement(stdout io.Writer, j *sim.RuleJudgement) {
+	if j == nil {
+		return
+	}
+	fmt.Fprintf(stdout, "rule judge (first seed): %d moments judged, %d of them between two steps of the queue, %d judgements\n",
+		j.Moments, j.Between, j.Judgements)
+	fmt.Fprintf(stdout, "  rank probe: cross-project order %t, board rank first %t, board-place tie broken %t, blocked_by raise %t\n",
+		j.Base.CrossProject, j.Base.BoardFirst, j.Base.TieBreak, j.Base.BlockedBy)
+	if j.FullConformance {
+		fmt.Fprintln(stdout, "  the evaluator has the spec's one rank, so every rank difference is a rule break")
+	} else {
+		causes := make([]string, len(j.Known))
+		for i, known := range j.Known {
+			causes[i] = known.Cause
+		}
+		fmt.Fprintf(stdout, "  this run does not prove full conformance: the evaluator has the old rank (%s)\n", strings.Join(causes, ", "))
+	}
+	caps := make([]string, len(j.Caps))
+	for i, c := range j.Caps {
+		caps[i] = c.Repo + " none"
+		if c.Cap > 0 {
+			caps[i] = fmt.Sprintf("%s %d", c.Repo, c.Cap)
+		}
+	}
+	fmt.Fprintf(stdout, "  queue caps, settings of this run and not recorded history: %s\n", strings.Join(caps, ", "))
+	for _, c := range j.Checked {
+		fmt.Fprintf(stdout, "  checked %s %s: %d\n", c.Rule, c.Predicate, c.Count)
+	}
+	for _, g := range j.Unjudged {
+		fmt.Fprintf(stdout, "  unjudged %s %s: %d, %s\n", g.Rule, g.Predicate, g.Count, g.Reason)
+	}
+	for _, k := range j.Known {
+		fmt.Fprintf(stdout, "  known failures %s: %d\n", k.Cause, k.Count)
+	}
+	fmt.Fprintf(stdout, "  rule breaks: %d, bound %d\n", len(j.Breaks), j.BreakBound)
+	for _, b := range j.Breaks {
+		holder := "none"
+		if b.Holder != 0 {
+			holder = fmt.Sprintf("#%d", b.Holder)
+		}
+		fmt.Fprintf(stdout, "  rule break %s %s: %s at %s, #%d at %s, other pull request %s: %s\n",
+			b.Rule, b.Predicate, b.Repo, b.At, b.PullRequest, b.Head, holder, b.Line)
+	}
 }
 
 // distinctText is a distinct count as questionsLine writes it.

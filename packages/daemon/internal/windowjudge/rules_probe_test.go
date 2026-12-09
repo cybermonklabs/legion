@@ -58,6 +58,12 @@ func boardFirst(a, b bridge.IssueFacts, keyA, keyB string) int {
 	return cmp.Or(cmp.Compare(a.Rank, b.Rank), cmp.Compare(keyA, keyB))
 }
 
+// priorityThenBoard is a mixed rank: priority first, then one board order across projects, and two
+// issues at one board place equal.
+func priorityThenBoard(a, b bridge.IssueFacts, _, _ string) int {
+	return cmp.Or(cmp.Compare(priorityOrder(a.Priority), priorityOrder(b.Priority)), cmp.Compare(a.Rank, b.Rank))
+}
+
 func TestProbeRankReadsEachFeatureFromTheVerdicts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -67,6 +73,7 @@ func TestProbeRankReadsEachFeatureFromTheVerdicts(t *testing.T) {
 	}{
 		{"priority first", priorityFirst, RankBase{}},
 		{"one board order", boardFirst, RankBase{CrossProject: true, BoardFirst: true, TieBreak: true}},
+		{"priority first, then one board order across projects", priorityThenBoard, RankBase{CrossProject: true}},
 	} {
 		got, err := probeRank(stubRank(row.order))
 		if err != nil {
@@ -118,6 +125,13 @@ func TestProbeRankRunsOnTheBridgeAndIsSelfConsistent(t *testing.T) {
 		t.Fatalf("ProbeRank on the bridge: %v", err)
 	}
 	t.Logf("the bridge's evaluator has %+v", base)
+	// At this head the bridge runs the old rank: priority first, two projects' issues of one priority
+	// tied, two issues at one board place tied, and no blocked_by raise. When the bridge's evaluator gets
+	// INFRA-6648's one rank, this expectation must change to its features; OneRank stays false while the
+	// bridge's IssueFacts carry no blocked_by, so a rank difference a missing raise explains stays known.
+	if base != (RankBase{}) {
+		t.Errorf("probe found %+v at this head, want the old rank, RankBase{}: update this test with the evaluator's rank", base)
+	}
 	if base.BlockedBy || base.OneRank() {
 		t.Errorf("probe found %+v: the bridge's IssueFacts carries no blocked_by, so no blocked_by raise can be found", base)
 	}

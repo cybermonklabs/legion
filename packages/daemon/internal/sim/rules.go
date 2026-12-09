@@ -400,7 +400,7 @@ type AnswersObserver interface {
 	ConfigureAnswers(map[string]string) error
 }
 
-// QuestionObserver optionally counts the Git questions it plans at queue-entry moments, for each
+// QuestionObserver optionally counts the Git questions it plans at the moments it judges, for each
 // repository it observes (QuestionReports). It records the distinct questions of each
 // repository RecordQuestions names, by owner/repo, before any step, and WriteQuestions writes
 // each to the path named there once the run's loop has ended with no observation error. The
@@ -419,6 +419,15 @@ type EntryObserver interface {
 	EntryVerdicts() []EntryVerdict
 	OtherVerdictCounts() map[string]int
 	ObservationErr() error
+}
+
+// RuleJudge optionally judges the verdicts it observes against the merge window's rules and
+// reports its judgement (RuleJudgement): nil before it observed a window. It keeps at most
+// MaxRuleBreaks breaks and fails through EntryObserver's ObservationErr beyond them. The run
+// copies the judgement before closing the rule, and a caller ends a run whose judgement holds a
+// break with its Failure once the whole report is out.
+type RuleJudge interface {
+	RuleJudgement() *RuleJudgement
 }
 
 // DrawKind is one kind of draw a run makes. Each kind draws from a source of its own, seeded by

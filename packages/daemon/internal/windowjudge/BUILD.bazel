@@ -4,6 +4,7 @@ go_test(
     name = "windowjudge_test",
     srcs = [
         "judge_test.go",
+        "replay_test.go",
         "rules_checks_test.go",
         "rules_probe_test.go",
         "rules_rank_test.go",
@@ -27,6 +28,7 @@ go_library(
     name = "windowjudge",
     srcs = [
         "judge.go",
+        "replay.go",
         "rules.go",
         "rules_checks.go",
         "rules_probe.go",

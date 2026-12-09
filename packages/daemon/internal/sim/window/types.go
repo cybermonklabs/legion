@@ -495,6 +495,13 @@ type Repository struct {
 	// HeadSHAs interns the commit SHAs referenced by PairVerdicts by index.
 	HeadSHAs     []string      `json:"headShas,omitempty"`
 	PairVerdicts []PairVerdict `json:"pairVerdicts,omitempty"`
+	// CompleteReads is each moment at which a read of the repository's merge queue and approvals
+	// began that completed in full, in time order: the read clock of R8 ("When the window has read
+	// nothing of a repository's queue and approvals for 15 minutes"). A record that holds none
+	// says nothing of when the repository was read, and its readers name complete queue-read
+	// coverage unknown (windowfeed). Read refuses a course out of time order or holding the zero
+	// time (CheckCompleteReads).
+	CompleteReads []time.Time `json:"completeReads,omitempty"`
 }
 
 // BaseCommit is one first-parent commit of one of the repository's base branches, the one Branch

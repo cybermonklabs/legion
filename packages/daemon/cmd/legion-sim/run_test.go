@@ -144,6 +144,121 @@ func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
 	}
 }
 
+// `legion-sim run --merge recorded-window` judges the canonical verdicts of each fixture at every
+// moment and exits 0 where it finds no rule break. The JSON holds the judgement, and the text
+// names the moments, the rank probe's answer and that the run does not prove full conformance, the
+// caps as settings of the run, the checks, each gap by its rule and predicate, and the breaks with
+// their bound. R8's give-way is unjudged on a record without complete reads and checked on one
+// with them, and a cap the rule's name gives is the snapshots' and the rows'.
+func TestLegionSimRunJudgesTheRulesOfARecordedWindow(t *testing.T) {
+	t.Parallel()
+	binary := buildLegionSim(t)
+	windows := filepath.Join("..", "..", "internal", "sim", "testdata", "windows")
+	for _, name := range []string{"rule-judge", "give-way"} {
+		args := []string{"run", "--window", filepath.Join(windows, name+".json"), "--merge", "recorded-window", "--seed", "1"}
+		var result sim.Result
+		out := runLegionSim(t, binary, append(args, "--json")...)
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatalf("legion-sim run --json: %v\n%s", err, out)
+		}
+		j := result.RuleJudgement
+		if j == nil || len(j.Breaks) != 0 || j.Moments == 0 || j.Between == 0 || len(j.Checked) == 0 || j.FullConformance {
+			t.Fatalf("%s: the judgement %+v; want moments judged, checks and no break, short of full conformance", name, j)
+		}
+		giveWay := slices.ContainsFunc(j.Checked, func(c sim.RuleCheck) bool { return c.Rule == "R8" && c.Predicate == "giveWayOnlyPastReadGap" })
+		if giveWay != (name == "give-way") {
+			t.Errorf("%s: R8's give-way checked %t: %+v", name, giveWay, j.Checked)
+		}
+		wants := []string{"rule judge (first seed):", " moments judged, ", "rank probe: ", "this run does not prove full conformance",
+			"queue caps, settings of this run and not recorded history: acme/repo-1 none", "checked R4 queuedKeepsItsStay: ",
+			"unjudged R5 recomputedOnEachEvent: ", "unjudged R9 noLabelTitleOrBranchPasses: ", "rule breaks: 0, bound 10000"}
+		if name == "rule-judge" {
+			wants = append(wants, "unjudged R8 giveWayOnlyPastReadGap: ")
+		} else {
+			wants = append(wants, "checked R8 giveWayOnlyPastReadGap: ", "checked R8 judgedAgainOnRecovery: ")
+		}
+		text := runLegionSim(t, binary, args...)
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: text report omitted %q:\n%s", name, want, text)
+			}
+		}
+	}
+	capped := runLegionSim(t, binary, "run", "--window", filepath.Join(windows, "rule-judge.json"), "--merge", "recorded-window+caps=acme/repo-1:2")
+	for _, want := range []string{"queue caps, settings of this run and not recorded history: acme/repo-1 2", "(queue cap 2, review mode)"} {
+		if !strings.Contains(capped, want) {
+			t.Errorf("a run with caps=acme/repo-1:2 omitted %q:\n%s", want, capped)
+		}
+	}
+}
+
+// judgingRule is a merge rule that lets no entry into a queue and reports a judgement that holds
+// one rule break, as a rule judge that found one does (sim.RuleJudge).
+type judgingRule struct{}
+
+func (judgingRule) Step(sim.Queue, time.Time) sim.MergeStep { return sim.MergeStep{} }
+
+func (judgingRule) RuleJudgement() *sim.RuleJudgement {
+	return &sim.RuleJudgement{
+		Caps:    []sim.QueueCapSetting{{Repo: "acme/repo-1"}},
+		Checked: []sim.RuleCheck{{Rule: "R4", Predicate: "queuedKeepsItsStay", Count: 1}},
+		Breaks: []sim.RuleBreak{{
+			Rule: "R4", Predicate: "queuedKeepsItsStay", Repo: "acme/repo-1", At: "2001-03-05T11:00:10Z", Head: "h0000010", PullRequest: 10,
+			Line: "#10 is in the merge queue at its head h000001, yet its verdict is not-judged, not queued",
+		}},
+		BreakBound: sim.MaxRuleBreaks,
+	}
+}
+
+// A run whose merge rule's judge found a rule break prints its whole report, the break in it, and
+// then fails with exit status 1 and one line on stderr, as text and as JSON.
+func TestLegionSimRunFailsOnceItsReportIsOutWhereTheJudgeFoundARuleBreak(t *testing.T) {
+	// Not parallel: GOGC keeps this process's collector at its own pace (collectAtLimit).
+	t.Setenv("GOGC", "100")
+	registry := sim.NewRegistry()
+	for _, err := range []error{
+		sim.Register(registry, sim.Admission, sim.Rule[sim.AdmissionRule]{Name: "main", Doc: "the daemon's own rule", New: func(sim.Params) (sim.AdmissionRule, error) {
+			return sim.Pick[sim.AdmissionRule](sim.Rules, sim.Admission, "main")
+		}}),
+		sim.Register(registry, sim.Priority, sim.Rule[sim.PriorityRule]{Name: "priority-first", Doc: "the daemon's line", New: func(sim.Params) (sim.PriorityRule, error) {
+			return sim.Pick[sim.PriorityRule](sim.Rules, sim.Priority, "priority-first")
+		}}),
+		sim.Register(registry, sim.Merge, sim.Rule[sim.MergeRule]{Name: "judging-test", Doc: "lets no entry in and reports one rule break", New: func(sim.Params) (sim.MergeRule, error) {
+			return judgingRule{}, nil
+		}}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	words := []string{"run", "--window", filepath.Join("testdata", "window.json"), "--merge", "judging-test"}
+	for _, asJSON := range []bool{false, true} {
+		var stdout, stderr bytes.Buffer
+		args := slices.Clone(words)
+		if asJSON {
+			args = append(args, "--json")
+		}
+		if code := run(args, &stdout, &stderr, registry); code != 1 || !strings.Contains(stderr.String(), "the rule judge found 1 rule break") {
+			t.Fatalf("json %t: exit status %d, stderr %q; want 1 and the rule break named", asJSON, code, stderr.String())
+		}
+		out := stdout.String()
+		if asJSON {
+			var result sim.Result
+			if err := json.Unmarshal([]byte(out), &result); err != nil || result.RuleJudgement == nil || len(result.RuleJudgement.Breaks) != 1 {
+				t.Fatalf("the JSON report before the failure: %v\n%s", err, out)
+			}
+			continue
+		}
+		for _, want := range []string{"rule judge (first seed):",
+			"rule break R4 queuedKeepsItsStay: acme/repo-1 at 2001-03-05T11:00:10Z, #10 at h0000010, other pull request none: #10 is in the merge queue",
+			"measures:"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the text report before the failure omitted %q:\n%s", want, out)
+			}
+		}
+	}
+}
+
 func TestLegionSimRunTakesCapturedGitClones(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
@@ -332,8 +447,8 @@ func TestLegionSimRunWritesQuestionsAndReadsAnswers(t *testing.T) {
 		t.Fatalf("--answers did not stand in for --git:\nanswers: %+v\nclone: %+v", read.Questions, cloned.Questions)
 	}
 	q := read.Questions[0]
-	line := fmt.Sprintf("questions acme/repo-1: %d entry steps, %d with no read moment or base, %d listed (%d distinct), "+
-		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%d distinct), most in one step %d",
+	line := fmt.Sprintf("questions acme/repo-1: %d judgements, %d with no read moment or base, %d listed (%d distinct), "+
+		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%d distinct), most in one judgement %d",
 		q.Steps, q.Unplanned, q.Asked, q.Distinct, q.Covered, q.Unanswered, q.CarryAsked, q.CarryDistinct, q.MaxPerStep)
 	if text := runLegionSimStdout(t, binary, "run", "--window", windowPath, "--merge", "recorded-window",
 		"--answers", "acme/repo-1="+answersPath); !strings.Contains(text, line) {

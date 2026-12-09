@@ -192,6 +192,16 @@ var k1Rows = []k1Row{
 		fact:  "each measure of R4 read from the record with no simulation",
 		rules: nil,
 	},
+	{
+		file:  "rule-judge",
+		fact:  "a queued entry, a head it shares, two heads in conflict and a pull request of no issue, whose verdicts at every moment the rule judge checks (windowjudge)",
+		rules: nil,
+	},
+	{
+		file:  "give-way",
+		fact:  "a repository's complete reads with a gap of more than 15 minutes, in which the window gives way, and the read that ends it (windowjudge)",
+		rules: nil,
+	},
 }
 
 // simRules is every rule the simulator's own packages register, by kind: the names a window

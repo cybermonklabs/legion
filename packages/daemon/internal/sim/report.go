@@ -122,8 +122,9 @@ type Report struct {
 // first seed with each measure of R4 over all of them. A run with no seed of its own runs the
 // one seed Options.Seed gives.
 // Only the first seed sets up window, captured-clone, answers-file and question observers; its
-// Result carries the own entry rows, own and other verdict counts, retained-row bound and
-// question reports without summing later seeds, and only its run writes questions files.
+// Result carries the own entry rows, own and other verdict counts, retained-row bound, question
+// reports and rule judgement without summing later seeds, and only its run writes questions
+// files.
 func RunSeeds(w window.Window, opts Options) (Report, error) {
 	seeds := slices.Clone(opts.Seeds)
 	if len(seeds) == 0 {

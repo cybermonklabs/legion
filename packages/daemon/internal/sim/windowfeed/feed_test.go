@@ -648,6 +648,91 @@ func TestFeedRefusesUnknownRepositoriesAndOutOfReachMoments(t *testing.T) {
 	}
 }
 
+// A repository's complete reads: each view names the newest at or before its moment, and before
+// the first names complete_read missing; a repository whose record holds some names capacity
+// alone unsupported (queue_capacity in place of queue_cap_read_gaps), and the feed-wide
+// declaration does so only where every selected repository's record holds reads. CompleteRead
+// answers what the view holds, each read is a moment of the index, Transitions lists the merge
+// boundaries and the reads, and New refuses reads out of time order.
+func TestFeedReadsEachRepositorysCompleteReads(t *testing.T) {
+	t.Parallel()
+	w := fixture(t)
+	r := w.Repositories["acme/repo-1"]
+	r.CompleteReads = []time.Time{moment(t, "10:00:00"), moment(t, "10:32:00"), moment(t, "10:32:00")}
+	w.Repositories["acme/repo-2"] = &window.Repository{BaseBranch: "main"}
+	f := newFeed(t, &w, "acme/repo-1")
+	for _, row := range []struct{ clock, read string }{
+		{"09:59:59", ""}, {"10:00:00", "10:00:00"}, {"10:31:59", "10:00:00"}, {"10:32:00", "10:32:00"}, {"13:00:00", "10:32:00"},
+	} {
+		v := viewAt(t, f, row.clock)
+		read, recorded, err := f.CompleteRead("acme/repo-1", moment(t, row.clock))
+		if err != nil || !recorded {
+			t.Fatalf("at %s: CompleteRead recorded %t, %v", row.clock, recorded, err)
+		}
+		if row.read == "" {
+			if v.CompleteRead != nil || read != nil || !hasMissing(v.Missing, "complete_read") {
+				t.Fatalf("at %s, before the first read: view %v, read %v, missing %+v", row.clock, v.CompleteRead, read, v.Missing)
+			}
+		} else if want := moment(t, row.read); v.CompleteRead == nil || !v.CompleteRead.Equal(want) || read == nil || !read.Equal(want) ||
+			hasMissing(v.Missing, "complete_read") {
+			t.Fatalf("at %s: view %v, read %v, want %v; missing %+v", row.clock, v.CompleteRead, read, want, v.Missing)
+		}
+		if hasMissing(v.Missing, "queue_cap_read_gaps") || !hasMissing(v.Missing, "queue_capacity") {
+			t.Fatalf("at %s, a repository with complete reads names %+v", row.clock, v.Missing)
+		}
+	}
+	if missing := f.Missing(); hasMissing(missing, "queue_cap_read_gaps") || !hasMissing(missing, "queue_capacity") {
+		t.Errorf("the feed of a repository with complete reads declares %+v", missing)
+	}
+	both := newFeed(t, &w)
+	if missing := both.Missing(); !hasMissing(missing, "queue_cap_read_gaps") || hasMissing(missing, "queue_capacity") {
+		t.Errorf("a feed with a repository holding no complete read declares %+v", missing)
+	}
+	views, err := both.At(moment(t, "11:00:00"))
+	if err != nil || len(views) != 2 {
+		t.Fatalf("views = %+v, %v", views, err)
+	}
+	if other := views[1]; other.CompleteRead != nil || hasMissing(other.Missing, "complete_read") || !hasMissing(other.Missing, "queue_cap_read_gaps") {
+		t.Errorf("a repository holding no complete read: read %v, missing %+v", other.CompleteRead, other.Missing)
+	}
+	if read, recorded, err := both.CompleteRead("acme/repo-2", moment(t, "11:00:00")); read != nil || recorded || err != nil {
+		t.Errorf("CompleteRead of a repository holding none = %v, %t, %v", read, recorded, err)
+	}
+	moments, err := f.Moments(moment(t, "10:30:00"), moment(t, "10:40:00"))
+	if err != nil || countMoments(moments, moment(t, "10:32:00")) != 1 {
+		t.Errorf("moments = %v, %v; want the read at 10:32 once", moments, err)
+	}
+	transitions, err := f.Transitions("acme/repo-1", moment(t, "09:00:00"), moment(t, "14:00:00"))
+	want := []time.Time{moment(t, "10:00:00"), moment(t, "10:32:00"), moment(t, "11:00:00"), moment(t, "11:25:00"), moment(t, "12:00:00")}
+	if err != nil || !slices.Equal(transitions, want) {
+		t.Errorf("transitions = %v, %v; want the reads, the base commit at 11:00, #20's merge and #10's close: %v", transitions, err, want)
+	}
+	if got, err := f.Transitions("acme/repo-1", moment(t, "10:00:00"), moment(t, "10:32:00")); err != nil || !slices.Equal(got, want[1:2]) {
+		t.Errorf("transitions in (10:00, 10:32] = %v, %v", got, err)
+	}
+	if _, err := f.Transitions("acme/repo-2", moment(t, "10:00:00"), moment(t, "11:00:00")); err == nil {
+		t.Error("the transitions of a repository the feed did not select were given")
+	}
+	if _, err := f.Transitions("acme/repo-1", moment(t, "11:00:00"), moment(t, "10:00:00")); err == nil {
+		t.Error("a reversed range of transitions was accepted")
+	}
+	r.CompleteReads = []time.Time{moment(t, "10:32:00"), moment(t, "10:00:00")}
+	if _, err := New(&w, []string{"acme/repo-1"}); err == nil || !strings.Contains(err.Error(), "out of time order") {
+		t.Errorf("New with complete reads out of time order: %v", err)
+	}
+}
+
+// countMoments is how many of moments are at.
+func countMoments(moments []time.Time, at time.Time) int {
+	count := 0
+	for _, m := range moments {
+		if m.Equal(at) {
+			count++
+		}
+	}
+	return count
+}
+
 func TestFeedRetainsUnqualifiedReadGaps(t *testing.T) {
 	t.Parallel()
 	w := fixture(t)

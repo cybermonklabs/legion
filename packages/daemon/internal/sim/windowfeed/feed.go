@@ -22,13 +22,17 @@ type Missing struct {
 
 // View is one repository's recorded facts at At. BaseBranch and RecordedBase are metadata,
 // not a historical branch course. Reviews are raw observations, not standing approvals; Runs
-// name workflows, not required-check contexts. Missing always includes the unsupported evaluator
-// inputs, so exporting a view does not claim completeness or evaluator parity.
+// name workflows, not required-check contexts. CompleteRead is the newest complete read of the
+// repository's queue and approvals at or before At (window.Repository.CompleteReads), nil where
+// the record holds none by then; a record that holds no complete read at all names complete
+// queue-read coverage missing. Missing always includes the unsupported evaluator inputs, so
+// exporting a view does not claim completeness or evaluator parity.
 type View struct {
 	Repo             string                   `json:"repo"`
 	At               time.Time                `json:"at"`
 	BaseBranch       string                   `json:"baseBranch,omitempty"`
 	BaseSHA          string                   `json:"baseSha,omitempty"`
+	CompleteRead     *time.Time               `json:"completeRead,omitempty"`
 	PullRequests     []PullRequest            `json:"pullRequests"`
 	MergeGroups      []MergeGroup             `json:"mergeGroups"`
 	Unreadable       []window.UnreadableInput `json:"unreadable,omitempty"`
@@ -107,20 +111,23 @@ type MergeGroup struct {
 	Missing     []Missing         `json:"missing,omitempty"`
 }
 
-// Feed selects its repositories in New, and builds its moment index and its view index once,
-// each on first use, so concurrent Moments, At and Select calls are safe. The input Window must
-// remain immutable for the Feed's lifetime. Returned values are read-only; no input is mutated
-// or deeply copied, and pulls that link one issue share its projected Issue within a call.
-// Course ties keep their recorded order; repository and pull order are lexical repository name
-// and increasing pull number, never merge-window rank.
+// Feed selects its repositories in New, and builds its moment index, its view index and its
+// index of each repository's transitions once, each on first use, so concurrent Moments, At,
+// Select, CompleteRead and Transitions calls are safe. The input Window must remain immutable for
+// the Feed's lifetime. Returned values are read-only; no input is mutated or deeply copied, and
+// pulls that link one issue share its projected Issue within a call. Course ties keep their
+// recorded order; repository and pull order are lexical repository name and increasing pull
+// number, never merge-window rank.
 type Feed struct {
 	window *window.Window
 	repos  []repository
 
-	momentsOnce sync.Once
-	moments     []time.Time
-	viewsOnce   sync.Once
-	views       []viewIndex // one for each of repos, in the same order
+	momentsOnce     sync.Once
+	moments         []time.Time
+	viewsOnce       sync.Once
+	views           []viewIndex // one for each of repos, in the same order
+	transitionsOnce sync.Once
+	transitions     [][]time.Time // one for each of repos, in the same order
 }
 
 type repository struct {
@@ -135,7 +142,9 @@ type viewIndex struct {
 }
 
 // New selects repositories, or all recorded repositories when names is empty. Repeated names
-// select a repository once. An unknown or unread repository is an error, not an empty clean view.
+// select a repository once. An unknown or unread repository is an error, not an empty clean view,
+// and so is a repository whose complete reads are out of time order or hold the zero time
+// (window.Repository.CheckCompleteReads), which no reader of the newest read at a moment can read.
 func New(w *window.Window, names []string) (*Feed, error) {
 	if w == nil {
 		return nil, fmt.Errorf("windowfeed: no window")
@@ -157,6 +166,9 @@ func New(w *window.Window, names []string) (*Feed, error) {
 		if r == nil {
 			return nil, fmt.Errorf("windowfeed: unknown or unread repository %q", name)
 		}
+		if err := r.CheckCompleteReads(); err != nil {
+			return nil, fmt.Errorf("windowfeed: repository %q: %w", name, err)
+		}
 		f.repos = append(f.repos, repository{name: name, record: r})
 	}
 	return f, nil
@@ -172,8 +184,16 @@ func (f *Feed) Repositories() []string {
 }
 
 // Missing returns the evaluator inputs that this format cannot establish. These declarations
-// apply to both the moment index and the per-moment views.
-func (f *Feed) Missing() []Missing { return unsupported() }
+// apply to both the moment index and the per-moment views: complete queue-read coverage is
+// named missing (queue_cap_read_gaps) unless every selected repository's record holds complete
+// reads, and a view names it for its own repository alone (View).
+func (f *Feed) Missing() []Missing {
+	recorded := true
+	for _, r := range f.repos {
+		recorded = recorded && len(r.record.CompleteReads) > 0
+	}
+	return unsupported(recorded)
+}
 
 // Moments returns start followed by the deduplicated recorded changes in (start, end], within
 // the window's input reach. It invents no ticks and does not force an unobserved end boundary.
@@ -199,6 +219,102 @@ func (f *Feed) Moments(start, end time.Time) ([]time.Time, error) {
 	out := make([]time.Time, 1, 1+hi-lo)
 	out[0] = start.UTC()
 	return append(out, f.moments[lo:hi]...), nil
+}
+
+// CompleteRead is the newest complete read of the selected repository repo at or before at
+// (window.Repository.CompleteReadAt), nil where the record holds none by then, and whether the
+// record holds any complete read of repo at all: a repository whose record holds none says
+// nothing of when it was read, and one whose record holds some but none by at was not read in
+// full yet. A moment outside the input reach and a repository not selected are refused.
+func (f *Feed) CompleteRead(repo string, at time.Time) (*time.Time, bool, error) {
+	if err := f.inReach(at); err != nil {
+		return nil, false, err
+	}
+	i, err := f.selected(repo)
+	if err != nil {
+		return nil, false, err
+	}
+	r := f.repos[i].record
+	read, ok := r.CompleteReadAt(at)
+	if !ok {
+		return nil, len(r.CompleteReads) > 0, nil
+	}
+	read = read.UTC()
+	return &read, true, nil
+}
+
+// Transitions returns the selected repository repo's recorded merge boundaries and complete
+// reads in (start, end], sorted and deduplicated: each merge of a base commit onto the recorded
+// default branch that the view's reader can select (window.BaseCommit.OnBranch), each pull
+// request's recorded merge and close, and each complete read (window.Repository.CompleteReads).
+// Each is a moment of Moments too. It invents no moment between them, and refuses a moment
+// outside the input reach, an end before start and a repository not selected.
+func (f *Feed) Transitions(repo string, start, end time.Time) ([]time.Time, error) {
+	if err := f.inReach(start); err != nil {
+		return nil, err
+	}
+	if err := f.inReach(end); err != nil {
+		return nil, err
+	}
+	if end.Before(start) {
+		return nil, fmt.Errorf("windowfeed: end precedes start")
+	}
+	i, err := f.selected(repo)
+	if err != nil {
+		return nil, err
+	}
+	f.transitionsOnce.Do(f.indexTransitions)
+	moments := f.transitions[i]
+	lo, found := slices.BinarySearchFunc(moments, start, time.Time.Compare)
+	if found {
+		lo++
+	}
+	hi, found := slices.BinarySearchFunc(moments, end, time.Time.Compare)
+	if found {
+		hi++
+	}
+	return slices.Clone(moments[lo:hi]), nil
+}
+
+// indexTransitions collects each selected repository's merge boundaries and complete reads
+// (Transitions), sorted and deduplicated.
+func (f *Feed) indexTransitions() {
+	f.transitions = make([][]time.Time, len(f.repos))
+	for i, selected := range f.repos {
+		r := selected.record
+		var moments []time.Time
+		add := func(at time.Time) {
+			if !at.IsZero() {
+				moments = append(moments, at.UTC())
+			}
+		}
+		for _, c := range r.BaseCommits {
+			if c.OnBranch(r.BaseBranch) {
+				add(c.At)
+			}
+		}
+		for _, p := range r.PullRequests {
+			add(p.Merged)
+			add(p.Closed)
+		}
+		for _, at := range r.CompleteReads {
+			add(at)
+		}
+		slices.SortFunc(moments, time.Time.Compare)
+		f.transitions[i] = slices.CompactFunc(moments, time.Time.Equal)
+	}
+}
+
+// selected is the place of the selected repository repo in f.repos, or the refusal of a
+// repository New did not select.
+func (f *Feed) selected(repo string) (int, error) {
+	i, found := slices.BinarySearchFunc(f.repos, repo, func(r repository, name string) int {
+		return cmp.Compare(r.name, name)
+	})
+	if !found {
+		return 0, fmt.Errorf("windowfeed: repository %q not selected", repo)
+	}
+	return i, nil
 }
 
 // At projects the observations reached by at. A view outside the recorded input reach is
@@ -230,11 +346,9 @@ func (f *Feed) Select(repo string, at time.Time, pulls, groups []int) (View, err
 	if err := f.inReach(at); err != nil {
 		return View{}, err
 	}
-	i, found := slices.BinarySearchFunc(f.repos, repo, func(r repository, name string) int {
-		return cmp.Compare(r.name, name)
-	})
-	if !found {
-		return View{}, fmt.Errorf("windowfeed: repository %q not selected", repo)
+	i, err := f.selected(repo)
+	if err != nil {
+		return View{}, err
 	}
 	f.viewsOnce.Do(f.indexViews)
 	r, index := f.repos[i].record, &f.views[i]
@@ -273,8 +387,15 @@ func (f *Feed) Select(repo string, at time.Time, pulls, groups []int) (View, err
 func (f *Feed) repositoryAt(i int, at time.Time) View {
 	selected := f.repos[i]
 	r, index := selected.record, &f.views[i]
+	recorded := len(r.CompleteReads) > 0
 	v := View{Repo: selected.name, At: at.UTC(), BaseBranch: r.BaseBranch,
-		PullRequests: []PullRequest{}, MergeGroups: []MergeGroup{}, MissingAncestors: f.window.MissingAncestors, Missing: unsupported()}
+		PullRequests: []PullRequest{}, MergeGroups: []MergeGroup{}, MissingAncestors: f.window.MissingAncestors, Missing: unsupported(recorded)}
+	if read, ok := r.CompleteReadAt(at); ok {
+		read = read.UTC()
+		v.CompleteRead = &read
+	} else if recorded {
+		v.Missing = append(v.Missing, Missing{"complete_read", "the record holds no complete read of the queue and approvals by this moment"})
+	}
 	if r.BaseBranch == "" {
 		v.Missing = append(v.Missing, Missing{"base_branch", "not recorded"})
 	}
@@ -417,6 +538,10 @@ func (f *Feed) indexMoments() {
 			if c.OnBranch(r.BaseBranch) {
 				add(c.At)
 			}
+		}
+		// A complete read changes the view's newest complete read (View.CompleteRead).
+		for _, at := range r.CompleteReads {
+			add(at)
 		}
 		for _, g := range r.MergeGroups {
 			add(g.Start)
@@ -662,7 +787,15 @@ func runsAt(runs []window.CheckRun, at time.Time) []window.CheckRun {
 	return out
 }
 
-func unsupported() []Missing {
+// unsupported is the evaluator inputs this format cannot establish. Queue stays never establish a
+// queue's capacity; complete queue-read coverage is unsupported too (queue_cap_read_gaps) unless
+// readsRecorded says the record holds complete reads (window.Repository.CompleteReads), and then
+// capacity alone is (queue_capacity).
+func unsupported(readsRecorded bool) []Missing {
+	queue := Missing{"queue_cap_read_gaps", "queue stays do not establish capacity or complete queue-read coverage"}
+	if readsRecorded {
+		queue = Missing{"queue_capacity", "queue stays and complete reads do not establish capacity"}
+	}
 	return []Missing{
 		{"required_check_contexts_course", "workflow names are not required-check contexts; no requirement course is recorded"},
 		{"required_check_context_results", "workflow runs do not supply required check-context results"},
@@ -674,7 +807,7 @@ func unsupported() []Missing {
 		{"directional_base_below_conflicts", "git verdicts are not evaluator directional Base/Below answers"},
 		{"other_project_attribution_rank", "other-project markers do not supply another project's attribution and rank"},
 		{"merge_after_completion_coverage_peers", "recorded predecessor links alone do not supply completion, coverage or peers"},
-		{"queue_cap_read_gaps", "queue stays do not establish capacity or complete queue-read coverage"},
+		queue,
 		{"queue_settings_history", "taken settings snapshots and observed group overlap do not establish a historical capacity limit"},
 		{"observation_coverage", "an export is recorded facts only, not proof, completeness or replay"},
 	}

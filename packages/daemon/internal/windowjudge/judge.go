@@ -1,5 +1,7 @@
-// Package windowjudge observes recorded queue entries with the merge window's own rules.
-// It uses the public mergewindowreplay bridge, queueCap 0 (no cap), and review mode.
+// Package windowjudge observes the recorded-history replay with the merge window's own rules: at
+// every moment of an observed repository it evaluates the recorded facts with the canonical
+// evaluator through the public mergewindowreplay bridge, under each repository's configured
+// queue cap and in review mode, and judges the verdicts against the rule judge (CheckRules).
 // GitHubRule alone changes the queue; missing observations remain unread.
 package windowjudge
 
@@ -24,14 +26,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/windowfeed"
 )
 
-// Rule observes all subjects immediately before each recorded stay enters the run's queue.
-// Queue heads come from actual run entries. Other pull facts are read at each pull's Reached
-// moment, and repository facts at the entry moment. BuildSnapshot derives delivery rank.
-// Captured clones are read only by canonical local executors in owned scratch; an answers file
-// stands in for a repository's clone. It keeps the entering pull request's own verdict and
-// counts every other verdict by kind, and counts the Git questions of each observed repository
-// in its book. A non-nil repos observes only those repositories; the queue of every repository
-// still runs.
+// Rule observes all subjects at every moment of an observed repository's replay, and immediately
+// before each recorded stay enters the run's queue. Queue heads come from actual run entries.
+// Other pull facts are read at each pull's Reached moment, and repository facts at the moment
+// itself. BuildSnapshot derives delivery rank. Captured clones are read only by canonical local
+// executors in owned scratch; an answers file stands in for a repository's clone. It keeps the
+// entering pull request's own verdict and counts every other verdict by kind, counts the Git
+// questions of each observed repository in its book, and judges each evaluation against the
+// merge window's rules (judgeRules). A non-nil repos observes only those repositories; the
+// queue of every repository still runs.
 type Rule struct {
 	github        *queue.GitHubRule
 	repos         []string
@@ -48,6 +51,23 @@ type Rule struct {
 	err           error
 	readers       map[string]*gitReader
 	scratchParent string
+	// caps is the queue cap of each repository the snapshots are prepared with, a setting of the
+	// replay (capsNamed), 0 for a repository it does not name, and capsGiven whether the rule's
+	// name gave them.
+	caps      map[string]uint
+	capsGiven bool
+	// base is the evaluator's rank as ProbeRank found it, before the first moment; reads is each
+	// observed repository's complete reads; issues is the window's issues and blocking their
+	// blocked_by links by blocker, which recordFacts reads beside the feed; judged is the rule
+	// judge's account of the moments it judged.
+	base     RankBase
+	reads    map[string][]time.Time
+	issues   map[string]*window.Issue
+	blocking map[string][]blockLink
+	judged   *judgement
+	// plant, set by a test alone, changes each evaluation as a faulty evaluator would before any
+	// row or judgement reads it.
+	plant func(in bridge.SnapshotInput, at time.Time, e bridge.Evaluation) bridge.Evaluation
 }
 
 type projectedPull struct {
@@ -79,13 +99,16 @@ var (
 	_ sim.AnswersObserver  = (*Rule)(nil)
 	_ sim.EntryObserver    = (*Rule)(nil)
 	_ sim.QuestionObserver = (*Rule)(nil)
+	_ sim.RuleJudge        = (*Rule)(nil)
 	_ sim.GroupsBuilt      = (*Rule)(nil)
 	_ io.Closer            = (*Rule)(nil)
 )
 
-// ObserveWindow reads the run-safe window once before any queue step: a feed of each observed
-// repository, what that repository's read gaps leave unknown (classifyGaps), and an empty book
-// of its Git questions. It refuses a repos name that is no repository the window records.
+// ObserveWindow reads the run-safe window once before any queue step: the evaluator's rank by
+// the run-time probe (ProbeRank), a feed of each observed repository, what that repository's read
+// gaps leave unknown (classifyGaps), an empty book of its Git questions, its complete reads, and
+// the window's blocked_by links. It refuses a repos or caps name that is no repository the window
+// records, and fails with the probe's own refusal where the probe finds no rank.
 func (r *Rule) ObserveWindow(w *window.Window) error {
 	repos := r.repos
 	if repos == nil {
@@ -97,6 +120,19 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 				repo, strings.Join(slices.Sorted(maps.Keys(w.Repositories)), ", "))
 		}
 	}
+	if r.capsGiven {
+		for _, repo := range slices.Sorted(maps.Keys(r.caps)) {
+			if w.Repositories[repo] == nil {
+				return fmt.Errorf("recorded-window caps: %s is no repository the window records; it records %s",
+					repo, strings.Join(slices.Sorted(maps.Keys(w.Repositories)), ", "))
+			}
+		}
+	}
+	base, err := ProbeRank(context.Background())
+	if err != nil {
+		return fmt.Errorf("recorded-window: the run-time rank probe found no rank of the evaluator, so no verdict difference can be classified: %w", err)
+	}
+	r.base = base
 	r.from = w.From
 	r.reachStart = w.From.Add(-time.Duration(w.Before)).UTC()
 	r.reachEnd = w.End().UTC()
@@ -104,6 +140,7 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 	r.gaps = make(map[string]*gaps, len(repos))
 	r.books = make(map[string]*questionBook, len(repos))
 	r.created = make(map[string]map[int]time.Time, len(repos))
+	r.reads = make(map[string][]time.Time, len(repos))
 	for _, repo := range repos {
 		feed, err := windowfeed.New(w, []string{repo})
 		if err != nil {
@@ -124,7 +161,10 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 			}
 		}
 		r.created[repo] = created
+		r.reads[repo] = w.Repositories[repo].CompleteReads
 	}
+	r.issues, r.blocking = w.Issues, blockingOf(w.Issues)
+	r.judged = newJudgement()
 	r.seen = make(map[string]map[int]enteredHead)
 	r.others = make(map[string]int)
 	return nil
@@ -296,8 +336,12 @@ func (r *Rule) WriteQuestions() error {
 // RebuiltGroups delegates the queue's rebuild accounting unchanged.
 func (r *Rule) RebuiltGroups(repo string) []time.Time { return r.github.RebuiltGroups(repo) }
 
-// Step observes only entry moments of observed repositories, without filtering entries or
-// scheduling extra passes.
+// Step judges the moments of an observed repository without filtering entries or scheduling
+// extra passes: first each recorded merge boundary and read transition that fell since the
+// repository's last judged moment (catchUp), and then the step's own moment, once for each
+// instant and again for each further step at it that asks to enter the queue, whose entering
+// pull requests' own verdicts it keeps (record). A step at an instant judged already with no
+// pull request waiting to enter is not judged again.
 func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	if r.feeds == nil || !r.observes(q.Repo) {
 		return r.github.Step(q, at)
@@ -311,12 +355,22 @@ func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 		r.seen[q.Repo] = seen
 	}
 	var pulls []sim.QueuePull
-	if len(q.Waiting) > 0 {
+	last, judged := r.judged.last[q.Repo]
+	fresh := !judged || !at.Equal(last)
+	if fresh || len(q.Waiting) > 0 {
 		pulls = q.Pulls()
-		in, missing := r.snapshot(q, pulls, seen, at)
-		evaluation := r.judge(in, at)
+		if fresh {
+			r.catchUp(q, pulls, seen, at)
+		}
 		if r.err == nil {
-			r.record(q, pulls, evaluation, missing, at)
+			in, missing := r.snapshot(q, pulls, seen, at)
+			evaluation, answers := r.evaluate(in, at)
+			if r.err == nil && len(q.Waiting) > 0 {
+				r.record(q, pulls, evaluation, missing, at)
+			}
+			if r.err == nil {
+				r.judgeRules(in, evaluation, answers, at, fresh, false)
+			}
 		}
 		if r.err != nil {
 			return sim.MergeStep{}
@@ -339,7 +393,7 @@ func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	return step
 }
 
-// observes reports whether the rule observes repo's entries: every repository without repos.
+// observes reports whether the rule observes repo's moments: every repository without repos.
 func (r *Rule) observes(repo string) bool {
 	if r.repos == nil {
 		return true
@@ -366,7 +420,7 @@ func (r *Rule) record(q sim.Queue, pulls []sim.QueuePull, evaluation bridge.Eval
 		row := sim.EntryVerdict{
 			Repo: q.Repo, At: atText, Entry: entry.PullRequest, PullRequest: entry.PullRequest,
 			Kind: noVerdict, Missing: slices.Clone(missing[entry.PullRequest]),
-			Line: "the entering pull request is in no verdict of the snapshot", QueueCap: 0, ApprovalMode: "review",
+			Line: "the entering pull request is in no verdict of the snapshot", QueueCap: r.caps[q.Repo], ApprovalMode: "review",
 		}
 		own := false
 		for _, head := range evaluation.Heads {
@@ -380,7 +434,7 @@ func (r *Rule) record(q sim.Queue, pulls []sim.QueuePull, evaluation bridge.Eval
 			}
 		}
 		if !own {
-			if !slices.Contains(row.Missing, readTimes.Field) {
+			if len(r.reads[q.Repo]) == 0 && !slices.Contains(row.Missing, readTimes.Field) {
 				row.Missing = append(row.Missing, readTimes.Field)
 			}
 			for _, p := range pulls {
@@ -394,19 +448,21 @@ func (r *Rule) record(q sim.Queue, pulls []sim.QueuePull, evaluation bridge.Eval
 	}
 }
 
-// judge prepares once so carry proof, conflict planning and evaluation share one snapshot. It
-// lists the snapshot's carry questions, and its conflict questions where it has a read moment
-// and a base, whatever source of Git answers the repository has, and counts them in the
-// repository's book. Answers the repository's Git gaps cover are never asked and stay
-// unanswered; a clone is asked only what its memo lacks, and an answers file is never asked.
-func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
+// judge prepares once, with the repository's queue cap (caps), so carry proof, conflict
+// planning and evaluation share one snapshot. It lists the snapshot's carry questions, and its
+// conflict questions where it has a read moment and a base, whatever source of Git answers the
+// repository has, and counts them in the repository's book. Answers the repository's Git gaps
+// cover are never asked and stay unanswered; a clone is asked only what its memo lacks, and an
+// answers file is never asked. It answers the evaluation and the directional answers the
+// evaluation read: those of the snapshot's own questions where a Git gap covers any commit.
+func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) (bridge.Evaluation, bridge.Answers) {
 	if r.err != nil {
-		return bridge.Evaluation{}
+		return bridge.Evaluation{}, nil
 	}
-	prepared, err := bridge.Prepare(in, 0, at)
+	prepared, err := bridge.Prepare(in, r.caps[in.Repo], at)
 	if err != nil {
 		r.err = fmt.Errorf("prepare %s at %s: %w", in.Repo, at.Format(time.RFC3339Nano), err)
-		return bridge.Evaluation{}
+		return bridge.Evaluation{}, nil
 	}
 	reader, book := r.readers[in.Repo], r.books[in.Repo]
 	unknown := r.gaps[in.Repo].answers(in.PullRequests)
@@ -429,7 +485,7 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 					response, err := reader.executor.ForwardMerges(context.Background(), base, batch)
 					if err != nil {
 						r.err = fmt.Errorf("forward merges of %s at %s: %w", in.Repo, base, err)
-						return bridge.Evaluation{}
+						return bridge.Evaluation{}, nil
 					}
 					for _, answer := range response.Answers {
 						memo[bridge.CarryQuestion{Base: base, Pair: answer.Pair}] = answer
@@ -454,7 +510,7 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 	}
 	if err := book.count(in.BaseSHA, planned, questions, carryQuestions); err != nil {
 		r.err = err
-		return bridge.Evaluation{}
+		return bridge.Evaluation{}, nil
 	}
 	var answers bridge.Answers
 	if reader != nil && planned {
@@ -477,16 +533,16 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 			response, err := reader.executor.Conflicts(context.Background(), in.BaseSHA, batch)
 			if err != nil {
 				r.err = fmt.Errorf("conflicts of %s at %s: %w", in.Repo, in.BaseSHA, err)
-				return bridge.Evaluation{}
+				return bridge.Evaluation{}, nil
 			}
 			for _, answer := range response.Answers {
 				answers[bridge.ConflictKeyOf(in.BaseSHA, answer.Question)] = answer
 			}
 		}
-		if withheld {
+		if withheld || unknown.any() {
 			// The memo may hold a covered question another snapshot asked under other pull
-			// requests' heads, or an answers file may hold it; the judge reads only this
-			// snapshot's answered, uncovered questions.
+			// requests' heads, or an answers file may hold it; the evaluation and the rule judge
+			// read only this snapshot's answered, uncovered questions.
 			known := make(bridge.Answers, len(questions))
 			for _, q := range questions {
 				key := bridge.ConflictKeyOf(in.BaseSHA, q)
@@ -498,7 +554,7 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 		}
 	}
 	book.settle(in.BaseSHA, questions, unknown, answers)
-	return preparedWindow.Judge(answers)
+	return preparedWindow.Judge(answers), answers
 }
 
 // distinctQuestionBound is the most distinct keys a book holds of either kind of question: past
@@ -517,7 +573,7 @@ var (
 	recordBound   = recordedQuestionBound
 )
 
-// questionBook is one observed repository's account of the Git questions its entry steps listed
+// questionBook is one observed repository's account of the Git questions its judgements listed
 // (sim.QuestionReport), and, for a repository RecordQuestions names, those questions themselves.
 type questionBook struct {
 	steps      int
@@ -542,8 +598,8 @@ type questionBook struct {
 	path                       string
 }
 
-// count adds one entry step to the book: the conflict questions listed at base, none where the
-// step has no read moment or no base (planned false), and its carry questions. A recorded
+// count adds one judgement to the book: the conflict questions listed at base, none where the
+// snapshot has no read moment or no base (planned false), and its carry questions. A recorded
 // repository keeps each question the first time it is listed, and fails past recordBound or
 // once a distinct set stops growing, since its file would then lose questions.
 func (b *questionBook) count(base string, planned bool, questions []bridge.Question, carries []bridge.CarryQuestion) error {
@@ -788,6 +844,12 @@ func (u unknownAnswers) carry(pair bridge.ForwardMergePair) bool {
 	return u.commits[pair.From] || u.commits[pair.To]
 }
 
+// any is whether a Git gap covers some commit or pair of this snapshot, so a memo may hold an
+// answer the record says is unknown.
+func (u unknownAnswers) any() bool {
+	return len(u.commits) > 0 || len(u.pairs) > 0
+}
+
 // commitPair gives either order of two commits the same key.
 func commitPair(a, b string) [2]string {
 	if b < a {
@@ -838,7 +900,8 @@ var missingFields = map[string]effect{
 	"workflow_observations":                 checks | approvalCheck,
 	"workflow_status_course":                checks | approvalCheck,
 	"unreadable_inputs":                     0, // each gap's kind decides its effect (classifyGaps)
-	"repository_read_times":                 0, // the snapshot reads the repository at the entry moment
+	"repository_read_times":                 0, // with no complete reads, the snapshot reads the repository at its moment
+	"complete_read":                         0, // the snapshot's ReadAt is nil then: GitHub not read yet
 	"own_priority":                          0, // BuildSnapshot reads resolved priority
 	"created":                               0, // open is independently nullable
 	"merge_commit":                          0,
@@ -850,14 +913,17 @@ var missingFields = map[string]effect{
 	"conclusion":                            0,
 	"head_branch":                           0,
 	"merge_after_completion_coverage_peers": 0, // no such bridge input
-	"queue_cap_read_gaps":                   0, // queueCap 0; queue reads come from the run
+	"queue_cap_read_gaps":                   0, // the cap is a setting of the replay (caps); queue reads come from the run
+	"queue_capacity":                        0, // the cap is a setting of the replay (caps), never recorded history
 	"queue_settings_history":                0, // no evaluator cap is inferred
 	"observation_coverage":                  0, // individual missing facts remain unread
 }
 
-// readTimes names what no window records: when a complete read of the repository's queue and
-// approvals was made. The snapshot reads the repository at the entry moment instead, so the
-// live window's give-way after 15 minutes with no such read stays unknown, by this name.
+// readTimes names what a window whose record holds no complete reads of a repository
+// (window.Repository.CompleteReads) lacks: when a complete read of the repository's queue and
+// approvals was made. The snapshot reads such a repository at its moment instead, so the live
+// window's give-way after 15 minutes with no such read stays unknown, by this name, and the rule
+// judge names R8's give-way unjudged (RecordFacts.ReadTimesRecorded).
 var readTimes = windowfeed.Missing{
 	Field:  "repository_read_times",
 	Reason: "the record holds no complete-read times of the repository's queue and approvals, so R8's give-way and its 15-minute bound are unknown here",
@@ -947,9 +1013,11 @@ func projectPulls(pulls []windowfeed.PullRequest) map[int]projectedPull {
 	return out
 }
 
-// snapshot reads repository facts at entry and each pull's facts at its reached moment. The
-// repository stays read at the entry moment unless a read gap leaves it unread (classifyGaps),
-// and every pull names repository_read_times missing (readTimes).
+// snapshot reads repository facts at the moment at and each pull's facts at its reached moment.
+// A repository whose record holds complete reads is read at the newest of them by at, its queue
+// too, and not read yet before the first (windowfeed's CompleteRead); any other repository stays
+// read at the moment itself, and every pull names repository_read_times missing (readTimes). A
+// read gap leaves the repository unread whatever its reads (classifyGaps).
 func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time) (bridge.SnapshotInput, map[int][]string) {
 	type candidate struct {
 		pull    sim.QueuePull
@@ -987,6 +1055,13 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 	}
 	in := bridge.SnapshotInput{Repo: q.Repo, ReadAt: &at, QueueReadAt: &at, Issues: map[string]bridge.IssueFacts{}}
 	repoMissing := []windowfeed.Missing{readTimes}
+	feed := r.feeds[q.Repo]
+	if feed != nil {
+		// An error here is a moment outside the input reach, which the views below refuse too.
+		if read, recorded, err := feed.CompleteRead(q.Repo, at); err == nil && recorded {
+			in.ReadAt, in.QueueReadAt, repoMissing = read, read, nil
+		}
+	}
 	lacks := r.gaps[q.Repo]
 	if lacks != nil {
 		repoMissing = append(repoMissing, lacks.missing...)
@@ -995,7 +1070,6 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		}
 	}
 	byMoment := make(map[time.Time]map[int]projectedPull, 1+len(otherNumbers))
-	feed := r.feeds[q.Repo]
 	if feed == nil {
 		in.ReadAt = nil
 		repoMissing = append(repoMissing, windowfeed.Missing{Field: "observation_coverage"})
@@ -1128,15 +1202,18 @@ func init() {
 	}
 	params = append(params, sim.Param{
 		Name: "repos",
-		Doc:  "the recorded repositories whose entries are observed, as owner/name separated by commas; every queue still runs",
+		Doc:  "the recorded repositories whose moments are observed, as owner/name separated by commas; every queue still runs",
+	}, sim.Param{
+		Name: "caps",
+		Doc:  "the queue cap of each repository as owner/name:n separated by commas, or none; a setting of the replay, cybermonklabs/legion:6,theorem-labs/agent-infra:10 where not given",
 	})
 	if err := sim.Register(sim.Rules, sim.Merge, sim.Rule[sim.MergeRule]{
-		Name: "recorded-window", Doc: "observe canonical merge-window verdicts at recorded entries without gating GitHub's queue; queueCap 0, review mode",
+		Name: "recorded-window", Doc: "observe canonical merge-window verdicts at every moment and judge them against the window's rules, without gating GitHub's queue; configured caps, review mode",
 		Params: params,
 		New: func(given sim.Params) (sim.MergeRule, error) {
 			name := "github-queue"
 			for _, key := range slices.Sorted(maps.Keys(given)) {
-				if key != "repos" {
+				if key != "repos" && key != "caps" {
 					name += "+" + key + "=" + given[key]
 				}
 			}
@@ -1144,11 +1221,17 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			rule := &Rule{github: built.(*queue.GitHubRule)}
+			rule := &Rule{github: built.(*queue.GitHubRule), caps: defaultCaps}
 			if text, held := given["repos"]; held {
 				if rule.repos, err = reposNamed(text); err != nil {
 					return nil, err
 				}
+			}
+			if text, held := given["caps"]; held {
+				if rule.caps, err = capsNamed(text); err != nil {
+					return nil, err
+				}
+				rule.capsGiven = true
 			}
 			return rule, nil
 		},

@@ -183,29 +183,31 @@ func (s *scene) readyOf(n int) readiness {
 	return r
 }
 
-// unreadFact is R8's first fact of p the window could not read: its issue link or its issue, which
-// say its rank, or its state at its head; "" where it read them all.
-func (s *scene) unreadFact(p bridge.SnapshotPullRequest) string {
+// unreadFacts is R8's facts of p the window could not read, each as its gap: its issue link or its
+// issue, which say its rank, and its state at its head; none where it read them all.
+func (s *scene) unreadFacts(p bridge.SnapshotPullRequest) []string {
+	var facts []string
 	if _, gap := s.ownRankOf(p); gap != "" {
-		return gap
+		facts = append(facts, gap)
 	}
 	if stateUnread(p.PullRequest) {
-		return gapState
+		facts = append(facts, gapState)
 	}
-	return ""
+	return facts
 }
 
 // keepsOwn is whether pull request n keeps its own verdict at a head it shares with a ready pull
-// request (R6, R8; the model's judgedFor and subjectUnread): where it is in the merge queue by a read
-// of its queue place, or the window cannot read its rank, its issue link, its state or another fact
-// its readiness needs. A layer of a stack is judged by its stack's run (R7), which this judge does not
+// request (R6, R8; the model's judgedFor, subjectUnread and wholeRepoKind): where the repository has
+// no complete read, so it cannot be judged as a whole; where n is in the merge queue by a read of its
+// queue place; or where the window cannot read its rank, its issue link, its state or another fact its
+// readiness needs. A layer of a stack is judged by its stack's run (R7), which this judge does not
 // derive, so whether it keeps its own verdict is open.
 func (s *scene) keepsOwn(n int) (tri, string) {
 	p, held := s.pulls[n]
 	switch {
 	case !held:
 		return maybe, gapNotInSnapshot
-	case queuedAndRead(p.PullRequest), s.unreadFact(p) != "":
+	case s.in.Snapshot.ReadAt == nil, queuedAndRead(p.PullRequest), len(s.unreadFacts(p)) > 0:
 		return yes, ""
 	}
 	switch r := s.readyOf(n); r.unread {

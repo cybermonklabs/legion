@@ -1,0 +1,157 @@
+{
+  "format": 3,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T14:00:00Z",
+  "parts": [
+    {
+      "from": "2001-03-05T10:00:00Z",
+      "to": "2001-03-05T14:00:00Z",
+      "release": "fixture",
+      "commit": "0000000",
+      "rule": "main"
+    }
+  ],
+  "caps": [{ "at": "2001-03-05T00:00:00Z", "cap": 1 }],
+  "tickInterval": "1h0m0s",
+  "paths": ["a.go"],
+  "pathSets": [[0]],
+  "issues": {
+    "ACME-1": {
+      "key": "ACME-1",
+      "project": "ACME",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "in_progress" }],
+      "priority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P1" }],
+      "resolvedPriority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P1", "recorded": true }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a0" }]
+    },
+    "ACME-2": {
+      "key": "ACME-2",
+      "project": "ACME",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "in_progress" }],
+      "priority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P1" }],
+      "resolvedPriority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P1", "recorded": true }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a1" }]
+    },
+    "ACME-3": {
+      "key": "ACME-3",
+      "project": "ACME",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-05T10:00:00Z", "status": "in_progress" }],
+      "priority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P2" }],
+      "resolvedPriority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P2", "recorded": true }],
+      "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a2" }],
+      "blockedBy": [{ "blocker": "ACME-1", "from": "2001-03-05T10:00:00Z" }]
+    }
+  },
+  "repositories": {
+    "acme/repo-1": {
+      "baseBranch": "main",
+      "baseCommits": [
+        { "sha": "b0000001", "at": "2001-03-05T09:00:00Z", "pathSet": 0 },
+        { "sha": "b0000002", "at": "2001-03-05T11:10:00Z", "pr": 10, "pathSet": 0 },
+        { "sha": "b0000003", "at": "2001-03-05T12:10:00Z", "pr": 30, "pathSet": 0 }
+      ],
+      "pullRequests": [
+        {
+          "number": 10,
+          "issue": "ACME-1",
+          "state": "closed",
+          "base": "main",
+          "created": "2001-03-05T10:00:00Z",
+          "merged": "2001-03-05T11:10:00Z",
+          "heads": [
+            {
+              "sha": "h0000010",
+              "at": "2001-03-05T10:00:00Z",
+              "tip": "h0000010",
+              "mergeBase": "b0000001",
+              "pathSet": 0
+            }
+          ],
+          "queueStays": [
+            {
+              "entered": "2001-03-05T11:00:00Z",
+              "exited": "2001-03-05T11:10:00Z",
+              "exitCause": "merged",
+              "exitCauseSource": "github",
+              "merged": true
+            }
+          ]
+        },
+        {
+          "number": 11,
+          "issue": "ACME-3",
+          "state": "open",
+          "base": "main",
+          "created": "2001-03-05T10:00:00Z",
+          "heads": [
+            {
+              "sha": "h0000010",
+              "at": "2001-03-05T10:00:00Z",
+              "tip": "h0000010",
+              "mergeBase": "b0000001",
+              "pathSet": 0
+            }
+          ]
+        },
+        {
+          "number": 20,
+          "state": "open",
+          "base": "main",
+          "created": "2001-03-05T10:00:00Z",
+          "heads": [
+            {
+              "sha": "h0000020",
+              "at": "2001-03-05T10:00:00Z",
+              "tip": "h0000020",
+              "mergeBase": "b0000001",
+              "pathSet": 0
+            }
+          ]
+        },
+        {
+          "number": 30,
+          "issue": "ACME-2",
+          "state": "closed",
+          "base": "main",
+          "created": "2001-03-05T10:00:00Z",
+          "merged": "2001-03-05T12:10:00Z",
+          "heads": [
+            {
+              "sha": "h0000030",
+              "at": "2001-03-05T10:00:00Z",
+              "tip": "h0000030",
+              "mergeBase": "b0000001",
+              "pathSet": 0
+            }
+          ],
+          "queueStays": [
+            {
+              "entered": "2001-03-05T12:00:00Z",
+              "exited": "2001-03-05T12:10:00Z",
+              "exitCause": "merged",
+              "exitCauseSource": "github",
+              "merged": true
+            }
+          ]
+        }
+      ],
+      "headShas": ["h0000010", "h0000020"],
+      "pairVerdicts": [
+        { "pr1": 10, "head1": 0, "pr2": 20, "head2": 1, "conflict": true, "pathCount": 1 }
+      ]
+    }
+  },
+  "expect": {
+    "seeds": [],
+    "runs": [],
+    "record": {
+      "neverStarted": 3,
+      "queue[acme/repo-1].toMerge.medianMinutes": 10,
+      "queue[acme/repo-1].toMerge.p90Minutes": 10
+    }
+  }
+}

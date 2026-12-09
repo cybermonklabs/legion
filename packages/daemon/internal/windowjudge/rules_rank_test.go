@@ -7,15 +7,29 @@ import (
 	bridge "github.com/sjawhar/envoy/mergewindowreplay"
 )
 
-// holdInput is #1 of issue one and #2 of issue two, both ready, beside issues, and an evaluation in
-// which #held is held by #by and the other is free, judged on an evaluator of the one rank with no
-// directional answers.
-func holdInput(one, two string, issues map[string]bridge.IssueFacts, held, by int) RuleInput {
+// rankPair is #1 of issue one and #2 of issue two, both ready, beside issues, whose changes conflict
+// both ways, with the conflict worker's answers.
+func rankPair(one, two string, issues map[string]bridge.IssueFacts) (bridge.SnapshotInput, bridge.Answers) {
 	in := ruleRepo(readyPull(1, one), readyPull(2, two))
 	maps.Copy(in.Issues, issues)
+	return in, pairAnswers(in.BaseSHA, bridge.VerdictConflict, [2]string{"head1", "head2"}, [2]string{"head2", "head1"})
+}
+
+// holdInput is rankPair with an evaluation in which #held is held by #by and the other is free, the
+// verdict of an evaluator that ranks #by above #held, judged on an evaluator of the one rank.
+func holdInput(one, two string, issues map[string]bridge.IssueFacts, held, by int) RuleInput {
+	in, answers := rankPair(one, two, issues)
 	verdicts := map[int]bridge.PullRequestVerdict{1: verdict(1, bridge.Free), 2: verdict(2, bridge.Free)}
 	verdicts[held] = verdict(held, bridge.Held, by)
-	return ruleInput(in, verdictsOf(verdicts[1], verdicts[2]), nil)
+	return ruleInput(in, verdictsOf(verdicts[1], verdicts[2]), answers)
+}
+
+// realInput is rankPair with the canonical evaluator's own evaluation, which the bridge's old rank
+// gives, judged on an evaluator of the one rank.
+func realInput(t *testing.T, one, two string, issues map[string]bridge.IssueFacts) RuleInput {
+	t.Helper()
+	in, answers := rankPair(one, two, issues)
+	return ruleInput(in, judgedBy(t, in, 0, answers), answers)
 }
 
 func TestRankCompareFollowsTheSpecAndEachOldFeature(t *testing.T) {
@@ -24,6 +38,9 @@ func TestRankCompareFollowsTheSpecAndEachOldFeature(t *testing.T) {
 		return ownRank{hasIssue: true, issue: key, project: project, priority: priority, board: board}
 	}
 	none := ownRank{}
+	priorityFirst := ranker{base: RankBase{CrossProject: true, TieBreak: true, BlockedBy: true}}
+	projectsTie := ranker{base: RankBase{BoardFirst: true, TieBreak: true, BlockedBy: true}}
+	boardTie := ranker{base: RankBase{CrossProject: true, BoardFirst: true, BlockedBy: true}}
 	for _, row := range []struct {
 		name string
 		r    ranker
@@ -38,11 +55,11 @@ func TestRankCompareFollowsTheSpecAndEachOldFeature(t *testing.T) {
 		{"board ranks compare as bytes", oneRank, issue("A-1", "A", "B", nil), issue("A-2", "A", "a", nil), orderAbove},
 		{"two issues at one board place need creation time", oneRank, issue("A-1", "A", "m", nil), issue("A-2", "A", "m", nil), orderOpen},
 		{"one issue ranks equal with itself", oneRank, issue("A-1", "A", "m", nil), issue("A-1", "A", "m", nil), orderEqual},
-		{"priority first", oneRank.without(CausePriorityFirst), issue("A-1", "A", "a", new(3)), issue("A-2", "A", "b", new(0)), orderBelow},
-		{"priority first, no priority last", oneRank.without(CausePriorityFirst), issue("A-1", "A", "a", nil), issue("A-2", "A", "b", new(3)), orderBelow},
-		{"projects tie", oneRank.without(CauseCrossProject), issue("A-1", "A", "a", new(1)), issue("B-1", "B", "b", new(1)), orderEqual},
-		{"projects tie, one project by board", oneRank.without(CauseCrossProject), issue("A-1", "A", "a", new(1)), issue("A-2", "A", "b", new(1)), orderAbove},
-		{"board place ties", oneRank.without(CauseBoardTie), issue("A-1", "A", "m", nil), issue("A-2", "A", "m", nil), orderEqual},
+		{"priority first", priorityFirst, issue("A-1", "A", "a", new(3)), issue("A-2", "A", "b", new(0)), orderBelow},
+		{"priority first, no priority last", priorityFirst, issue("A-1", "A", "a", nil), issue("A-2", "A", "b", new(3)), orderBelow},
+		{"projects tie", projectsTie, issue("A-1", "A", "a", new(1)), issue("B-1", "B", "b", new(1)), orderEqual},
+		{"projects tie, one project by board", projectsTie, issue("A-1", "A", "a", new(1)), issue("A-2", "A", "b", new(1)), orderAbove},
+		{"board place ties", boardTie, issue("A-1", "A", "m", nil), issue("A-2", "A", "m", nil), orderEqual},
 		{"the old rank", ranker{}, issue("A-1", "A", "a", new(1)), issue("B-1", "B", "b", new(1)), orderEqual},
 	} {
 		if got := row.r.compare(row.a, row.b); got != row.want {
@@ -57,8 +74,18 @@ func TestRankIsOneBoardOrderAcrossProjects(t *testing.T) {
 		"X-1": {Project: "X", Rank: "a", Priority: new(1)},
 		"Y-1": {Project: "Y", Rank: "b", Priority: new(1)},
 	}
+	// The one rank's verdict: #1, at board rank a, holds #2.
 	wantBreaks(t, CheckRules(holdInput("X-1", "Y-1", issues, 2, 1)))
-	wantBreaks(t, CheckRules(holdInput("X-1", "Y-1", issues, 1, 2)), "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2")
+	wantBreaks(t, CheckRules(holdInput("X-1", "Y-1", issues, 1, 2)), "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2", "R3 lowerWaits #2 #1")
+	// The bridge's old rank ties two projects' issues of one priority and frees both.
+	canonical := realInput(t, "X-1", "Y-1", issues)
+	wantVerdict(t, canonical.Evaluation, 1, bridge.Free)
+	wantVerdict(t, canonical.Evaluation, 2, bridge.Free)
+	wantBreaks(t, CheckRules(canonical), "R3 lowerWaits #2 #1")
+	canonical.Base = RankBase{}
+	r := CheckRules(canonical)
+	wantBreaks(t, r)
+	wantKnown(t, r, CauseCrossProject, "R3 lowerWaits #2 #1")
 }
 
 func TestRankReadsNoPriority(t *testing.T) {
@@ -69,29 +96,33 @@ func TestRankReadsNoPriority(t *testing.T) {
 		"X-2": {Project: "X", Rank: "b", Priority: new(0)},
 	}
 	wantBreaks(t, CheckRules(holdInput("X-1", "X-2", issues, 2, 1)))
-	held := holdInput("X-1", "X-2", issues, 1, 2)
-	r := CheckRules(held)
-	wantBreaks(t, r, "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2")
-	held.Base = RankBase{}
-	r = CheckRules(held)
+	// The bridge's old rank orders priority first: #2 holds #1.
+	canonical := realInput(t, "X-1", "X-2", issues)
+	wantVerdict(t, canonical.Evaluation, 1, bridge.Held, 2)
+	wantVerdict(t, canonical.Evaluation, 2, bridge.Free)
+	breaks := []string{"R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2", "R3 lowerWaits #2 #1"}
+	wantBreaks(t, CheckRules(canonical), breaks...)
+	canonical.Base = RankBase{}
+	r := CheckRules(canonical)
 	wantBreaks(t, r)
-	wantKnown(t, r, CausePriorityFirst, "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2")
+	wantKnown(t, r, CausePriorityFirst, breaks...)
 }
 
 func TestRankPutsAPullRequestWithNoIssueLowest(t *testing.T) {
 	t.Parallel()
-	wantBreaks(t, CheckRules(holdInput("ACME-4", "", nil, 2, 1)))
-	wantBreaks(t, CheckRules(holdInput("ACME-4", "", nil, 1, 2)), "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2")
+	canonical := realInput(t, "ACME-4", "", nil)
+	wantVerdict(t, canonical.Evaluation, 1, bridge.Free)
+	wantVerdict(t, canonical.Evaluation, 2, bridge.Held, 1)
+	wantBreaks(t, CheckRules(canonical))
+	wantBreaks(t, CheckRules(holdInput("ACME-4", "", nil, 1, 2)), "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2", "R3 lowerWaits #2 #1")
 }
 
 func TestRankRaisesAnUnfinishedPrerequisiteToWhatItBlocks(t *testing.T) {
 	t.Parallel()
 	// #1 of ACME-3 (board c) holds #2 of ACME-2 (board b): only an unfinished prerequisite's raise to
-	// ACME-1 (board a) puts #1 above #2.
-	const (
-		holderHigher = "R3 holdersHigher #2 #1"
-		topHeld      = "R6 highestNeverHeld #2 #1"
-	)
+	// ACME-1 (board a) puts #1 above #2. That hold is the one rank's verdict; the bridge's evaluator,
+	// whose IssueFacts carry no blocked_by, gives the other (TestRankRaiseMissingFromTheBaseIsAKnownFailure).
+	unraised := []string{"R3 holdersHigher #2 #1", "R6 highestNeverHeld #2 #1", "R3 lowerWaits #1 #2"}
 	for _, row := range []struct {
 		name      string
 		blockedBy map[string][]string
@@ -99,8 +130,8 @@ func TestRankRaisesAnUnfinishedPrerequisiteToWhatItBlocks(t *testing.T) {
 	}{
 		{"ACME-3 blocks ACME-1", map[string][]string{"ACME-1": {"ACME-3"}}, nil},
 		{"ACME-3 blocks ACME-4, which blocks ACME-1", map[string][]string{"ACME-1": {"ACME-4"}, "ACME-4": {"ACME-3"}}, nil},
-		{"a finished prerequisite is in no link", map[string][]string{}, []string{holderHigher, topHeld}},
-		{"ACME-3 blocks only an issue below #2's", map[string][]string{"ACME-4": {"ACME-3"}}, []string{holderHigher, topHeld}},
+		{"a finished prerequisite is in no link", map[string][]string{}, unraised},
+		{"ACME-3 blocks only an issue below #2's", map[string][]string{"ACME-4": {"ACME-3"}}, unraised},
 	} {
 		input := holdInput("ACME-3", "ACME-2", nil, 2, 1)
 		input.Record.BlockedBy = row.blockedBy
@@ -117,6 +148,7 @@ func TestRankRaiseNeedsTheRecordsLinksAndTheBlockedIssue(t *testing.T) {
 	wantBreaks(t, r)
 	wantGap(t, r, "R3", "holdersHigher", gapBlockedBy)
 	wantGap(t, r, "R6", "highestNeverHeld", gapBlockedBy)
+	wantGap(t, r, "R3", "lowerWaits", gapBlockedBy)
 
 	missing := holdInput("ACME-3", "ACME-2", nil, 2, 1)
 	missing.Record.BlockedBy = map[string][]string{"ACME-9": {"ACME-3"}}
@@ -127,16 +159,18 @@ func TestRankRaiseNeedsTheRecordsLinksAndTheBlockedIssue(t *testing.T) {
 
 func TestRankRaiseMissingFromTheBaseIsAKnownFailure(t *testing.T) {
 	t.Parallel()
-	// #2 of ACME-2 (board b) holds #1 of ACME-3 (board c), which blocks ACME-1 (board a): the one rank
-	// puts #1 above #2, and a base without the blocked_by raise puts #2 above #1.
-	input := holdInput("ACME-3", "ACME-2", nil, 1, 2)
-	input.Record.BlockedBy = map[string][]string{"ACME-1": {"ACME-3"}}
-	r := CheckRules(input)
-	wantBreaks(t, r, "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2")
-	input.Base = RankBase{CrossProject: true, BoardFirst: true, TieBreak: true}
-	r = CheckRules(input)
+	// #1 of ACME-3 (board c) blocks ACME-1 (board a): the one rank puts #1 above #2 of ACME-2 (board b),
+	// and the bridge's evaluator, without the blocked_by raise, holds #1 for #2.
+	canonical := realInput(t, "ACME-3", "ACME-2", nil)
+	canonical.Record.BlockedBy = map[string][]string{"ACME-1": {"ACME-3"}}
+	wantVerdict(t, canonical.Evaluation, 1, bridge.Held, 2)
+	wantVerdict(t, canonical.Evaluation, 2, bridge.Free)
+	breaks := []string{"R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2", "R3 lowerWaits #2 #1"}
+	wantBreaks(t, CheckRules(canonical), breaks...)
+	canonical.Base = RankBase{CrossProject: true, BoardFirst: true, TieBreak: true}
+	r := CheckRules(canonical)
 	wantBreaks(t, r)
-	wantKnown(t, r, CauseBlockedBy, "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2")
+	wantKnown(t, r, CauseBlockedBy, breaks...)
 }
 
 func TestRankTieAtOneBoardPlaceIsUnjudgedUnlessOneIssue(t *testing.T) {
@@ -146,17 +180,34 @@ func TestRankTieAtOneBoardPlaceIsUnjudgedUnlessOneIssue(t *testing.T) {
 	wantBreaks(t, r)
 	wantGap(t, r, "R3", "holdersHigher", gapCreation)
 	wantGap(t, r, "R6", "highestNeverHeld", gapCreation)
+	// The bridge's old rank ties the two issues and frees both, which only their creation times judge.
+	canonical := realInput(t, "ACME-1", "ACME-9", issues)
+	wantVerdict(t, canonical.Evaluation, 1, bridge.Free)
+	wantVerdict(t, canonical.Evaluation, 2, bridge.Free)
+	r = CheckRules(canonical)
+	wantBreaks(t, r)
+	wantGap(t, r, "R3", "lowerWaits", gapCreation)
 
-	r = CheckRules(holdInput("ACME-1", "ACME-1", nil, 2, 1))
-	wantBreaks(t, r, "R3 holdersHigher #2 #1", "R6 highestNeverHeld #2 #1")
+	// Two pull requests of one issue rank equal: neither holds the other.
+	wantBreaks(t, CheckRules(holdInput("ACME-1", "ACME-1", nil, 2, 1)), "R3 holdersHigher #2 #1", "R6 highestNeverHeld #2 #1")
+	same := realInput(t, "ACME-1", "ACME-1", nil)
+	wantVerdict(t, same.Evaluation, 1, bridge.Free)
+	wantVerdict(t, same.Evaluation, 2, bridge.Free)
+	wantBreaks(t, CheckRules(same))
 }
 
 func TestRankOfAnUnreadLinkIsUnjudged(t *testing.T) {
 	t.Parallel()
-	input := holdInput("ACME-1", "ACME-2", nil, 2, 1)
-	input.Snapshot.PullRequests[1].LinkReadOwed = true
-	input.Evaluation.Heads[1].PullRequests[0].Unread = []string{"the Dispatch issue of #2"}
-	r := CheckRules(input)
+	in, answers := rankPair("ACME-1", "ACME-2", nil)
+	in.PullRequests[1].LinkReadOwed = true
+	e := judgedBy(t, in, 0, answers)
+	// Neither can be ranked against the other while #2's issue link owes a read.
+	wantVerdict(t, e, 1, bridge.NotJudged)
+	wantVerdict(t, e, 2, bridge.NotJudged)
+	r := CheckRules(ruleInput(in, e, answers))
 	wantBreaks(t, r)
-	wantGap(t, r, "R3", "holdersHigher", gapLink)
+	wantGap(t, r, "R3", "lowerWaits", gapLink)
+	if r.Checked["R8 noSuccessOnUnread"] != 1 {
+		t.Errorf("noSuccessOnUnread checked %d times, want once", r.Checked["R8 noSuccessOnUnread"])
+	}
 }

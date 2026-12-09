@@ -1,6 +1,7 @@
 package window
 
 import (
+	"fmt"
 	"sort"
 	"time"
 )
@@ -10,7 +11,9 @@ import (
 // at, and the pull request an issue's work stood on. The reader builds a read of a merge state
 // from all three. A run that decides such a read takes the head from here too, of the pull
 // request the read names by its number; the commit the base stood at it reads through sim's own
-// index of the base branch (baseIndex.at), which reads it as BaseAt does.
+// index of the base branch (baseIndex.at), which reads it as BaseAt does. The newest complete
+// read of a repository at a moment (CompleteReadAt) is the read clock the recorded-window
+// observer judges R8's give-way by.
 
 // HeadAt is the commit the record shows at the pull request's head at at, "" where it shows
 // none by then. The heads stand in the order the record pushed them.
@@ -96,4 +99,37 @@ func (r *Repository) PullAt(key string, at time.Time) *PullRequest {
 		return found
 	}
 	return first
+}
+
+// CompleteReadAt is the newest moment of the repository's complete reads (CompleteReads) at or
+// before at, and false where the record holds none by then: then the repository was not read in
+// full yet, as far as the record says. The reads stand in time order (CheckCompleteReads).
+func (r *Repository) CompleteReadAt(at time.Time) (time.Time, bool) {
+	if r == nil {
+		return time.Time{}, false
+	}
+	end := sort.Search(len(r.CompleteReads), func(i int) bool { return r.CompleteReads[i].After(at) })
+	if end == 0 {
+		return time.Time{}, false
+	}
+	return r.CompleteReads[end-1], true
+}
+
+// CheckCompleteReads refuses a course of complete reads that holds the zero time, which is no
+// moment of a read, or that does not stand in time order, which a reader of the newest read at a
+// moment cannot search.
+func (r *Repository) CheckCompleteReads() error {
+	if r == nil {
+		return nil
+	}
+	for i, at := range r.CompleteReads {
+		switch {
+		case at.IsZero():
+			return fmt.Errorf("completeReads holds no time at place %d", i)
+		case i > 0 && at.Before(r.CompleteReads[i-1]):
+			return fmt.Errorf("completeReads stands out of time order at place %d: %s comes after %s",
+				i, at.UTC().Format(time.RFC3339Nano), r.CompleteReads[i-1].UTC().Format(time.RFC3339Nano))
+		}
+	}
+	return nil
 }
