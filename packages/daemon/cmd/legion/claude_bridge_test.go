@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -100,6 +101,30 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	if len(left) > 0 {
 		t.Errorf("the bridge given SIGHUP with no shim left %q in TMPDIR", left)
 	}
+}
+
+func TestClaudeBridgeChildBudgetUsesProgramboundMargin(t *testing.T) {
+	t.Parallel()
+	started := time.Now()
+	most := testwait.Remaining(t)
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t))
+	var named string
+	for _, entry := range p.cmd.Env {
+		if value, ok := strings.CutPrefix(entry, testDeadlineEnv+"="); ok {
+			named = value
+		}
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, named)
+	if err != nil {
+		t.Fatalf("the bridge child's deadline %q does not parse: %v", named, err)
+	}
+	got := time.Until(deadline) - programbound.Margin
+	least := most - time.Since(started)
+	if got < least || got > most {
+		t.Errorf("the bridge child's budget after programbound subtracts %s is %s, want this parent's remaining share between %s and %s",
+			programbound.Margin, got, least, most)
+	}
+	p.hangUp()
 }
 
 // Claude Code ends a turn and exits while the shim reads slowly: the bridge waits for the shim to
@@ -233,6 +258,7 @@ type claudeBridgeProcess struct {
 // added to its environment, and returns once its inbox is open and Claude Code is ready.
 func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...string) *claudeBridgeProcess {
 	t.Helper()
+	t.Cleanup(func() { _ = stdout.Close() })
 	dir := t.TempDir()
 	// The bridge runs under a TMPDIR of the test's own, with room for its inbox's socket.
 	p := &claudeBridgeProcess{t: t, tmp: testtmp.Dir(t, claudebridge.InboxLongestPath),
@@ -262,6 +288,10 @@ esac
 	p.cmd = exec.Command(legionCopy(t), "claude-bridge", "--", claude, "--resume", "s")
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
 		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
+	// Compensate for the margin programbound subtracts, so the child gets this parent's share
+	// rather than a fresh timeout. Its caller-owned files are closed even if Remaining fails.
+	remaining := testwait.Remaining(t)
+	p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+time.Now().Add(remaining+programbound.Margin).Format(time.RFC3339Nano))
 	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = stdout, stderr
 	// Its own process group, so the cleanup kills Claude Code with it whatever the bridge did.
@@ -269,6 +299,7 @@ esac
 	if p.stdin, err = p.cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = p.stdin.Close() })
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("start claude-bridge: %v", err)
 	}
@@ -279,7 +310,6 @@ esac
 	t.Cleanup(func() {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		<-p.exited
-		_ = p.stdin.Close()
 	})
 	p.await("its inbox open and Claude Code ready", func() bool {
 		sockets, _ := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*", "inbox.sock"))

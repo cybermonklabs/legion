@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -16,7 +17,56 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// A setup failure calls Goexit before a bridge process exists. Caller-owned files must already
+// have their closes registered; the re-executed test fails deliberately and checks its cleanups.
+func TestClaudeBridgeClosesCallerDescriptorsOnSetupFailure(t *testing.T) {
+	// Not parallel: the child sets the process-wide copy marker to force setup to fail.
+	const childEnv = "LEGION_TEST_BRIDGE_SETUP_FAILURE"
+	const closed = "caller descriptors closed after setup failure"
+	if os.Getenv(childEnv) == "1" {
+		dir := t.TempDir()
+		stdout, err := os.Create(filepath.Join(dir, "bridge-stdout"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			defer stdout.Close()
+			if _, err := stdout.Stat(); !errors.Is(err, os.ErrClosed) {
+				t.Errorf("the caller's stdout is still open after setup failed: %v", err)
+				return
+			}
+			fds, err := os.ReadDir("/proc/self/fd")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			for _, fd := range fds {
+				target, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
+				if strings.HasPrefix(target, filepath.Dir(dir)+"/") && strings.HasSuffix(target, "/stderr") {
+					t.Errorf("the caller's stderr is still open after setup failed: %s", target)
+					return
+				}
+			}
+			t.Log(closed)
+		})
+		t.Setenv(testMainEnv, "1")
+		startClaudeBridge(t, "", stdout)
+		t.Fatal("startClaudeBridge returned instead of refusing a nested copy")
+	}
+	child := exec.Command(legionCopy(t), "-test.run=^TestClaudeBridgeClosesCallerDescriptorsOnSetupFailure$",
+		"-test.timeout="+testwait.Remaining(t).String(), "-test.v")
+	child.Env = append(os.Environ(), childEnv+"=1")
+	output, err := child.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
+		!strings.Contains(string(output), "this process has "+testMainEnv+"=1") ||
+		!strings.Contains(string(output), closed) {
+		t.Fatalf("the child must fail at copy refusal with both caller descriptors closed (%v):\n%s", err, output)
+	}
+}
 
 // These tests hold the bridge to what it does when a reader of one of its pipes takes none of a
 // line larger than the pipe holds, or none at all for a while. Each waits, through /proc and the
@@ -57,7 +107,8 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 // signal, ends Claude Code, and the bridge exits and removes its inbox.
 func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.T) {
 	t.Parallel()
-	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t))
+	// The input grace is this test's subject, so the copy keeps the product's timers.
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t), productBoundsEnv)
 	p.blockOnAPrompt()
 	p.send(shimwire.GetState{ID: "s1"})
 	_ = p.stdin.Close()
@@ -89,7 +140,8 @@ func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 	if err := os.WriteFile(toolCall, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := startClaudeBridge(t, "cat "+toolCall+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout)
+	// This test waits for the product's flush timeout to leave the unread frame.
+	p := startClaudeBridge(t, "cat "+toolCall+"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout, productBoundsEnv)
 	p.awaitFull("the bridge's stdout full, the shim reading none of it", shim)
 	state, left := p.hangUp()
 	if code := state.ExitCode(); code != 128+int(syscall.SIGTERM) {

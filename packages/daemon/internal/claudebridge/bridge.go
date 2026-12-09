@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -53,6 +54,19 @@ const (
 	// only to write this refusal.
 	busyWords = "Agent is already processing a turn; the Claude Code bridge takes a prompt only between turns"
 )
+
+// Released binaries keep the product's stop bounds. Tests running stand-ins give these waits
+// their deadline through programbound; tests of the product's timers leave that deadline unset.
+var (
+	graceBound             = Grace
+	drainTimeoutBound      = drainTimeout
+	inboxFlushTimeoutBound = inboxFlushTimeout
+	flushTimeoutBound      = flushTimeout
+)
+
+func init() {
+	programbound.Register(&graceBound, &drainTimeoutBound, &inboxFlushTimeoutBound, &flushTimeoutBound)
+}
 
 var (
 	// errClaudeExited answers each Envoy delivery Claude Code had not taken when it exited.
@@ -268,6 +282,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		inputGone                      = (<-chan struct{})(inputEnded)
 		done                           = ctx.Done()
 		drainBound, flushBound         <-chan time.Time
+		flushWait                      time.Duration
 	)
 	for {
 		if !claudeDone && b.claudeExited && drained == nil {
@@ -285,7 +300,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				return status, nil
 			}
 			if stopping && flushBound == nil {
-				flushBound = cfg.clock().After(flushTimeout)
+				flushWait = programbound.Of(&flushTimeoutBound)
+				flushBound = cfg.clock().After(flushWait)
 			}
 		}
 		claudeIn := (<-chan []byte)(claudeLines)
@@ -368,7 +384,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-claudeExit:
 			claudeExit, b.claudeExited = nil, true
 			if drained != nil {
-				drainBound = cfg.clock().After(drainTimeout)
+				drainBound = cfg.clock().After(programbound.Of(&drainTimeoutBound))
 			}
 		case <-drained:
 			drained, drainBound = nil, nil
@@ -377,7 +393,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.log.Printf("Claude Code exited with status %d, and something it started still holds its stdout", status)
 		case <-flushBound:
 			b.log.Printf("the shim has not read the %d frames still queued for it %v after the bridge was told to stop; leaving them",
-				b.toShim.waiting(), flushTimeout)
+				b.toShim.waiting(), flushWait)
 			return status, nil
 		}
 	}
@@ -389,13 +405,14 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 // killed. It runs apart from the loop, so its timers need nothing of it (Run states the bounds).
 func (b *bridge) end(ctx context.Context, claude *os.Process, inputEnded, exited, stalled <-chan struct{}) {
 	var inputBound, killAt <-chan time.Time
+	grace := programbound.Of(&graceBound)
 	terminate := func(why string) {
 		if killAt != nil {
 			return
 		}
 		b.log.Printf("%s: sending SIGTERM to Claude Code", why)
 		_ = claude.Signal(syscall.SIGTERM)
-		killAt = b.cfg.clock().After(Grace)
+		killAt = b.cfg.clock().After(grace)
 	}
 	done := ctx.Done()
 	for {
@@ -410,12 +427,12 @@ func (b *bridge) end(ctx context.Context, claude *os.Process, inputEnded, exited
 			terminate("Claude Code stopped reading its input")
 		case <-inputEnded:
 			inputEnded = nil
-			inputBound = b.cfg.clock().After(Grace)
+			inputBound = b.cfg.clock().After(grace)
 		case <-inputBound:
 			inputBound = nil
-			terminate(fmt.Sprintf("Claude Code is still running %v after its input ended", Grace))
+			terminate(fmt.Sprintf("Claude Code is still running %v after its input ended", grace))
 		case <-killAt:
-			b.log.Printf("Claude Code is still running %v after SIGTERM; killing it", Grace)
+			b.log.Printf("Claude Code is still running %v after SIGTERM; killing it", grace)
 			_ = claude.Kill()
 			return
 		}

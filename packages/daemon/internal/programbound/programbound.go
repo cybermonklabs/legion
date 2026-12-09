@@ -20,10 +20,10 @@ import (
 	"time"
 )
 
-// margin is how long before the test binary's deadline a bound given that deadline runs out: the
+// Margin is how long before the test binary's deadline a bound given that deadline runs out: the
 // time a row whose program never answered has to fail by name, and its cleanups to run, before go
 // test's alarm panics the binary. It is testwait.Receive's.
-const margin = 30 * time.Second
+const Margin = 30 * time.Second
 
 // linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
 // nanoseconds, linked in by cmd/legion's tests alone (`-ldflags "-X
@@ -64,7 +64,7 @@ func Register(bounds ...*time.Duration) {
 
 // Of is the bound a wait that starts now takes: *bound, unless a test binary's deadline is set
 // and *bound is registered and still holds its registered value, when it is what is left of that
-// deadline less margin. A bound a test has set to a value of its own, to read its stop, keeps that
+// deadline less Margin. A bound a test has set to a value of its own, to read its stop, keeps that
 // value.
 func Of(bound *time.Duration) time.Duration {
 	mu.RLock()
@@ -72,7 +72,7 @@ func Of(bound *time.Duration) time.Duration {
 	if product, ok := registered[bound]; !ok || deadline.IsZero() || *bound != product {
 		return *bound
 	}
-	return time.Until(deadline) - margin
+	return time.Until(deadline) - Margin
 }
 
 // SetDeadline gives every registered bound no test has set the deadline end (Of). Only a test
