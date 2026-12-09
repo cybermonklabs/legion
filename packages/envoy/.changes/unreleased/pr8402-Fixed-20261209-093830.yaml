@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Added `internal/shellquote` and routed Envoy dispatch config, infra, and
+  dev-postgres shell quoting through it.
+time: 2026-12-09T09:38:30Z
+custom:
+  Issue: pr8402
