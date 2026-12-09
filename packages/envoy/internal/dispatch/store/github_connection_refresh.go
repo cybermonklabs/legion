@@ -32,8 +32,11 @@ const (
 // githubRefreshLease). Every other one waits, reading the row each githubRefreshPoll until the
 // claimant's outcome is committed or its claim lapses, and never spends the same refresh token.
 // The claimant holds no transaction and no database connection while it asks GitHub (provider),
-// and records the outcome in a statement conditioned on c's connection and token generations and
-// on its own claim, so an unlink or a revocation meanwhile defeats it:
+// and records the outcome in a statement conditioned on its own claim and on the connection still
+// being connected, so an unlink or a revocation meanwhile defeats it. Those two conditions hold
+// the connection at the generations of the claim: every write that moves a connection's
+// generations either clears its claim (an unlink, a new link, another refresh's outcome) or leaves
+// it not connected (a revocation), and only a write at c's generations claims it again:
 //
 //   - a new pair is sealed and written under the next token generation, its lifetimes counted from
 //     the database's time of the claim (the claimed connection's Now); where the connection moved
@@ -126,19 +129,19 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 
 // commitRefresh writes tokens, the pair GitHub rotated for claimed under claimant's claim, under
 // the next token generation, each lifetime counted from claimed.Now, the database's time of the
-// claim, where claimed's generations and the claim still stand; where they do not, it revokes the
-// new access token, which nothing will hold.
+// claim, where the claim still stands on a connected row (Refresh says why that row is still at
+// claimed's generations); where it does not, it revokes the new access token, which nothing will
+// hold.
 func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubConnection, claimant string, tokens githuboauth.Tokens, provider GitHubProvider) (GitHubConnection, error) {
 	access, refresh := s.sealTokens(githubConnectionOwner(claimed.ReaderKey), tokens)
 	principal := auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject}
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
 	defer cancel()
-	written, err := s.pool.Exec(record, `update github_connections set access_token = $6, refresh_token = $7,
-		access_expires_at = $8, refresh_expires_at = $9, token_generation = token_generation + 1,
+	written, err := s.pool.Exec(record, `update github_connections set access_token = $4, refresh_token = $5,
+		access_expires_at = $6, refresh_expires_at = $7, token_generation = token_generation + 1,
 		refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
-		where issuer = $1 and subject = $2 and connection_generation = $3 and token_generation = $4
-		and refresh_claimant = $5::uuid and state = 'connected'`,
-		claimed.Issuer, claimed.Subject, claimed.ConnectionGeneration, claimed.TokenGeneration, claimant,
+		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid and state = 'connected'`,
+		claimed.Issuer, claimed.Subject, claimant,
 		access, refresh, expiresAfter(claimed.Now, tokens.AccessExpiresIn), expiresAfter(claimed.Now, tokens.RefreshExpiresIn))
 	if err != nil {
 		// GitHub spent the old refresh token and Dispatch could not keep the new one: the pair is
@@ -156,17 +159,15 @@ func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubCon
 	return s.Get(record, principal)
 }
 
-// endRefresh makes claimed reconnect_required with no token, where claimed's generations and
-// claimant's claim still stand, because of cause, and answers the connection as it then stands with
-// cause.
+// endRefresh makes claimed reconnect_required with no token, where claimant's claim still stands on
+// a connected row, because of cause, and answers the connection as it then stands with cause.
 func (s *GitHubConnections) endRefresh(ctx context.Context, claimed GitHubConnection, claimant string, cause error) (GitHubConnection, error) {
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
 	defer cancel()
 	if _, err := s.pool.Exec(record, `update github_connections set state = 'reconnect_required', access_token = null,
 		refresh_token = null, refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
-		where issuer = $1 and subject = $2 and connection_generation = $3 and token_generation = $4
-		and refresh_claimant = $5::uuid and state = 'connected'`,
-		claimed.Issuer, claimed.Subject, claimed.ConnectionGeneration, claimed.TokenGeneration, claimant); err != nil {
+		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid and state = 'connected'`,
+		claimed.Issuer, claimed.Subject, claimant); err != nil {
 		return claimed, errors.Join(cause, fmt.Errorf("record that the GitHub connection needs reconnecting: %w", err))
 	}
 	next, err := s.Get(record, auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject})
