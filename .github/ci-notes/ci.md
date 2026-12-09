@@ -2093,8 +2093,7 @@ identify the cause or rule out a hang or cancellation.
 A runner the service stops hearing from may leave no finalised log.
 Read the service-written check run annotation to see whether GitHub reported a lost runner:
 ```bash
-check_run_url=$(gh api "repos/<owner>/<repo>/actions/jobs/<job id>" --jq .check_run_url)
-gh api "$check_run_url/annotations"
+gh api "repos/<owner>/<repo>/check-runs/<job id>/annotations"
 ```
 On 2026-11-10 that answered, for this job: "The hosted runner lost communication with the
 server. Anything in your workflow that terminates the runner process, starves it for

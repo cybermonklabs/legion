@@ -8,8 +8,7 @@ A runner the service stops hearing from may leave no finalised log, and the logs
 The check run's annotation is written by the service and not by the runner, so it can outlive the missing log:
 
 ```sh
-check_run_url=$(gh api "repos/<owner>/<repo>/actions/jobs/<job id>" --jq .check_run_url)
-gh api "$check_run_url/annotations"
+gh api "repos/<owner>/<repo>/check-runs/<job id>/annotations"
 ```
 
 When GitHub reports a lost runner, the response includes this annotation at `annotation_level: failure`:
