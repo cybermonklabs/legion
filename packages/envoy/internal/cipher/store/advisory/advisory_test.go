@@ -1,11 +1,5 @@
 package advisory
 
-//ci:reads packages/envoy/internal/cipher/**/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals, including storetest
-//ci:reads packages/envoy/cmd/cipherd/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/cmd/cipher/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/cmd/cipher-helper/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/internal/cipherclient/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-
 import (
 	"context"
 	"encoding/json"

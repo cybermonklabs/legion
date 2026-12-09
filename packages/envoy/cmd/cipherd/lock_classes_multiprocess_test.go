@@ -2,13 +2,6 @@
 
 package main
 
-//ci:reads packages/envoy/internal/cipher/enroll/serving.go legacyLockSQL checks the deployed serving lock statement in the archived release
-//ci:reads packages/envoy/internal/cipher/oauthstore/store.go legacyLockSQL checks the deployed launcher lock statement in the archived release
-//ci:reads packages/envoy/internal/cipher/requests/machine_state.go legacyLockSQL checks the deployed pending-names statement in the archived release
-//ci:reads packages/envoy/internal/cipher/store/*.go !**/*_test.go legacyLockSQL checks the archived release's migration, session, person and project expressions
-//ci:reads packages/envoy/internal/cipher/store/advisory/advisory.go legacyLockSQL reads the actual class expression when the merge base already uses the canonical registry
-//ci:reads packages/envoy/internal/cipher/store/storetest/storetest.go legacyLockSQL checks the archived release's actual bootstrap lock expression
-
 import (
 	"context"
 	"encoding/json"

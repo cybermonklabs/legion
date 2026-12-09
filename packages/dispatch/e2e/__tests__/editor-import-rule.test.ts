@@ -51,7 +51,6 @@ const REGIONS = [
   "features/refs/x.ts",
   "features/doc/logic/x.ts",
   "features/doc/ui/x.tsx",
-  "app.tsx",
   "features/refs/AgentName.tsx",
   "features/refs/SessionName.tsx",
   "features/refs/routes.ts",

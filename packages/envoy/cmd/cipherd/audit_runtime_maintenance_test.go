@@ -2,8 +2,6 @@
 
 package main
 
-//ci:builds packages/envoy ./internal/cipher/store ./internal/cipher/store/advisory runtimeTargetTests compiles named real-PostgreSQL target tests from each head/control source, not from the unmodified driver's imports
-
 import (
 	"bytes"
 	"context"

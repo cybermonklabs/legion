@@ -14,7 +14,6 @@ import {
   createRoutesFromElements,
   Link,
   matchRoutes,
-  Navigate,
   NavigationType,
   Route,
   useLocation,
@@ -29,54 +28,23 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
-import {
-  AgentArtifactPage,
-  AgentsPage,
-  AnswersPage,
-  BroadcastPage,
-  BroadcastsPage,
-  DeliveryPage,
-  DocumentPage,
-  IssuePage,
-  MachinePage,
-  MachinesPage,
-  PersonPage,
-  PipelinePage,
-  PrioritiesPage,
-  PriorityPage,
-  ProjectPage,
-  SettingsPage,
-} from "./app-lazy-pages";
-import {
-  AGENT_ARTIFACT_PATH,
-  AGENT_LIVE_PATH,
-  AGENT_WORKSPACE_PATH,
-  ANSWERS_PATH,
-  CREDENTIALS_PATH,
-  INBOX_PATH,
-  ISSUE_PATH,
-  MACHINE_LOGIN_PATH,
-  PERSON_PATH,
-} from "./app-route-paths";
+import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   type AgentWorkspace,
   hasPaneFocus,
   useAgentWorkspace,
 } from "./features/agent-view/agent-workspace";
 import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
-import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
+import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
-import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { buildInboxPath } from "./features/inbox/inbox-route";
-import { useInboxCount } from "./features/inbox/useInboxCount";
+import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -117,7 +85,6 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
-import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
@@ -133,10 +100,10 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
-import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
@@ -146,6 +113,8 @@ import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
+import { ROUTES } from "./route-data";
+import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -187,62 +156,21 @@ import {
 
 type ScreenHandle = { screen: BrowserScreen };
 
-/** The same route objects give the shell its page and give timing the route's name. */
+/**
+ * The router's routes, drawn from `ROUTES` (`route-data.ts`): one route for each path of each
+ * entry, drawing the entry's component (`ROUTE_COMPONENTS`, `route-table.tsx`) with the entry as
+ * `route`. The same route objects give the shell its page and give timing the route's name and,
+ * where the entry names one, the screen it times the visit as (`handle`).
+ */
 export const DASHBOARD_ROUTES = createRoutesFromElements(
-  <>
-    <Route
-      element={<InboxPage />}
-      handle={{ screen: "inbox" } satisfies ScreenHandle}
-      path={INBOX_PATH}
-    />
-    <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-    {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. Its screen is
-        the Inbox's, so its visit keeps the start the Inbox is timed from (`visitStart`). */}
-    <Route
-      element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
-      handle={{ screen: "inbox" } satisfies ScreenHandle}
-      path="/replies"
-    />
-    <Route element={<AgentsPage />} path="/agents" />
-    <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-    <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-    <Route
-      element={<LiveViewRoute />}
-      handle={{ screen: "live" } satisfies ScreenHandle}
-      path={AGENT_LIVE_PATH}
-    />
-    <Route
-      element={<LiveViewRoute />}
-      handle={{ screen: "live" } satisfies ScreenHandle}
-      path={AGENT_WORKSPACE_PATH}
-    />
-    <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-    <Route element={<MachinesPage />} path="/machines" />
-    <Route element={<MachinePage />} path="/machines/:machine" />
-    <Route
-      element={<IssuePage />}
-      handle={{ screen: "issue" } satisfies ScreenHandle}
-      path={ISSUE_PATH}
-    />
-    <Route element={<PrioritiesPage />} path="/priorities" />
-    <Route element={<PriorityPage />} path="/priorities/:id" />
-    <Route element={<ProjectPage />} path="/projects/:key" />
-    <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-    <Route element={<ProjectPage />} path="/projects/:key/issues" />
-    <Route element={<ProjectPage />} path="/projects/:key/documents" />
-    <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-    <Route
-      element={<InboxPage />}
-      handle={{ screen: "inbox" } satisfies ScreenHandle}
-      path={CREDENTIALS_PATH}
-    />
-    <Route element={<MachineLoginRoute />} path={MACHINE_LOGIN_PATH} />
-    <Route element={<SettingsPage />} path="/settings" />
-    <Route element={<DeliveryPage />} path="/delivery" />
-    <Route element={<PipelinePage />} path="/pipeline" />
-    <Route element={<PersonPage />} path={PERSON_PATH} />
-    <Route element={<NotFoundPage />} path="*" />
-  </>
+  ROUTES.flatMap((route) => {
+    const Page = ROUTE_COMPONENTS[route.id];
+    const handle =
+      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
+    return route.paths.map((path) => (
+      <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
+    ));
+  })
 );
 
 function IssuePageFallback(): ReactNode {
@@ -335,21 +263,6 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
         {children}
       </section>
     </main>
-  );
-}
-
-/**
- * The Inbox page: the header line, control bar, list and the row the reader is reading (`Inbox`).
- * From the reading column's width, and below it while the reader has a row open, it fills the
- * viewport (`useInboxFillsViewport`); otherwise the page scrolls as one document.
- */
-function InboxPage(): ReactNode {
-  useDocumentTitle("Inbox · Dispatch");
-  const fillsViewport = useInboxFillsViewport();
-  return (
-    <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      <Inbox header={{ kind: "page" }} />
-    </section>
   );
 }
 
@@ -586,6 +499,29 @@ function ShellProviders({
   );
 }
 
+/** The compact top bar's one count on one control: the work waiting on the reader and the
+ *  threads they have not read. On the Inbox page (`onInboxPage`) it stays plain text - the page
+ *  is the Inbox already, so there is nowhere for it to go - and elsewhere it links there. The
+ *  badge reads the number itself, so a fetch of it draws the badge again and not the shell. */
+function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
+  const { count, pending } = useDrawnInboxCount();
+  const counted = count !== undefined && count !== 0;
+  const label = counted ? `Inbox ${count}` : "Inbox";
+  const badge = {
+    className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
+      counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
+    }`,
+    "data-inbox-count-pending": pending || undefined,
+  };
+  return onInboxPage ? (
+    <span {...badge}>{label}</span>
+  ) : (
+    <Link {...badge} to="/">
+      {label}
+    </Link>
+  );
+}
+
 /**
  * The signed-in frame, in three named groups in this order:
  *
@@ -786,8 +722,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     })();
   }, [user.login, writePin]);
   const connection = useLiveSocketPill();
-  // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
-  // waiting on the reader plus the threads they have not read.
+  // This call holds the reads that the three elements drawing the Inbox number only read
+  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them and polls the credential list on
+  // every page: it stays in the shell, whatever else reads the number.
   const inboxCount = useInboxCount();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
@@ -1074,17 +1011,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     />
   );
 
-  // One count on one control: the work waiting on the reader and the threads they have not
-  // read, which the Inbox lists together now. On the Inbox page it stays plain text - the page
-  // is the Inbox already, so there is nowhere for it to go. The peek that opened the drawer
-  // from this bar stays beside it, without the count it used to carry. Until every read the
-  // count adds up has answered (`useInboxCount`) the control is drawn without a number.
-  const counted = inboxCount !== undefined && inboxCount !== 0;
-  const inboxLabel = counted ? `Inbox ${inboxCount}` : "Inbox";
-  const inboxBadgeClass = `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
-    counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
-  }`;
-
   return (
     <ShellProviders
       agentWorkspace={workspace.navigation}
@@ -1154,7 +1080,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               </Link>
               <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
                 {routeIsInbox(location.pathname) ? (
-                  <span className={inboxBadgeClass}>{inboxLabel}</span>
+                  <CompactInboxBadge onInboxPage />
                 ) : (
                   <>
                     <button
@@ -1165,9 +1091,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     >
                       Peek
                     </button>
-                    <Link className={inboxBadgeClass} to="/">
-                      {inboxLabel}
-                    </Link>
+                    <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
                 {unreadReplies === 0 ? null : (
@@ -1336,6 +1260,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           />
         ) : null}
         <RefPreviewHost surface="reference-hover-card" />
+        <SelectedWordsBar />
       </div>
     </ShellProviders>
   );

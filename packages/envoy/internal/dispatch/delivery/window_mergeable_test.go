@@ -36,7 +36,7 @@ func TestAPullRequestGitHubAnswersConflictingHoldsNothing(t *testing.T) {
 		pull["mergeable"] = mergeable
 		return pull
 	}
-	// pass runs a complete pass in which the search answers #61 MERGEABLE at its head and high
+	// pass runs a complete pass in which the list answers #61 MERGEABLE at its head and high
 	// (none where it is nil), and a REST read of #60, which only a repair of its head row makes,
 	// answers rest where it is not nil.
 	pass := func(step string, high, rest map[string]any) {
@@ -71,7 +71,7 @@ func TestAPullRequestGitHubAnswersConflictingHoldsNothing(t *testing.T) {
 		requireVerdicts(t, step.name, windowVerdicts(t, ctx, r.pool), free)
 	}
 
-	// The search leaves #60 out, so the pass reads it directly, as a retained approval, and an
+	// The list leaves #60 out, so the pass reads it directly, as a retained approval, and an
 	// event reaches #60's facts while GitHub answers that read MERGEABLE.
 	var fenced atomic.Bool
 	fake.mu.Lock()
