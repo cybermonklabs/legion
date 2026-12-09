@@ -27,7 +27,7 @@ func evidenceRow(t *testing.T, kind Kind, grantID string, detail, facts json.Raw
 	if grantID != "" {
 		fields[SegmentGrantID] = quote(grantID)
 	}
-	return streamFixture(t, memoryFixture(t, fields, piece, 4), Redactor{}, 64<<10, 0)
+	return streamFixture(t, memoryFixture(t, fields, piece, 4), 64<<10, 0)
 }
 
 // scanWithCapture is the scan of a document of no row with an evidence capture begun at its root:

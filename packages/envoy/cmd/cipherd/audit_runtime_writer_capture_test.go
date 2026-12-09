@@ -500,16 +500,21 @@ func writerMissingClaims(corpus writerCorpus, catalog []writerCatalogRow) []writ
 }
 
 // writerRelease is one release capture as the head is compared with it: its cases by name and the
-// catalog variants it holds, which its inventory names or its own capture claims.
+// catalog variants it holds, which its inventory names or its own capture claims. view is the
+// release's cases as the comparison reads them, by the capture's own places: the captured cases,
+// or under the approved exception their comparison views (exempt), and omitted is each view's
+// omitted rows.
 type writerRelease struct {
-	name   string
-	corpus writerCorpus
-	cases  map[string]int
-	holds  map[writerCatalogRow]bool
+	name    string
+	corpus  writerCorpus
+	cases   map[string]int
+	holds   map[writerCatalogRow]bool
+	view    []writerCaptureCase
+	omitted [][]writerOmission
 }
 
 func newWriterRelease(name string, corpus writerCorpus) writerRelease {
-	r := writerRelease{name: name, corpus: corpus, cases: map[string]int{}, holds: map[writerCatalogRow]bool{}}
+	r := writerRelease{name: name, corpus: corpus, cases: map[string]int{}, holds: map[writerCatalogRow]bool{}, view: corpus.Cases}
 	if corpus.Inventory != nil {
 		for _, row := range corpus.Inventory.Rows {
 			r.holds[row] = true
@@ -540,6 +545,109 @@ func (r writerRelease) held(row writerCapturedRow) bool {
 	return true
 }
 
+// The approved exception historical-cancelled-not-pending: after a pending request is cancelled,
+// the judge that was already considering it may log one no-op request.judged row. A release that
+// wrote it is compared without it, and a head that writes it fails. It applies only while the head
+// catalog does not name writerExemptEntry; while the catalog names it, the comparison is the one
+// without it. A row is recognized from its captured fields, never from its claims (writerExempt),
+// and a release row is left out of the release's comparison view alone (writerRelease.exempt).
+const writerExemptRule = "historical-cancelled-not-pending"
+
+// writerExemptEntry is the head catalog entry whose presence switches the approved exception off.
+var writerExemptEntry = writerCatalogRow{Kind: "request.judged", Site: "requests.Machine.LogJudged", Variant: "with not_pending"}
+
+// writerExemptKeys are the exact detail keys of a row the approved exception recognizes.
+var writerExemptKeys = []string{"asked", "checks", "model", "not_pending", "priced", "reason", "verdict"}
+
+// writerExemptApplies reports whether the approved exception applies under the head's catalog.
+func writerExemptApplies(catalog []writerCatalogRow) bool {
+	return !slices.Contains(catalog, writerExemptEntry)
+}
+
+// writerExempt reports whether row j of one raw captured case is the row the approved exception
+// recognizes: kind request.judged and site requests.Machine.LogJudged; a detail of exactly
+// writerExemptKeys whose asked is the JSON boolean false, whose not_pending is a non-empty JSON
+// string and whose verdict is the JSON string "not pending"; and an earlier request.cancelled row
+// of the same raw case with the same non-empty request_id. An expiry, an expired judge hold and a
+// cancellation in another case are no such cancellation.
+func writerExempt(rows []writerCapturedRow, j int) bool {
+	row := rows[j]
+	if row.Kind != writerExemptEntry.Kind || row.Site != writerExemptEntry.Site || row.RequestID == "" {
+		return false
+	}
+	var detail map[string]json.RawMessage
+	if json.Unmarshal(row.Detail, &detail) != nil || len(detail) != len(writerExemptKeys) {
+		return false
+	}
+	for _, key := range writerExemptKeys {
+		if _, ok := detail[key]; !ok {
+			return false
+		}
+	}
+	value := func(key string) any {
+		var v any
+		if json.Unmarshal(detail[key], &v) != nil {
+			return nil
+		}
+		return v
+	}
+	asked, isBool := value("asked").(bool)
+	notPending, _ := value("not_pending").(string)
+	verdict, _ := value("verdict").(string)
+	return isBool && !asked && notPending != "" && verdict == "not pending" &&
+		slices.ContainsFunc(rows[:j], func(earlier writerCapturedRow) bool {
+			return earlier.Kind == "request.cancelled" && earlier.RequestID == row.RequestID
+		})
+}
+
+// writerOmission is one release row that the approved exception leaves out of that release's
+// comparison view: its release, its case, its zero-based index in the release's original captured
+// case, and the rule.
+type writerOmission struct {
+	Release     string `json:"release"`
+	Case        string `json:"case"`
+	OriginalRow int    `json:"original_release_row"`
+	Rule        string `json:"rule"`
+}
+
+// writerRowClaims is every claim of rows in row order, repetitions included, as a case holds them.
+func writerRowClaims(rows []writerCapturedRow) []writerCatalogRow {
+	claims := []writerCatalogRow{}
+	for _, row := range rows {
+		claims = append(claims, row.Claims...)
+	}
+	return claims
+}
+
+// exempt is r compared under the approved exception. Each case that holds a row writerExempt
+// recognizes in that raw case is read, in the comparison, as a view without those rows: the
+// retained rows unchanged and in order, Claims the retained rows' claims in row order,
+// repetitions included, and every other field the case's own. Every other case is its captured
+// case. The capture, the cases' places and the variants the release holds, from its original
+// inventory and original claims, stay as they are.
+func (r writerRelease) exempt() writerRelease {
+	r.view = slices.Clone(r.corpus.Cases)
+	r.omitted = make([][]writerOmission, len(r.view))
+	for i, c := range r.corpus.Cases {
+		for j := range c.Rows {
+			if writerExempt(c.Rows, j) {
+				r.omitted[i] = append(r.omitted[i], writerOmission{Release: r.name, Case: c.Name, OriginalRow: j, Rule: writerExemptRule})
+			}
+		}
+		if r.omitted[i] == nil {
+			continue
+		}
+		kept := make([]writerCapturedRow, 0, len(c.Rows)-len(r.omitted[i]))
+		for j, row := range c.Rows {
+			if !slices.ContainsFunc(r.omitted[i], func(o writerOmission) bool { return o.OriginalRow == j }) {
+				kept = append(kept, row)
+			}
+		}
+		r.view[i].Rows, r.view[i].Claims = kept, writerRowClaims(kept)
+	}
+	return r
+}
+
 // refusalBefore is the release's refusal of a step of flow run that the head wrote at or before
 // its case at, or nil.
 func (r writerRelease) refusalBefore(run string, at int, order map[string]int) *writerResponse {
@@ -553,32 +661,39 @@ func (r writerRelease) refusalBefore(run string, at int, order map[string]int) *
 
 // writerReleaseRows is one release's part of one head case, as evidence records it: the head rows
 // it holds and those it does not, each unheld row it pairs with a release row of the same kind and
-// site and leaves out, whether its capture lacks the case, and its refusal.
+// site and leaves out, whether its capture lacks the case, its refusal, and the rows the approved
+// exception omits from its comparison view. No head row is ever omitted, so each head row index is
+// the row's original one; a release row index is a comparison-view index in Paired and an original
+// one in Omitted.
 type writerReleaseRows struct {
-	Held   []int    `json:"held"`
-	Unheld []int    `json:"unheld"`
-	Paired [][2]int `json:"paired"`
+	Held   []int `json:"held_original_head_rows"`
+	Unheld []int `json:"unheld_original_head_rows"`
+	// Paired holds each pair of an original head row and a comparison-view release row.
+	Paired [][2]int `json:"paired_original_head_view_release_rows"`
 	Lacks  bool     `json:"lacks_case,omitempty"`
 	// Refusal is the release's refusal of this step, or for a case it lacks, of the earlier step
 	// of the same flow that ended it.
 	Refusal *writerResponse `json:"refusal,omitempty"`
+	// Omitted is each row of the release's case that the approved exception leaves out of its
+	// comparison view.
+	Omitted []writerOmission `json:"omitted,omitempty"`
 	// Problem fails the case, Unknown leaves it unjudged, and Alignment fails it unless the
 	// whole-case rule holds.
 	Problem   string `json:"problem,omitempty"`
 	Unknown   string `json:"unknown,omitempty"`
 	Alignment string `json:"alignment,omitempty"`
-	// aligned is the release row each held head row aligns with (writerAlign); nil when no
-	// alignment exists.
+	// aligned is the comparison-view release row each held head row aligns with (writerAlign);
+	// nil when no alignment exists.
 	aligned map[int]int
 }
 
-// rows is the release's part of hc, the head's case at place at, and the release's own case.
-// Under a stand-in inventory, a head row the release does not hold leaves nothing out and makes the
-// comparison UNKNOWN, in a case the release lacks as in one it has. Under its own inventory, the
-// release's rows align with the head's in order (writerAlign): each held head row takes one, and
-// each other head row pairs with one of its kind and site, which both leave out, or takes none. A
-// release may lack the case only when it holds none of its head rows and refused an earlier or the
-// same step of the case's flow.
+// rows is the release's part of hc, the head's case at place at, and the release's own case as the
+// comparison reads it (writerRelease.view). Under a stand-in inventory, a head row the release does
+// not hold leaves nothing out and makes the comparison UNKNOWN, in a case the release lacks as in
+// one it has. Under its own inventory, the release's rows align with the head's in order
+// (writerAlign): each held head row takes one, and each other head row pairs with one of its kind
+// and site, which both leave out, or takes none. A release may lack the case only when it holds
+// none of its head rows and refused an earlier or the same step of the case's flow.
 func (r writerRelease) rows(hc writerCaptureCase, at int, order map[string]int) (*writerReleaseRows, *writerCaptureCase) {
 	part := &writerReleaseRows{Held: []int{}, Unheld: []int{}, Paired: [][2]int{}}
 	held := make([]bool, len(hc.Rows))
@@ -596,7 +711,7 @@ func (r writerRelease) rows(hc writerCaptureCase, at int, order map[string]int) 
 		if r.corpus.Inventory != nil {
 			origin = r.corpus.Inventory.Origin
 		}
-		standIn = fmt.Sprintf("the release holds none of head rows %v, and its %s stand-in inventory leaves no row out", part.Unheld, origin)
+		standIn = fmt.Sprintf("the release holds none of original head rows %v, and its %s stand-in inventory leaves no row out", part.Unheld, origin)
 	}
 	i, ok := r.cases[hc.Name]
 	if !ok {
@@ -612,15 +727,18 @@ func (r writerRelease) rows(hc writerCaptureCase, at int, order map[string]int) 
 		}
 		return part, nil
 	}
-	c := &r.corpus.Cases[i]
+	c := &r.view[i]
 	part.Refusal = c.Refusal
+	if r.omitted != nil {
+		part.Omitted = r.omitted[i]
+	}
 	if standIn != "" {
 		part.Unknown = standIn
 		return part, c
 	}
 	aligned, paired, ok := writerAlign(hc.Rows, held, c.Rows)
 	if !ok {
-		part.Alignment = fmt.Sprintf("the release's %d rows do not align in order with head rows %v, which it holds and which take one row each, and head rows %v, which pair with a row of their kind and site or take none", len(c.Rows), part.Held, part.Unheld)
+		part.Alignment = fmt.Sprintf("the release's %d comparison-view rows do not align in order with original head rows %v, which it holds and which take one row each, and original head rows %v, which pair with a row of their kind and site or take none", len(c.Rows), part.Held, part.Unheld)
 		return part, c
 	}
 	part.aligned, part.Paired = aligned, paired
@@ -634,7 +752,7 @@ func (r writerRelease) rows(hc writerCaptureCase, at int, order map[string]int) 
 // pairs when the rest still align, so it pairs with the earliest row of its kind and site that no
 // earlier held row takes and no later held row needs. No value is read: a held row that changed
 // stays aligned with the row it takes, and fails there. aligned maps each held head row to its
-// release row; ok is false when no alignment exists.
+// release row; ok is false when no alignment exists. The release rows are a comparison view.
 func writerAlign(head []writerCapturedRow, held []bool, release []writerCapturedRow) (aligned map[int]int, paired [][2]int, ok bool) {
 	n, m := len(head), len(release)
 	// rest[j][k] reports whether head rows j.. align with release rows k..
@@ -674,7 +792,8 @@ func writerAlign(head []writerCapturedRow, held []bool, release []writerCaptured
 }
 
 // writerCaseVerdict is the comparison of one head case with both releases. Shared names the
-// release whose rows equal, together, the head rows both releases hold.
+// release whose rows equal, together, the head rows both releases hold, and Guard is each
+// original head row that the approved exception's head-row guard rejects.
 type writerCaseVerdict struct {
 	Case     string
 	Status   auditStatus
@@ -682,18 +801,25 @@ type writerCaseVerdict struct {
 	Base     *writerReleaseRows
 	Previous *writerReleaseRows
 	Shared   string
+	Guard    []int
 }
 
 // writerCompare compares each head case with the case of the same name in base and previous
 // (writerCompareCase), and answers, as "<release>/<case>", each release case the head never wrote.
-func writerCompare(head writerCorpus, base, previous writerRelease) ([]writerCaseVerdict, []string) {
+// While the head's catalog does not name writerExemptEntry, the approved exception applies: the
+// head is compared with each release's comparison views (writerRelease.exempt).
+func writerCompare(head writerCorpus, base, previous writerRelease, catalog []writerCatalogRow) ([]writerCaseVerdict, []string) {
+	exempt := writerExemptApplies(catalog)
+	if exempt {
+		base, previous = base.exempt(), previous.exempt()
+	}
 	order := map[string]int{}
 	for i, c := range head.Cases {
 		order[c.Name] = i
 	}
 	verdicts := make([]writerCaseVerdict, 0, len(head.Cases))
 	for i, hc := range head.Cases {
-		verdicts = append(verdicts, writerCompareCase(hc, i, order, base, previous))
+		verdicts = append(verdicts, writerCompareCase(hc, i, order, base, previous, exempt))
 	}
 	var extra []string
 	for _, r := range []writerRelease{base, previous} {
@@ -710,8 +836,10 @@ func writerCompare(head writerCorpus, base, previous writerRelease) ([]writerCas
 // releases hold whole keeps the whole-case rule: it equals one release's case. Otherwise a head
 // row that one release alone holds equals its aligned row there, and the head rows both hold equal,
 // together, their aligned rows of one release, the same one for the whole case. A head row that no
-// release holds is left to closed-source-catalog.
-func writerCompareCase(hc writerCaptureCase, at int, order map[string]int, base, previous writerRelease) writerCaseVerdict {
+// release holds is left to closed-source-catalog. Under the approved exception (exempt), a head row
+// that writerExempt recognizes in hc fails the case first, by its original index, before any
+// stand-in UNKNOWN, alignment or whole-case rule; the releases' cases are their comparison views.
+func writerCompareCase(hc writerCaptureCase, at int, order map[string]int, base, previous writerRelease, exempt bool) writerCaseVerdict {
 	releases := [2]writerRelease{base, previous}
 	var parts [2]*writerReleaseRows
 	var cases [2]*writerCaptureCase
@@ -722,6 +850,16 @@ func writerCompareCase(hc writerCaptureCase, at int, order map[string]int, base,
 	fail := func(why string) writerCaseVerdict {
 		v.Status, v.Why = auditFail, why
 		return v
+	}
+	if exempt {
+		for j := range hc.Rows {
+			if writerExempt(hc.Rows, j) {
+				v.Guard = append(v.Guard, j)
+			}
+		}
+		if len(v.Guard) > 0 {
+			return fail(fmt.Sprintf("original head rows %v satisfy %s, which omits rows from release comparison views only, never from the head", v.Guard, writerExemptRule))
+		}
 	}
 	var problems, unknowns []string
 	for k, part := range parts {
@@ -746,7 +884,7 @@ func writerCompareCase(hc writerCaptureCase, at int, order map[string]int, base,
 		case writerSameCase(hc, *cases[1]):
 			v.Shared = releases[1].name
 		default:
-			return fail("both releases hold the whole case, and it equals neither release's case")
+			return fail("both releases hold the whole case, and it equals neither release's comparison-view case")
 		}
 		v.Status = auditPass
 		return v
@@ -767,9 +905,9 @@ func writerCompareCase(hc writerCaptureCase, at int, order map[string]int, base,
 		case b && p:
 			both = append(both, j)
 		case b && !same(0, j):
-			problems = append(problems, fmt.Sprintf("head row %d differs from its aligned row of %s, the one release that holds it", j, releases[0].name))
+			problems = append(problems, fmt.Sprintf("original head row %d differs from comparison-view row %d of %s, the one release that holds it", j, parts[0].aligned[j], releases[0].name))
 		case p && !same(1, j):
-			problems = append(problems, fmt.Sprintf("head row %d differs from its aligned row of %s, the one release that holds it", j, releases[1].name))
+			problems = append(problems, fmt.Sprintf("original head row %d differs from comparison-view row %d of %s, the one release that holds it", j, parts[1].aligned[j], releases[1].name))
 		}
 	}
 	if len(problems) > 0 {
@@ -790,7 +928,7 @@ func writerCompareCase(hc writerCaptureCase, at int, order map[string]int, base,
 		case all(1):
 			v.Shared = releases[1].name
 		default:
-			return fail(fmt.Sprintf("head rows %v, which both releases hold, equal the aligned rows of neither release", both))
+			return fail(fmt.Sprintf("original head rows %v, which both releases hold, equal the aligned comparison-view rows of neither release", both))
 		}
 	}
 	v.Status = auditPass
@@ -815,6 +953,243 @@ func writerHeldCaseToRemove(head, base writerCorpus, catalog []writerCatalogRow)
 		}
 	}
 	return ""
+}
+
+// The approved exception's controls run on private copies of the real base and previous captures
+// of this case: the requester cancels a pending request while its judge waits on a Dispatch
+// lookup, and the judge then logs the no-op row the exception omits.
+const (
+	writerExemptRun  = "writer-judged-not-pending"
+	writerExemptCase = "request-judged/not-pending"
+)
+
+// writerExemptSource is corpus's real case of that cancellation, or why it cannot supply the
+// controls: it must be a case of writerExemptRun whose three rows end in the row the approved
+// exception recognizes, after row 1, the cancellation of its request.
+func writerExemptSource(corpus writerCorpus) (writerCaptureCase, error) {
+	i := slices.IndexFunc(corpus.Cases, func(c writerCaptureCase) bool { return c.Name == writerExemptCase })
+	if i < 0 {
+		return writerCaptureCase{}, fmt.Errorf("the capture holds no case %s", writerExemptCase)
+	}
+	c := corpus.Cases[i]
+	if c.Run != writerExemptRun || len(c.Rows) != 3 || c.Rows[1].Kind != "request.cancelled" || c.Rows[1].RequestID != c.Rows[2].RequestID || !writerExempt(c.Rows, 2) {
+		return c, fmt.Errorf("its case %s is no case of %s of three rows whose original row 2, which %s recognizes, follows original row 1, its request's cancellation", writerExemptCase, writerExemptRun, writerExemptRule)
+	}
+	return c, nil
+}
+
+// writerExemptOutcome is a control's comparison of the case: its status, each release row the
+// approved exception omitted, by its original index, and each original head row the head-row
+// guard rejected.
+type writerExemptOutcome struct {
+	Status  auditStatus      `json:"status"`
+	Omitted []writerOmission `json:"omitted"`
+	Guard   []int            `json:"head_guard_original_rows,omitempty"`
+}
+
+// writerExemptResult is one named control's required and observed outcome. Why is the
+// comparison's own reason, or why the real captures cannot supply the control's inputs.
+type writerExemptResult struct {
+	Control  string
+	Expected writerExemptOutcome
+	Actual   writerExemptOutcome
+	Why      string
+}
+
+// ok reports whether the control observed its required status for its own cause. Missing inputs,
+// another status, UNKNOWN, or the status for another cause, fail the control.
+func (r writerExemptResult) ok() bool {
+	return r.Actual.Status == r.Expected.Status && slices.Equal(r.Actual.Omitted, r.Expected.Omitted) && slices.Equal(r.Actual.Guard, r.Expected.Guard)
+}
+
+// writerExemptInputs is one control's private copies of the comparator's inputs: the head's case,
+// both release captures and the head catalog.
+type writerExemptInputs struct {
+	head           writerCaptureCase
+	base, previous writerCorpus
+	catalog        []writerCatalogRow
+}
+
+// releases changes both release copies alike: change takes a copy of a release's cases, holding a
+// copy of the cancellation case's rows, and that case's place, and answers the cases to compare.
+func (in *writerExemptInputs) releases(change func(cases []writerCaptureCase, at int) []writerCaptureCase) {
+	for _, corpus := range []*writerCorpus{&in.base, &in.previous} {
+		cases := slices.Clone(corpus.Cases)
+		at := slices.IndexFunc(cases, func(c writerCaptureCase) bool { return c.Name == writerExemptCase })
+		cases[at].Rows = slices.Clone(cases[at].Rows)
+		corpus.Cases = change(cases, at)
+	}
+}
+
+// judged changes row 2 of both releases' cancellation case, the row the exception recognizes.
+func (in *writerExemptInputs) judged(change func(row *writerCapturedRow)) {
+	in.releases(func(cases []writerCaptureCase, at int) []writerCaptureCase {
+		change(&cases[at].Rows[2])
+		return cases
+	})
+}
+
+// detail changes the detail of row 2 of both releases' cancellation case. writerExemptSource
+// parsed that detail as an object, and an object of raw JSON values always encodes.
+func (in *writerExemptInputs) detail(change func(detail map[string]json.RawMessage)) {
+	in.judged(func(row *writerCapturedRow) {
+		var detail map[string]json.RawMessage
+		_ = json.Unmarshal(row.Detail, &detail)
+		change(detail)
+		row.Detail, _ = json.Marshal(detail)
+	})
+}
+
+// cancellation changes row 1, the cancellation, of both releases' case and of the head, which
+// retains it.
+func (in *writerExemptInputs) cancellation(change func(row *writerCapturedRow)) {
+	in.releases(func(cases []writerCaptureCase, at int) []writerCaptureCase {
+		change(&cases[at].Rows[1])
+		return cases
+	})
+	change(&in.head.Rows[1])
+}
+
+// headRows makes rows the head's case, with their claims.
+func (in *writerExemptInputs) headRows(rows ...writerCapturedRow) {
+	in.head.Rows, in.head.Claims = rows, writerRowClaims(rows)
+}
+
+// writerExemptControls are the approved exception's named controls. Each starts from the positive
+// twin: both release cases as captured, and a head case of base's rows 0 and 1 with their claims,
+// compared with the exception on. Each other control changes only what its name says. A predicate
+// condition is changed in both releases' row 2, so that a matching other release cannot hide it,
+// and also in the head's row where the head retains the row it changes, so that omitting the
+// changed release row by mistake would make the case pass. want is the comparison status the
+// control requires; omitted reports whether each release's view must omit its row 2, and guard is
+// each original head row the head-row guard must reject.
+var writerExemptControls = []struct {
+	name    string
+	want    auditStatus
+	omitted bool
+	guard   []int
+	change  func(in *writerExemptInputs)
+}{
+	{"positive-twin", auditPass, true, nil, func(*writerExemptInputs) {}},
+	{"catalog-names-not-pending", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.catalog = append(slices.Clone(in.catalog), writerExemptEntry)
+	}},
+	{"head-writes-exempt-row", auditFail, true, []int{2}, func(in *writerExemptInputs) {
+		source, _ := writerExemptSource(in.base)
+		in.headRows(in.head.Rows[0], in.head.Rows[1], source.Rows[2])
+	}},
+	{"wrong-kind", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.judged(func(row *writerCapturedRow) { row.Kind = "request.denied" })
+	}},
+	{"wrong-site", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.judged(func(row *writerCapturedRow) { row.Site = "requests.Machine.applyDecisionAttempt" })
+	}},
+	{"asked-true", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.detail(func(d map[string]json.RawMessage) { d["asked"] = json.RawMessage(`true`) })
+	}},
+	{"another-verdict", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.detail(func(d map[string]json.RawMessage) { d["verdict"] = json.RawMessage(`"refused"`) })
+	}},
+	{"extra-detail-key", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.detail(func(d map[string]json.RawMessage) { d["applied"] = json.RawMessage(`false`) })
+	}},
+	{"missing-detail-key", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.detail(func(d map[string]json.RawMessage) { delete(d, "checks") })
+	}},
+	{"not-pending-absent", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.detail(func(d map[string]json.RawMessage) { delete(d, "not_pending") })
+	}},
+	{"not-pending-empty", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.detail(func(d map[string]json.RawMessage) { d["not_pending"] = json.RawMessage(`""`) })
+	}},
+	{"not-pending-not-string", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.detail(func(d map[string]json.RawMessage) { d["not_pending"] = json.RawMessage(`true`) })
+	}},
+	{"no-earlier-cancellation", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.releases(func(cases []writerCaptureCase, at int) []writerCaptureCase {
+			c := &cases[at]
+			c.Rows = slices.Delete(c.Rows, 1, 2)
+			c.Claims = writerRowClaims(c.Rows)
+			return cases
+		})
+		in.headRows(in.head.Rows[0])
+	}},
+	{"cancellation-only-later", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.releases(func(cases []writerCaptureCase, at int) []writerCaptureCase {
+			c := &cases[at]
+			c.Rows = []writerCapturedRow{c.Rows[0], c.Rows[2], c.Rows[1]}
+			c.Claims = writerRowClaims(c.Rows)
+			return cases
+		})
+	}},
+	// The cancellation moves to a case of its own just before the compared one, in both releases.
+	{"cancellation-only-in-earlier-case", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.releases(func(cases []writerCaptureCase, at int) []writerCaptureCase {
+			earlier := cases[at]
+			earlier.Name = writerExemptCase + "/earlier-cancellation"
+			earlier.Rows = []writerCapturedRow{cases[at].Rows[1]}
+			earlier.Claims = writerRowClaims(earlier.Rows)
+			c := &cases[at]
+			c.Rows = slices.Delete(c.Rows, 1, 2)
+			c.Claims = writerRowClaims(c.Rows)
+			return slices.Insert(cases, at, earlier)
+		})
+		in.headRows(in.head.Rows[0])
+	}},
+	{"another-request-id", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.judged(func(row *writerCapturedRow) { row.RequestID += "/another" })
+	}},
+	{"empty-request-id", auditFail, false, nil, func(in *writerExemptInputs) {
+		in.judged(func(row *writerCapturedRow) { row.RequestID = "" })
+		in.cancellation(func(row *writerCapturedRow) { row.RequestID = "" })
+	}},
+	// The head drops row 1, its cancellation: the exception still omits each release's row 2, and
+	// the retained rows or their count fail.
+	{"non-exempt-head-row-removed", auditFail, true, nil, func(in *writerExemptInputs) {
+		in.headRows(in.head.Rows[0])
+	}},
+}
+
+// writerExemptControlResults runs each of writerExemptControls through the head's own comparison
+// (writerCompare), on private copies of the real base and previous captures and of the head's
+// catalog without writerExemptEntry, and answers what each observed. The captures stay unchanged.
+// These are controls of the comparator, never a comparison of the head's corpus.
+func writerExemptControlResults(base, previous writerCorpus, catalog []writerCatalogRow) []writerExemptResult {
+	on := slices.DeleteFunc(slices.Clone(catalog), func(row writerCatalogRow) bool { return row == writerExemptEntry })
+	var missing []string
+	for _, release := range []struct {
+		name   string
+		corpus writerCorpus
+	}{{"base", base}, {"previous", previous}} {
+		if _, err := writerExemptSource(release.corpus); err != nil {
+			missing = append(missing, release.name+": "+err.Error())
+		}
+	}
+	source, _ := writerExemptSource(base)
+	results := make([]writerExemptResult, 0, len(writerExemptControls))
+	for _, control := range writerExemptControls {
+		r := writerExemptResult{Control: control.name, Expected: writerExemptOutcome{Status: control.want, Omitted: []writerOmission{}, Guard: control.guard}}
+		if control.omitted {
+			for _, release := range []string{"base", "previous"} {
+				r.Expected.Omitted = append(r.Expected.Omitted, writerOmission{Release: release, Case: writerExemptCase, OriginalRow: 2, Rule: writerExemptRule})
+			}
+		}
+		if len(missing) > 0 {
+			r.Actual = writerExemptOutcome{Status: auditUnknown, Omitted: []writerOmission{}}
+			r.Why = strings.Join(missing, "; ")
+			results = append(results, r)
+			continue
+		}
+		in := writerExemptInputs{head: source, base: base, previous: previous, catalog: on}
+		in.headRows(slices.Clone(source.Rows[:2])...)
+		control.change(&in)
+		verdicts, _ := writerCompare(writerCorpus{Cases: []writerCaptureCase{in.head}}, newWriterRelease("base", in.base), newWriterRelease("previous", in.previous), in.catalog)
+		v := verdicts[0]
+		omitted := append(append([]writerOmission{}, v.Base.Omitted...), v.Previous.Omitted...)
+		r.Actual, r.Why = writerExemptOutcome{Status: v.Status, Omitted: omitted, Guard: v.Guard}, v.Why
+		results = append(results, r)
+	}
+	return results
 }
 
 func TestAuditWriterNormalizationPreservesJSONDistinctions(t *testing.T) {

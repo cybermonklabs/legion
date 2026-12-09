@@ -10,7 +10,7 @@
  }
  
  // NewArchive returns the archive in gcs's bucket.
-@@ -228,6 +229,7 @@
+@@ -225,6 +226,7 @@
  				return err
  			}
  			part++
@@ -20,8 +20,8 @@
  		if done {
 --- a/packages/envoy/internal/cipher/auditexport/export.go
 +++ b/packages/envoy/internal/cipher/auditexport/export.go
-@@ -157,6 +157,9 @@
- 		return nil, errors.New("audit exporter: a pool, an archive and a row source are required")
+@@ -164,6 +164,9 @@
+ 		return nil, errors.New("audit exporter: a pool, an archive, a row source and a run source are required")
  	}
  	log := cfg.Log
 +	cfg.Archive.afterPart = func(c audit.Cursor) {

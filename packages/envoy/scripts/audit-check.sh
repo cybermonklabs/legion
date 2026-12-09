@@ -8,11 +8,12 @@ usage() {
 	cat <<'EOF'
 usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-only]
                            [--integration-base SHA] [--checks CHECK[,CHECK...]]
+                           [--part PART, with --checks c-reader-resources alone]
        audit-check.sh maintenance|locks|schema|judged|writer|redaction|facts|backfill|generation-lock|partitions|export|export-large|reader-resources
                       --binaries DIR --driver FILE --out DIR
                       [--control-manifest FILE] [--previous-broker FILE]
                       [--writer-catalog FILE] [--compat-base FILE] [--compat-previous FILE]
-                      [--capture-baseline DIR]
+                      [--capture-baseline DIR] [--part PART, reader-resources alone]
        audit-check.sh architecture --binaries DIR --out DIR
                       [--driver FILE] [--control-manifest FILE] [--previous-broker FILE]
 
@@ -55,6 +56,14 @@ connections, judged), each one head run of the unchanged driver with its own pro
 terminal event and scenario-complete. A property is FAIL when any group that lists it
 failed it, PASS only when every such group passed it, and UNKNOWN otherwise; its controls
 run only after every head property passed.
+--part PART, one of fixtures-a, fixtures-b, fixtures-c and lifecycle, runs reader-resources
+in parts on runners of their own: build --checks c-reader-resources --part PART makes only
+that part's controls and names the part in its head manifest, and reader-resources --part
+PART runs that part's whole head groups, then its controls, and takes only a build of that
+part. Without --part, build and reader-resources make and run every group and every control
+in one run, and reader-resources takes only a full build. Each c-reader-resources control is
+in exactly one part, whose head groups list every property it declares but
+seed-fault-observed; a build that makes those controls refuses any other allocation.
 Exit 0: head properties and causal controls passed; 1: failure; 2: usage; 3: unjudged.
 Full builds, real-process scenarios and controls run in CI, not an issue pod.
 EOF
@@ -95,6 +104,148 @@ aggregate_status() { # <status>...
 		case "$status" in FAIL) echo FAIL; return ;; PASS) ;; *) result=UNKNOWN ;; esac
 	done
 	echo "$result"
+}
+
+# group_properties prints the union of the groups' property lists, comma-separated: each property
+# once, in the order it first appears.
+group_properties() { # <name>=<properties>...
+	local group property joined=""
+	local -a listed
+	local -A seen=()
+	for group in "$@"; do
+		IFS=, read -r -a listed <<<"${group#*=}"
+		for property in "${listed[@]}"; do
+			[[ -z "${seen[$property]:-}" ]] || continue
+			seen[$property]=1
+			joined="${joined:+$joined,}$property"
+		done
+	done
+	printf '%s\n' "$joined"
+}
+
+# reader_groups prints the reader-resources head groups, `<name>=<properties>` one per line, in the
+# order a run runs them. The 19 full 60-second export rounds of the head do not fit one child, so
+# each family runs as a head group of its own (TestAuditResourceGroupsRunOneFamilyEach).
+reader_groups() {
+	printf '%s\n' \
+		fixtures=container-isolation,native-piece-bound,rss-delta,replay-reference-bytes,rewind-same-portal,one-selection-per-row,continuity-check,no-source-during-output,deep-malformed-refused,backend-resource-observations,source-xact-within-premise,source-xact-no-xid,archive-v1-immutable,verifier-process-bound,ordinary-releases-continue,native-source-contract \
+		source-failures=source-error-no-progress,uncertain-connection-discarded,native-cancellation-observed,source-xact-within-premise,source-xact-no-xid \
+		orphans=idle-orphan-bounded,orphan-cleanup,orphan-no-eligibility-delay,backend-resource-observations,source-xact-within-premise,source-xact-no-xid \
+		connections=work-connection-release,work-pool-no-fallback,admitted-burst,source-xact-within-premise,source-xact-no-xid \
+		judged=judged-large-reference,source-xact-within-premise,source-xact-no-xid
+}
+
+# reader_parts prints the reader-resources parts, `<part> <head groups> <control labels>` one per
+# line, the groups and the labels comma-separated: the one allocation that build --part and
+# reader-resources --part both read. A part runs each of its head groups whole and then each of its
+# controls, on a runner of its own, and the parts together run every group and every
+# c-reader-resources control (reader_parts_refusal). The allocation evens out the serial seconds
+# each head group and control took in CI (packages/envoy/scripts/README.md).
+reader_parts() {
+	printf '%s\n' \
+		'fixtures-a fixtures resources-absolute-off-by-one,resources-bounded-accumulation,resources-whole-native,resources-header-count' \
+		'fixtures-b fixtures resources-backfill-join,resources-close-each-window,resources-held-source-output,resources-no-scroll,resources-reselect-on-replay,resources-replay-bytes' \
+		'fixtures-c fixtures resources-run-replay-reselect,resources-run-stored-size,resources-text-hex-row,resources-deep-malformed' \
+		'lifecycle source-failures,orphans,connections,judged resources-advance-source-error,resources-cancel-without-rollback,resources-return-uncertain,resources-omit-idle-bound'
+}
+
+# reader_part_groups prints the head groups a part runs, as reader_groups prints them and in its
+# order, and every group when no part is named. It fails for a name that is no part.
+reader_part_groups() { # [part]
+	local part="${1:-}" name groups controls group
+	if [[ -z "$part" ]]; then reader_groups; return; fi
+	while read -r name groups controls; do
+		[[ "$name" == "$part" ]] || continue
+		while IFS= read -r group; do
+			if [[ ",$groups," == *",${group%%=*},"* ]]; then printf '%s\n' "$group"; fi
+		done < <(reader_groups)
+		return 0
+	done < <(reader_parts)
+	return 1
+}
+
+# reader_part_controls prints the control labels a part runs, one per line, and every part's when
+# no part is named. It fails for a name that is no part.
+reader_part_controls() { # [part]
+	local part="${1:-}" name groups controls found=false
+	while read -r name groups controls; do
+		[[ -z "$part" || "$name" == "$part" ]] || continue
+		found=true
+		tr , '\n' <<<"$controls"
+	done < <(reader_parts)
+	[[ "$found" == true ]]
+}
+
+# reader_declarations prints, as one JSON list, the declaration of each c-reader-resources control
+# under <scripts directory>/testdata, patch and seed, with its label.
+reader_declarations() { # <scripts directory>
+	local file label
+	for file in "$1"/testdata/audit-mutants/*.patch "$1"/testdata/audit-seeds/*.seed; do
+		[[ -f "$file" ]] || continue
+		label="${file##*/}"
+		patch_headers "$file" | jq -c --arg label "${label%.*}" '. + {label:$label}' || return 1
+	done | jq -sc 'map(select(.check == "c-reader-resources"))'
+}
+
+# reader_parts_refusal prints each reason, one per line, that the parts cannot judge the controls
+# <declarations> (reader_declarations) declare, and fails when it prints one: a part named twice, a
+# part's head group that is no head group, a head group no part runs, a control in more than one
+# part, a c-reader-resources control in none, a part's control that no c-reader-resources control
+# declares, and a property a control declares, but seed-fault-observed, that no head group of its
+# part lists. So no control and no head property drops out of every part.
+reader_parts_refusal() { # <declarations JSON>
+	local name groups controls group label property properties reasons=""
+	local -a listed
+	local -A known=() run=() part_of=() judged=() declared=()
+	while IFS= read -r group; do known[${group%%=*}]="${group#*=}"; done < <(reader_groups)
+	while read -r name groups controls; do
+		[[ -z "${judged[$name]:-}" ]] || reasons+="part $name is named twice"$'\n'
+		listed=()
+		for group in ${groups//,/ }; do
+			if [[ -z "${known[$group]:-}" ]]; then reasons+="part $name runs $group, which is no head group"$'\n'; continue; fi
+			run[$group]=1
+			listed+=("$group=${known[$group]}")
+		done
+		judged[$name]=",$(group_properties "${listed[@]}"),"
+		for label in ${controls//,/ }; do
+			if [[ -n "${part_of[$label]:-}" ]]; then reasons+="control $label is in part ${part_of[$label]} and in part $name"$'\n'; continue; fi
+			part_of[$label]=$name
+		done
+	done < <(reader_parts)
+	while IFS= read -r group; do
+		[[ -n "${run[${group%%=*}]:-}" ]] || reasons+="no part runs head group ${group%%=*}"$'\n'
+	done < <(reader_groups)
+	while IFS=$'\t' read -r label properties; do
+		declared[$label]=1
+		name="${part_of[$label]:-}"
+		if [[ -z "$name" ]]; then reasons+="no part runs control $label"$'\n'; continue; fi
+		for property in ${properties//,/ }; do
+			[[ "${judged[$name]}" == *",$property,"* ]] || reasons+="control $label declares $property, which no head group of part $name lists"$'\n'
+		done
+	done < <(jq -r '.[] | select(.check == "c-reader-resources") | [.label, ((.must_fail + .must_pass) - ["seed-fault-observed"] | join(","))] | @tsv' <<<"$1")
+	while read -r name groups controls; do
+		for label in ${controls//,/ }; do
+			[[ -n "${declared[$label]:-}" ]] || reasons+="part $name runs control $label, which no c-reader-resources control declares"$'\n'
+		done
+	done < <(reader_parts)
+	[[ -z "$reasons" ]] || { printf '%s' "$reasons"; return 1; }
+}
+
+# reader_build_refusal prints why a build cannot stand for a reader-resources run of [part], or of
+# no part, and fails, or prints nothing: the head manifest names the part its build made (build
+# --part), and a full build names none; the control manifest holds exactly that part's
+# c-reader-resources controls, and a full build's every part's. So neither a part's build and a
+# full run nor two parts can take each other's build, and no control drops out of a run unseen. A
+# full run given no control manifest is judged as before: scenario_mode finds the manifest missing.
+reader_build_refusal() { # <head manifest JSON> <control manifest> [part]
+	local part="${3:-}" built want
+	built="$(jq -r '.reader_part // ""' <<<"$1" 2>/dev/null)" || { echo 'its head manifest cannot be read'; return 1; }
+	if [[ "$built" != "$part" ]]; then echo "its head manifest is of ${built:-no part}, and the run is of ${part:-no part}"; return 1; fi
+	[[ -n "$2" || -n "$part" ]] || return 0
+	want="$(reader_part_controls "$part" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')" || { echo "no part is named $part"; return 1; }
+	if ! jq -e --argjson want "$want" 'type == "array" and ([.[] | select(.check == "c-reader-resources") | .label] | sort) == $want' "$2" >/dev/null 2>&1; then
+		echo "its control manifest does not hold exactly the c-reader-resources controls of ${part:-every part}"; return 1
+	fi
 }
 
 # A declaration names the verdict each of its properties must show. A patch names at least
@@ -334,12 +485,12 @@ manifest_inventory() { # <manifest> <inventory record>
 }
 
 build_mode() (
-	local source_root="" head="" out="" integration_base="" checks="" broker_only=false
+	local source_root="" head="" out="" integration_base="" checks="" part="" broker_only=false
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
-		--source-root | --head | --out | --integration-base | --checks)
+		--source-root | --head | --out | --integration-base | --checks | --part)
 			[[ $# -ge 2 ]] || return 2
-			case "$1" in --source-root) source_root="$2" ;; --head) head="$2" ;; --out) out="$2" ;; --integration-base) integration_base="$2" ;; --checks) checks="$2" ;; esac
+			case "$1" in --source-root) source_root="$2" ;; --head) head="$2" ;; --out) out="$2" ;; --integration-base) integration_base="$2" ;; --checks) checks="$2" ;; --part) [[ -n "$2" ]] || { usage >&2; return 2; }; part="$2" ;; esac
 			shift 2 ;;
 		--broker-only) broker_only=true; shift ;;
 		*) usage >&2; return 2 ;;
@@ -349,10 +500,22 @@ build_mode() (
 	[[ "$broker_only" == false || ( -z "$integration_base" && -z "$checks" ) ]] || { usage >&2; return 2; }
 	# --checks builds only the controls whose `# check:` header it names; without it, every control.
 	[[ -z "$checks" || "$checks" =~ ^c-[a-z0-9-]+(,c-[a-z0-9-]+)*$ ]] || { usage >&2; return 2; }
+	# --part builds the controls of one reader-resources part (reader_parts) and no other check's.
+	[[ -z "$part" || "$checks" == c-reader-resources ]] || { usage >&2; return 2; }
+	[[ -z "$part" ]] || reader_part_controls "$part" >/dev/null || { usage >&2; return 2; }
 	absolute --source-root "$source_root" && absolute --out "$out" || return 2
 	need go && need jq && need sha256sum && need tar && need patch || return 2
 	local module="$source_root/packages/envoy" start=$SECONDS work flags capacity_flags
 	[[ -f "$module/go.mod" ]] || { echo 'audit-check: source root has no packages/envoy/go.mod' >&2; return 2; }
+	# A build that makes the c-reader-resources controls holds them to the parts before it builds
+	# anything, so no control of the tree drops out of every part's build.
+	if [[ "$broker_only" == false && ( -z "$checks" || ",$checks," == *",c-reader-resources,"* ) ]]; then
+		local declarations refusal
+		declarations="$(reader_declarations "$module/scripts")" || { echo 'audit-check: the c-reader-resources control headers cannot be read' >&2; return 1; }
+		if ! refusal="$(reader_parts_refusal "$declarations")"; then
+			printf 'audit-check: reader-resources parts: %s\n' "${refusal//$'\n'/; }" >&2; return 1
+		fi
+	fi
 	mkdir -p "$out/head" "$out/driver" "$out/previous" "$out/controls" || return 1
 	out="$(cd "$out" && pwd -P)"
 	source_root="$(cd "$source_root" && pwd -P)"
@@ -366,8 +529,8 @@ build_mode() (
 		go build -p=1 -trimpath -o "$out/head/agent-secrets" ./cmd/cipher); then return 1; fi
 	binary_record "$out/head/broker" "$source_root" "$head" "$flags" >"$work/broker.json" || return 1
 	binary_record "$out/head/agent-secrets" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","-p=1","-trimpath"]' >"$work/client.json" || return 1
-	jq -n --arg head "$head" --slurpfile broker "$work/broker.json" --slurpfile client "$work/client.json" \
-		'{head:$head,broker:$broker[0],agent_secrets:$client[0]}' >"$out/head/manifest.json" || return 1
+	jq -n --arg head "$head" --arg part "$part" --slurpfile broker "$work/broker.json" --slurpfile client "$work/client.json" \
+		'{head:$head,broker:$broker[0],agent_secrets:$client[0]} + (if $part == "" then {} else {reader_part:$part} end)' >"$out/head/manifest.json" || return 1
 	local driver="" previous="" controls="" patch_file label tree declaration record platform image container patch_hash
 	# The modes of these checks read none of the inputs the other modes share: the source-invariant
 	# test (writer), the architecture checker, its helper and inventory (architecture), the pinned
@@ -411,6 +574,9 @@ build_mode() (
 		fi
 		controls="$out/controls/manifest.json"
 		printf '[]\n' >"$controls"
+		# A part's build makes its own controls alone (reader_part_controls).
+		local part_controls=""
+		[[ -z "$part" ]] || part_controls=",$(reader_part_controls "$part" | tr '\n' ,)"
 		shopt -s nullglob
 		for patch_file in "$module"/scripts/testdata/audit-mutants/*.patch; do
 			label="$(basename "$patch_file" .patch)"
@@ -418,6 +584,7 @@ build_mode() (
 			declaration="$(patch_headers "$patch_file" | jq -c '. + {kind:"patch"}')" || return 1
 			if ! declaration_valid "$declaration"; then printf 'audit-check: invalid control header: %s\n' "$patch_file" >&2; return 1; fi
 			[[ -z "$checks" || ",$checks," == *",$(jq -r .check <<<"$declaration"),"* ]] || continue
+			[[ -z "$part" || "$part_controls" == *",$label,"* ]] || continue
 			# A reused --out must not nest this build's tree inside a stale source or keep a stale binary.
 			rm -rf -- "$out/controls/$label" && mkdir -p "$out/controls/$label" || return 1
 			tree="$work/$label"
@@ -454,6 +621,7 @@ build_mode() (
 			declaration="$(patch_headers "$seed_file" | jq -c '. + {kind:"seed"}')" || return 1
 			if ! declaration_valid "$declaration"; then printf 'audit-check: invalid seed header: %s\n' "$seed_file" >&2; return 1; fi
 			[[ -z "$checks" || ",$checks," == *",$(jq -r .check <<<"$declaration"),"* ]] || continue
+			[[ -z "$part" || "$part_controls" == *",$label,"* ]] || continue
 			local seed_capacity=null
 			if capacity_required "$declaration"; then seed_capacity="$(cat "$work/capacity-broker.json")" || return 1; fi
 			jq --slurpfile binary "$work/broker.json" --argjson capacity "$seed_capacity" --argjson declaration "$declaration" --arg label "$label" --arg declaration_file "$seed_file" \
@@ -681,39 +849,30 @@ capture_exit() { # <mode> <build_capture status>
 
 scenario_mode() {
 	local mode="$1"; shift
-	local binaries="" driver="" controls="" out="" previous="" check test properties child_timeout=15m
+	local binaries="" driver="" controls="" out="" previous="" part="" check test properties child_timeout=15m
 	local catalog="" compat_base="" compat_previous="" capture="" source_check="" architecture_manifest="" inventory_record=""
 	# groups, where a mode names them, splits its head into runs of the unchanged driver, each
-	# `<name>=<properties>`; properties is then their union.
+	# `<name>=<properties>`; properties is then their union (group_properties).
 	local -a groups=()
 	case "$mode" in
 	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal,test-page-bound-ordinary-refused,test-page-bound-cluster-refused,test-page-bound-store-refused ;;
 	locks) check=c-ci-multiprocess; test=TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass; properties=cross-release-lock-exclusion,advisory-try-hold-bounded ;;
 	schema) check=c-ci-multiprocess-schema; test=TestTheMergeBaseBrokerServesOnTheHeadSchema; properties=merge-base-serves-head-schema ;;
 	judged) check=c-judged-type; test=TestAuditRuntimeJudged; properties=judged-consumers,judged-applied-types ;;
-	writer) check=c-one-writer; test=TestAuditRuntimeWriter; properties=writer-catalog,writer-compatibility,source-one-writer,decision-atomic,release-no-value-session,release-no-value-airlock,airlock-call-line,airlock-call-no-row,judged-model-call ;;
+	writer) check=c-one-writer; test=TestAuditRuntimeWriter; properties=writer-catalog,writer-compatibility,writer-comparison-controls,source-one-writer,decision-atomic,release-no-value-session,release-no-value-airlock,airlock-call-line,airlock-call-no-row,judged-model-call ;;
 	redaction) check=c-caller-text; test=TestAuditRuntimeRedaction; properties=redaction-request-reason,redaction-legacy-raw,authority-unchanged,redaction-new-rows,redaction-release-values,redaction-caller-fields,redaction-log-lines,redaction-export,sentinel-across-cuts ;;
 	facts) check=c-frozen-facts; test=TestAuditRuntimeFacts; properties=facts-at-append,facts-unchanged,facts-legacy-null,facts-factless-empty,facts-atomic,facts-expansion-identity,facts-previous-writer,xid-before-clock,facts-reader-contract ;;
 	# The head's 2,000,000-row copied corpus is built, logically copied, expanded and backfilled
 	# four times in one child (TestAuditRuntimeBackfill's logical-copy-two-million-row-timing),
-	# which outlasted 15 minutes in CI at aaf6e00b; its phases are recorded as they end.
+	# which outlasts 15 minutes in CI; its phases are recorded as they end.
 	backfill) check=c-legacy-backfill; test=TestAuditRuntimeBackfill; child_timeout=60m; properties=backfill-projection,backfill-redaction,backfill-winner,backfill-null-eligibility,backfill-rollout-row,backfill-completion,backfill-authority,backfill-cancel,backfill-batch-atomicity,backfill-byte-cut-single-walk,backfill-generation-tie-single-walk,backfill-original-bytes,backfill-archive-v1,backfill-reader-contract,backfill-database-only,backfill-partitioned,backfill-copied-timing ;;
 	generation-lock) check=c-generation-lock; test=TestAuditRuntimeGenerationLock; properties=rc-rotation-race,rr-stale-snapshot,generation-lock-order,generation-rotation-retry,generation-timeout,generation-release-no-value ;;
 	partitions) check=c-keep-rows; test=TestAuditRuntimePartitions; properties=partition-keeps-rows,partition-parent-key,partition-secondary-index,partition-privileges,sequence-progress,every-partition-refuses,partition-runtime-paths,partition-backfill-immutable ;;
 	architecture) check=c-component-file; test=TestAuditRuntimeArchitecture; properties=validity,parse,coverage ;;
 	export) check=c-export-fence; test=TestAuditRuntimeExport; child_timeout=30m; properties=once-across-histories,sealed-drain,held-xid-not-skipped,replay-reconciles,adopt-validates-identity,coverage-validation,skipped-rotation-diagnostic,lag-includes-held,rc-rotation-race,source-xact-within-premise,source-xact-no-xid,batch-bounds,backlog-drain,actual-winner-fresh-snapshot,rotation-fence,no-source-during-output,work-pool-release,release-availability,metrics-enabled,two-minute-delivery,drain-operations,open-fill-horizon,archive-only-rows,run-bytes-identical,page-bound-holds,page-bound-refusal,page-bound-before-connection ;;
 	export-large) check=c-export-large; test=TestAuditRuntimeExportLarge; child_timeout=60m; properties=no-partial-progress,manifest-last,complete-content,one-logical-row,witness-refused,sentinel-across-cuts,positional-conflict,source-error-not-eof,confirmed-match-no-rewind,verifier-error-not-eof,judged-over-8m,legacy-over-128m,large-object-bounds,large-two-minute-delivery,projection-version,no-source-during-output,concurrent-large-row,drain-operations,source-xact-within-premise,source-xact-no-xid,page-bound-holds,page-bound-refusal ;;
-	# The 19 full 60-second export rounds of the reader-resources head do not fit one child, so
-	# each family runs as a head group of its own (TestAuditResourceGroupsRunOneFamilyEach).
-	reader-resources) check=c-reader-resources; test=TestAuditRuntimeReaderResources; child_timeout=30m
-		groups=(
-			fixtures=container-isolation,native-piece-bound,rss-delta,replay-reference-bytes,rewind-same-portal,one-selection-per-row,continuity-check,no-source-during-output,deep-malformed-refused,backend-resource-observations,source-xact-within-premise,source-xact-no-xid,archive-v1-immutable,verifier-process-bound,ordinary-releases-continue,native-source-contract
-			source-failures=source-error-no-progress,uncertain-connection-discarded,native-cancellation-observed,source-xact-within-premise,source-xact-no-xid
-			orphans=idle-orphan-bounded,orphan-cleanup,orphan-no-eligibility-delay,backend-resource-observations,source-xact-within-premise,source-xact-no-xid
-			connections=work-connection-release,work-pool-no-fallback,admitted-burst,source-xact-within-premise,source-xact-no-xid
-			judged=judged-large-reference,source-xact-within-premise,source-xact-no-xid
-		)
-		properties=container-isolation,native-piece-bound,rss-delta,replay-reference-bytes,rewind-same-portal,one-selection-per-row,continuity-check,no-source-during-output,deep-malformed-refused,source-error-no-progress,uncertain-connection-discarded,idle-orphan-bounded,orphan-cleanup,orphan-no-eligibility-delay,backend-resource-observations,source-xact-within-premise,source-xact-no-xid,work-connection-release,work-pool-no-fallback,admitted-burst,archive-v1-immutable,verifier-process-bound,ordinary-releases-continue,judged-large-reference,native-source-contract,native-cancellation-observed ;;
+	# reader-resources' head groups are reader_groups, all of them or a --part's.
+	reader-resources) check=c-reader-resources; test=TestAuditRuntimeReaderResources; child_timeout=30m ;;
 	*) return 2 ;;
 	esac
 	while [[ $# -gt 0 ]]; do
@@ -721,10 +880,22 @@ scenario_mode() {
 		case "$1" in
 		--binaries) binaries="$2" ;; --driver) driver="$2" ;; --control-manifest) controls="$2" ;; --out) out="$2" ;; --previous-broker) previous="$2" ;;
 		--writer-catalog) catalog="$2" ;; --compat-base) compat_base="$2" ;; --compat-previous) compat_previous="$2" ;; --capture-baseline) capture="$2" ;;
+		--part) [[ -n "$2" ]] || { usage >&2; return 2; }; part="$2" ;;
 		*) usage >&2; return 2 ;;
 		esac
 		shift 2
 	done
+	# --part is reader-resources' alone and names one of reader_parts' parts, whose head groups the
+	# run then runs; with no part, every group.
+	if [[ -n "$part" ]]; then
+		[[ "$mode" == reader-resources ]] && reader_part_controls "$part" >/dev/null || { usage >&2; return 2; }
+	fi
+	if [[ "$mode" == reader-resources ]]; then
+		local selected_groups
+		selected_groups="$(reader_part_groups "$part")" || { usage >&2; return 2; }
+		mapfile -t groups <<<"$selected_groups"
+		properties="$(group_properties "${groups[@]}")"
+	fi
 	# architecture's driver reads the checker, the helper and the inventory from the head manifest,
 	# which also names the driver and the control manifest of the same build.
 	if [[ "$mode" == architecture ]]; then
@@ -758,6 +929,14 @@ scenario_mode() {
 		! binary_matches "$(cat "$(dirname "$driver")/manifest.json")"; then echo 'UNKNOWN: tested binary differs from its manifest'; return 3; fi
 	if [[ "$(jq -er .path "$(dirname "$driver")/manifest.json")" != "$driver" ]]; then echo 'UNKNOWN: driver path differs from its manifest'; return 3; fi
 	head_manifest="$(cat "$binaries/manifest.json")" || return 3
+	# A run of a reader-resources part takes only that part's build, and a run of no part only a
+	# full build, before any head group runs (reader_build_refusal).
+	if [[ "$mode" == reader-resources ]]; then
+		local build_refusal
+		if ! build_refusal="$(reader_build_refusal "$head_manifest" "$controls" "$part")"; then
+			printf 'UNKNOWN: the build cannot stand for reader-resources %s: %s\n' "${part:-with no part}" "$build_refusal"; return 3
+		fi
+	fi
 	if [[ "$mode" == maintenance || "$mode" == export || "$mode" == reader-resources ]]; then
 		capacity="$(capacity_broker "$(jq -c .broker <<<"$head_manifest")" "$(jq -c .capacity_broker <<<"$head_manifest")")" ||
 			{ echo 'UNKNOWN: exact-source head capacity binary missing or mismatched'; return 3; }
@@ -882,7 +1061,7 @@ scenario_mode() {
 	fi
 	local evidence="$out/head/evidence.jsonl"
 	[[ ${#groups[@]} -eq 0 ]] || evidence="$out/head/<group>/evidence.jsonl"
-	printf '\nresult %s\nexpected: every head property PASS; causal controls caught\nobserved: head test=%s; evidence=%s\ncontrol: %s\nhead: %s\nBASELINE_SHA: %s\n' "$check" "$verdict" "$evidence" "$controls" "$head" "${BASELINE_SHA:-}"
+	printf '\nresult %s\nexpected: every head property PASS; causal controls caught\nobserved: head test=%s; evidence=%s\ncontrol: %s\nhead: %s\nBASELINE_SHA: %s\n' "$check${part:+ part $part}" "$verdict" "$evidence" "$controls" "$head" "${BASELINE_SHA:-}"
 	jq -n --arg head "$head" --arg baseline "${BASELINE_SHA:-}" --argjson failure "$failure" --argjson unknown "$unknown" '{head:$head,baseline:$baseline,failure:$failure,unknown:$unknown}' >"$out/result.json"
 	[[ "$failure" == 0 ]] || return 1
 	[[ "$unknown" == 0 ]] || return 3

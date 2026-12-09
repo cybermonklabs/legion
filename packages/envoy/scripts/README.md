@@ -62,6 +62,27 @@ bash packages/envoy/scripts/audit-check.sh reader-resources \
 `build --broker-only` builds only the ordinary broker and agent-secrets, without a tagged broker, driver or controls.
 `--integration-base SHA` explicitly archives and builds the integration base.
 `build --checks CHECK[,CHECK...]` builds and declares only the controls whose `# check:` header the list names; without it, the build makes every control.
+`build --checks c-reader-resources --part PART` subdivides that check with the same builder, making only the named part's controls.
+`--part` accepts `fixtures-a`, `fixtures-b`, `fixtures-c` or `lifecycle`, and requires that single check in build mode; other scenario modes refuse it.
+The matching scenario invocation is `reader-resources --part PART`.
+The head manifest records the part, and the scenario checks its part marker and exact reader-control label set before running any head group.
+A partial build cannot stand for a full run or another part, nor a full build for a part run.
+Omit `--part` from both commands to build and run the full unpartitioned reader proof: all five head groups and all 18 controls, as in the commands above.
+For a reader-only unpartitioned build, use `build --checks c-reader-resources` with no `--part`.
+
+For example, run one part in a CI runner with Docker and its isolated PostgreSQL service:
+
+```bash
+bash packages/envoy/scripts/audit-check.sh build \
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" \
+  --checks c-reader-resources --part fixtures-a --out "$TMPDIR/audit-build-fixtures-a"
+bash packages/envoy/scripts/audit-check.sh reader-resources --part fixtures-a \
+  --binaries "$TMPDIR/audit-build-fixtures-a/head" \
+  --driver "$TMPDIR/audit-build-fixtures-a/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build-fixtures-a/controls/manifest.json" \
+  --out "$TMPDIR/audit-evidence/reader-resources-fixtures-a"
+```
+
 A list of `c-export-fence`, `c-export-large` and `c-reader-resources` alone also skips what only the other modes read: the source-invariant test, the architecture checker, its helper and inventory, the previous serving broker's extraction and the release captures.
 A scenario other than `schema` whose check has no control in the manifest is UNKNOWN.
 An unrelated mode does not build a baseline merely because `BASELINE_SHA` is set.
@@ -123,6 +144,13 @@ The `writer-missing-held-case` seed compares the head with a private copy of the
 It must fail `writer-compatibility`, and its `seed-fault-observed` passes only when the copy lacks that case, the published slot still holds it unchanged, and the comparison found the base lacking it.
 Each judged flow that means its request to reach the judge's model holds that request to its own model call, `judged-model-call`: the model stand answered a call naming the request's own key, so a run that handed the request over before its model, at a failed Dispatch read among others, fails it; the bound and cancelled flows end before the model by design.
 The `writer-spec-read-refused` seed has the judged flows' Dispatch refuse every spec read, the v2 artifact list of slug `spec` and the v1 spec text, 503, and must fail `judged-model-call`; its `seed-fault-observed` passes only when that Dispatch refused a spec read of the judge's.
+The head property `writer-comparison-controls` judges the named controls of the approved exception below, which the comparison runs on private copies of the real base and previous captures of the `request-judged/not-pending` case of the `writer-judged-not-pending` flow.
+Each control records `exception-control/<name>` under `writer-comparison-controls`, with the `writer-compatibility` status it requires, the status it observed, and its cause: the release rows the exception omitted and the head rows its guard rejected.
+The positive twin compares both release cases as captured with a head case of the base's rows 0 and 1 and their claims, and must pass with row 2 of each release omitted.
+Each other control changes one thing and must fail for its own cause: the catalog naming the exception's variant, the omitted row added to the head, one predicate condition changed in both releases' row 2 (and in the head's row where the head keeps the row it changes), the cancellation only in an earlier other case, or the head's cancellation row removed.
+A missing input, another status, UNKNOWN or another cause fails `writer-comparison-controls`.
+No writer patch or seed declares that property, so such a failure leaves each writer control UNKNOWN rather than caught, and never stands in for a declared `writer-compatibility` failure.
+These controls test the comparator; their passes are not a pass of the head's own comparison.
 
 Before judging the head, `writer` and `backfill` take the integration-base and pinned-production producer captures of the build, made with the same head catalog and driver.
 Each capture is held to its release's producer inventory.
@@ -153,9 +181,20 @@ Every release row is taken, a head row pairs only with a row no held head row ne
 A head row that one release alone holds equals its aligned row there; the head rows both releases hold equal, together, the aligned rows of one release, the same one for the whole case, and a case both hold whole equals one release's case.
 A release may lack a case only when it holds none of its head rows and its own route refused an earlier or the same step of that flow; coverage of the same variant in another case never stands in for a held row.
 Each case's evidence records, for each release, the held, paired and unheld head rows, the refusal, and the release the rows both hold equal; no file of expected differences is read or written.
+Head row indices are original, and a paired release row is named by its comparison-view index.
 The comparison retains differences between the two releases and refuses a head self-comparison.
 Existing real captures can be supplied with `--compat-base FILE` and `--compat-previous FILE`.
 Neither capture can replace the other.
+
+One approved exception, `historical-cancelled-not-pending`, applies only while the head catalog does not name `request.judged | requests.Machine.LogJudged | with not_pending`.
+While the catalog names that variant, the comparison is the one above.
+The exception recognizes a row from its captured fields, never from its claims: kind `request.judged`, site `requests.Machine.LogJudged`, a detail of exactly `asked`, `checks`, `model`, `not_pending`, `priced`, `reason` and `verdict`, with `asked` the JSON boolean false, `not_pending` a non-empty JSON string and `verdict` the JSON string `not pending`, and an earlier `request.cancelled` row in the same captured case with the same non-empty `request_id`.
+An expiry, an expired judge hold and a cancellation in another case are not such a cancellation.
+A head row that the exception recognizes fails `writer-compatibility`, by its case and original row index, before a stand-in's UNKNOWN and before the whole-case rule.
+Each release's completeness, inventory coverage, provenance and held variants are read from its original capture.
+For the comparison alone, each release case is read as a view without the rows the exception recognizes: the retained rows in order, with the case's claims made of their claims in order, repetitions included.
+Alignment and the whole-case rule read the same view, and the raw captures and their hashes do not change.
+The evidence records each omission with its release, case, original zero-based row index and rule.
 
 To generate captures separately, use the built binaries and the head's catalog:
 
@@ -176,6 +215,13 @@ It does not run causal controls or claim the old binary has the expansion.
 Every writer run gives its release each setting and request in the form that release's own binaries take, read from them and never from a version or commit, and a capture records the forms it read as `release-forms`.
 A profiles file names a generation only where the release's own `profiles check` serves one, and is otherwise the same file without it, which that check must serve.
 A judged request names a target only where the release's `agent-secrets request` lists `--target`.
+Every judged key comes from one table (`writerJudgedKeys`), which gives each release the same key names, the same 900-second cap, no requesters tag and the same model decision.
+The release's own first policy load, on a database of its own, reads which judge tags it takes from two probe keys: one in the judge tier's tags and a human-tier one whose numeric `judge` tag gives the judge no second.
+A release that refuses the first for its tier and the second for its judge tag gets each key as tier `human` with `judge` set to the cap and its guidance, and `writer-judged-not-applied` lowers that tag.
+A release that refuses neither gets each key as tier `judge` with the cap as `max-grant`, its guidance and the `github-repository` target kind, and `writer-judged-not-applied` lowers `max-grant`.
+Any other refusal fails the flow, the head must take the judge tier, and a capture records what it read as `release-judge-tags`.
+Before a judged flow's first step, and apart from any captured row or the comparison, the driver reads the secrets file the release's broker booted on back into each row in that release's own form, beside the model stand's answer of each key, and requires each to equal the table's row: its name, cap in seconds, requesters, guidance and model decision.
+A run that judges `writer-compatibility`, and every capture, records that as `judged-inputs/<flow>`; a difference fails the flow, naming the flow, the release (`head`, or the capture's `base` or `previous` slot), the key and the field, and a key the release's policy load refused is reported as `refused`, never as a field it was given differently.
 The judge runs as the release's boot line names it: `cipher-judge` beside the broker as the caller `judge`, or the broker's own judge on the same model and Dispatch settings in the broker's process, whose rows no posted verdict wrote and so claim no `CommitVerdict` variant.
 A capture holds each judge run to ending and leaves how it ended to the rows it wrote; only the head's run is held to the head judge's own end and to its posting nothing for a cancelled request.
 Capture mode changes neither the ordered row comparison nor its row counts.
@@ -465,10 +511,39 @@ Its driver records it PASS only when the run's own evidence shows the seeded fau
 A seed with `# must fail:` lines is an assertion-fail seed and is judged as a patch is.
 A seed with no `# must fail:` line is a handled fault and names at least one other must-pass property, the head's declared handling.
 
-`reader-resources` runs its head as five groups of the unchanged driver, `fixtures`, `source-failures`, `orphans`, `connections` and `judged`, each with its own properties, terminal event and `scenario-complete` under `head/<group>`.
-A property several groups list is FAIL when any of them failed it, PASS only when every one passed it, and UNKNOWN otherwise; its controls run only after every head property passed.
-Each child of `export` and `reader-resources` has a 30-minute hang guard, and each of `export-large` 60 minutes; every other mode's child has 15.
-In CI each of `export`, `export-large` and `reader-resources` runs in a leg of `broker-multiprocess` of its own, beside the `core` leg that runs the other modes, and builds with `--checks` for its own check.
+Without `--part`, `reader-resources` runs its head as five groups of the unchanged driver, `fixtures`, `source-failures`, `orphans`, `connections` and `judged`, each with its own properties, terminal event and `scenario-complete` under `head/<group>`.
+A part runs its listed head groups in full, derives every required property from those groups with `group_properties`, and then runs its declared controls.
+A property several selected groups list is FAIL when any of them failed it, PASS only when every one passed it, and UNKNOWN otherwise; controls run only after every head property passed.
+The parts share one allocation in `audit-check.sh` (`reader_parts`) for both build and scenario selection.
+Before building any reader controls, the builder checks every `c-reader-resources` patch and seed in the source tree against that allocation.
+It refuses a control missing from all parts, a control assigned more than once, an assigned control missing from the tree, a head group no part runs, or a control's must-fail/must-pass property absent from its part's head groups.
+Only `seed-fault-observed`, which no unseeded head records, is exempt from the property-coverage check.
+Thus all 18 controls remain assigned once, and the parts together require all 26 head properties.
+The strict causal-control verdict below is unchanged.
+
+The allocation uses the serial measurements from CI run 48299351415, before the split.
+Head-group seconds were `fixtures` 414.5, `source-failures` 257, `orphans` 398, `connections` 322 and `judged` 12.
+The control seconds and resulting test-time estimates follow.
+They do not include each runner's build, setup or queue time and are not measurements of the split jobs.
+
+| Part (`reader-resources-` unit suffix) | Whole head groups | Controls (measured seconds) | Estimated test seconds |
+| --- | --- | --- | ---: |
+| `fixtures-a` | `fixtures` | `resources-absolute-off-by-one` (123), `resources-bounded-accumulation` (283), `resources-whole-native` (332), `resources-header-count` (124) | 1277 |
+| `fixtures-b` | `fixtures` | `resources-backfill-join` (126), `resources-close-each-window` (126), `resources-held-source-output` (126), `resources-no-scroll` (124), `resources-reselect-on-replay` (126), `resources-replay-bytes` (126) | 1168 |
+| `fixtures-c` | `fixtures` | `resources-run-replay-reselect` (127), `resources-run-stored-size` (272), `resources-text-hex-row` (290), `resources-deep-malformed` (126) | 1229 |
+| `lifecycle` | `source-failures`, `orphans`, `connections`, `judged` | `resources-advance-source-error` (124), `resources-cancel-without-rollback` (17), `resources-return-uncertain` (17), `resources-omit-idle-bound` (154) | 1301 |
+
+CI has eight actual sub-jobs with independent runners, each with one literal Bazel unit: `core`, `backfill`, `export`, `export-large`, `reader-resources-fixtures-a`, `reader-resources-fixtures-b`, `reader-resources-fixtures-c` and `reader-resources-lifecycle`.
+There are still five semantic audit modes (`core`, `backfill`, `export`, `export-large` and `reader-resources`); only reader-resources is split.
+Each reader part builds through `--checks c-reader-resources --part PART` and runs the same anchored `^TestAuditRuntimeReaderResources$` parent.
+Its workflow test step sets `AUDIT_READER_PART` to its part and explicitly forwards `--test_env=AUDIT_READER_PART` to Bazel; `runAuditScenario` forwards it as `--part`.
+The existing binary, driver, control, evidence, baseline and PostgreSQL-service inputs are also explicitly forwarded with `--test_env`; workflow environment variables alone are not Bazel test inputs.
+Both `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps` run in every part, not target-label shards.
+Each job keeps its own BEP artifact, retained test events, audit-evidence artifact and ci-ok report.
+The runners remain `ubuntu-24.04-arm` with Docker and the pinned PostgreSQL service, and resource/timing measurements stay serial within each job with normal 60-second exporter rounds.
+The four reader jobs retain the 360-minute job and 340-minute test safety guards; neither is an expected duration.
+Each child of `export` and `reader-resources` has a 30-minute hang guard, each of `export-large` and `backfill` 60 minutes, and every other mode's child 15.
+On pull requests the suite needs `lane:broker_multiprocess`; merge groups keep standard selection and scheduled every-job runs execute the complete suite.
 
 Head runs every required property of its mode.
 A control runs through the same driver and requests its declared fail/pass properties; one whose header says `# scenario: head` also requests every property the head runs.
@@ -2492,6 +2567,14 @@ p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSU
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
   go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
 ```
+
+Both exports, this one and `near-copy-replay.sh`, read each spec version through
+`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
+attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
+stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
+version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
+fake Dispatch, with the real curl, in about a second, and `envoy-go-checks` runs it in the merge
+queue: `cd packages/envoy && bash scripts/dispatch-export.test.sh`.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 

@@ -245,55 +245,61 @@ type SessionRelease struct {
 	Command    Command    `source:"session"`
 }
 
-func (e GrantUsed) Row() (Row, error) {
-	var detail any
+// grantUsedField is one key and value of a release's own fields, which its grant.used row's
+// detail and its ReleasedMessage line both hold.
+type grantUsedField struct {
+	key   string
+	value any
+}
+
+// fields are the release's own fields in the order its line writes them: names and reason, then
+// airlock=true for the proxy's release, or call_reason where it is set and command for the
+// session's, then policy_revision, incarnation and values, each where it is set. Row and Attrs
+// both write exactly these, so a field added here reaches both, redacted alike.
+func (e GrantUsed) fields() []grantUsedField {
+	fields := make([]grantUsedField, 2, 7)
+	fields[0] = grantUsedField{"names", e.Names}
+	fields[1] = grantUsedField{"reason", e.Reason.String()}
 	if e.Session == nil {
-		detail = struct {
-			Airlock        bool            `json:"airlock"`
-			Incarnation    string          `json:"incarnation,omitempty"`
-			Names          []string        `json:"names"`
-			PolicyRevision string          `json:"policy_revision,omitempty"`
-			Reason         string          `json:"reason"`
-			Values         []ReleasedValue `json:"values,omitempty"`
-		}{true, e.Incarnation, e.Names, e.PolicyRevision, e.Reason.String(), e.Values}
+		fields = append(fields, grantUsedField{"airlock", true})
 	} else {
-		detail = struct {
-			CallReason     string          `json:"call_reason,omitempty"`
-			Command        []string        `json:"command"`
-			Incarnation    string          `json:"incarnation,omitempty"`
-			Names          []string        `json:"names"`
-			PolicyRevision string          `json:"policy_revision,omitempty"`
-			Reason         string          `json:"reason"`
-			Values         []ReleasedValue `json:"values,omitempty"`
-		}{e.Session.CallReason.String(), e.Session.Command.Args(), e.Incarnation, e.Names, e.PolicyRevision, e.Reason.String(), e.Values}
+		if callReason := e.Session.CallReason.String(); callReason != "" {
+			fields = append(fields, grantUsedField{"call_reason", callReason})
+		}
+		fields = append(fields, grantUsedField{"command", e.Session.Command.Args()})
+	}
+	if e.PolicyRevision != "" {
+		fields = append(fields, grantUsedField{"policy_revision", e.PolicyRevision})
+	}
+	if e.Incarnation != "" {
+		fields = append(fields, grantUsedField{"incarnation", e.Incarnation})
+	}
+	if len(e.Values) > 0 {
+		fields = append(fields, grantUsedField{"values", e.Values})
+	}
+	return fields
+}
+
+// Row writes the fields as a map, whose JSON holds its keys sorted, as every grant.used row's
+// detail holds them.
+func (e GrantUsed) Row() (Row, error) {
+	fields := e.fields()
+	detail := make(map[string]any, len(fields))
+	for _, field := range fields {
+		detail[field.key] = field.value
 	}
 	return row(keys{kind: KindGrantUsed, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindGrantUsed}, detail)
 }
 
 // Attrs is the release's ReleasedMessage line (requests.ReleasedMessage) as slog takes it: grant,
-// request and enrollment, then the fields of Row's detail in the order the line writes them:
-// names and reason, then airlock=true for the proxy's release, or call_reason where it is set and
-// command for the session's, then policy_revision where it is set. Row and Attrs change together,
-// so a field the detail gains reaches the line too, redacted alike.
+// request and enrollment, then the release's fields in their order.
 func (e GrantUsed) Attrs() []any {
-	attrs := []any{"grant", e.GrantID, "request", e.RequestID, "enrollment", e.EnrollmentID, "names", e.Names, "reason", e.Reason.String()}
-	if e.Session == nil {
-		attrs = append(attrs, "airlock", true)
-	} else {
-		if callReason := e.Session.CallReason.String(); callReason != "" {
-			attrs = append(attrs, "call_reason", callReason)
-		}
-		attrs = append(attrs, "command", e.Session.Command.Args())
-	}
-	if e.PolicyRevision != "" {
-		attrs = append(attrs, "policy_revision", e.PolicyRevision)
-	}
-	if e.Incarnation != "" {
-		attrs = append(attrs, "incarnation", e.Incarnation)
-	}
-	if len(e.Values) > 0 {
-		attrs = append(attrs, "values", e.Values)
+	fields := e.fields()
+	attrs := make([]any, 0, 6+2*len(fields))
+	attrs = append(attrs, "grant", e.GrantID, "request", e.RequestID, "enrollment", e.EnrollmentID)
+	for _, field := range fields {
+		attrs = append(attrs, field.key, field.value)
 	}
 	return attrs
 }

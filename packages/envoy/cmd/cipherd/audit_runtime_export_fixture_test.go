@@ -313,11 +313,11 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 	}
 	var projection bytes.Buffer
 	fmt.Fprintf(&projection, `{"source_generation":%s,"audit_id":%d,"at":%s,"xact_id":%s,"kind":"request.judged","enrollment_id":%s,"request_id":%s,"grant_id":%s,"actor":%s,"detail":`, exportJSON(g), id, exportJSON(at.UTC().Format(time.RFC3339Nano)), exportJSON(xid), exportNullableJSON(enrollmentID), exportNullableJSON(requestID), exportNullableJSON(grantID), exportJSON(actor))
-	if err := exportReferenceJSON(&projection, detail, "judged"); err != nil {
+	if err := exportReferenceJSON(&projection, detail, "judged", audit.KindRequestJudged); err != nil {
 		t.Fatal(err)
 	}
 	projection.WriteString(`,"facts":`)
-	if err := exportReferenceJSON(&projection, facts, "facts"); err != nil {
+	if err := exportReferenceJSON(&projection, facts, "facts", audit.KindRequestJudged); err != nil {
 		t.Fatal(err)
 	}
 	projection.WriteByte('}')
@@ -340,11 +340,27 @@ func exportNullableJSON(s *string) string {
 // This unmeasured oracle uses encoding/json and the established whole-string
 // redactor. It preserves PostgreSQL's emitted key/number order and never calls
 // the streaming Projection, native span helper, Window or archive decoder.
-func exportReferenceJSON(w io.Writer, input []byte, policy string) error {
+func exportReferenceJSON(w io.Writer, input []byte, policy string, kind audit.Kind) error {
 	decoder := json.NewDecoder(bytes.NewReader(input))
 	decoder.UseNumber()
 	var value func(string) error
 	value = func(policy string) error {
+		if policy == "command" {
+			var raw json.RawMessage
+			if err := decoder.Decode(&raw); err != nil {
+				return err
+			}
+			var args []string
+			if json.Unmarshal(raw, &args) != nil || args == nil {
+				return exportReferenceJSON(w, raw, "text", kind)
+			}
+			encoded, err := json.Marshal((audit.Redactor{}).Command(args).Args())
+			if err != nil {
+				return err
+			}
+			_, err = w.Write(encoded)
+			return err
+		}
 		token, err := decoder.Token()
 		if err != nil {
 			return err
@@ -374,6 +390,13 @@ func exportReferenceJSON(w io.Writer, input []byte, policy string) error {
 					next := "text"
 					if policy == "keep" {
 						next = "keep"
+					} else if policy == "grant-used" {
+						switch key {
+						case "airlock", "names":
+							next = "keep"
+						case "command":
+							next = "command"
+						}
 					} else if policy == "judged" {
 						switch key {
 						case "applied", "applied_unknown", "asked", "checks", "model", "not_applied", "not_pending", "priced", "tokens", "verdict":
@@ -389,6 +412,13 @@ func exportReferenceJSON(w io.Writer, input []byte, policy string) error {
 						switch key {
 						case "session", "person", "service", "claimed_service", "secrets", "state", "approver", "decided_by", "lifetime_seconds":
 							next = "keep"
+						case "raw":
+							switch kind {
+							case audit.KindGrantUsed:
+								next = "grant-used"
+							case audit.KindRequestJudged:
+								next = "judged"
+							}
 						}
 					}
 					if err := value(next); err != nil {
@@ -407,6 +437,9 @@ func exportReferenceJSON(w io.Writer, input []byte, policy string) error {
 				next := policy
 				if next == "calls" {
 					next = "call"
+				} else if next == "grant-used" {
+					// Only a detail object selects grant.used's field rules.
+					next = "text"
 				}
 				for decoder.More() {
 					if !first {

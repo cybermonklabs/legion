@@ -334,5 +334,5 @@ func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
 	if code != 0 {
 		return nil, fmt.Errorf("database kernel/headroom observations unavailable")
 	}
-	return map[string]any{"operations": operations, "cumulative_backend_temp_bytes": cumulativeTemp, "database_temp_bytes": tempAfter - r.tempBefore, "settings": settings, "headroom_capture": "pg-kernel-and-headroom.txt", "residual_temp": tmp, "aggregate_verdict": "not-decided-here", "consumer": "INFRA-8223", "predicate": "sum(live RssAnon + temp) + sum(orphan RssAnon + temp for configured lifetime) + overlapping retries + shared_buffers once <= measured free database memory and temporary-storage headroom"}, nil
+	return map[string]any{"operations": operations, "cumulative_backend_temp_bytes": cumulativeTemp, "database_temp_bytes": tempAfter - r.tempBefore, "settings": settings, "headroom_capture": "pg-kernel-and-headroom.txt", "residual_temp": tmp, "aggregate_verdict": "not-decided-here", "consumer": "the staging headroom check", "predicate": "sum(live RssAnon + temp) + sum(orphan RssAnon + temp for configured lifetime) + overlapping retries + shared_buffers once <= measured free database memory and temporary-storage headroom"}, nil
 }

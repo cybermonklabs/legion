@@ -70,8 +70,9 @@ of the audit table, sealing the one active before it: the step a database move o
 its destination, once the data is in place and before any writer or exporter resumes, so the
 destination's later rows belong to a generation no other history holds.
 It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
-applies no migration, and signs in as the migrations' login, since its fence takes the audit table
-in a mode only the table's owner may.
+applies no migration, and signs in as the migrations' login, which owns the audit table: the
+SHARE ROW EXCLUSIVE lock below is one PostgreSQL grants only a login that owns the table, is a
+superuser, or holds `UPDATE`, `DELETE`, `TRUNCATE` or `MAINTAIN` on it.
 In one READ COMMITTED transaction with a five-second `lock_timeout`, it locks `audit` in SHARE ROW
 EXCLUSIVE mode, which waits for every writer already appending, holds off every later one and
 serializes two rotations, then the registry row, then the active generation and its export
@@ -191,6 +192,23 @@ that bucket once, at start and then every 60 seconds, on its work pool, and repo
 `cipher_audit_export_enabled 1` and `cipher_audit_export_lag_seconds`, the age in seconds of the
 oldest committed row not yet exported, on its metrics port; unset, it reports
 `cipher_audit_export_enabled 0`, no lag series, and makes no storage request.
+
+The exporter and `audit-export verify` give each Cloud Storage request its own 60-second deadline.
+This includes each create, metadata GET and media download, through reading the downloaded object's body until it is closed.
+An earlier caller deadline still applies.
+A stalled request fails the export round so the next round can retry.
+The verifier reports UNKNOWN and exits 1.
+
+Projection v1 applies `audit.ProjectDetail`'s per-kind rules to `detail` and `facts.raw`.
+It changes neither the stored row nor signed authority data.
+A `grant.used` command that decodes as a list of strings keeps its first 32 arguments.
+A null list item decodes as an empty string.
+Each argument is clipped to 256 bytes at a UTF-8 boundary.
+`Redactor.Command` redacts it, including known credential prefixes at the argument cut, and replaces NUL with U+FFFD.
+The argument is then clipped again.
+Other command values retain the legacy fallback: redact each string leaf without command clipping or an argument limit.
+Native payload pieces and output windows are transport boundaries, not command cuts.
+They never activate the suffix rule by themselves.
 
 Ordinary rows are read in runs: one work-pool connection, one READ COMMITTED READ ONLY
 transaction and one forward-only NO SCROLL cursor over the span helper

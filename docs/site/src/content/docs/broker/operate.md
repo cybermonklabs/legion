@@ -1560,6 +1560,10 @@ line, and `envoy-broker` with no argument serves. Every one of them but `audit-e
 broker's database, signs in to it as the server does, and binds no listener.
 `audit-export verify` binds no listener and opens no database.
 It reads the archive from Cloud Storage with Application Default Credentials, by GET requests alone.
+Each GET has its own 60-second deadline, including reading a media response's body until it is closed.
+An earlier caller deadline still applies.
+A stalled request reports UNKNOWN and exits 1.
+The serving exporter's creates and reads have the same per-request deadline, so a stalled request fails its round and the next round can retry.
 For a development stand-in, it reads `BROKER_AUDIT_TEST_GCS_URL` and checks that `BROKER_SECRETS_STORE` names a development store.
 `audit-evidence project` reads its files alone: it binds no listener, opens no network connection and no database, and reads no setting.
 `end-sessions` and `versions` read the broker's
@@ -1723,7 +1727,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 
 | Dependency | What the broker needs from it |
 | --- | --- |
-| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). The broker applies its own migrations at startup; they only move forward, so never run an older broker against a database a newer one has migrated. Each process also holds one connection outside its pool, for as long as it runs, to hear what the other processes reread ([Running more than one pod](#running-more-than-one-pod)). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
+| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). At startup the broker applies its pending migrations in version order, but stops at the first pending file marked `-- pgmigrate:non-transactional`, a concurrent index build: it logs `broker: pending migrations require envoy-broker migrate` naming that file, and leaves it and every later file pending. `envoy-broker migrate` ([Running a subcommand](#running-a-subcommand)) applies every pending migration, the concurrent builds included, so run it before you roll out a release that brings such a file. The audit indexes `20261206180445` to `20261206180447` are such builds, so a start leaves them, and `20261206230535` after them, to `migrate`. Migrations only move forward, so never run an older broker against a database a newer one has migrated. Each process also holds one connection outside its pool, for as long as it runs, to hear what the other processes reread ([Running more than one pod](#running-more-than-one-pod)). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
 | Rolling back | Once any secret carries `type`, never roll the broker back past the first release that reads it, the first whose `GET /v1/settings` answers `secret_type_tag: true`: that release is the rollback floor. Every broker from legion-envoy-v16.0.0 to the release before the floor reads only the old `kind` tag, and serves a secret that carries `type` alone as a stored secret, releasing its stored GitHub App key or refresh token to every grant as its value. The `mint-service-account: type-secret` tag `agent-secrets secret` writes beside every type does not stop such a broker: only the brokers from legion-envoy-v13.19.0 to the release before v16.0.0 read it, and refuse the secret as `mint-target-malformed`, while every broker from v16.0.0 to the release before the floor ignores it and one older than legion-envoy-v13.19.0 reads no such tag. A rolling deploy to the floor leaves the same hole while a pod of an earlier release still serves, so write no type until every pod runs the floor or later. To go back past the floor anyway, first disable every type secret's versions. |
 | Rolling back past the project tags | Never roll back past the release that reads `dispatch-project` and `project-channels` while any secret carries either tag without its rollback guard ([Rolling back past the project tags](#rolling-back-past-the-project-tags)). |
 | The secret store | The agent secrets: every secret whose name starts with `BROKER_SECRETS_PREFIX`, carrying `owner` and `tier` (AWS tags, or Secret Manager annotations), encrypted with the agent-secrets key, and holding a current value. A `type` tag makes the broker mint a release from that value. [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) describes the tags, the name each secret is asked for by, and how often the broker rereads them. `BROKER_SECRETS_STORE` names which store, and the two rows below say what each needs. |
@@ -3975,7 +3979,9 @@ What you do depends on how the database came to hold another file:
 
 - **It ran another branch's or an earlier commit's migration, or an edit of one** (a development,
   test or preview database): its schema is not the one this image's files make. Reset it: drop
-  the database, create it empty, and start the broker, which migrates it from the first file.
+  the database, create it empty, and run `envoy-broker migrate` on it
+  ([Running a subcommand](#running-a-subcommand)), which applies every file from the first, the
+  concurrent index builds included; a start of the broker alone stops at the first of those.
   This includes a fresh preview or development database that a newer image created and an older
   image then starts on: the older image refuses it, and you reset it. It includes too a
   development or preview database whose rows recorded no name when a branch's image first started

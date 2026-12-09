@@ -86,7 +86,10 @@ const mainWithholdReadQuery = `select
 			array(select distinct a.name from grants g join request_secrets a on a.request_id=g.request_id and a.decision=$3
 				where g.enrollment_id=$1 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()))`
 
-// mainWithholdWriteQuery is withhold's write on main.
+// mainWithholdWriteQuery is withhold's write on main, its answer read back in the shape
+// withholdWriteQuery answers: one row for each grant.revoked row main's statement wrote, in grant
+// id order, holding the names it newly withheld, the row's grant and request and the names its
+// detail withholds, or one row of the names and nulls where it wrote none.
 const mainWithholdWriteQuery = `with withheld as (
 			insert into withheld_secrets (enrollment_id, name) select $1, unnest($4::text[])
 			on conflict do nothing
@@ -103,8 +106,10 @@ const mainWithholdWriteQuery = `with withheld as (
 			from ended e
 			returning grant_id, request_id, detail
 		)
-		select coalesce((select jsonb_agg(name order by name) from withheld), '[]'::jsonb),
-			coalesce((select jsonb_agg(jsonb_build_object('grant', grant_id, 'request', request_id, 'detail', detail) order by grant_id) from audited), '[]'::jsonb)`
+		select array(select name from withheld order by name), a.grant_id, a.request_id,
+			array(select w.name from jsonb_array_elements_text(a.detail->'withheld') with ordinality w(name, n) order by w.n)
+		from (select) answer left join audited a on true
+		order by a.grant_id`
 
 // mainHoldsForItsSessionProbe is enrollmentHoldsForItsSession as main wrote it, read over one
 // enrollment as wouldGoDormant reads the rule.

@@ -106,9 +106,6 @@ func (b *Batch) Reset(start audit.Cursor) error {
 	return nil
 }
 
-// Rows is how many logical rows the batch holds.
-func (b *Batch) Rows() int { return b.rows }
-
 // Add appends row, which must follow the batch's last position in the same generation. It fills
 // the row's redacted projection into the stage once, as far as inlineRowBytes, and keeps an
 // inline record when the complete row fits there and its record fits the body. It reports false,

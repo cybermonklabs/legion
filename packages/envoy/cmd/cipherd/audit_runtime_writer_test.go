@@ -71,6 +71,11 @@ const (
 	// writerModelCall is each judged request, of a flow that means it to reach the judge's model,
 	// reaching it: the model stand answered a call of that request's own key (writerRig.modelCalled).
 	writerModelCall auditProperty = "judged-model-call"
+	// writerComparisonControls judges the approved exception's named comparator controls
+	// (writerExemptControlResults). No patch or seed declares it, so a comparator control that
+	// fails leaves each of their verdicts UNKNOWN: it never stands in for a declared
+	// writer-compatibility failure.
+	writerComparisonControls auditProperty = "writer-comparison-controls"
 )
 
 type writerRun struct {
@@ -96,6 +101,9 @@ type writerRun struct {
 	specReadsRefused atomic.Int64
 	// forms is what each tested release's binaries take, read once for each (releaseForms).
 	forms map[auditInputs]writerForms
+	// judgeTags is the judge tags each tested release's policy load takes, read once for each
+	// (judgeTagsOf).
+	judgeTags map[auditInputs]writerJudgeTags
 	// judge is how the tested release's model judge runs, as its boot line names it (judgeOf).
 	judge writerJudge
 }
@@ -108,7 +116,7 @@ func TestAuditRuntimeWriter(t *testing.T) {
 	}
 	in := childInputs(t)
 	w := &writerRun{in: in, evidence: openAuditEvidence(t, in), covered: map[writerCatalogRow][]string{}, rules: map[string]string{}, capture: os.Getenv("AUDIT_CAPTURE_BASELINE") != "", seed: os.Getenv("AUDIT_SEED")}
-	w.selected = runtimeProperties(t, string(writerCompatibility), string(writerCatalogComplete), string(writerSourceOne), string(writerDecisionAtomic), string(writerReleaseSession), string(writerReleaseAirlock), string(writerAirlockLine), string(writerAirlockNoRow), string(writerModelCall), auditSeedFaultObserved)
+	w.selected = runtimeProperties(t, string(writerCompatibility), string(writerComparisonControls), string(writerCatalogComplete), string(writerSourceOne), string(writerDecisionAtomic), string(writerReleaseSession), string(writerReleaseAirlock), string(writerAirlockLine), string(writerAirlockNoRow), string(writerModelCall), auditSeedFaultObserved)
 	// The missing-held-case seed judges the head's comparison with the base capture. The
 	// spec-read seed judges model reach on the head or in a release capture. Each selects its
 	// own property and seed-fault-observed.
@@ -1250,7 +1258,7 @@ func (w *writerRun) finish(t *testing.T) {
 		var rows []map[string]any
 		for i, row := range c.Rows {
 			if len(row.Claims) == 0 {
-				rows = append(rows, map[string]any{"row": i, "kind": row.Kind, "site": row.Site})
+				rows = append(rows, map[string]any{"original_head_row": i, "kind": row.Kind, "site": row.Site})
 			}
 		}
 		claimless += len(rows)
@@ -1318,7 +1326,10 @@ func (w *writerRun) finishCapture(t *testing.T) {
 }
 
 // compare holds the head to both real release captures, case by case and per variant
-// (writerCompare), after their identities, catalog, inventories and completeness.
+// (writerCompare), after their identities, catalog, inventories and completeness, which it reads
+// from the original captures. It records whether the approved exception applies, and then judges
+// writer-comparison-controls: the exception's named controls on copies of the real captures
+// (writerExemptControlResults).
 func (w *writerRun) compare(t *testing.T) {
 	basePath := os.Getenv("AUDIT_COMPAT_BASE")
 	base, err := writerReadCorpus(basePath)
@@ -1353,6 +1364,9 @@ func (w *writerRun) compare(t *testing.T) {
 		w.evidence.unknown(writerCompatibility, "head-cases", "head cases matched by name", err.Error())
 		return
 	}
+	// The seed compares the head with a private copy of the base capture; the approved exception's
+	// controls run on copies of the real one.
+	published := base
 	var seeded *writerSeedObservation
 	if w.seed == writerMissingHeldCaseSeed {
 		if base, seeded = w.seedMissingHeldCase(t, base, basePath); seeded == nil {
@@ -1369,8 +1383,10 @@ func (w *writerRun) compare(t *testing.T) {
 		}
 	}
 	w.evidence.record(writerCompatibility, "release-inventories", auditPass, "each release's own producer inventory, or the stand-in its source needs", map[string]any{"base": base.Inventory.source(), "previous": previous.Inventory.source()})
+	entry := writerExemptEntry.Kind + " | " + writerExemptEntry.Site + " | " + writerExemptEntry.Variant
+	w.evidence.record(writerCompatibility, "exception/"+writerExemptRule, auditPass, "the approved exception applies only while the head catalog does not name "+entry, map[string]any{"applies": writerExemptApplies(w.catalog)})
 	baseRelease, previousRelease := newWriterRelease("base", base), newWriterRelease("previous", previous)
-	verdicts, extra := writerCompare(w.corpus, baseRelease, previousRelease)
+	verdicts, extra := writerCompare(w.corpus, baseRelease, previousRelease, w.catalog)
 	expected := "each head row one release holds equals its aligned row there; the rows both releases hold equal one release for the whole case"
 	for i, v := range verdicts {
 		current := w.corpus.Cases[i]
@@ -1381,6 +1397,9 @@ func (w *writerRun) compare(t *testing.T) {
 			w.evidence.record(writerCompatibility, "release-difference/"+current.Name, auditPass, "retain both release shapes", map[string]any{"different": !writerSameCase(b, p), "base_rows": len(b.Rows), "previous_rows": len(p.Rows)})
 		}
 		observed := map[string]any{"rows": len(current.Rows), "base": v.Base, "previous": v.Previous, "shared_release": v.Shared}
+		if len(v.Guard) > 0 {
+			observed["head_guard_original_rows"] = v.Guard
+		}
 		switch v.Status {
 		case auditPass:
 			w.evidence.record(writerCompatibility, current.Name, auditPass, expected, observed)
@@ -1399,6 +1418,16 @@ func (w *writerRun) compare(t *testing.T) {
 			continue
 		}
 		w.evidence.judge(writerCompatibility, "release-only/"+name, false, "every release case is a case the head wrote", name)
+	}
+	// A control's result is evidence about the comparator, not a comparison of the head. Each keeps
+	// the writer-compatibility status it required and observed, with its cause; a missing input,
+	// another status, UNKNOWN or the status for another cause fails writer-comparison-controls.
+	if w.wants(writerComparisonControls) {
+		for _, r := range writerExemptControlResults(published, previous, w.catalog) {
+			w.evidence.judge(writerComparisonControls, "exception-control/"+r.Control, r.ok(),
+				map[string]any{string(writerCompatibility): r.Expected, "inputs": "private copies of the real base and previous captures of " + writerExemptCase + ", not the head's corpus"},
+				map[string]any{string(writerCompatibility): r.Actual, "why": r.Why})
+		}
 	}
 	if seeded != nil {
 		w.judgeSeed(verdicts, seeded)

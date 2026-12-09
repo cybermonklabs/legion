@@ -4,9 +4,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // The sites of a request.judged row the writer flows claim beside applyDecisionAttempt's: a row
@@ -41,16 +49,283 @@ var writerBoundKeys = []string{
 	"WRITER_BOUND_F", "WRITER_BOUND_G", "WRITER_BOUND_H", "WRITER_BOUND_I",
 }
 
-// writerJudgedSecrets is judgedSecrets and the writer's own judge keys: one the model leaves to its
-// person, one it grants with a reason that names another issue first, one whose scope moves while
-// its call is held, one whose judge tag drops below its lifetime while its call is held, and the
-// keys of the bound.
-func writerJudgedSecrets() []memory.Secret {
-	secrets := judgedSecrets()
-	for _, name := range append([]string{writerJudgedPerson, writerJudgedMismatch, writerJudgedScope, writerJudgedLifetime}, writerBoundKeys...) {
-		secrets = append(secrets, policytest.Judged(policytest.Secret(name, judgedOwner, policy.TierHuman, "writer-judged-value"), 900, judgedGuidance))
+// writerJudgedKey is one row of the one table every release's judged flows are given
+// (writerJudgedKeys): a key's name and value, its requesters tag ("" for none, which leaves the
+// owner's rule alone, as every row does), its cap in seconds, the longest grant of it the judge
+// makes and the lifetime a request for it that names none gets, its guidance, and the model's
+// decision, what the model stand answers a call of it, "" for a key no flow puts to the model.
+// Every key is judgedOwner's. Each release takes the row in its own judge tags
+// (writerJudgeTags.secret), and assertJudgedInputs reads what it was given back into the row.
+type writerJudgedKey struct {
+	name, value, requesters string
+	seconds                 int
+	guidance, answer        string
+}
+
+// writerJudgedCapSeconds is every judged key's cap: the 900 seconds judgedSecrets gives, which
+// is also the most a release's numeric judge tag takes.
+const writerJudgedCapSeconds = 900
+
+// writerLoweredCapSeconds is the cap writer-judged-not-applied lowers writerJudgedLifetime to while
+// its call is held, below the writerJudgedCapSeconds lifetime its request got.
+const writerLoweredCapSeconds = 60
+
+// writerJudgedKeys is the table of the judged flows' keys: judgedCases' keys with their values
+// and answers, as judgedSecrets and judgedAnswers give them; one the model leaves to its person,
+// one it grants with a reason that names another issue first, one whose scope moves while its call
+// is held and one whose cap drops below its lifetime while its call is held, each granted; and
+// the keys of the bound, which no model call reaches.
+func writerJudgedKeys() []writerJudgedKey {
+	keys := make([]writerJudgedKey, 0, len(judgedCases)+4+len(writerBoundKeys))
+	row := func(name, value, answer string) writerJudgedKey {
+		return writerJudgedKey{name: name, value: value, seconds: writerJudgedCapSeconds, guidance: judgedGuidance, answer: answer}
 	}
-	return secrets
+	for _, c := range judgedCases {
+		keys = append(keys, row(c.secret, "audit-judged-value-"+c.name, c.answer))
+	}
+	for _, k := range [][2]string{{writerJudgedPerson, answerPerson}, {writerJudgedMismatch, answerOtherIssue}, {writerJudgedScope, answerGrant}, {writerJudgedLifetime, answerGrant}} {
+		keys = append(keys, row(k[0], "writer-judged-value", k[1]))
+	}
+	for _, name := range writerBoundKeys {
+		keys = append(keys, row(name, "writer-judged-value", ""))
+	}
+	return keys
+}
+
+// writerNumericJudgeTag is the judge tag of a release before the judge tier: on a human-tier key,
+// the key's cap in whole seconds, which makes it a key the model judge decides. The head's policy
+// reads no such tag, so it is named here rather than taken from policy.
+const writerNumericJudgeTag = "judge"
+
+// writerJudgeOutOfRange is the reason a release that reads writerNumericJudgeTag refuses a key whose
+// tag gives the judge no second (that release's ReasonJudgeOutOfRange).
+const writerJudgeOutOfRange = "judge-out-of-range"
+
+// writerJudgeTags is the judge tags a tested release's own policy load takes (judgeTagsOf).
+type writerJudgeTags int
+
+const (
+	writerJudgeTagsUnread writerJudgeTags = iota
+	// writerJudgeTier is the head's: tier judge, the cap as max-grant, the guidance and the
+	// github-repository target kind, as policytest.Judged writes them.
+	writerJudgeTier
+	// writerJudgeNumeric is an earlier release's: tier human, the cap as writerNumericJudgeTag and
+	// the guidance.
+	writerJudgeNumeric
+)
+
+func (f writerJudgeTags) String() string {
+	switch f {
+	case writerJudgeTier:
+		return "judge-tier"
+	case writerJudgeNumeric:
+		return "numeric-judge"
+	}
+	return "unread"
+}
+
+// secret is k as a release that takes f stores it.
+func (f writerJudgeTags) secret(k writerJudgedKey) memory.Secret {
+	s := policytest.Secret(k.name, judgedOwner, policy.TierHuman, k.value)
+	if k.requesters != "" {
+		s.Tags[policy.TagRequesters] = k.requesters
+	}
+	if f == writerJudgeTier {
+		return policytest.Judged(s, k.seconds, k.guidance)
+	}
+	s.Tags[writerNumericJudgeTag], s.Tags[policy.TagGuidance] = strconv.Itoa(k.seconds), k.guidance
+	return s
+}
+
+// capTag is the tag and value that set a key's cap to seconds under f, as secret writes it.
+func (f writerJudgeTags) capTag(seconds int) (string, string) {
+	if f == writerJudgeTier {
+		return policy.TagMaxGrant, (time.Duration(seconds) * time.Second).String()
+	}
+	return writerNumericJudgeTag, strconv.Itoa(seconds)
+}
+
+// decode reads tags, the tags a release that takes f was given for a key, back into the table's
+// row of it but its name, value and model decision, or answers the field it cannot read there: the
+// tier, or the cap, which f's own tag holds in whole seconds and the other form's tag must not.
+// The judge tier's cap is read by the head loader's own parser (policy.ParseMaxGrant); the numeric
+// tag is a decimal count of seconds, as an earlier release's ParseJudge reads it.
+func (f writerJudgeTags) decode(tags map[string]string) (writerJudgedKey, string) {
+	k := writerJudgedKey{requesters: tags[policy.TagRequesters], guidance: tags[policy.TagGuidance]}
+	_, numeric := tags[writerNumericJudgeTag]
+	_, maxGrant := tags[policy.TagMaxGrant]
+	switch f {
+	case writerJudgeTier:
+		if tags[policy.TagTier] != policy.TierJudge {
+			return k, "tier"
+		}
+		grant, err := policy.ParseMaxGrant(tags[policy.TagMaxGrant])
+		if err != nil || grant%time.Second != 0 || numeric {
+			return k, "cap"
+		}
+		k.seconds = int(grant / time.Second)
+	case writerJudgeNumeric:
+		if tags[policy.TagTier] != policy.TierHuman {
+			return k, "tier"
+		}
+		seconds, err := strconv.ParseUint(tags[writerNumericJudgeTag], 10, 32)
+		if err != nil || maxGrant {
+			return k, "cap"
+		}
+		k.seconds = int(seconds)
+	default:
+		return k, "tags"
+	}
+	return k, ""
+}
+
+// judgeTagsOf reads the judge tags the tested release takes, once for its binaries, from its own
+// broker's first policy load: a broker of r's settings on a database of its own, so the
+// scenario's database and its policy revisions are untouched, serving two probe keys of the
+// table's cap. One is in the judge tier's tags; the other is a human-tier key whose numeric judge
+// tag gives the judge no second. A release that refuses the first for its tier and the second for
+// its judge tag takes the numeric tags, and one that refuses neither takes the judge tier and reads
+// no numeric tag. Any other refusal fails r.t: no form is guessed. The head must take the judge
+// tier, which its run exercises; a capture records what it read as release-judge-tags.
+func (w *writerRun) judgeTagsOf(r *writerRig) writerJudgeTags {
+	r.t.Helper()
+	if tags, ok := w.judgeTags[w.in]; ok {
+		return tags
+	}
+	tier := writerJudgedKey{name: "WRITER_PROBE_TIER", value: "writer-probe-value", seconds: writerJudgedCapSeconds, guidance: judgedGuidance}
+	numeric := writerJudgedKey{name: "WRITER_PROBE_NUMERIC", value: "writer-probe-value", seconds: writerJudgedCapSeconds, guidance: judgedGuidance}
+	outOfRange := writerJudgeNumeric.secret(numeric)
+	outOfRange.Tags[writerNumericJudgeTag] = "0"
+	probe := startBroker(r.t, brokerOptions{Binary: w.in.broker, Env: append(slices.Clone(r.env),
+		"BROKER_DATABASE_URL="+storetest.DatabaseURL(r.t),
+		"BROKER_MEMORY_SECRETS_FILE="+writeJudgedSecrets(r.t, []memory.Secret{writerJudgeTier.secret(tier), outOfRange}))})
+	probe.AwaitRecord(r.t, policy.ProfilesAppliedMessage, nil)
+	refused := map[string]string{}
+	for _, line := range recordsWith(probe.Log(), policy.RefusedMessage, nil) {
+		name, _ := line["name"].(string)
+		refused[name], _ = line["reason"].(string)
+	}
+	probe.Terminate(r.t)
+	if err := probe.AwaitExit(r.t); err != nil {
+		r.t.Fatal("the tested broker that read the probe keys did not stop cleanly")
+	}
+	numericRefusals := map[string]string{policytest.ID(tier.name): policy.ReasonTierTagMalformed, policytest.ID(numeric.name): writerJudgeOutOfRange}
+	tags := writerJudgeTagsUnread
+	switch {
+	case len(refused) == 0:
+		tags = writerJudgeTier
+	case maps.Equal(refused, numericRefusals):
+		tags = writerJudgeNumeric
+	default:
+		r.t.Fatalf("the tested broker's first policy load refused %v of the probe keys; want none (the judge tier) or %v (numeric judge tags)", refused, numericRefusals)
+	}
+	if !w.capture && tags != writerJudgeTier {
+		r.t.Fatalf("the head's broker must take the judge tier, and its policy load refused %v of the probe keys", refused)
+	}
+	if w.judgeTags == nil {
+		w.judgeTags = map[auditInputs]writerJudgeTags{}
+	}
+	w.judgeTags[w.in] = tags
+	if w.capture {
+		w.evidence.record(writerCompatibility, "release-judge-tags", auditPass, "the judge tags the release's own first policy load takes, in which it is given the one table of judged keys", map[string]any{"tags": tags.String(), "probe_refusals": refused})
+	}
+	return tags
+}
+
+// releaseName names the tested release as the writer's captures do: head for a head run, and for
+// a capture its slot, the last element of AUDIT_CAPTURE_BASELINE (audit-check.sh captures the
+// releases into captures/base and captures/previous).
+func (w *writerRun) releaseName() string {
+	if !w.capture {
+		return "head"
+	}
+	return filepath.Base(os.Getenv("AUDIT_CAPTURE_BASELINE"))
+}
+
+// judgedInputFaults is the judged flows' input assertion for flow on release, which takes tags.
+// It reads given, the memory secrets file the release's broker booted on, back into each table
+// row (writerJudgeTags.decode), beside answers, the model stand's answer for each key, and answers
+// each way a key differs from its row, naming the flow, the release, the key and the field: a key
+// the table names and the file lacks, or the file names and the table lacks (name); a tier or cap
+// not in the form the release takes; and a cap, requesters, guidance or model decision other than
+// the row's. A key that brokerLog, that broker's log, says its policy load refused is a refusal
+// (refused), never a field the release was given differently. It reads no captured row and no
+// comparison.
+func judgedInputFaults(flow, release string, table []writerJudgedKey, tags writerJudgeTags, given []byte, answers map[string]string, brokerLog string) []string {
+	var file struct {
+		Secrets []struct {
+			Name string            `json:"name"`
+			Tags map[string]string `json:"tags"`
+		} `json:"secrets"`
+	}
+	if err := json.Unmarshal(given, &file); err != nil {
+		return []string{fmt.Sprintf("flow %s, release %s: the secrets file its broker booted on does not decode: %v", flow, release, err)}
+	}
+	written := make(map[string]map[string]string, len(file.Secrets))
+	for _, s := range file.Secrets {
+		written[s.Name] = s.Tags
+	}
+	var faults []string
+	fault := func(key, field, format string, args ...any) {
+		faults = append(faults, fmt.Sprintf("flow %s, release %s, key %s, field %s: ", flow, release, key, field)+fmt.Sprintf(format, args...))
+	}
+	for _, row := range table {
+		id := policytest.ID(row.name)
+		tagged, ok := written[id]
+		delete(written, id)
+		if !ok {
+			fault(row.name, "name", "the release was given no such key")
+			continue
+		}
+		if refused := recordsWith(brokerLog, policy.RefusedMessage, map[string]any{"name": id}); len(refused) > 0 {
+			fault(row.name, "refused", "the release's policy load refused the key (%v), so what it takes of it is unread", refused[0]["reason"])
+			continue
+		}
+		got, unread := tags.decode(tagged)
+		if unread != "" {
+			fault(row.name, unread, "not in the %s form the release takes: %v", tags, tagged)
+			continue
+		}
+		got.answer = answers[row.name]
+		for _, f := range []struct {
+			field       string
+			want, given any
+		}{{"cap", row.seconds, got.seconds}, {"requesters", row.requesters, got.requesters}, {"guidance", row.guidance, got.guidance}, {"model decision", row.answer, got.answer}} {
+			if f.want != f.given {
+				fault(row.name, f.field, "the table says %v, and the release was given %v", f.want, f.given)
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(written)) {
+		fault(id, "name", "the release was given a key the table does not name")
+	}
+	return faults
+}
+
+// assertJudgedInputs holds flow's release to the table before any step of the flow runs, once
+// its judged boot's first policy load is in: judgedInputFaults over the secrets file r's broker
+// booted on and model's answers. It is independent of every captured row and of the comparison.
+// A capture, and a run that judges writer-compatibility, records it as judged-inputs/<flow>; any
+// fault fails r.t, so a capture whose release was given other inputs is never published.
+func (w *writerRun) assertJudgedInputs(r *writerRig, table []writerJudgedKey, tags writerJudgeTags, model *judgedModel) {
+	r.t.Helper()
+	r.broker.AwaitRecord(r.t, policy.ProfilesAppliedMessage, nil)
+	given, err := os.ReadFile(r.secrets)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	release := w.releaseName()
+	faults := judgedInputFaults(w.flow, release, table, tags, given, model.answers, r.broker.Log())
+	if w.capture || w.wants(writerCompatibility) {
+		status := auditPass
+		if len(faults) > 0 {
+			status = auditFail
+		}
+		w.evidence.record(writerCompatibility, "judged-inputs/"+w.flow, status, "each judged key given as its table row: its name, cap in seconds, requesters, guidance and model decision, in the release's own tags and served by its policy load", map[string]any{"release": release, "tags": tags.String(), "keys": len(table), "faults": faults})
+	}
+	if len(faults) > 0 {
+		r.t.Fatalf("the judged inputs differ from the table:\n%s", strings.Join(faults, "\n"))
+	}
 }
 
 // writerJudge is how the tested release's model judge runs, as the release's own boot line says
@@ -92,13 +367,18 @@ func (w *writerRun) judgeOf(r *writerRig) writerJudge {
 
 // writerJudgedRig is a writer rig whose broker, behind a PostgreSQL relay, holds the judged keys,
 // and the pod of writerAccount that asks for them; the operator's entry maps that account to
-// judgedProject. The judge runs as the release runs it (judgeOf): cipher-judge serve beside the
-// broker as the caller judge, or the broker's own judge on the same settings in the broker's
-// process. dispatch is the Dispatch the judge reads, judgedDispatch's when nil, which the
-// spec-read seed refuses every spec read of (specReadRefused).
+// judgedProject. The keys are writerJudgedKeys in the judge tags the release takes (judgeTagsOf),
+// and the model stand answers each as that table says, so every release is asked for the same
+// keys under the same cap, requesters and decision; assertJudgedInputs holds the release to that
+// before the flow's first step. The judge runs as the release runs it (judgeOf): cipher-judge
+// serve beside the broker as the caller judge, admitting the table's keys, or the broker's own
+// judge on the same settings in the broker's process. dispatch is the Dispatch the judge reads,
+// judgedDispatch's when nil, which the spec-read seed refuses every spec read of
+// (specReadRefused).
 func (w *writerRun) writerJudgedRig(t *testing.T, dispatch proxyrulestest.Answer) (*writerRig, *judgedRig) {
 	r := w.rig(t)
 	w.judge = w.judgeOf(r)
+	tags := w.judgeTagsOf(r)
 	parsed, err := url.Parse(r.dbURL)
 	if err != nil {
 		t.Fatal("parse scenario database endpoint")
@@ -109,9 +389,17 @@ func (w *writerRun) writerJudgedRig(t *testing.T, dispatch proxyrulestest.Answer
 		t.Fatal(err)
 	}
 	w.substitute(relay.Addr(), "@postgres-relay")
-	answers := judgedAnswers()
-	answers[writerJudgedPerson], answers[writerJudgedMismatch] = answerPerson, answerOtherIssue
-	answers[writerJudgedScope], answers[writerJudgedLifetime] = answerGrant, answerGrant
+	table := writerJudgedKeys()
+	answers := map[string]string{}
+	secrets := make([]memory.Secret, 0, len(table))
+	keys := make([]judgeKey, 0, len(table))
+	for _, k := range table {
+		if k.answer != "" {
+			answers[k.name] = k.answer
+		}
+		secrets = append(secrets, tags.secret(k))
+		keys = append(keys, judgeKey{name: k.name, guidance: k.guidance})
+	}
 	model := startJudgedModel(t, answers)
 	if dispatch == nil {
 		dispatch = judgedDispatch().Answer
@@ -120,10 +408,9 @@ func (w *writerRun) writerJudgedRig(t *testing.T, dispatch proxyrulestest.Answer
 		dispatch = w.specReadRefused(dispatch)
 	}
 	dispatchURL := startPlainService(t, dispatch).URL()
-	secrets := writerJudgedSecrets()
 	r.secrets = writeJudgedSecrets(t, secrets)
 	env := append(judgedProjectEnv(writerAccount), "BROKER_DATABASE_URL="+dbURL, "BROKER_MEMORY_SECRETS_FILE="+r.secrets)
-	judge := auditJudge(t, model.URL(), dispatchURL, judgeKeysOf(secrets))
+	judge := auditJudge(t, model.URL(), dispatchURL, keys)
 	j := &judgedRig{in: w.in, base: r.front.URL, relay: relay, model: model, dbURL: r.dbURL, psqlURL: libpqURL(t, r.dbURL), observer: r.db, noTarget: !w.releaseForms(t).Target}
 	if w.judge == writerJudgeInBroker {
 		r.boot(append(env, judge.modelEnv(t)...)...)
@@ -135,6 +422,7 @@ func (w *writerRun) writerJudgedRig(t *testing.T, dispatch proxyrulestest.Answer
 		j.judge, j.prompt = startJudge(t, judge)
 	}
 	j.broker = r.broker
+	w.assertJudgedInputs(r, table, tags, model)
 	by := r.login(writerService, writerLoginAccount, "")
 	j.pod = r.cliPod(by, "writer-judged-pod")
 	return r, j
@@ -327,14 +615,15 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 			r.modelCalled(j, "request-judged/scope-changed", writerJudgedScope)
 		})
 	})
-	// The key's judge tag drops below the request's lifetime while its model call is held: cipherd
-	// cannot make the posted grant (record.MayJudge), so the verdict's row hands the request over
-	// with applied false and why not.
+	// The key's cap drops below the request's lifetime while its model call is held, in the tag the
+	// release takes it in (writerJudgeTags.capTag): cipherd cannot make the posted grant
+	// (record.MayJudge), so the verdict's row hands the request over with applied false and why not.
 	w.run(t, "writer-judged-not-applied", func(t *testing.T) {
 		r, j := w.writerJudgedRig(t, nil)
 		r.step("request-judged/not-applied", "hold the real model call; reread a judge tag below the lifetime; cipherd cannot make the posted grant", w.judgedSites(writerCommitSite), func() {
 			a := r.heldCall(j, "judged-not-applied", writerJudgedLifetime, func() {
-				r.retag(strings.ToLower(strings.ReplaceAll(writerJudgedLifetime, "_", "-")), policy.TagMaxGrant, "60s")
+				tag, value := w.judgeTagsOf(r).capTag(writerLoweredCapSeconds)
+				r.retag(strings.ToLower(strings.ReplaceAll(writerJudgedLifetime, "_", "-")), tag, value)
 			})
 			r.ended(j, a, "wrote")
 			r.modelCalled(j, "request-judged/not-applied", writerJudgedLifetime)

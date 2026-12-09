@@ -140,14 +140,13 @@ func describePartitions(parts []auditPartition) []string {
 }
 
 // RunNoStatementRemovesAnAuditRow is TestNoStatementRemovesAnAuditRow. It holds the converted audit
-// table to INFRA-7123 R7's keep-every-row rule. On the parent and on every partition pg_inherits
-// lists, history, each month, the default and a month created later by
-// create_audit_month_partition, every UPDATE and DELETE, one matching no row included, and every
-// TRUNCATE is refused with SQLSTATE 23514 from the table's own login, and every row reads as it
-// did. Each relation carries a statement-level refusal and each
-// partition the parent's row-level one. create_audit_month_partition refuses to create a month
-// whose rows the default partition already holds, with SQLSTATE 23514, and changes no partition
-// and moves no row.
+// table to the keep-every-row rule. On the parent and on every partition pg_inherits lists,
+// history, each month, the default and a month created later by create_audit_month_partition,
+// every UPDATE and DELETE, one matching no row included, and every TRUNCATE is refused with
+// SQLSTATE 23514 from the table's own login, and every row reads as it did. Each relation carries
+// a statement-level refusal and each partition the parent's row-level one.
+// create_audit_month_partition refuses to create a month whose rows the default partition already
+// holds, with SQLSTATE 23514, and changes no partition and moves no row.
 //
 // Control, in a scratch conversion that leaves out the default partition's statement protection
 // (every-partition-refuses): its no-match UPDATE and DELETE and its TRUNCATE pass, so the test

@@ -34,11 +34,12 @@ go_test(
         "copy_test.go",
         "export_run_test.go",
         "export_test.go",
+        "gcs_for_test_test.go",
         "gcs_test.go",
         "horizon_test.go",
     ],
+    embed = [":auditexport"],
     deps = [
-        ":auditexport",
         "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",

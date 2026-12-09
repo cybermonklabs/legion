@@ -79,7 +79,7 @@ func TestAuditProjectionResumedFetchCleanupBeforeStoreClose(t *testing.T) {
 			if err := admin.Pool.QueryRow(ctx, `insert into audit(kind,actor,detail) values('audit.resource.fixture','fixture',jsonb_build_object('huge',repeat('c',32*1024*1024))) returning source_generation,id,at`).Scan(&identity.SourceGeneration, &identity.AuditID, &identity.At); err != nil {
 				t.Fatal("prepare resumed scalar fixture")
 			}
-			p, err := NewAuditProjection(st, audit.ProjectionVersion1, identity, audit.Redactor{})
+			p, err := NewAuditProjection(st, audit.ProjectionVersion1, identity)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,7 +267,7 @@ func TestAuditProjectionResumedFetchCleanupBeforeStoreClose(t *testing.T) {
 			if (!uncertain && nextPID != pid) || (uncertain && nextPID == pid) {
 				t.Errorf("uncertain-connection-discarded: post-cleanup work acquisition reused wrong backend BEFORE Store.Close")
 			}
-			fresh, err := NewAuditProjection(st, audit.ProjectionVersion1, identity, audit.Redactor{})
+			fresh, err := NewAuditProjection(st, audit.ProjectionVersion1, identity)
 			if err != nil {
 				t.Fatal(err)
 			}
