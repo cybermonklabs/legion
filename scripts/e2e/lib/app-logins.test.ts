@@ -300,7 +300,7 @@ describe("app-logins.ts", () => {
   });
 
   test("a token command's stderr reaches the operator on success too", async () => {
-    const pending = `printf 'request req-42 pending\\n' >&2; cat ${shellQuote(join(dir, "release-101.json"))}`;
+    const pending = `printf 'request req-42 pending\\n' >&2; cat ${join(dir, "release-101.json")}`;
     const { code, stdout, stderr } = await run(config(app("101", pending), app("202")));
     expect(code).toBe(0);
     expect(stderr).toBe("request req-42 pending");
@@ -330,7 +330,7 @@ describe("app-logins.ts", () => {
   // promises the logins and exit 0, and lib/github-apps.sh's check_github_apps reads both. What
   // the row guards is the writer: no `EPIPE` may leave it.
   test("a caller that stopped reading stderr still gets the logins and exit 0", async () => {
-    const relayed = `printf 'relayed\\n' >&2; cat ${shellQuote(join(dir, "release-101.json"))}`;
+    const relayed = `printf 'relayed\\n' >&2; cat ${join(dir, "release-101.json")}`;
     const child = Bun.spawn(["bun", script, config(app("101", relayed), app("202")), standIn], {
       env: { PATH: process.env.PATH ?? "", HOME: home },
       stdout: "pipe",
@@ -359,7 +359,7 @@ describe("app-logins.ts", () => {
     const printed = await behindReader(
       `  bun -e 'process.stderr' >/dev/null
   sed -n 's/^flags:/fd2 flags:/p' /proc/self/fdinfo/2
-  bun ${shellQuote(script)} --roles implement ${shellQuote(path)} ${shellQuote(standIn)} >/dev/null`,
+  bun "${script}" --roles implement "${path}" "${standIn}" >/dev/null`,
       1
     );
     const flags =
@@ -390,8 +390,7 @@ describe("app-logins.ts", () => {
     // constant, so a run whose bound in effect is not five seconds (1.5 s or 15 s, say) fails here
     // whatever the constant says.
     await withEscapedDescendant("escaped-default.pid", async (pidFile) => {
-      const descendant = `echo $$ >${shellQuote(pidFile)}; exec sleep 60`;
-      const escaped = `setsid sh -c ${shellQuote(descendant)} >&2 & exit 0`;
+      const escaped = `setsid sh -c 'echo $$ >${pidFile}; exec sleep 60' >&2 & exit 0`;
       const started = Date.now();
       const { code, stderr } = await run(config(app("101", escaped), app("202")));
       const elapsed = Date.now() - started;
@@ -407,8 +406,7 @@ describe("app-logins.ts", () => {
     // becomes the `sleep` through `exec`, so what the row ends is what held the output open for
     // the whole drain.
     await withEscapedDescendant("escaped.pid", async (pidFile) => {
-      const descendant = `echo $$ >${shellQuote(pidFile)}; exec sleep 60`;
-      const escaped = `setsid sh -c ${shellQuote(descendant)} >&2 & exit 0`;
+      const escaped = `setsid sh -c 'echo $$ >${pidFile}; exec sleep 60' >&2 & exit 0`;
       const started = Date.now();
       const { code, stderr } = await run(config(app("101", escaped), app("202")), drainEnv);
       expect(code).toBe(1);
@@ -440,10 +438,9 @@ describe("app-logins.ts", () => {
     // it, as the silent row's `sleep 60` ends itself; thirty seconds is fifteen times the bound
     // it must not push out.
     await withEscapedDescendant("escaped-writing.pid", async (pidFile) => {
-      const descendant =
-        `trap "" PIPE; echo $$ >${shellQuote(pidFile)}; i=0; while [ $i -lt 60 ]; do` +
-        " printf x >&2; sleep 0.5; i=$((i + 1)); done";
-      const escaped = `setsid sh -c ${shellQuote(descendant)} >&2 & exit 3`;
+      const escaped =
+        `setsid sh -c 'trap "" PIPE; echo $$ >${pidFile}; i=0; while [ $i -lt 60 ]; do` +
+        " printf x >&2; sleep 0.5; i=$((i + 1)); done' >&2 & exit 3";
       const started = Date.now();
       const { code, stderr } = await run(config(app("101", escaped), app("202")), drainEnv);
       expect(code).toBe(1);
@@ -468,14 +465,14 @@ describe("app-logins.ts", () => {
     const stalled = (command: string, out: string) => {
       const path = config(app("101", command), app("202"));
       return behindReader(
-        `  APP_LOGINS_DRAIN_MS=${drainMs} bun ${shellQuote(script)} --roles implement ${shellQuote(path)} ${shellQuote(standIn)} >${shellQuote(out)}
+        `  APP_LOGINS_DRAIN_MS=${drainMs} bun "${script}" --roles implement "${path}" "${standIn}" >"${out}"
   echo "exit=$?"`,
         5
       );
     };
     const [bad, good] = await Promise.all([
       stalled(`${held} exit 3`, "/dev/null"),
-      stalled(`${held} cat ${shellQuote(join(dir, "release-101.json"))}`, succeeding),
+      stalled(`${held} cat ${join(dir, "release-101.json")}`, succeeding),
     ]);
     expect(bad).toContain("failed (exit 3): denied-");
     expect(bad).not.toContain("still held its output open");
@@ -495,15 +492,14 @@ describe("app-logins.ts", () => {
     // The pid the descendant records is the one it ends up with: `sh` prints its own, then
     // becomes the `sleep` through `exec`.
     await withEscapedDescendant("escaped-before-exit.pid", async (pidFile) => {
-      const descendant = `echo $$ >${shellQuote(pidFile)}; exec sleep 40`;
       const escaped =
-        `printf 'a%0300000d\\n' 0 >&2; sleep 3; setsid sh -c ${shellQuote(descendant)}` +
+        `printf 'a%0300000d\\n' 0 >&2; sleep 3; setsid sh -c 'echo $$ >${pidFile}; exec sleep 40'` +
         " >&2 & exit 3";
       const path = config(app("101", escaped), app("202"));
       const stallMs = 5000;
       const started = Date.now();
       const printed = await behindReader(
-        `  APP_LOGINS_DRAIN_MS=${drainMs} bun ${shellQuote(script)} --roles implement ${shellQuote(path)} ${shellQuote(standIn)} >/dev/null
+        `  APP_LOGINS_DRAIN_MS=${drainMs} bun "${script}" --roles implement "${path}" "${standIn}" >/dev/null
   echo "exit=$?"`,
         stallMs / 1000
       );
@@ -526,7 +522,7 @@ describe("app-logins.ts", () => {
     // The implement App's token command leaves a file when it runs, so the row reads that no
     // credential command ran, as well as that GitHub was asked nothing.
     const ran = join(dir, "drain-refusal-ran");
-    const command = `touch ${shellQuote(ran)}; cat ${shellQuote(join(dir, "release-101.json"))}`;
+    const command = `touch ${ran}; cat ${join(dir, "release-101.json")}`;
     for (const value of ["0", "1.5", "-1", "two", "", tooLong, overLong]) {
       seen.length = 0;
       const { code, stdout, stderr } = await run(config(app("101", command), app("202")), {
@@ -564,9 +560,7 @@ describe("app-logins.ts", () => {
   test("the first installation by login is the one read, as the daemon's AppLogin reads it", async () => {
     const two = join(dir, "release-two.json");
     writeFileSync(two, release({ zeta: "ghs_unknown_token", Alpha: tokenOf(101) }));
-    const { code, stdout, stderr } = await run(
-      config(app("101", `cat ${shellQuote(two)}`), app("202"))
-    );
+    const { code, stdout, stderr } = await run(config(app("101", `cat ${two}`), app("202")));
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(JSON.parse(stdout).implement).toBe("example-implement[bot]");
