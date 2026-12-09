@@ -355,18 +355,20 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Thirty-three migrations stand
+// the rows the release before cannot decode and keeps every other. Thirty-four migrations stand
 // above this one by stamp. The test migrates the store through
-// 20261207001429_production_check_of_each_merge, so it holds thirty-two of them, but not the later
-// 20261207052802_status_write_ids. The answer records' seven (answerRecordVersions) carry no way
-// back. A rollback to a release before this one runs the other ways back first, as the guide
-// orders them: that of 20261206053940_sign_off_wake, whose release reached main last among those
-// held here, first of all, then the three whose releases reached main before it,
-// 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
-// 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then the
-// production check of each merge's, 20261205212853_claim_launch_failure_times', which takes its
-// keys off the queued supervise starts and notices and drops its columns of claims, issues and
-// plan_tasks, the release holds' 20261205174728, which deletes only its version row,
+// 20261207001429_production_check_of_each_merge by stamp, so it holds thirty-two of them and lacks
+// only 20261207052802_status_write_ids and 20261208143936_step_commits. The answer records' seven
+// (answerRecordVersions) carry no way back.
+// Stamps do not give release order. Of the newer releases this fixture holds, their ways back
+// run before this one's as the guide orders them: 20261206053940_sign_off_wake first, then the
+// three claim-token releases,
+// 20261203182606_release_suspends_claims, then
+// 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
+// (runTheClaimTokenWaysBack), then the production check of each merge's,
+// 20261205212853_claim_launch_failure_times', which takes its keys off the queued supervise
+// starts and notices and drops its columns of claims, issues and plan_tasks,
+// 20261205174728_release_cyber_policy_holds', which deletes only its version row,
 // 20261205154717_claim_starting_since's, which drops claims.starting_since,
 // 20261204085751_cap_prompt's, which deletes that kind's row of outbox_kinds before the outbox
 // kinds' way back drops the table, 20261204000500_stacked_merge_snapshots', which deletes
@@ -498,11 +500,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	// The store holds every migration, and seeded first runs the ways back it needs before block
 	// A, newest release first, as the guide orders them. It runs none of the ways back of
-	// 20261207052802_status_write_ids, 20261206053940_sign_off_wake, the production check of each
-	// merge (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt.
-	// The store holds no cap_prompt row; that way back would delete those rows, that kind's row of
-	// outbox_kinds and its version row. The answer records' seven and
-	// 20261205224500_pod_releases_issue_suspending carry no way back.
+	// 20261208143936_step_commits, 20261207052802_status_write_ids, 20261206053940_sign_off_wake,
+	// the production check of each merge (20261207001429_production_check_of_each_merge) and
+	// 20261204085751_cap_prompt. The store holds no cap_prompt row; that way back would delete
+	// those rows, that kind's row of outbox_kinds and its version row. The answer records' seven
+	// and 20261205224500_pod_releases_issue_suspending carry no way back.
 	// This test compares the store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
@@ -611,11 +613,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // alone, as their way back leaves one, is rolled forward and compared with the store migrated
 // through them in migration_20261203030347_test.go, and migration_20261204000100_test.go,
 // migration_20261204000200_test.go, migration_20261204000201_test.go,
-// migration_20261204000300_test.go, migration_20261205154717_test.go and
-// migration_20261205212853_test.go build databases through the versions below
-// 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
-// 20261204000300_delivery_branch, 20261205154717_claim_starting_since and
-// 20261205212853_claim_launch_failure_times and migrate them.
+// migration_20261204000300_test.go, migration_20261205154717_test.go,
+// migration_20261205212853_test.go and migration_20261208143936_test.go build databases through the
+// versions below 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
+// 20261204000300_delivery_branch, 20261205154717_claim_starting_since,
+// 20261205212853_claim_launch_failure_times and 20261208143936_step_commits and migrate them.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
