@@ -626,14 +626,7 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 			}
 			return state.load(operand.address), nil
 		case token.NOT, token.SUB, token.XOR:
-			if operand.data.constant != nil {
-				known, reason := unaryConstant(value.Op, operand.data.constant, value.Type(), r.program.sizes)
-				if reason != "" {
-					return ssaRuntimeValue{data: unreadNumberSSA(value, operand.data, reason)}, nil
-				}
-				operand.data.constant = known
-				return operand, nil
-			}
+			return ssaRuntimeValue{data: unarySSAData(value, operand.data, r.program.sizes)}, nil
 		}
 		return unknown("an unread unary operand")
 	case *ssa.BinOp:
@@ -666,7 +659,9 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 		_, fromInteger := integerKindOf(value.X.Type(), r.program.sizes)
 		if toInteger && fromInteger && operand.data.constant != nil {
 			if !to.holds(operand.data.constant) {
-				return ssaRuntimeValue{data: unreadNumberSSA(value, operand.data, unfitReason)}, nil
+				out := unknownSSAData(value, unfitReason)
+				out.origins = operand.data.origins
+				return ssaRuntimeValue{data: out}, nil
 			}
 			operand.data.typ = value.Type()
 			return operand, nil
@@ -721,6 +716,22 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 		if err != nil {
 			return ssaRuntimeValue{}, err
 		}
+		bound := func(value ssa.Value, fallback int) (int, bool) {
+			if value == nil {
+				return fallback, true
+			}
+			result, err := read(value)
+			integer, known := result.data.integer()
+			return int(integer), known && err == nil
+		}
+		if base.data.migration != "" {
+			low, lowKnown := bound(value.Low, 0)
+			if value.High != nil || !lowKnown || low != 0 {
+				return unknown(migrationOperationSSA("a slice"))
+			}
+			base.data.typ = value.Type()
+			return base, nil
+		}
 		address, length, capacity := base.address, 0, 0
 		lowBase := 0
 		if base.sequence != nil {
@@ -730,14 +741,6 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 			capacity = length
 		} else {
 			return unknown("a slice of an unread allocation")
-		}
-		bound := func(value ssa.Value, fallback int) (int, bool) {
-			if value == nil {
-				return fallback, true
-			}
-			result, err := read(value)
-			integer, known := result.data.integer()
-			return int(integer), known && err == nil
 		}
 		low, lowKnown := bound(value.Low, 0)
 		high, highKnown := bound(value.High, length)

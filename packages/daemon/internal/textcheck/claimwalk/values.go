@@ -21,8 +21,9 @@ import (
 // be displayed by an approved formatter; unread strings cannot be part of
 // SQL. A reason is retained until SQL consumes it. A migration's field holds
 // no constant, no element and no reason, yet it is no empty value: a binary
-// operation on it, its len and cap, an index of it, an append of its bytes
-// and an outside reader of it give an unread value (migrationOperationSSA).
+// operation on it, its len and cap, an index of it, an append of its bytes,
+// a slice that changes it and an outside reader of it give an unread value
+// (migrationOperationSSA).
 type ssaData struct {
 	constant  constant.Value
 	elements  []ssaData
@@ -357,17 +358,7 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 		if value.Op == token.NOT || value.Op == token.SUB || value.Op == token.XOR {
 			alternatives, err := r.read(value.X, frame)
 			for i := range alternatives {
-				data := &alternatives[i].data
-				if data.constant != nil {
-					known, reason := unaryConstant(value.Op, data.constant, value.Type(), r.program.sizes)
-					if reason != "" {
-						*data = unreadNumberSSA(value, *data, reason)
-					} else {
-						data.constant = known
-					}
-				} else {
-					*data = unknownSSAData(value, "an unread unary operand")
-				}
+				alternatives[i].data = unarySSAData(value, alternatives[i].data, r.program.sizes)
 			}
 			return alternatives, err
 		}
@@ -563,6 +554,23 @@ func binarySSAData(value *ssa.BinOp, a, b ssaData, sizes types.Sizes) (out ssaDa
 	return unknownSSAData(value, "an operator outside the closed set")
 }
 
+// unarySSAData keeps a unary operation's exact constant, or an unread value
+// with the operand's source uses where the operation cannot keep its number.
+// An unread operand instead gives a newly labelled value with no source uses.
+func unarySSAData(value *ssa.UnOp, data ssaData, sizes types.Sizes) ssaData {
+	if data.constant == nil {
+		return unknownSSAData(value, "an unread unary operand")
+	}
+	known, reason := unaryConstant(value.Op, data.constant, value.Type(), sizes)
+	if reason != "" {
+		out := unknownSSAData(value, reason)
+		out.origins = data.origins
+		return out
+	}
+	data.constant = known
+	return data
+}
+
 const (
 	inexactReason = "a floating-point or complex operation, whose rounded result the walk does not compute"
 	unfitReason   = "an integer that its type cannot hold, where Go wraps it and the walk does not model the wrap"
@@ -694,9 +702,6 @@ func unaryConstant(op token.Token, operand constant.Value, typ types.Type, sizes
 	if op == token.NOT {
 		return constant.UnaryOp(op, operand, 0), ""
 	}
-	if inexactType(typ) {
-		return nil, inexactReason
-	}
 	kind, integer := integerKindOf(typ, sizes)
 	if !integer || operand.Kind() != constant.Int {
 		return nil, "a unary operation outside the typed integers"
@@ -710,14 +715,6 @@ func unaryConstant(op token.Token, operand constant.Value, typ types.Type, sizes
 		return nil, unfitReason
 	}
 	return result, ""
-}
-
-// unreadNumberSSA is the unread value of value, the result of an operation
-// on the number data that the walk does not keep, with data's source uses.
-func unreadNumberSSA(value ssa.Value, data ssaData, reason string) ssaData {
-	out := unknownSSAData(value, reason)
-	out.origins = data.origins
-	return out
 }
 
 // boundedSSAAlternatives refuses more than maxCombinations alternatives of
@@ -1727,28 +1724,37 @@ func (r *ssaValueReader) slice(value *ssa.Slice, frame *ssaReadFrame) ([]ssaAlte
 			*data = unknownSSAData(value, spanOperationSSA("a slice"))
 			continue
 		}
-		if text, isText := data.string(); isText {
-			low, lowKnown := bound(value.Low, 0)
-			high, highKnown := bound(value.High, len(text))
-			switch {
-			case !lowKnown || !highKnown || low < 0 || high < low || high > len(text):
-				*data = unknownSSAData(value, "a slice of a string with unread bounds, or bounds outside it")
-			case !utf8.ValidString(text[low:high]):
-				*data = unknownSSAData(value, "a slice of a string that splits a character, so its bytes are not UTF-8 and could join another's into a mark")
-			default:
-				data.constant = constant.MakeString(text[low:high])
+		low, lowKnown := bound(value.Low, 0)
+		if data.migration != "" {
+			if value.High != nil || !lowKnown || low != 0 {
+				*data = unknownSSAData(value, migrationOperationSSA("a slice"))
+			} else {
 				data.typ = value.Type()
 			}
 			continue
 		}
-		low, lowKnown := bound(value.Low, 0)
-		high, highKnown := bound(value.High, len(data.elements))
-		if !lowKnown || !highKnown || low < 0 || high < low || high > len(data.elements) {
-			*data = unknownSSAData(value, "a slice with unread bounds")
+		text, isText := data.string()
+		var length int
+		if isText {
+			length = len(text)
+		} else {
+			length = len(data.elements)
+		}
+		high, highKnown := bound(value.High, length)
+		if !lowKnown || !highKnown || low < 0 || high < low || high > length {
+			*data = unknownSSAData(value, "a slice with unread bounds, or bounds outside it")
+			continue
+		}
+		if isText {
+			if !utf8.ValidString(text[low:high]) {
+				*data = unknownSSAData(value, "a slice of a string that splits a character, so its bytes are not UTF-8 and could join another's into a mark")
+				continue
+			}
+			data.constant = constant.MakeString(text[low:high])
 		} else {
 			data.elements = data.elements[low:high]
-			data.typ = value.Type()
 		}
+		data.typ = value.Type()
 	}
 	return sequences, nil
 }

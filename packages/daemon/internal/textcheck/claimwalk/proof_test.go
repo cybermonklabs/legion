@@ -548,6 +548,59 @@ func TestSSAMigrationSQLContentsAreUnread(t *testing.T) {
 	}
 }
 
+// Only a slice with no high bound and an absent or known-zero low bound
+// leaves migration SQL unchanged. Other slices refuse instead of claiming
+// that the send still carries the embedded migration's whole SQL.
+func TestSSAMigrationSlicesKeepOnlyUnchangedSQL(t *testing.T) {
+	t.Parallel()
+	for _, execute := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, cut string
+			unchanged bool
+		}{
+			{"empty high bound", "[:0]", false},
+			{"empty explicit bounds", "[0:0]", false},
+			{"whole SQL", "[:]", true},
+			{"zero low bound", "[0:]", true},
+		} {
+			t.Run(fmt.Sprintf("%s/finite execution=%t", tc.name, execute), func(t *testing.T) {
+				t.Parallel()
+				pick, sql := "", "migration.SQL"+tc.cut
+				if execute {
+					pick = "func pick(sql string) string {\n\tfor i := 0; i < 1; i++ { sql = sql" + tc.cut + " }\n\treturn sql\n}\n"
+					sql = "pick(migration.SQL)"
+				}
+				send := "tx.Exec(ctx, " + sql + ")"
+				store := "package store\nimport \"example/internal/store/migrations\"\n" +
+					"type querier interface { Exec(any, string, ...any) }\n" + pick +
+					"func apply(ctx any, tx querier, migration migrations.Migration) {\n\t" + send + "\n}\n" +
+					"func Migrate(ctx any, tx querier) {\n\tall, _ := migrations.All()\n\tfor _, migration := range all { apply(ctx, tx, migration) }\n}\n"
+				root := plantSSA(t, map[string]string{
+					"internal/store/migrations/migration.go": "package migrations\ntype Migration struct { SQL string }\nfunc All() ([]Migration, error) { return []Migration{{SQL: \"create table issues (key text)\"}}, nil }\n",
+					"internal/store/store.go":                store,
+					"main.go":                                "package main\nimport _ \"example/internal/store\"\nfunc main() {}\n",
+				})
+				result, err := Walk(root, "claims")
+				if tc.unchanged {
+					if err != nil || len(result.Migrations) != 1 || result.Migrations[0].Text != "{migration.SQL}" || len(result.Statements) != 0 {
+						t.Fatalf("a slice that leaves SQL unchanged must keep its one migration entry: %v, %v", result, err)
+					}
+					return
+				}
+				line := strings.Count(store[:strings.Index(store, send)], "\n") + 1
+				var unread *UnreadUses
+				if err == nil || errors.As(err, &unread) ||
+					!strings.Contains(err.Error(), fmt.Sprintf(" sends at %s:%d ", filepath.Join(root, "internal", "store", "store.go"), line)) {
+					t.Fatalf("a changed migration slice must refuse at store.go:%d without a migration entry: %v, %v", line, result, err)
+				}
+				if len(result.Migrations) != 0 {
+					t.Fatalf("a changed migration slice gains the exemption: %v, %v", result, err)
+				}
+			})
+		}
+	}
+}
+
 // A callee is read by its type, not its name: a parameter named Join is no
 // strings.Join and refuses, and Queue and a bound Query are each a send. A
 // package value is read by its package's path: two packages whose paths end

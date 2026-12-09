@@ -652,9 +652,12 @@
 //     bounds select. The reader also cuts a read string by its bytes at its
 //     bounds, a nil low bound being 0 and a nil high bound its length, as Go
 //     does, so "claims"[:0] is the empty string; execution leaves a slice of
-//     a string unread. Unread bounds, bounds outside the string, a cut that
-//     splits a character (its bytes are not UTF-8, and two such cuts could
-//     join into a mark) and a text that holds a span give an unread value.
+//     an ordinary string unread. A slice of migration SQL keeps its Migrations
+//     entry only with no high bound and an absent or read-zero low bound;
+//     every other slice of it is unread. Unread bounds, bounds outside the
+//     string, a cut that splits a character (its bytes are not UTF-8, and two
+//     such cuts could join into a mark) and a text that holds a span give an
+//     unread value.
 //   - SliceToArrayPointer: unread.
 //   - Store: read as a value of the memory it writes, as Alloc says; a store
 //     of a listed driver field of string kind is read as above. Execution
