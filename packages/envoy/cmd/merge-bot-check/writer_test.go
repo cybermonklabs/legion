@@ -1,0 +1,25 @@
+package main
+
+import (
+	"testing"
+)
+
+func TestWriterFromFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []fixtureCase{
+		{"day-pass", 0, ""},
+		{"missing-entry", 1, "enqueue"},
+		{"missing-dequeue", 1, "dequeue"},
+		{"non-manual-removal", 1, "MERGED"},
+		{"non-manual-removal-pass", 0, ""},
+		{"bypass-actor", 1, "bypass"},
+		{"no-queue-read", 3, "queue read"},
+		{"disagreeing-reads", 3, "disagree"},
+		{"group-sha-not-head", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkFixture(t, "writer", tc)
+		})
+	}
+}
