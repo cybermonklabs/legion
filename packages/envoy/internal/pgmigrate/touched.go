@@ -577,7 +577,7 @@ func firstLockTables(ctx context.Context, q Querier, migration Migration, code s
 	}
 	rows, err := q.Query(ctx, `
 		select c.oid, n.nspname, c.relname
-		from unnest($1::text[]) with ordinality as t(name, ord)
+		from pg_catalog.unnest($1::text[]) with ordinality as t(name, ord)
 			join pg_class c on c.oid = to_regclass(t.name)
 			join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
