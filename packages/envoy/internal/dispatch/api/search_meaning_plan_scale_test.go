@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // scaleWindows is how many comment windows and how many document windows
@@ -158,11 +157,7 @@ func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testi
 			}
 		})
 	}
-	for _, index := range store.MeaningIndexes() {
-		if _, err := database.Pool.Exec(ctx, "drop index "+index.Name); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dropMeaningGraphs(t, database)
 	for _, row := range rows {
 		t.Run(row.name+", the control with no binary graph", func(t *testing.T) {
 			root, planJSON := explain(t, row)

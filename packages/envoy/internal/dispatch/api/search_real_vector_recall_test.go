@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The fixed fixture uses all-MiniLM-L6-v2 revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41,
@@ -59,11 +58,7 @@ func TestMeaningRecallOnFixedRealModelVectors(t *testing.T) {
 	}
 	settings := append(searchScanSettings(searchMeaningScans[meaningWalkBinary], searchStatementBound), searchPlanSettings...)
 	for _, kind := range kinds {
-		candidates := func(pool int) string {
-			return "with " + searchMeaningBinaryCandidates("measured", "e.id",
-				` from embeddings e where e.kind='`+kind+`' and e.embedding is not null and e.model='real-model'`, pool, searchWindowCandidates, "$1::vector") +
-				"last as (select 1) select id from measured_candidates order by distance,id"
-		}
+		candidates := func(pool int) string { return binaryCandidatesOf(kind, "real-model", pool, searchWindowCandidates) }
 		type recallSide struct {
 			name string
 			sql  string
@@ -75,14 +70,7 @@ func TestMeaningRecallOnFixedRealModelVectors(t *testing.T) {
 		}
 		for qi, q := range queries {
 			literal := embed.Literal(q)
-			exactRows, err := database.Pool.Query(t.Context(), `select id from embeddings where kind=$2 and model='real-model' order by (embedding <=> $1::vector)+0,id limit $3`, literal, kind, k)
-			if err != nil {
-				t.Fatal(err)
-			}
-			exactIDs, err := pgx.CollectRows(exactRows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatal(err)
-			}
+			exactIDs := exactCosineOrder(t, database, kind, "real-model", literal, k)
 			if len(exactIDs) != k {
 				t.Fatalf("the exact oracle enumerated %d rows, want %d", len(exactIDs), k)
 			}
@@ -109,20 +97,10 @@ func TestMeaningRecallOnFixedRealModelVectors(t *testing.T) {
 				}
 			}
 			if qi == 0 {
-				var raw []byte
-				runSearchStatement(t, t.Context(), database, "explain (analyze,format json) "+sides[0].sql, []any{literal}, settings,
-					func(row pgx.CollectableRow) error { return row.Scan(&raw) })
-				full, walked := false, false
-				for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, raw)) {
-					if node.SubplanName == "CTE measured_walk" && node.Rows == float64(store.MeaningGraphPool) && node.Loops == 1 {
-						full = true
-					}
-					if node.Index == "embeddings_hamming_"+kind && node.Loops > 0 {
-						walked = true
-					}
-				}
-				if !full || !walked {
-					t.Fatalf("the real-vector probe did not run a full binary walk of %d windows: full=%v walked=%v\n%s", store.MeaningGraphPool, full, walked, raw)
+				read, raw := readBinaryWalk(t, database, sides[0].sql, literal, settings,
+					searchMeaningArmIndexes[strings.TrimSuffix(kind, "_block")], store.MeaningGraphPool)
+				if !read.full || !read.walked || !read.rescored || read.fallback {
+					t.Fatalf("the real-vector probe did not run a full binary walk of %d windows and its rescore alone: %+v\n%s", store.MeaningGraphPool, read, raw)
 				}
 			}
 		}
