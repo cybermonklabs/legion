@@ -472,3 +472,77 @@ func TestATakeUpLimitedOrCanceledAfterItsWholeReadKeepsTheStop(t *testing.T) {
 		})
 	}
 }
+
+// A clear that another write refuses keeps the stop, and the next scheduled pass reads the head
+// again: it reads fresh evidence and clears the stop, which no write moves since, with no webhook
+// and no snapshot change. The refusal is no unrecorded head, which would wait 10 minutes and then
+// up to 6 hours before the pass read it again.
+func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	// A TTL-old stop has no backoff: only Dispatch's clear restores the head.
+	h, settlements, writes, retired, stopped := stoppedProofHarness(t, true)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	writer := h.interposeProofWriter()
+	var raced uint64
+	writer.afterCarriage = func(carriage cistore.Carriage) {
+		if !carriage.Stopped {
+			return
+		}
+		writer.afterCarriage = nil
+		// Another write of the record between the take-up's read and its clear, which changes
+		// none of its fields.
+		state, _, ok := h.record()
+		if !ok {
+			t.Fatal("the stopped record is gone before the race")
+		}
+		raced = h.putProofRecord(state)
+	}
+	var clears []bool
+	writer.afterClear = func(cleared bool) { clears = append(clears, cleared) }
+
+	h.pass()
+	after, revision, _ := h.record()
+	if raced == 0 || len(clears) != 1 || clears[0] || revision != raced || !reflect.DeepEqual(after, stopped) {
+		t.Fatalf("the raced take-up: write at %d, clears %v, record at %d %+v; want one refused clear and the stop %+v kept",
+			raced, clears, revision, after, stopped)
+	}
+	if got := len(h.lines(verifyReactivated)); got != 0 {
+		t.Fatalf("the refused clear logged %d reactivations", got)
+	}
+
+	h.advanceSummaryTo(h.ciClock.Now().Add(Interval))
+	h.pass()
+	if len(clears) != 2 || !clears[1] || len(h.lines(verifyReactivated)) != 1 {
+		t.Fatalf("the next scheduled pass, %s after the refused clear, made the clears %v and logged %d reactivations; want it to read the head again and clear the stop",
+			Interval, clears, len(h.lines(verifyReactivated)))
+	}
+	restored, _, _ := h.record()
+	want := stopped
+	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = "", 0, 0
+	if !reflect.DeepEqual(restored, want) || restored.Hash() != stopped.Hash() {
+		t.Fatalf("the clear at the next pass changed more than the three stop fields:\nwant %+v\n got %+v", want, restored)
+	}
+	next := h.proofRequest("7", retired.Revision)
+	if next.ClaimID == retired.ClaimID || next.Episode != stopped.Generation {
+		t.Fatalf("the clear did not require a new claim and request: retired %+v, next %+v", retired, next)
+	}
+	h.requireProofHold(next)
+	h.noSettlement(settlements, "after the clear and before an answer of the new episode")
+	h.verifyPass()
+	settlement := h.settlement(settlements, "after the new episode's own verify answer")
+	if settlement.Generation != next.Episode || settlement.Snapshot != stopped.Hash() {
+		t.Fatalf("the settlement is not the new episode's unchanged snapshot: %+v", settlement)
+	}
+	h.advanceSummaryTo(h.ciClock.Now().Add(11 * time.Minute))
+	h.noSettlement(settlements, "after the restored head's one settlement")
+	if h.proofEpisodeErrors(retired.Revision) != 0 {
+		t.Fatalf("the retired episode logged an ERROR:\n%s", h.loopLogs.String())
+	}
+	if got := h.verifyRequestWrites(writes); got != 2 {
+		t.Fatalf("request puts = %d, want the retired request and the new episode's request", got)
+	}
+	// The retirement, the refused take-up, the take-up at the next pass and the new episode's
+	// answer each read the whole head once; the first three read the named pull request.
+	h.requireProofReads(4, 3)
+}

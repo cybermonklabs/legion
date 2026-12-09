@@ -1537,7 +1537,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The stored row only selects the head to read; it establishes no currentness.
   The clear compares the stream, generation, all three stop fields and that exact KV revision, with no claim and no settlement, and clears only `verify_stopped`, `verify_stops` and `verify_retry_at`.
   It writes one revision-checked `Update`, with no retry onto a newer revision.
-  A record deleted and created again, or any other write to the record since `CarriesHead` read it, refuses the clear; the next pass reads again.
+  A record deleted and created again, or any other write to the record since `CarriesHead` read it, refuses the clear; if its record still carries nothing, the next pass reads the head again with none of the unrecorded heads' waits.
   It keeps the snapshot, generation and every other field unchanged, so a later stop always defeats an older clear, even when its three stop fields repeat.
   The listener must then claim, ask and pass `ClaimStillHeld` before publication; a clear grants no publication.
   One take-up can therefore restore an unchanged head with no webhook or snapshot change.
