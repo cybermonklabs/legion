@@ -581,7 +581,6 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
       openInteractiveScope(client);
       setWaitingRequested(true);
     }
-    // Only Waiting on me requests promotion above. No busy choice asks for another 20.
     if (on.busy) return;
     setShown((before) => ({ ...before, [choice]: before[choice] + THREADS_PAGE }));
   }, [choice, client, on.busy]);
