@@ -1,10 +1,9 @@
 package advisorystore
 
-//ci:reads .dispatch/architecture/dispatch-store.md TestTheStoreNoteStatesThePublishedOrder reads the published lock order between its markers.
+//ci:reads packages/envoy/internal/dispatch/store/advisorystore/README.md TestTheStoreNoteStatesThePublishedOrder reads the published lock order between its markers.
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -14,10 +13,10 @@ const (
 	orderEnd   = "<!-- end of advisory lock order -->"
 )
 
-// The store's architecture note states the order the registry publishes, one class a line
+// The registry's README.md states the published order, one class a line
 // between its markers, each line "- `<class>`".
 func TestTheStoreNoteStatesThePublishedOrder(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "..", "..", "..", ".dispatch", "architecture", "dispatch-store.md")
+	path := "README.md"
 	note, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

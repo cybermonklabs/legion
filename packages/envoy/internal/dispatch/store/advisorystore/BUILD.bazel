@@ -32,7 +32,9 @@ go_test(
         "rows_test.go",
         "timers_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
     embed = [":advisorystore"],
     visibility = ["//.github/ci/jobs:__pkg__"],  # keep
     deps = [

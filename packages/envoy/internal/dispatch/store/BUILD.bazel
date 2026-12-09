@@ -303,6 +303,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legion/legionbench:__pkg__",
         "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
+        "//packages/envoy/internal/dispatch/store/advisorystore:__pkg__",
         "//packages/envoy/internal/dispatch/store/storetest:__pkg__",
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
