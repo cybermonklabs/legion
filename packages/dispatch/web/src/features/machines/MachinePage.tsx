@@ -88,7 +88,10 @@ function MachineView({ host }: { host: string }): ReactNode {
   // deep-linkable. The server is in the value because tmux numbers windows per server, so a
   // bare `@1` would name a window on every server of the machine at once (`windowChoice`).
   const [picked] = useCappedAddressParam("window");
-  // Share these reads across panes; per-pane hooks would multiply requests.
+  // What the viewer is owed, read once for the page - never once per pane - so a pane that needs
+  // them reads `needs-you`, the first of the four states: each session's asks waiting on the
+  // reader, from the by-session count read (`useSessionAskCounts`), and its unread replies, from
+  // the agent state the shell already reads.
   const sessionCounts = useSessionAskCounts().data;
   const agentState = useQuery(userAgentStateQuery()).data;
   const counts = useMemo<PaneCounts>(

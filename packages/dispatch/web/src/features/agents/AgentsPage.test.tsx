@@ -14,6 +14,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
+import { type Commits, recordCommits } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -36,7 +37,7 @@ import {
   RequestTimeoutError,
 } from "../../api/client";
 import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   BroadcastCreated,
@@ -217,6 +218,7 @@ function storedState(queryClient: QueryClient, session: string): UserAgentState 
 
 function renderAgents({
   agentState = {},
+  commits,
   sessions = [PLANNER_COUNTS],
   initialEntry = "/agents",
   listedAgents = agents,
@@ -225,6 +227,8 @@ function renderAgents({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
+  /** Records every commit of the app (`recordCommits`), for a row that counts them. */
+  commits?: Commits<null>;
   /** What the by-session count read answers for each session, or a promise a test resolves
    *  itself to hold that read out. The Inbox is not answered: a read of it reaches the network,
    *  which fails the row. */
@@ -343,7 +347,13 @@ function renderAgents({
   const view = render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
-        <AuthGate />
+        {commits === undefined ? (
+          <AuthGate />
+        ) : (
+          <commits.Recorded host={null}>
+            <AuthGate />
+          </commits.Recorded>
+        )}
         <LocationProbe />
       </QueryClientProvider>
     </MemoryRouter>
@@ -6305,6 +6315,41 @@ test("j focuses the row it steps to when a focus inside that row named it last",
   }
 });
 
+/** The groups `session`'s row is drawn in, in order, from now until `stop`, each named once in a
+ *  row. The page is read on each change of its DOM, and a group the row left between two reads is
+ *  taken from the change that moved it, so a row drawn in one group and moved to another names
+ *  both. */
+function sectionsDrawn(session: string) {
+  const sections: string[] = [];
+  const note = (section: string | null | undefined) => {
+    if (section != null && sections.at(-1) !== section) sections.push(section);
+  };
+  const read = (records: MutationRecord[]) => {
+    for (const record of records) {
+      if (record.target instanceof HTMLElement && record.target.dataset.agentRow === session) {
+        note(record.oldValue);
+      }
+    }
+    note(
+      document.querySelector<HTMLElement>(`[data-agent-row="${session}"]`)?.dataset.agentSection
+    );
+  };
+  const observer = new MutationObserver(read);
+  observer.observe(document.body, {
+    attributeFilter: ["data-agent-section"],
+    attributeOldValue: true,
+    childList: true,
+    subtree: true,
+  });
+  return {
+    sections: () => {
+      read(observer.takeRecords());
+      return sections;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
 // The grouping, the group headings' counts and the row pills read the session counts and the agent
 // state. The rows wait for those reads: a row drawn before them is drawn in a group their answer
 // can move it out of, under the reader's press. So while the session counts are out the list is
@@ -6339,94 +6384,119 @@ test("the list draws its rows only once the reads that place a row in its group 
   }
 });
 
-// A return starts a new hold if an event made the cached count answer stale while the page was
-// away. The cached counts would put the Planner in Active; the held refetch puts it in Needs you.
-test("a return with stale cached session counts holds every row until the refetch answers", async () => {
+// The viewer's agent state puts a session with replies they have not read in Needs you, so the
+// page holds its rows for that read as it does for the counts.
+test("the Agents page draws no row until the viewer's agent state answers, and then a session with unread replies in Needs you from its first draw", async () => {
   jest.useFakeTimers();
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  const reviewer = sectionsDrawn("reviewer-session");
+  const page = renderAgents({
+    agentState: { "reviewer-session": { unread_replies: 2 } },
+    sessions: [],
   });
-  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const page = renderAgents({ queryClient, sessions: [] });
+  const answerStates = page.holdAgentStateReads();
 
   try {
-    const before = await screen.findByRole("region", { name: "Agents" });
-    expect(card(before, "Planner")).toHaveAttribute("data-agent-section", "active");
-    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
-    page.view.rerender(<></>);
-    page.getSessionAskCounts.mockReturnValue(held.promise);
-    await act(async () => {
-      await queryClient.invalidateQueries({
-        exact: true,
-        queryKey: sessionAskCountsQuery().queryKey,
-      });
-    });
-    // An inactive query is marked stale, not fetched until the page comes back.
-    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
-    expect(queryClient.getQueryData<SessionAskCount[]>(sessionAskCountsQuery().queryKey)).toEqual(
-      []
+    await waitFor(() => expect(page.getMyAgentState).toHaveBeenCalled());
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    await waitFor(() =>
+      expect(
+        page.queryClient.getQueryData<SessionAskCount[]>(sessionAskCountsQuery().queryKey)
+      ).toEqual([])
     );
-
-    page.view.rerender(
-      <MemoryRouter initialEntries={["/agents"]}>
-        <QueryClientProvider client={queryClient}>
-          <AuthGate />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalledTimes(2));
     await tick(0);
-    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
-    expect(document.querySelector("[data-agent-row]")).toBeNull();
+    expect(
+      document.querySelector("[data-agent-row]"),
+      "a row drawn before the agent state that groups it answered"
+    ).toBeNull();
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
 
-    await act(async () => held.resolve({ sessions: [PLANNER_COUNTS] }));
+    await answerStates();
     await tick(0);
     const region = screen.getByRole("region", { name: "Agents" });
-    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(card(region, "Reviewer").dataset.agentSection).toBe("needs-you");
+    expect(reviewer.sections()).toEqual(["needs-you"]);
     expect(groupCount(region, "needs-you")).toBe("(1)");
+    expect(groupCount(region, "idle")).toBe("(0)");
   } finally {
-    page.view.unmount();
-    queryClient.clear();
+    reviewer.stop();
     realClock();
+    page.view.unmount();
     page.restore();
   }
 });
 
-// With no event between visits and less than staleTime since the answer, a return uses the cached
-// counts without another fetch, so they cause no hold.
-test("a return within staleTime draws the rows without fetching the session counts again", async () => {
+// A return to the page finds the session counts an earlier visit read still in the cache. An
+// event since then that can move a count (`ASK_COUNTS`) has made that kept answer stale, so the
+// mount reads the counts again, and the list holds through that read as through a first one:
+// drawn from the kept answer, a row would be drawn in a group the new answer can move it out of.
+// So the list is its loading state, though the rows read has answered, until the new answer is in,
+// and each row is first drawn in the group that answer gives it.
+test("a session count read asked again on mount over a stale kept answer holds the list until it answers", async () => {
+  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
   jest.useFakeTimers();
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The counts stay fresh as long as the app keeps them (`APP_QUERY_DEFAULTS`), so what makes the
+  // kept answer stale is the event alone.
+  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
+    staleTime: APP_QUERY_DEFAULTS.staleTime,
   });
-  const page = renderAgents({ queryClient });
+  // The earlier visit's answer: no ask waited on the reader, so the Planner was in Active.
+  queryClient.setQueryData(sessionAskCountsQuery().queryKey, []);
+  // The event, while no page reads the counts: it marks them stale and asks for nothing.
+  void queryClient.invalidateQueries({ exact: true, queryKey: sessionAskCountsQuery().queryKey });
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ queryClient, sessions: held.promise });
 
   try {
-    const before = await screen.findByRole("region", { name: "Agents" });
-    expect(card(before, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
-    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
-    page.view.rerender(<></>);
-    await tick(1_000);
-
-    page.view.rerender(
-      <MemoryRouter initialEntries={["/agents"]}>
-        <QueryClientProvider client={queryClient}>
-          <AuthGate />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
+    // The rows read has answered, so what holds the list is the count read.
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    // What the answer sets off, to a zero-delay timer, has run.
     await tick(0);
-    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+
+    await act(async () => held.resolve({ sessions: [PLANNER_COUNTS] }));
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    // The new answer puts the Planner in Needs you, and it is first drawn there.
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
+  } finally {
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The opposite return: within the counts' `staleTime` and with no event since, the kept answer is
+// fresh, so the mount does not read the counts again and nothing holds the rows for them. The
+// list is its loading state only until the rows read answers, and then each row is
+// drawn in the group the kept answer gives it.
+test("a session count read whose kept answer is fresh is not asked on mount, and the rows draw with the rows read's answer", async () => {
+  // On the held clock, so a hold for the counts would still be on when the row reads the list.
+  jest.useFakeTimers();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
+    staleTime: APP_QUERY_DEFAULTS.staleTime,
+  });
+  // The earlier visit's answer: both of the Planner's open asks wait on the reader.
+  queryClient.setQueryData(sessionAskCountsQuery().queryKey, [PLANNER_COUNTS]);
+  // A count read the mount asked would be held, and would hold the list with it.
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ queryClient, sessions: held.promise });
+
+  try {
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    // What the answer sets off, to a zero-delay timer, has run.
+    await tick(0);
     const region = screen.getByRole("region", { name: "Agents" });
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
-    expect(card(region, "Reviewer")).toHaveAttribute("data-agent-section", "idle");
-    expect(groupCount(region, "needs-you")).toBe("(1)");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
+    expect(page.getSessionAskCounts).not.toHaveBeenCalled();
   } finally {
-    page.view.unmount();
-    queryClient.clear();
     realClock();
+    page.view.unmount();
     page.restore();
   }
 });
@@ -6435,13 +6505,26 @@ test("a return within staleTime draws the rows without fetching the session coun
 // groups them, no session is put in Needs you, and no heading draws a count taken from a read that
 // did not answer.
 test("a session count read that fails draws the rows, with no heading's count and nobody in Needs you", async () => {
+  // On the held clock, so what ends the hold is the failure and not the page's 2 s bound on it.
+  jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ sessions: held.promise });
+  const mountedAt = Date.now();
 
   try {
     await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
-    held.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }));
-    const region = await screen.findByRole("region", { name: "Agents" });
+    // The rows read has answered, so what holds the list is the count read.
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    await tick(0);
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+
+    await act(async () =>
+      held.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }))
+    );
+    await tick(0);
+    // The clock is still short of the bound, so the failure alone has let the list go.
+    expect(Date.now() - mountedAt).toBeLessThan(GROUPING_HOLD_MS);
+    const region = screen.getByRole("region", { name: "Agents" });
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "active");
     expect(region.querySelector('[data-agent-section="needs-you"]')).toBeNull();
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
@@ -6452,6 +6535,7 @@ test("a session count read that fails draws the rows, with no heading's count an
       ).toBeNull();
     }
   } finally {
+    realClock();
     page.view.unmount();
     page.restore();
   }
@@ -6658,6 +6742,59 @@ test("a first count read the network paused keeps every row and its draft when i
     page.queryClient.clear();
     onlineManager.setOnline(online);
     realClock();
+    page.restore();
+  }
+});
+
+// Once the hold has ended, the page draws the answer of each read that places a row in its group,
+// and nothing else of it. So a read of the counts asked again that answers the counts the page
+// already holds commits nothing, as it goes out or as it answers. The hold reads each read's fetch
+// state (`firstFetchOut`), and a page drawn again for every property it has read would commit at
+// both of those steps of every such read for as long as it stays mounted.
+test("a session count read asked again after the hold, answering the counts the page holds, commits nothing", async () => {
+  // On the held clock, so nothing but the read moves while the row counts the commits.
+  jest.useFakeTimers();
+  const needsYouCount = () =>
+    document.querySelector('[data-testid="agents-group-count-needs-you"]')?.textContent ?? "";
+  const commits = recordCommits<null>(needsYouCount);
+  const page = renderAgents({ commits });
+  const countRead = () => page.queryClient.getQueryState(sessionAskCountsQuery().queryKey);
+
+  try {
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    // What the answer sets off, to a zero-delay timer, has run, and what the first draw sets off.
+    await tick(0);
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(needsYouCount()).toBe("(1)");
+
+    // An event that can move a count reads the counts again (`ASK_COUNTS`), and Dispatch answers
+    // the same counts.
+    const asked = page.getSessionAskCounts.mock.calls.length;
+    const answered = countRead()?.dataUpdateCount ?? 0;
+    const again = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+    page.getSessionAskCounts.mockReturnValue(again.promise);
+    const fromRefetch = commits.markAt(document, "refetch");
+    document.dispatchEvent(new Event("refetch"));
+    await act(async () => {
+      void page.queryClient.invalidateQueries({
+        exact: true,
+        queryKey: sessionAskCountsQuery().queryKey,
+      });
+    });
+    await tick(0);
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(asked + 1);
+    expect(countRead()?.fetchStatus).toBe("fetching");
+    await act(async () => again.resolve({ sessions: [PLANNER_COUNTS] }));
+    await tick(0);
+    expect(countRead()).toMatchObject({ dataUpdateCount: answered + 1, fetchStatus: "idle" });
+
+    expect(fromRefetch()).toEqual([]);
+    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
+  } finally {
+    realClock();
+    page.view.unmount();
     page.restore();
   }
 });

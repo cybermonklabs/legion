@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { type NotifyOnChangeProps, useQuery } from "@tanstack/react-query";
 
 import {
   asksWaitingCountQuery,
@@ -7,7 +7,7 @@ import {
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { CredentialPendingRow, SessionAskCount } from "../../api/types";
+import type { CredentialPendingRow } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
 import {
   type CredentialRequests,
@@ -20,11 +20,14 @@ import {
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
 /** The read of each session's counts of the open asks it wrote that the Inbox lists, and their
- *  issue keys (`GET /api/v1/me/asks/by-session`), which the Agents page and a machine page draw:
- *  a count read with no ask row, asked only for a person, whose sign-in holds the scope it needs.
- *  Its data is undefined until it answers, and after a first read that failed. */
-export function useSessionAskCounts(): UseQueryResult<SessionAskCount[]> {
-  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() });
+ *  issue keys (`GET /api/v1/me/asks/by-session`): a count read with no ask row, asked only for a
+ *  person, whose sign-in holds the scope it needs. A machine page draws its data, which is
+ *  undefined until it answers and after a first read that failed. The Agents page draws it too,
+ *  and reads the read's fetch state as well, for the hold on its rows (`useGroupingHold`), so it
+ *  names the properties it is drawn again for (`notifyOnChangeProps`); a caller that names none is
+ *  drawn again for each property it has read. */
+export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
+  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman(), notifyOnChangeProps });
 }
 
 /** The one number the Inbox entry carries: the open asks waiting on the reader (`waiting`, the

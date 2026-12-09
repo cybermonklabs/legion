@@ -1340,11 +1340,14 @@ export const GROUPING_HOLD_MS = 2_000;
 const NO_NEEDS_YOU: NeedsYouBySession = new Map();
 
 /** Whether `read`, one of the reads that place a row in its group, has its first fetch since the
- *  page mounted out, retries included: it is fetching (`isFetching`) and has neither answered nor
- *  failed for good on this mount (`isFetchedAfterMount`). This includes the refetch of a cached
- *  answer that a new mount starts. A later fetch after a failure on this mount is not a first
- *  fetch: TanStack keeps the count of that failure. A read the page does not ask, or one whose
- *  fetch the network has paused, is not fetching, so it is not out either. */
+ *  page mounted out, retries included: a fetch is running (`isFetching`), and the read has neither
+ *  answered nor failed for good on this mount (`isFetchedAfterMount`). That fetch is the read's
+ *  first load, or the refetch of an answer the cache kept from an earlier visit that an event or
+ *  its age has made stale: the new answer can move a row out of the group the kept one gives it.
+ *  A later fetch of a read that failed is also out, but TanStack keeps the count of that failure,
+ *  so it is not a first fetch. A read the page does not ask, one whose kept answer is fresh, so
+ *  that the mount fetches nothing, and one whose fetch the network has paused are not fetching,
+ *  so they are not out either. */
 function firstFetchOut(read: {
   readonly isFetchedAfterMount: boolean;
   readonly isFetching: boolean;
@@ -1352,17 +1355,31 @@ function firstFetchOut(read: {
   return read.isFetching && !read.isFetchedAfterMount;
 }
 
+/** What the page draws of each read that places a row in its group while its hold may still be
+ *  on: the answer, and the fetch state the hold reads (`firstFetchOut`). */
+const GROUPING_PROPS_IN_HOLD: ("data" | "isFetchedAfterMount" | "isFetching")[] = [
+  "data",
+  "isFetchedAfterMount",
+  "isFetching",
+];
+
+/** What the page draws of each such read once its hold has ended: the answer alone. */
+const GROUPING_PROPS_AFTER_HOLD: "data"[] = ["data"];
+
 /**
  * Whether the list's first draw waits for the reads that place a row in its group, given whether
- * either of them has its first fetch out (`firstFetchOut`). A row drawn before their answers is
- * drawn in a group an answer can move it out of, and a press on it as it moves reaches no row. So
- * the list waits from the page's mount until no such fetch is out, or until `GROUPING_HOLD_MS` has
- * passed, whichever comes first. After that time the rows draw from the available answers, or as
- * after a failed read when an answer is missing; an answer can still move them when it comes.
- * Once the hold ends, it does not start again while the page stays mounted: a later fetch, or a
- * paused fetch that goes on, would put the loading state in place of rows that hold the reader's
- * draft, selection or focus. The timer starts at the mount, and is cleared when the hold ends,
- * so a grouping that answered in time causes no render when the time runs out.
+ * either of them has its first fetch since the mount out (`firstFetchOut`). A row drawn before
+ * their answers is drawn in a group an answer can move it out of, and a press on it as it moves
+ * reaches no row. A return to the page is no different: the refetch of an answer the cache kept
+ * can move a row as far as a first answer can. So the list waits from the page's mount until no
+ * such fetch is out - each read has answered, failed for good, had its fetch paused by the
+ * network, or fetched nothing because its kept answer is fresh - or until `GROUPING_HOLD_MS` has
+ * passed, whichever comes first. After that time the rows are drawn from what the cache holds - a
+ * kept answer, or with none, as after a read that failed - and the answer can still move them
+ * when it comes. Once the hold ends, it does not start again while the page stays mounted: a
+ * later fetch, or a paused fetch that goes on, would put the loading state in place of rows that
+ * hold the reader's draft, selection or focus. The timer starts at the mount, and is cleared when
+ * the hold ends, so a grouping that answered in time causes no render when the time runs out.
  */
 function useGroupingHold(out: boolean): boolean {
   const [ended, setEnded] = useState(!out);
@@ -1392,10 +1409,19 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys: a
-  // count read of their own, with no ask row, asked only for a person. The page reads the read's
-  // state as well as its data (`firstFetchOut`).
-  const sessionCountsRead = useSessionAskCounts();
+  // The page reads the fetch state of the two reads that place a row in its group for its hold
+  // alone (`firstFetchOut`), and TanStack draws a caller again whenever a property it has read
+  // changes, for as long as it stays mounted. So once the hold has ended (`holdEnded`) the page
+  // hears only of each read's answer, and a read asked again that answers what it holds draws it
+  // no more.
+  const holdEnded = useRef(false);
+  const groupingProps = useCallback(
+    () => (holdEnded.current ? GROUPING_PROPS_AFTER_HOLD : GROUPING_PROPS_IN_HOLD),
+    []
+  );
+  // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys
+  // (`useSessionAskCounts`). The page reads the read's state as well as its data (`firstFetchOut`).
+  const sessionCountsRead = useSessionAskCounts(groupingProps);
   const sessionCounts = sessionCountsRead.data;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
@@ -1405,20 +1431,24 @@ export function AgentsPage(): ReactNode {
   // The viewer's own state for each session, which the rows already read for their unread
   // badges: one query, one answer, and the replies they have not read are what put a session in
   // Needs you beside the asks that wait on them.
-  const agentStateRead = useQuery(userAgentStateQuery());
+  const agentStateRead = useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: groupingProps });
   const agentStates = agentStateRead.data ?? {};
   // Whether the grouping is the answered one. Until the session counts and the agent state have
   // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
   // without its count rather than with one taken from a read that has not come in (or whose first
   // read failed). Every row pill is absent at zero, so none of them draws a number from such a read
-  // either. The rows themselves wait, for a time, for both reads' first fetches
-  // (`useGroupingHold`), so a row is first drawn in the group their answers put it in. After a read
-  // that failed, or once the time has run out, a missing answer leaves Active, Idle and Quiet to
-  // place each row by its own activity.
+  // either. The rows themselves wait for both reads while `useGroupingHold` holds them
+  // (`groupingHeld`), so a row is first drawn in the group their answers put it in. A row drawn
+  // before the grouping is answered is placed in Active, Idle or Quiet by its own activity.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
   const groupingHeld = useGroupingHold(
     firstFetchOut(sessionCountsRead) || firstFetchOut(agentStateRead)
   );
+  // The hold ends once on a mount (`useGroupingHold`), so from the commit it ends in, the reads
+  // tell the page of their answers alone (`groupingProps`).
+  useEffect(() => {
+    if (!groupingHeld) holdEnded.current = true;
+  }, [groupingHeld]);
   // Count agent-turn asks independently: subtracting from open_asks would charge the reader's
   // questions to the agent. Snoozing defers the reader's work, not whose turn it is.
   const tallies = useMemo(() => sessionTallies(sessionCounts ?? []), [sessionCounts]);
@@ -1686,10 +1716,9 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  // The skeleton holds until a first read of the list settles (`useAgentRows`) and, for a time,
-  // until the reads that group its rows have each answered or failed for good (`groupingHeld`): a
-  // poll that is out keeps the page the last read settled, its header, its rows and its note of a
-  // failure.
+  // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
+  // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
+  // keeps the page the last read settled, its header, its rows and its note of a failure.
   if (isPending || groupingHeld) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each
   // holds - a draft, a send's refusal, an upload. With no rows there is nothing to keep. A list
