@@ -22,6 +22,7 @@ before the test starts:
   the install of @bun_deps (bazel/bun/repositories.bzl) in the checkout where the checkout has
   none, as bazel/bun/runner.sh places it in its copy, so no job installs the workspace's packages.
 A target's env wins over a --test_env of the same name, so .bazelrc passes none of these.
+The go binding also fixes GOROOT to its declared SDK root through the root_file output group.
 
 go_tools gives a go_test that names no `tools` the tools of its module's tests.
 """
@@ -41,7 +42,8 @@ TOOLS = {
     "conftest": struct(path = ["@conftest//:conftest"], resolution = "@conftest//:resolution.json"),
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
-    "go": struct(path = ["//bazel/tools:go"]),
+    "go": struct(path = ["//bazel/tools:go"], dirs = {"GOROOT": "//bazel/tools:go_root"}),
+    "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES_BIN": "//tools:go_licenses"}),
     "golangci_lint": struct(path = ["@golangci_lint//:golangci-lint"]),
     "helm": struct(path = ["@helm//:helm"]),
@@ -125,10 +127,20 @@ def tool_attributes(tools):
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
-    return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
+    executable = sdk.go
+    if ctx.attr.tool == "gofmt":
+        matches = [file for file in sdk.tools.to_list() if file.basename in ["gofmt", "gofmt.exe"] and file.dirname == sdk.go.dirname]
+        if len(matches) != 1:
+            fail("the selected Go SDK must contain exactly one bin/gofmt: %s" % matches)
+        executable = matches[0]
+    return [
+        DefaultInfo(files = depset([executable]), runfiles = ctx.runfiles(transitive_files = files)),
+        OutputGroupInfo(root_file = depset([sdk.root_file])),
+    ]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
+    attrs = {"tool": attr.string(default = "go", values = ["go", "gofmt"])},
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command of the Go SDK Bazel fetched for go.work's go line, with gofmt beside it, and the SDK's files in its runfiles.",
+    doc = "A selected Go SDK executable with SDK runfiles and a root_file output group for GOROOT binding.",
 )

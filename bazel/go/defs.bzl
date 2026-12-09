@@ -34,6 +34,9 @@ go_test_report is a part of a go_test whose verdict also rests on a report over 
 run (the store-form backend count of packages/envoy/scripts/backend-count.sh).
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
+
+go_module_check_test runs the tools module's native build/vet/tidy obligations using
+declared sources, SDK and frozen repository preparation, without host caches.
 """
 
 load(
@@ -45,6 +48,7 @@ load(
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/tools:defs.bzl", "go_tools", "tool_attributes")
+load("//bazel/tools:runtime.bzl", "native_posix_argv", "native_posix_command", "native_posix_functions", "native_posix_receipt")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
@@ -244,3 +248,148 @@ def go_vet_darwin(name, data = [], tags = []):
         ],
         tools = ["go"],
     )
+
+# The native Go build cache is a declared output, not an ambient host cache.
+# Vet copies the build's cache before writing to it; tidy has its own standalone context.
+_GoModuleBuildCache = provider(fields = ["cache"])
+
+_MODULE_ENV = {
+    "PATH": "",
+    "LANG": "C",
+    "LC_ALL": "C",
+    "CGO_ENABLED": "0",
+    "GOENV": "off",
+    "GOFLAGS": "-mod=readonly",
+    "GOPROXY": "off",
+    "GOSUMDB": "off",
+    "GOTOOLCHAIN": "local",
+    "GOTELEMETRY": "off",
+    "GOMAXPROCS": "2",
+}
+
+def _go_module_check_impl(ctx):
+    runtime = ctx.toolchains["//bazel/tools:posix_runtime_type"]
+    sources = depset(ctx.files.srcs + ctx.files.manifests)
+    manifest = ctx.actions.declare_file(ctx.label.name + ".inputs")
+    ctx.actions.write(manifest, "".join([
+        file.path + "\t" + file.short_path + "\n"
+        for file in sources.to_list()
+    ]))
+    log = ctx.actions.declare_file(ctx.label.name + ".log")
+    cache = ctx.actions.declare_directory(ctx.label.name + ".gocache") if ctx.attr.command == "build" else None
+    build_cache = ctx.attr.build_cache[_GoModuleBuildCache].cache if ctx.attr.build_cache else None
+    if ctx.attr.build_cache and ctx.attr.command != "vet":
+        fail("only a module vet check consumes the module build's cache")
+    arguments = [
+        manifest.path,
+        ctx.file.modules.path,
+        ctx.file._go.path,
+        log.path,
+    ]
+    if cache:
+        arguments.append(cache.path)
+        cache_setup = 'export GOCACHE="$PWD/$5"\nnative_mkdir -p "$GOCACHE"'
+    elif build_cache:
+        arguments.append(build_cache.path)
+        cache_setup = 'export GOCACHE="$scratch/gocache"\nnative_cp -RL "$5" "$GOCACHE"\nnative_chmod -R u+w "$GOCACHE"'
+    else:
+        cache_setup = 'export GOCACHE="$scratch/gocache"'
+    # Trim paths in both build and vet so Go can reuse objects across their private copies.
+    command = "mod tidy -diff" if ctx.attr.command == "tidy" else ctx.attr.command + " -trimpath ./..."
+    work = "off" if ctx.attr.command == "tidy" else "$scratch/workspace/go.work"
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    go_command = native_posix_command(runtime, "go", ctx.file._go)
+    ctx.actions.write(script, """
+set -eu
+%s
+go="$PWD/$3"
+archive="$PWD/$2"
+log="$PWD/$4"
+scratch="$log.work"
+trap 'native_rm -rf "$scratch"' EXIT HUP INT TERM
+native_mkdir -p "$scratch/workspace" "$scratch/home" "$scratch/tmp"
+export PATH="${go%%/*}"
+export GOROOT="${go%%/bin/go}"
+export LD_LIBRARY_PATH="$PWD/%s"
+export HOME="$scratch/home" TMPDIR="$scratch/tmp" GOTMPDIR="$scratch/tmp"
+export GOPATH="$scratch/gopath" GOMODCACHE="$scratch/gomodcache"
+export GOWORK="%s"
+%s
+native_gzip -dc "$archive" | native_tar -xf - -C "$scratch"
+tab=$(printf '\\t')
+while IFS="$tab" read -r source destination; do
+    case "$destination" in
+        */*) native_mkdir -p "$scratch/workspace/${destination%%/*}" ;;
+    esac
+    native_cp -L "$source" "$scratch/workspace/$destination"
+done < "$1"
+status=0
+%s -C "$scratch/workspace/tools" %s > "$log" 2>&1 || status=$?
+printf 'go -C tools %s: exit %%s\\n' "$status" >> "$log"
+native_cat "$log"
+exit "$status"
+""" % (native_posix_functions(runtime), runtime.library_root.dirname, work, cache_setup, go_command, command, command))
+    shell_argv = native_posix_argv(runtime, "bash")
+    ctx.actions.run(
+        executable = runtime.loader if "bash" in runtime.dynamic else runtime.programs["bash"],
+        arguments = shell_argv[1:] + ["-euo", "pipefail", script.path] + arguments,
+        inputs = depset(
+            [script, manifest, ctx.file.modules, ctx.file.sdk_identity] + ([build_cache] if build_cache else []),
+            transitive = [sources, runtime.files, ctx.attr._go[DefaultInfo].files, ctx.attr._go[DefaultInfo].default_runfiles.files],
+        ),
+        outputs = [log] + ([cache] if cache else []),
+        env = _MODULE_ENV,
+        use_default_shell_env = False,
+        toolchain = "//bazel/tools:posix_runtime_type",
+        mnemonic = {"build": "GoModuleBuild", "vet": "GoModuleVet", "tidy": "GoModuleTidy"}[ctx.attr.command],
+        progress_message = "Running frozen tools module %s" % ctx.attr.command,
+    )
+    executable = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(
+        executable,
+        native_posix_receipt(runtime, log),
+        is_executable = True,
+    )
+    result = [
+        DefaultInfo(
+            executable = executable,
+            files = depset([executable, log] + ([cache] if cache else [])),
+            runfiles = ctx.runfiles(files = [log], transitive_files = runtime.files),
+        ),
+        # The receipt only prints the successful native action's log. Fixed Go
+        # variables avoid host-cache keys; Bazel test setup keeps its platform PATH.
+        # The heavy Go actions above retain their own closed environment.
+        RunEnvironmentInfo(environment = {key: value for key, value in _MODULE_ENV.items() if key != "PATH"} | {
+            "GOMODCACHE": "",
+            "GOCACHE": "",
+            "GOPATH": "",
+            "GOROOT": "",
+        }),
+    ]
+    if cache:
+        result.append(_GoModuleBuildCache(cache = cache))
+    return result
+
+go_module_check_test = rule(
+    implementation = _go_module_check_impl,
+    test = True,
+    attrs = {
+        "command": attr.string(mandatory = True, values = ["build", "vet", "tidy"]),
+        "srcs": attr.label_list(mandatory = True, allow_files = True),
+        "manifests": attr.label(default = "//:go_work", allow_files = True),
+        "modules": attr.label(default = "@go_modules//:gomodcache.tar.gz", allow_single_file = True),
+        "sdk_identity": attr.label(default = "@go_modules//:sdk.json", allow_single_file = True),
+        "build_cache": attr.label(providers = [_GoModuleBuildCache]),
+        "_go": attr.label(default = "//bazel/tools:go", allow_single_file = True, cfg = "exec"),
+    },
+    toolchains = ["//bazel/tools:posix_runtime_type"],
+    doc = """Run a real tools module build/vet or standalone tidy -diff with frozen inputs.
+
+The action holds //:go_work, the complete supplied source/embed tree, the selected
+SDK, @go_modules and the declared native POSIX runtime. It copies writable state
+privately and never fetches; PATH contains the selected SDK's bin directory only.
+Build exports its native GOCACHE for vet to reuse, keyed on those same inputs.
+Nonzero Go status fails the action with its output; the executable test prints
+the successful action's log. No checker/collector or host-cache adapter runs.
+""",
+)

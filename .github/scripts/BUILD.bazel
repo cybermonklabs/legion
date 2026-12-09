@@ -1438,7 +1438,7 @@ step_test(
         "manual",
         "no-sandbox",
     ],
-    tools = ["go"],
+    tools = ["gofmt"],
 )
 
 # "Dispatch reaches Envoy through public packages": lint's boundary step, with the same

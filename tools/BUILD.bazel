@@ -1,4 +1,5 @@
 load("//bazel/fetch:defs.bzl", "fetch_marker")
+load("//bazel/go:defs.bzl", "go_module_check_test")
 
 # Build the checker once in Bazel's graph, not inside the notices test. An ordinary rules_go
 # binary takes MODULE.bazel's workspace-wide module selection; the release/image helper builds
@@ -30,6 +31,33 @@ genrule(
         "requires-network",
     ],
     tools = ["//bazel/tools:go"],
+    visibility = ["//visibility:public"],
+)
+
+# The tools module's three independent consistency obligations. Build and vet use
+# the workspace graph; tidy deliberately uses tools/go.mod without go.work.
+go_module_check_test(
+    name = "module_build_check",
+    command = "build",
+    srcs = [":tree"],
+    timeout = "long",
+    visibility = ["//visibility:public"],
+)
+
+go_module_check_test(
+    name = "module_vet_check",
+    build_cache = ":module_build_check",
+    command = "vet",
+    srcs = [":tree"],
+    timeout = "long",
+    visibility = ["//visibility:public"],
+)
+
+go_module_check_test(
+    name = "module_tidy_check",
+    command = "tidy",
+    srcs = [":tree"],
+    timeout = "long",
     visibility = ["//visibility:public"],
 )
 
@@ -83,6 +111,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/bazel-tags:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
+        "//tools/bazelci/cmd/lint-inputs:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/fetch:all_files",

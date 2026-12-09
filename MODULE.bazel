@@ -10,6 +10,21 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+# Native shell utilities are execution-platform inputs, not separately pinned tools.
+native_posix_runtime_repository = use_repo_rule("//bazel/tools:runtime.bzl", "native_posix_runtime_repository")
+
+native_posix_runtime_repository(name = "native_posix_runtime")
+register_toolchains("//bazel/tools:native_posix_runtime_toolchain")
+
+# Standard Go acquisition happens only in this repository; native checks hold its frozen files.
+go_modules = use_repo_rule("//bazel/go:repositories.bzl", "go_modules")
+
+go_modules(
+    name = "go_modules",
+    go_work = "//:go.work",
+)
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")

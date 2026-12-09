@@ -1,6 +1,24 @@
 {
   "entries": [
     {
+      "target": "//tools:module_build_check",
+      "why": "tools/BUILD.bazel via bazel/go/defs.bzl go_module_check_test: CGO_ENABLED=0 go -C tools build -trimpath ./... in workspace mode",
+      "module": "tools",
+      "packages": ["./..."],
+      "cgo_enabled": "0",
+      "tags": [[]],
+      "tests": false
+    },
+    {
+      "target": "//tools:module_vet_check",
+      "why": "tools/BUILD.bazel via bazel/go/defs.bzl go_module_check_test: CGO_ENABLED=0 go -C tools vet -trimpath ./... in workspace mode",
+      "module": "tools",
+      "packages": ["./..."],
+      "cgo_enabled": "0",
+      "tags": [[]],
+      "tests": true
+    },
+    {
       "target": "//packages/daemon:go_vet_darwin",
       "why": "bazel/go/defs.bzl go_vet_darwin: GOOS=darwin GOARCH=arm64 go vet ./... under each set .github/scripts/go_build_tags.py prints",
       "module": "packages/daemon",
