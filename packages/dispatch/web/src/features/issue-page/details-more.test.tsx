@@ -8,12 +8,15 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useState } from "react";
-import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -28,6 +31,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import {
+  issueBriefQuery,
   issueCoverageQuery,
   issueResultsQuery,
   issueResultsViewQuery,
@@ -58,18 +62,30 @@ import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery"
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import { DetailsDrawerShell } from "./details-drawer-fixture";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { DETAILS_ROW_ATTRIBUTE } from "./details-rows";
-import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
+import {
+  type FocusedNode,
+  FocusedNodeProvider,
+  useLastFocusedNodeId,
+  useSetFocusedNode,
+} from "./focused-node";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { presetPath } from "./issue-address";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import {
+  DETAILS_ATTRIBUTE,
+  type MarginDrawer,
+  type MarginFill,
+  MarginSlotProvider,
+  useFillMarginSlot,
+} from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
@@ -87,10 +103,12 @@ import {
 } from "./page-words";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
-import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import { BodySlot } from "./slots/body";
+import { ProvidersSlot } from "./slots/providers";
+import { focusedRow, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { messageThreadQuery } from "./threads/thread-lookup";
 import { issueMessagesOutlineQuery } from "./useIssueTree";
-import { viewOf } from "./view-reads-fixtures";
+import { briefIssue, viewOf } from "./view-reads-fixtures";
 
 const KEY = "CORE-1";
 
@@ -2718,10 +2736,10 @@ function agentsThreadClient() {
 
 // The address of a turn of a thread the history holds (`agents-only.ts`) opens Details at the
 // history with that turn marked by the outline's own decision (`address-target.ts`'s
-// `useAddressFallback`): once every read the outline's tree is built from has answered, as the
-// outline lands on the turn's nearest drawn ancestor. While one of those reads is out the outline
-// has landed nowhere, and Details stays shut. Details used to decide from the comments and the
-// messages alone, and opened at the turn while the outline still waited.
+// `useAddressFallback`): once every read the outline's tree is built from has answered. The
+// outline starts its landing on the turn's nearest drawn ancestor in that commit; Details takes
+// the focus before its frame. While one of those reads is out, neither starts. Details must
+// wait for all the outline's reads, not just its comments and messages.
 test("an agents' turn's address opens Details at it once every read the outline lands by has answered", async () => {
   const coverage = Promise.withResolvers<IssueCoverage>();
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
@@ -2736,8 +2754,7 @@ test("an agents' turn's address opens Details at it once every read the outline 
     </MemoryRouter>
   );
   try {
-    // `render` ran the first commit's effects, where Details is opened; one more turn of the
-    // loop draws what a state they set asks for, and lets the reads they started settle.
+    // Let the initial reads settle while coverage stays out.
     await act(async () => {});
     expect(
       screen.queryByTestId("issue-history"),
@@ -2873,6 +2890,167 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
   } finally {
     view.unmount();
     for (const spy of [getIssueCoverage, getIssueEvents, names]) spy.mockRestore();
+  }
+});
+
+/** The two places of Details' panel an agents' turn's address opens at: the facts of the node the
+ *  reader's focus is on, then the history. Each is drawn as the details slot draws the panel
+ *  (`slots/details.tsx`): inside the page's providers, so the facts read the node the outline
+ *  publishes, and through a portal into a stage that the fill of the shell's drawer holds. */
+function DetailsPlaces({ of }: { of: IssueDetails }): ReactNode {
+  const [stage] = useState(() => document.createElement("div"));
+  const lastFocused = useLastFocusedNodeId();
+  const holdStage = useCallback((host: HTMLElement | null) => host?.append(stage), [stage]);
+  const fill = useCallback<MarginFill>(() => <div ref={holdStage} />, [holdStage]);
+  useFillMarginSlot(fill);
+  return createPortal(
+    <>
+      <DetailsFocusedNode issue={of} state={undefined} />
+      <DetailsHistory issue={of} state={undefined} />
+      <output data-testid="last-focused-node">{lastFocused}</output>
+    </>,
+    stage
+  );
+}
+
+/** The new issue page at the address the router holds, as its root draws the outline and Details
+ *  (`IssueOutlinePage.tsx`): under the page's own providers, the body and Details' two places. */
+function AgentsTurnPage({ of }: { of: IssueDetails }): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) throw new Error(`${pathname} names no route`);
+  return (
+    <ProvidersSlot issue={of} route={route}>
+      <BodySlot issue={of} route={route} />
+      <DetailsPlaces of={of} />
+    </ProvidersSlot>
+  );
+}
+
+/** React's switch for its warning about an update outside `act`, which Testing Library's own
+ *  waits turn off while they let the page's tasks run. */
+const reactGlobals = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+// Answer the final outline read outside act so React uses its browser scheduler. The shared
+// commit probe queues a microtask after the fallback commits; no scheduler task or animation
+// frame can run before that checkpoint. Both layout-effect updates must finish there, with
+// Details open and Close focused. With passive effects, onTurn/setTurn and openDetails queue
+// later tasks instead, leaving Details shut at the checkpoint. Holding rAF separately lets the
+// real outline landing run afterward and proves it neither publishes a row nor scrolls the page.
+test("an agents' turn's address opens Details with its Close focused in the commit that answers the outline's reads, before the landing's frame can focus a row", async () => {
+  await warmMarkdownRenderer();
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const coverage = Promise.withResolvers<IssueCoverage>();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
+  const { client, getIssueCoverage, names } = agentsThreadClient();
+  getIssueCoverage.mockImplementation(() => coverage.promise);
+  const of = { ...issueDetails(), artifacts: [] };
+  // What the shell's Details drawer reads, held as `detailsDrawerClient` holds it: the issue's
+  // brief read, the inbox and the reader's state of every issue.
+  client.setQueryData(issueBriefQuery(KEY).queryKey, briefIssue(of));
+  client.setQueryData(["inbox"], []);
+  client.setQueryData(["user-state"], {});
+  // happy-dom lays nothing out, so each row of the outline is laid out below the window's foot,
+  // where a landing on it scrolls the page to it (`bringOnScreen`); the page's scroll is only
+  // noted.
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.matches("[data-node-row]") ? new DOMRect(0, 2000, 600, 40) : real.call(this);
+  });
+  const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const id = AGENTS_THREAD.message.id;
+  const { beforeEffects, step } = stepBeforeEffects();
+  const committed = Promise.withResolvers<void>();
+  // happy-dom has no hit test, and this fixture has no scroller beneath the foot's floats.
+  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ id, key: KEY, kind: "message" })]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <DetailsDrawerShell>
+            <AgentsTurnPage of={of} />
+          </DetailsDrawerShell>
+        </KeymapProvider>
+        <BeforeEffectsOfRead read={issueCoverageQuery(KEY)} step={step} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  let frames: HeldFrames | undefined;
+  try {
+    // Every read the outline lands by has answered but its coverage: the page is drawn, and the
+    // frames it asked for have run.
+    await act(async () => {});
+    await nextFrames(2);
+    const details = screen.getByTestId("desktop-margin-shell");
+    expect(
+      details.hasAttribute("hidden"),
+      "Details opened while a read the outline lands by was out"
+    ).toBe(true);
+    expect(getIssueCoverage, "nothing read the outline's coverage").toHaveBeenCalledTimes(1);
+    expect(
+      view.container.querySelector(`[data-node-id="${OWN_COMMENT.id}"]`),
+      "the outline has no tab-stop row for the pending landing"
+    ).not.toBeNull();
+
+    frames = framesByHand();
+    scrolls.mockClear();
+    // The frames asked for while the answer is drawn, the landing's among them.
+    let asked: readonly number[] = [];
+    beforeEffects(() => queueMicrotask(committed.resolve));
+    const acting = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
+    reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      coverage.resolve({ requirements: [] } as never);
+      await settled("the fallback's commit checkpoint", committed.promise);
+      asked = frames.asked();
+      expect(asked.length, "the outline's landing asked for no frame").toBeGreaterThan(0);
+      expect(
+        details.hasAttribute("hidden"),
+        "Details was still shut when the landing's frame could come"
+      ).toBe(false);
+      expect(
+        document.activeElement,
+        "Details' Close did not hold the focus when the landing's frame could come"
+      ).toBe(screen.getByTestId("details-close"));
+    } finally {
+      reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
+    }
+
+    // The landing's frame, then the page's own frames again.
+    await frames.run(asked);
+    frames.restore();
+    frames = undefined;
+    await waitFor(() =>
+      expect(turnMarked(id), "Details opened with no turn of the history marked").toBe(true)
+    );
+    expect(focusedRow(), "the landing's frame gave a row of the outline the focus").toBeUndefined();
+    expect(document.activeElement, "the focus left Details' Close").toBe(
+      screen.getByTestId("details-close")
+    );
+    expect(
+      screen.getByTestId("last-focused-node"),
+      "the outline published a focused row, even if its focus was later cleared"
+    ).toBeEmptyDOMElement();
+    expect(
+      document.querySelector("[data-row-report]"),
+      "a row of the outline says the thread is in the history"
+    ).toBeNull();
+    const facts = screen.getByTestId("focused-node-facts");
+    expect(facts, "Details draws a row's facts, not the issue's own").toHaveAttribute(
+      "data-focused-node",
+      KEY
+    );
+    expect(facts).toHaveTextContent(of.title);
+    expect(facts).toHaveTextContent(issueStatusWord(of.status));
+    expect(scrolls.mock.calls, "the landing's frame scrolled the page").toEqual([]);
+  } finally {
+    view.unmount();
+    frames?.restore();
+    Reflect.deleteProperty(document, "elementsFromPoint");
+    restoreViewport();
+    for (const spy of [getIssueCoverage, getIssueEvents, names, rect, scrolls]) spy.mockRestore();
   }
 });
 
@@ -3224,9 +3402,9 @@ async function nextFrames(count: number): Promise<void> {
  * the case does not size. The history's block is laid out inside its row as blocks stack: each
  * entry of the history under the one before (`HISTORY_UNITS`), everything inside an entry as the
  * entry, and each line outside them one `HISTORY_LINE` tall. The box's view is `BOX_HEIGHT`
- * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
- * the page names what is drawn there (`elementFromPoint`). The drawer is fixed, so a placing in
- * view scrolls the box and stops there, never the page (`readers-place.ts`'s `placeInView`).
+ * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and both hit
+ * tests name what is drawn at a point (`elementFromPoint` and `elementsFromPoint`). The drawer
+ * is fixed, so a placing in view scrolls the box, never the page (`placeInView`).
  * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
  * `grow` sets a row's height, by its `data-testid` or its `data-details-row`, or an entry's by
  * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a
@@ -3359,6 +3537,15 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       top += height;
     }
     return box;
+  });
+  // KeymapProvider's pending chord is a foot float too. Its clearance pass needs this layout's
+  // hit test for the lifetime of the mounted page.
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    value: (x: number, y: number) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit === null ? [] : [hit];
+    },
   });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
@@ -3493,6 +3680,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     },
     restore(): void {
       view.unmount();
+      Reflect.deleteProperty(document, "elementsFromPoint");
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();
