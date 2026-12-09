@@ -2461,6 +2461,11 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if !replayed(again) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}
+		// The replay names the audience the attempt that took the key over answered: unknown, since
+		// the events that answer names are that attempt's alone (replayRecovered).
+		if recipients := decodeBody[struct{ writeRecipientFields }](t, again).Recipients; recipients == nil || recipients.Known {
+			t.Errorf("%s repeated after it finished answered the recipients %+v, want the unknown audience the repeat that finished it answered", write, recipients)
+		}
 		requireComments(t, rig.database, []string{named, first, second}, comments...)
 	})
 

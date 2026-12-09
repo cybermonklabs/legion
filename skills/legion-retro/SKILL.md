@@ -9,7 +9,7 @@ Report what the change left, and record what it taught. The retro returns no wor
 
 **Done when:**
 - each defect that you found is recorded with `report_defect` or sent to the architect as step 6 says
-- the learnings that passed a cross-check, the declined bot threads, the failed CI checks and the runs still going are one comment on the issue
+- the learnings that passed a cross-check, the declined bot threads, the failed CI checks, the smaller findings and the runs still going are one comment on the issue
 - your `handoff_complete` rates the plan
 
 With a pull request, the last step starts merger and retro together. Enabled no-PR work starts retro alone. Retro has no phase. An older run can retain retro before merge. Follow the assigned retro in its existing session, including after close. `<issue>` is `LEGION_ISSUE`. Run each applicable step below.
@@ -31,7 +31,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
 5. **Cross-check the learnings.** Give `task(agent="fresh-reader")` the issue, the body, the diff and your points. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Then read its answer, and the answer of step 2, with `wait`. Drop each point that it shows to be wrong or true only here.
 6. **Report each defect** as `skill://legion-retro/references/report-defects.md` says: read it before your first report. It says what you report, where each report goes, the fields of the call, and what its answer or refusal means. While the issue is open, beside the merge too, each defect goes to `report_defect`, and the issue's next change carries it: the report starts no change. After a close, or a merge into another issue's branch, your task names the root architect's topic instead.
    Never call `request_backward_move`, and do not wait for an architect's answer.
-7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3, and the failed CI checks of step 1. Where the deployment's instructions name another destination for learnings, send the learnings there too. With no learnings, declined threads, failed CI checks or runs still going, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads`, `## Failed CI checks` and `## Runs still going` where steps 1 and 3 name any:
+7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3, the failed CI checks of step 1 and the smaller findings of step 6. Where the deployment's instructions name another destination for learnings, send the learnings there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads`, `## Failed CI checks`, `## Runs still going` and `## Smaller findings` where steps 1, 3 and 6 name any:
 
    ```md
    ## Retro learnings
@@ -45,11 +45,9 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    Replaces: <a wrong instruction and its path>, or nothing.
    ```
 
-8. **Update the body only where a PR exists.** Change only these lines, leaving all others unchanged:
-   - the path lines, where the repository requires body lines derived from the pull request's changed paths. Its pull request template, contributing guide, agent guide and body-reading workflow say so. List the paths changed at the last step's head.
-   - the `Fast-follow` line, where the body has one, with each smaller finding of step 6 that it does not hold yet.
+8. **Update the body only where a PR exists.** Change only the path lines, where the repository requires body lines derived from the pull request's changed paths. Its pull request template, contributing guide, agent guide and body-reading workflow say so. List the paths changed at the last step's head. Leave every other line as it is.
 
-   With neither, skip this step. Save the body in a directory that you make with `mktemp -d`. Stop unless the read is not empty. Write the body back through GitHub's API. Use `gh api --help` for the write. A body edit changes no commit, so no result or approval moves.
+   Without such lines, skip this step. Save the body in a directory that you make with `mktemp -d`. Stop unless the read is not empty. Write the body back through GitHub's API. Use `gh api --help` for the write. A body edit changes no commit, so no result or approval moves.
 9. **Complete** with the assigned operation: ordinarily `handoff_complete`, or enabled owner retro's `complete_step` at step 0. Give a two-sentence summary. Rate the plan, steps and actual agents with `plan_rating` from 1 to 5 and a `plan_reason` citing step records. Use those fields only where supported. A missing, single, off-scale, blank, over-2,000-character or unsupported rating is refused. A refusal records nothing. Correct it before completing again.
 
 ## When the retro stops

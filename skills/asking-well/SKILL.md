@@ -46,7 +46,7 @@ For an act only the person can perform, explain the act, its effect and how they
 1. Apply `skill://asd-ste100` in strict mode.
 2. Give a fresh subagent the draft and its inline content, without your working context.
 3. Ask it to check each point of step 2: it can name the decision, the facts come before the question, it needs no other reading, each record the draft names has a working link, and the draft does not introduce its writer.
-4. Wait for its answer.
+4. Read its answer with `wait`.
 5. Fix each valid finding, such as missing context or an unsupported claim.
 
 ## 4. Put the checked draft where the person can answer

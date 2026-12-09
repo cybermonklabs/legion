@@ -105,7 +105,7 @@ func newControllerKeeper(ctx context.Context, sup *supervisor, project string, r
 }
 
 // recordLaunchesIn chooses the record of each of the controller's launches that the keeper
-// confirms at its ready and compares with the project's setting: the Sandbox runtime's address
+// confirms at its ready and compares with the current role catalog: the Sandbox runtime's address
 // record on the controller's Sandbox, which the runtime compares itself (rt is a
 // runtime.LaunchConfirmer), or, under a runtime that keeps no record of its own (tmux), the
 // generation's claim_launches row in st, which the keeper compares (compareProfile).

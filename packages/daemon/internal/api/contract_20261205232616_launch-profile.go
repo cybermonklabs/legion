@@ -8,7 +8,7 @@ package api
 // the row and never changes after (store migration 20261205230000_launch_profile). It is absent
 // where that row names none, a launch of a release before the profile, or the claim has no launch
 // recorded. Why: a reader places each session on the role catalog it was started on,
-// whatever the project's setting is at the read, and the runs of a root architect and of the
+// independently of the current catalog, and the runs of a root architect and of the
 // controller have no step record that names it (a step's record names its agent's launch profile
 // on Dispatch, record.StepRecord.Profile). The controller's claim is on no claim view of the
 // state, so the operator's claim routes are where its launch's profile is read. A caller whose

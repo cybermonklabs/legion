@@ -107,9 +107,8 @@ export interface DispatchToolResult {
    *  each line to stderr. The text already says what the reader needs. */
   readonly warnings?: readonly string[];
   /** The call was answered and did nothing: Dispatch refused the write and the text says so.
-   *  A tool reads the text, so this rides beside it; the dispatch CLI exits 1 on it, which is
-   *  what `skill://using-dispatch` promises a refusal is, so a script that reads the status is not
-   *  told a create happened. */
+   *  The dispatch CLI exits 1 on it, so a script that reads the status is not told a create
+   *  happened. */
   readonly refused?: boolean;
 }
 

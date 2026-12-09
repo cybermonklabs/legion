@@ -7,8 +7,9 @@ package api
 // `exits`, for `exit-cap` alone) and answers the empty object every fact route answers
 // (AnswerEmptyObject). It queues one controller notice of kind `stall-stopped` on the architect's
 // own issue (record.StallStoppedNotice), an alert, whose text the daemon writes from those fields;
-// the outbox delivers it to the daemon's alert topic where the route has one, else to the
-// controller marked alert. The same stop of the same call reported again queues nothing and is answered the same. It takes an architect's
+// the outbox delivers it to the daemon's alert topic where the route has one. Without a topic,
+// the alert is logged as undelivered and reaches no controller. The same stop of the same call
+// reported again queues nothing and is answered the same. It takes an architect's
 // grant alone (`403 ARCHITECT_REQUIRED`) whose claim is an architect of its own issue's tree now
 // (`403 ISSUE_OUTSIDE_TREE`, `404 ISSUE_NOT_FOUND`), a known stop (`400 INVALID_STALL_STOP`), and
 // a call id and tool name, each 1 to 128 characters from `[A-Za-z0-9_.:-]`; a call id may also

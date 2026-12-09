@@ -39,6 +39,6 @@
 No note in `.dispatch/architecture/` at the repository root names this package among its `paths`.
 Two notes describe what it serves:
 
-- `.dispatch/architecture/dispatch-web.md`: the web app, whose editor rules name `src/lib.ts` and `src/block-schema.ts`.
+- `.dispatch/architecture/dispatch-web.md`: the web app.
 
-- `.dispatch/architecture/dispatch-pmdoc.md`: the Go document schema, whose fixtures come from the fork's headless engine.
+- `.dispatch/architecture/dispatch-pmdoc.md`: the Go document schema.

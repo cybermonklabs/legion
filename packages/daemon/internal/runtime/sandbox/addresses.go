@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -86,13 +85,9 @@ type recordedAddress struct {
 // environmentAddresses are what a generation of role carries in its environment that a daemon
 // restarted under another configuration would hand otherwise: handedAddresses but the stream its
 // launcher dials, and, for the controller, the project's Slack channels (slackChannelsVariable),
-// so a changed list relaunches it, resuming its session, as a moved address does. The controller's
-// also hold the project's watched workflows (watchedWorkflowsAddress), which no variable carries:
-// its plugin reads them from its registration's answer, which a generation is given once, so a
-// changed list relaunches it the same way and the new generation's registration answers the new
-// list. They also hold the launch's historical catalog (runtime.RoleProfileVariable), which is
-// compared with rebuilt so an old controller is relaunched after its turn ends
-// (runtime.Observation.AfterTurn). enrolled
+// so a changed list relaunches it, resuming its session, as a moved address does. They also hold
+// the launch's historical catalog (runtime.RoleProfileVariable), which is compared with rebuilt so
+// an old controller is relaunched after its turn ends (runtime.Observation.AfterTurn). enrolled
 // is the one enrollment decision for the generation (Runtime.enrollsIn), which decides its
 // AGENT_SECRETS_URL exactly as it decides the two variables mainEnvironment sets.
 func (r *Runtime) environmentAddresses(role claim.Role, enrolled bool) []handedAddress {
@@ -100,16 +95,10 @@ func (r *Runtime) environmentAddresses(role claim.Role, enrolled bool) []handedA
 	if role == claim.RoleController {
 		addresses = append(addresses,
 			handedAddress{slackChannelsVariable, r.slackChannelsValue()},
-			handedAddress{watchedWorkflowsAddress, r.controllerWatchedWorkflows},
 			handedAddress{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile})
 	}
 	return addresses
 }
-
-// watchedWorkflowsAddress names the project's watched workflows in the controller's address
-// record. It is no variable, though the record's field is named `variable`: the runtime sets
-// nothing of the list in any environment.
-const watchedWorkflowsAddress = "watched_workflows"
 
 // slackChannelsValue is LEGION_SLACK_CHANNELS as the controller is told it: the project's channels,
 // comma-joined, "" for none.
@@ -117,37 +106,14 @@ func (r *Runtime) slackChannelsValue() string {
 	return strings.Join(r.controllerSlackChannels, ",")
 }
 
-// watchedWorkflowsValue is the project's watched workflows as the controller's address record
-// holds them: each entry `<owner>/<repo>/<file>@<event>,<event>` with its events sorted, the
-// entries sorted by owner, repository and file, each compared as the file spells it, and
-// space-joined; "" for none. Owner and repository keep their case, since Envoy names a run's topic
-// with GitHub's spelling and a respelled entry subscribes another topic. One list written in
-// another order is one value, so it relaunches nothing. configureProber computes it once, from
-// Options.ControllerWatchedWorkflows.
-func watchedWorkflowsValue(workflows []WatchedWorkflow) string {
-	entries := slices.Clone(workflows)
-	slices.SortFunc(entries, func(a, b WatchedWorkflow) int {
-		return cmp.Or(
-			strings.Compare(a.Repository.Owner(), b.Repository.Owner()),
-			strings.Compare(a.Repository.Name(), b.Repository.Name()),
-			strings.Compare(a.File, b.File),
-		)
-	})
-	written := make([]string, len(entries))
-	for i, entry := range entries {
-		written[i] = entry.Repository.String() + "/" + entry.File + "@" + strings.Join(slices.Sorted(slices.Values(entry.Events)), ",")
-	}
-	return strings.Join(written, " ")
-}
-
 // addressName is how an address handed now is named in a record and an observation's detail. The
-// channel list, the watched workflows and the role profile are no URL and no credential, so each
-// is named as it is, "(none)" when empty.
+// channel list and the role profile are no URL and no credential, so each is named as it is,
+// "(none)" when empty.
 func (r *Runtime) addressName(a handedAddress) string {
 	switch a.name {
 	case "ENVOY_NATS_URL":
 		return namedNATSURLs(r.natsURLs)
-	case slackChannelsVariable, watchedWorkflowsAddress, runtime.RoleProfileVariable:
+	case slackChannelsVariable, runtime.RoleProfileVariable:
 		if a.value == "" {
 			return "(none)"
 		}
@@ -209,7 +175,7 @@ func (r *Runtime) recordAddresses(ctx context.Context, s *sandbox, role claim.Ro
 
 var _ runtime.LaunchConfirmer = (*Runtime)(nil)
 
-// confirmTries is how many times ConfirmLaunch reads the Sandbox again after an update the API
+// confirmTries is how many times ConfirmLaunch reads the Sandbox again after a patch the API
 // server refused because the Sandbox changed since its read (409): the agent-sandbox controller
 // writes the Sandbox's status as its pod moves, so one refusal says nothing of the record.
 const confirmTries = 5
@@ -217,14 +183,18 @@ const confirmTries = 5
 // ConfirmLaunch is runtime.LaunchConfirmer's: it adds `"confirmed": {"generation": <g>}` to the
 // address record of loc's slot, g being loc's generation, once the daemon has accepted that
 // generation's ready, and only while the stored record still names g. It reads the Sandbox from
-// the API server, not the informer's cache, checks the record's generation, and writes the whole
-// object back by an update that carries the read's uid and resourceVersion: a conditional write
-// the API server refuses where anything changed the Sandbox since that read, so the record a
+// the API server, not the informer's cache, checks the record's generation, and writes the record
+// back by a JSON merge patch of that slot's annotation alone, which carries the read's uid and
+// resourceVersion. The API server reads a resourceVersion in a patch as a precondition and
+// refuses the patch (409) where anything changed the Sandbox since that read, so the record a
 // later generation's launch patched in between (recordAddresses) is never confirmed on an earlier
-// ready. A refusal reads the Sandbox again, up to confirmTries reads, and a record that names
-// another generation by then, or none, or a Sandbox that is gone, writes nothing and answers
-// runtime.ErrLaunchRecordMovedOn. The record's other fields are written back as they were read,
-// a field of a later daemon's included, and the comparison of addresses reads none of this.
+// ready; a Sandbox deleted and recreated under the name holds another resourceVersion and another
+// uid, so it is never written either. The write is a patch because the daemon's Role grants patch
+// on Sandboxes and no update. A refusal reads the Sandbox again, up to confirmTries reads, and a
+// record that names another generation by then, or none, or a Sandbox that is gone, writes nothing
+// and answers runtime.ErrLaunchRecordMovedOn. The record's other fields are written back as they
+// were read, a field of a later daemon's included, the rest of the Sandbox is left as it is, and
+// the comparison of addresses reads none of this.
 func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error {
 	if loc.Sandbox == nil {
 		return fmt.Errorf("confirm the launch of %s: its locator names no Sandbox", loc.Claim)
@@ -244,8 +214,7 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 		if err != nil {
 			return fmt.Errorf("confirm %s generation %d: read sandbox %s: %w", loc.Claim, generation, name, err)
 		}
-		annotations := u.GetAnnotations()
-		raw, ok := annotations[annotation]
+		raw, ok := u.GetAnnotations()[annotation]
 		if !ok {
 			return fmt.Errorf("confirm %s generation %d: sandbox %s holds no record %s: %w", loc.Claim, generation, name, annotation, runtime.ErrLaunchRecordMovedOn)
 		}
@@ -272,9 +241,15 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 		if err != nil {
 			return fmt.Errorf("confirm %s generation %d: encode its record: %w", loc.Claim, generation, err)
 		}
-		annotations[annotation] = string(record)
-		u.SetAnnotations(annotations)
-		_, err = r.sandboxClient().Update(ctx, u, metav1.UpdateOptions{})
+		body, err := json.Marshal(map[string]any{"metadata": map[string]any{
+			"uid":             string(u.GetUID()),
+			"resourceVersion": u.GetResourceVersion(),
+			"annotations":     map[string]string{annotation: string(record)},
+		}})
+		if err != nil {
+			return fmt.Errorf("confirm %s generation %d: encode its patch: %w", loc.Claim, generation, err)
+		}
+		_, err = r.sandboxClient().Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{})
 		switch {
 		case apierrors.IsConflict(err) && read < confirmTries:
 			continue
@@ -333,10 +308,9 @@ func waitsForTurn(moved []movedAddress) bool {
 // nothing to compare: a generation started before records existed is never read as stale for want
 // of one. A record that cannot be read is an error, which proves nothing about the generation's
 // addresses: evaluate reads it as stale, and the relaunch that follows writes a fresh one. A
-// record without the watched workflows was written by a daemon before the list, which gave its
-// controller none: it moved nothing while the project watches none, so an upgrade relaunches no
-// controller for a list it does not need, and moved once the project watches one. A record
-// without a role profile predates the setting and ran legacy; it is relaunched once on rebuilt.
+// recorded entry that no generation is handed now, a controller's `watched_workflows` among them,
+// is compared with nothing and moves nothing. A record without a role profile predates the setting
+// and ran legacy; it is relaunched once on rebuilt.
 // The record's confirmation (addressRecord.Confirmed) is no address.
 //
 // dispatchToken is, from the same read, whether the generation's start carried DISPATCH_TOKEN
@@ -357,8 +331,6 @@ func (r *Runtime) movedEnvironment(s *sandbox, pod *corev1.Pod, role claim.Role,
 	for _, a := range r.environmentAddresses(role, r.enrollsIn(&pod.Spec, role)) {
 		i := slices.IndexFunc(record.Addresses, func(held recordedAddress) bool { return held.Variable == a.name })
 		switch {
-		case i < 0 && a.name == watchedWorkflowsAddress && a.value == "":
-			// A record from before the list, and no list now: the controller was given none.
 		case i < 0 && a.name == runtime.RoleProfileVariable:
 			// A record from before the profile: the controller ran the legacy roles.
 			moved = append(moved, movedAddress{a.name, runtime.LegacyRoleProfile, r.addressName(a)})

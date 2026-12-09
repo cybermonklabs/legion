@@ -497,7 +497,7 @@ const keepFinalBound = 30 * time.Second
 // this write then adds takes the profile the claim's machine built that launch on
 // (supervise.Machine.LaunchProfileAt), read as the frame arrives, and the claim write's insert
 // leaves the row as it stands. A launch the machine did not build — one an earlier daemon started —
-// gets a row with no profile, never the project's setting now. Its totals remain available and its
+// gets a row with no profile, never one inferred from the current catalog. Its totals remain available and its
 // unknown profile never replaces the recorded transcript's own profile (supervise.Claim.SessionRun).
 func (s *supervision) keepFinal(final stream.FinalTotals) {
 	key := record.LaunchKey{Claim: final.Claim, Generation: final.Generation}

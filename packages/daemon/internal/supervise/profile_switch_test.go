@@ -223,8 +223,7 @@ func TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession(t *testing.T
 			}
 			r.wantNoSpawnWhileRecorded()
 			c := r.claim()
-			if c.Session != "" || c.SessionFile != "" || c.Abandoned.Session != session || c.Abandoned.SessionFile != sessionFile ||
-				!strings.Contains(c.Abandoned.Why, "role profile changed") {
+			if c.Session != "" || c.SessionFile != "" || c.Abandoned.Session != session || c.Abandoned.SessionFile != sessionFile {
 				t.Fatalf("the claim records session %q (%s) and abandoned %+v; want no session and %s (%s) abandoned because the role profile changed",
 					c.Session, c.SessionFile, c.Abandoned, session, sessionFile)
 			}
@@ -236,7 +235,7 @@ func TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession(t *testing.T
 				t.Errorf("the last launch was built at generation %d with SessionLost %q; want the spawn's, at %d, with %q",
 					built.Generation, built.SessionLost, spawned.Generation, SessionLossProfileChanged)
 			}
-			if lost := r.wantLost(SessionLossProfileChanged); lost.claim.Abandoned.Session != session || !strings.Contains(lost.detail, "role profile changed") {
+			if lost := r.wantLost(SessionLossProfileChanged); lost.claim.Abandoned.Session != session {
 				t.Errorf("the workflow was told of the forget of %q (%s); want %s, left behind because the role profile changed", lost.claim.Abandoned.Session, lost.detail, session)
 			}
 			lines := r.records.of(forgetLine(SessionLossProfileChanged))

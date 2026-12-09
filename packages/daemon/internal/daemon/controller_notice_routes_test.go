@@ -181,16 +181,13 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 }
 
 // A rebuilt project's controller notice of an alert kind never reaches its controller, even while
-// the daemon's alert route has no topic (dispatch://INFRA-6331 R12): nothing is published on any
+// the daemon's alert route has no topic: nothing is published on any
 // listener topic and nothing is recorded for the controller's read-back, so the controller's
 // plugin has no notice to show. The alert reaches no person either, and that is no success and no
 // silent loss: the route writes the alert line with the reason whole and a line at ERROR, and the
 // row ends refused at its first run, with the outbox's own line at ERROR that it finished
 // undelivered, rather than retry on its issue's board lane, where it would hold the issue's later
-// writes and the controller's wakes behind it for ever. The control is the
-// same row of a legacy project
-// (TestALegacyProjectsAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic), which the controller
-// is told.
+// writes and the controller's wakes behind it for ever.
 func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T) {
 	t.Parallel()
 	for _, notice := range alertKinds {

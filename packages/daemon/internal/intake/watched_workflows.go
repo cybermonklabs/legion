@@ -24,8 +24,9 @@ const WorkflowRunFailed = "workflow-run-failed"
 // timeout, as it ends one a newer run replaced, and watchedRunAlert tells the two apart.
 var failedConclusions = []string{"failure", "timed_out", "startup_failure", "cancelled"}
 
-// FailedWorkflowConclusions lists the conclusions that the controller must triage when
-// the deployment has no alert topic. A replaced cancellation can still be filtered out.
+// FailedWorkflowConclusions lists the conclusions that produce alerts for failed watched runs.
+// Without an alert topic, they are logged as undelivered and reach no controller.
+// A replaced cancellation can still be filtered out.
 func FailedWorkflowConclusions() string {
 	return strings.Join(failedConclusions, ", ")
 }

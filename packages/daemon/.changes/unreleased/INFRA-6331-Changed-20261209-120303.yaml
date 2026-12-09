@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The round that reaches `review_round_cap` also prompts the agent of the task's planning step, beside the agents of its implementation, testing and review steps.
+  The prompt no longer asks for one list of open findings and one final patch.
+  It says that the architect gives its choice of remedy to the planner and the tester, who agree on Envoy a revised plan that answers every finding, and that the implementer, the tester and the reviewer then finish it together on Envoy in place of another review round.
+  On a task with no planner step, the prompt says that the architect, who writes the task's plan, revises it with the tester.
+  The cap's message on the issue names the agents it prompted to revise the plan and finish it.
+  The cap still moves no phase and holds no step, and the architect's `pr-blocked` notice still comes at that round and at each counted round after it.
+time: 2026-12-09T12:03:03Z
+custom:
+    Issue: INFRA-6331

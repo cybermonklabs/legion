@@ -61,6 +61,10 @@ func documentSubscriberBase(project, slug string) string {
 // subscriberSubjectSuffix makes a representative event subject from the base for both list filters.
 const subscriberSubjectSuffix = ".marker"
 
+func topicMatchesSubject(topic, subject string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+}
+
 // matchingTopics returns the subset of topics that would actually deliver an
 // event published under base, using the listener's own wildcard semantics
 // (routing.Match): a bare subject alone (no ".>") never matches, since NATS
@@ -70,10 +74,6 @@ const subscriberSubjectSuffix = ".marker"
 // the listener filters a session's consumer on both forms of each topic, so a
 // session following an issue in the form naming its project receives that
 // issue's events and is its subscriber, as one following the old form is.
-func topicMatchesSubject(topic, subject string) bool {
-	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
-}
-
 func matchingTopics(topics []string, base string) []string {
 	candidate := base + subscriberSubjectSuffix
 	matched := make([]string, 0, len(topics))

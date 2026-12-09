@@ -8,8 +8,8 @@ sidebar:
 Your repository gives its own guidance for each kind of change in files that people and agent tools
 already read. The same files serve a person, Claude Code, Codex, Oh My Pi and Legion's agents.
 Legion adds no file name, no setting and no program for these guides. If your repository has no
-guides, Legion works on it as before. A project on the rebuilt role profile can also give each of
-Legion's roles a file of its own ([below](#a-file-for-each-of-legions-roles)).
+guides, Legion works on it as before. A repository can also give each of Legion's roles a file of
+its own ([below](#a-file-for-each-of-legions-roles)).
 
 ## What your repository holds
 

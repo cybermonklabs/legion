@@ -140,8 +140,8 @@ export async function readCommand(
    *  deleted: a delete clears every block the post held, and every read of the post says that it
    *  is deleted. The fact is the post's own `deleted_at`, read from the post
    *  itself; the words of the server's refusal are never read, because a reader of prose breaks
-   *  on the day the prose changes (`skill://using-dispatch`: branch on an error's code, never on its
-   *  text). The message read is the issue's, as the message read below makes it, because
+   *  on the day the prose changes. The message read is the issue's, as the message read below
+   *  makes it, because
    *  `GET /api/v1/messages/{id}` answers the root of that message's conversation rather than
    *  the message named (`readableMessageThread`, `api/messages.go`): a deleted reply's block
    *  would then say nothing, and a standing reply under a deleted root would say it falsely. A

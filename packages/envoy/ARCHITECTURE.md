@@ -12,7 +12,6 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Deliver to a session only through its own durable consumer on `ENVOY_NOTIFICATIONS`: add no plain NATS subscription and no fallback path.
   The session reads its inbox and followed topics through that consumer, regardless of the sender.
   JetStream delivery is at-least-once, and events can arrive out of order across topics.
-  The daemon applies each consumed event exactly once through its transactional `processed_events` record (`packages/daemon/internal/intake/facts.go`, `ApplyFact`).
 
 - A role claim belongs to a session, not its process.
   The listener forwards a role message only to the role's current holder, never to role-topic subscribers, and drops an echo whose source session is that holder (`cmd/listener/api.go`, `cmd/listener/confirmed.go`).
@@ -55,7 +54,6 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - Dispatch produces the `merge-window` check through `internal/dispatch/mergewindow`, not through the Legion daemon.
   `cmd/dispatch` starts `delivery.WindowReconcile.Run` and `mergewindow.Run` for configured `DISPATCH_MERGE_WINDOW_REPOS` with the GitHub App's private key.
-  `.dispatch/architecture/dispatch-server.md` and `.dispatch/architecture/dispatch-delivery.md` describe the reconcile, evaluator and conflict worker.
 
 - `cmd/dispatch` is the server's composition root: it reads its boot configuration from the environment and assembles the server.
 
@@ -63,7 +61,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - A setting is a row declared through `declareSettingGroup` in its `cmd/dispatch/settings_<feature>.go` file, never an `os.Getenv`.
 
-- A route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go`, holding one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `internal/dispatch/api/routes_table.go`); `internal/dispatch/routefile` names the file.
+- A route is a file of its own in `internal/dispatch/api`, named by `internal/dispatch/routefile`.
+  A `/api/v1` file holds one `declareRoute(routeDecl{...})`; a `/api/v2` file holds one `declareRow` of a `routeRow` (`internal/dispatch/api/routes_table.go`).
+  New routes use `/api/v2` row files, `route_api_v2_<path>+<method>.go`, except test hooks.
 
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
@@ -88,9 +88,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - It imports packages of this module, `internal/bus` and `internal/contracts` among them, but builds apart from it.
 
-- Each Envoy package that `infra/core` imports makes every edit to that package cut a plugin release, so `core` copies small listener rules rather than import them.
+- Each Envoy package that `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
 
-- A NATS subject Envoy sends gets an exported name in `internal/bus`, and the permission sets are built from those names, so a client and its grant share one spelling.
+- A NATS subject Envoy sends gets an exported name in its owning package, such as `internal/bus`, `internal/contracts` or `legiontasks`.
+  `natsgrant` builds permission sets from those names, and `infra/core` wraps them, so a client and its grant share one spelling.
 
 - `infra/AGENTS.md`, "Writing a component", says how a component resolves its inputs, refuses an input and registers its resources.
 
@@ -121,7 +122,7 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-architecture.md`: the architecture importer.
 
-- `.dispatch/architecture/dispatch-auth.md`: Dispatch identity and the GitHub App client.
+- `.dispatch/architecture/dispatch-auth.md`: Dispatch sign-in.
 
 - `.dispatch/architecture/dispatch-broadcast.md`: the multi-agent broadcast.
 

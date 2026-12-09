@@ -2325,17 +2325,17 @@ func missingList(list []record.VolumeMissing) string {
 // and only what it pushed and committed survives. Nothing of the issue moves — the worker is
 // running — and nothing is held: the report is the whole point, since a worker that lost its
 // memory is otherwise indistinguishable from one that is merely slow. The controller gets no copy:
-// the architect is the one who acts on it, and a person reads the issue (#4065). An issue the
+// the architect is the one who acts on it, and a person reads the issue. An issue the
 // record does not hold tells nobody.
 //
 // The fact's cause chooses the words, the notice kind and the warning line. A session no store
 // holds (gone, and a fact with no cause), a Claude Code claim's session with no transcript file
-// and a Claude Code session left behind because the project's role profile changed since its
+// and a Claude Code session left behind because its role instructions changed since its
 // last launch are told as lost, in a notice of the kind session-lost, whose detail says which. A
 // session that the pod's launcher, older than this release, could not look up by its id, and that
 // Oh My Pi did not resume by that id, is told as forgotten, in a notice of the kind
 // session-forgotten, and nothing says it was lost: nothing of it was deleted, and a store may hold
-// it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
+// it still. The kind is part of what the architect hears, since the
 // outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
 // has a kind of its own.
 //

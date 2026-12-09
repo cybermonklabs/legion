@@ -266,7 +266,7 @@ among them. An unknown tool, and a call before the server has started, answer a 
 ## Dispatch
 
 Agents reach Dispatch through the `dispatch` command in Bash: `dispatch --help` lists the
-commands, `dispatch <command> --help` each one's flags, and the `dispatch` skill teaches them. The
+commands, `dispatch <command> --help` each one's flags, and the `using-dispatch` skill teaches them. The
 command runs as the Claude Code session that called it: the `open-asks` hook names the host
 (`DISPATCH_HOST=claude`), and the command reads the session id from `CLAUDE_CODE_SESSION_ID`,
 which Claude Code sets fresh in every Bash command and moves to the new id on `/clear`, so a

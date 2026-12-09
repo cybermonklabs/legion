@@ -72,7 +72,7 @@ Look for these fourteen things:
    Ask whether it is real or only a habit.
    Check it against the code or the owner's words.
    Aim at the extra complexity, not at the feature set.
-   A smaller, phased or deferred version of the request is not a finding.
+   Proposing a smaller, phased or deferred version of the request is not a finding.
 
 10. **The repository's direction.**
     Read its root `STRATEGY.md`, and any page on how the owner wants systems built that the caller gives you.

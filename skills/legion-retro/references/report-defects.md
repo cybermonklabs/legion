@@ -23,7 +23,7 @@ That architect puts an unmet requirement to the person as one decision.
 A name that no run answers, other than a held-back job's, and a check whose `run` is a whole test suite have wrong words.
 Send each wording correction to the architect's topic on your `Legion addressing` line as a finding.
 That correction replaces no missing-pass defect above.
-A smaller finding is no defect, since a defect holds the close: step 8 of the skill puts it on the `Fast-follow` line.
+A smaller finding is no defect, since a defect holds the close: step 7 of the skill records it in the learnings comment.
 
 ## The call and its answer
 

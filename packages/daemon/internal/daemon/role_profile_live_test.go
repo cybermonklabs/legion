@@ -81,6 +81,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -106,6 +107,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -270,6 +272,7 @@ type roleProfileRun struct {
 	// every pod's Oh My Pi opens.
 	kubeconfig, kubeContext, image, sessionDSN string
 	kube                                       kubernetes.Interface
+	sandboxes                                  dynamic.ResourceInterface
 
 	mu sync.Mutex
 	// registered is each claim the leg running now holds, by token, and controller its
@@ -630,6 +633,11 @@ func (r *roleProfileRun) prepareKubernetes() {
 	if r.kube, err = kubernetes.NewForConfig(rc); err != nil {
 		t.Fatal(err)
 	}
+	dyn, err := dynamic.NewForConfig(rc)
+	if err != nil {
+		t.Fatalf("open the Sandbox client: %v", err)
+	}
+	r.sandboxes = dyn.Resource(controllerSweepLiveSandboxes).Namespace(roleProfileNamespace)
 	r.apply(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: roleProfileRouteConfigMap, Namespace: roleProfileNamespace},
 		Data:       map[string]string{"models.yml": roleProfileModels(r.standin.url), "overlay.yml": roleProfileOverlay(roleProfileModel)},
@@ -757,6 +765,8 @@ type roleProfileClaim struct {
 	// promptFile is the text of the prompt file the daemon wrote for the launch whose first
 	// request the driver read (runtime.WriteSystemPrompt), "" where none could be read.
 	promptFile string
+	// captureDone means no later capture needs this role's process.
+	captureDone bool
 }
 
 type roleProfileSimplification struct {
@@ -869,6 +879,7 @@ func (l *roleProfileLeg) reads(slug string) bool {
 func (l *roleProfileLeg) drive() {
 	r := l.run
 	name := l.spec.name
+	defer l.stop()
 	r.check(name+"-boot", l.boot)
 	l.captureFresh()
 	r.check(name+"-each-prompt-is-the-selected-composition", l.checkPrompts)
@@ -882,7 +893,6 @@ func (l *roleProfileLeg) drive() {
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
 	r.check(name+"-no-role-offers-ask-or-holds-a-start-text-its-profile-drops", l.checkTools)
-	l.stop()
 }
 
 // boot writes the leg's file, loads it as `legion start` does, seeds the leg, registers the
@@ -1379,11 +1389,254 @@ func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
 	for time.Now().Before(deadline) {
 		state, _ := l.listed(w.token)["state"].(string)
 		if state == string(supervise.StateSuspended) || state == string(supervise.StateFailed) || state == "" {
+			if state != "" {
+				l.releaseCapturedIssue(w)
+			}
 			return
 		}
 		time.Sleep(time.Second)
 	}
 	c.note("%s was not listed suspended within 3m of the operator's suspend; the next launch runs beside it", w.token)
+}
+
+// releaseCapturedIssue keeps a shared issue Sandbox until every selected role on it has finished
+// capture and suspension. Requests and prompt copies remain available for the later checks.
+func (l *roleProfileLeg) releaseCapturedIssue(w *roleProfileClaim) {
+	if l.run.runtime != "kubernetes" || w.issue == "" {
+		return
+	}
+	w.captureDone = true
+	for _, other := range l.claims {
+		if other.issue == w.issue && !other.captureDone {
+			return
+		}
+	}
+	if err := l.deleteSandboxes(context.Background(), w.issue); err != nil {
+		l.run.t.Fatalf("release captured issue %s: %v", w.issue, err)
+	}
+}
+
+// Only metadata and status are kept: pod and Sandbox specs can carry launch credentials.
+type roleProfileKubernetesObjectEvidence struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Metadata   any    `json:"metadata"`
+	Status     any    `json:"status"`
+}
+
+// roleProfileKeepKubernetesRead distinguishes an unavailable API read from a successful empty
+// list. A filesystem error is returned to prevent deletion without saved evidence.
+func roleProfileKeepKubernetesRead(path string, value any, readErr error) error {
+	if readErr != nil {
+		return os.WriteFile(path+".error.txt", []byte(readErr.Error()+"\n"), 0o600)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(file).Encode(value)
+	return errors.Join(err, file.Close())
+}
+
+// keepPodLog records an unavailable stream beside the log. Once a stream opens, any copy or
+// close failure is recorded when possible and returned to prevent deletion of incomplete evidence.
+func (r *roleProfileRun) keepPodLog(ctx context.Context, path, pod, container string, previous bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	logs, err := r.kube.CoreV1().Pods(roleProfileNamespace).GetLogs(pod, &corev1.PodLogOptions{
+		Container: container, Previous: previous, Timestamps: true,
+		TailLines: new(int64(200)), LimitBytes: new(int64(1 << 20)),
+	}).Stream(ctx)
+	if err != nil {
+		return roleProfileKeepKubernetesRead(path, nil, err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err == nil {
+		_, copyErr := io.Copy(file, io.LimitReader(logs, 1<<20))
+		err = errors.Join(copyErr, logs.Close(), file.Close())
+	} else {
+		err = errors.Join(err, logs.Close())
+	}
+	if err != nil {
+		reasonErr := roleProfileKeepKubernetesRead(path, nil, err)
+		return fmt.Errorf("save container log %s: %w", path, errors.Join(err, reasonErr))
+	}
+	return nil
+}
+
+// keepKubernetesEvidence runs before every cleanup, not only after a known failure: the later
+// request assertions can fail after an issue's pod is gone. API failures are saved as reasons;
+// evidence-file failures are returned before anything is deleted.
+func (l *roleProfileLeg) keepKubernetesEvidence(ctx context.Context, issue string, options metav1.ListOptions) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	scope := issue
+	if scope == "" {
+		scope = "project"
+	}
+	dir := filepath.Join(l.dir, "pre-cleanup", scope)
+	for _, child := range []string{"events", "logs"} {
+		if err := os.MkdirAll(filepath.Join(dir, child), 0o755); err != nil {
+			return err
+		}
+	}
+	keepEvents := func(kind string, object metav1.Object) error {
+		path := filepath.Join(dir, "events", kind+"-"+object.GetName()+".json")
+		if object.GetUID() == "" {
+			return roleProfileKeepKubernetesRead(path, nil, fmt.Errorf("%s %s has no UID to select its events", kind, object.GetName()))
+		}
+		readCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+		defer stop()
+		events, err := l.run.kube.CoreV1().Events(roleProfileNamespace).List(readCtx,
+			metav1.ListOptions{FieldSelector: "involvedObject.uid=" + string(object.GetUID())})
+		return roleProfileKeepKubernetesRead(path, events, err)
+	}
+	readCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+	sandboxes, sandboxErr := l.run.sandboxes.List(readCtx, options)
+	stop()
+	var objects []roleProfileKubernetesObjectEvidence
+	if sandboxErr == nil {
+		objects = make([]roleProfileKubernetesObjectEvidence, 0, len(sandboxes.Items))
+		for i := range sandboxes.Items {
+			object := &sandboxes.Items[i]
+			objects = append(objects, roleProfileKubernetesObjectEvidence{
+				APIVersion: object.GetAPIVersion(), Kind: object.GetKind(),
+				Metadata: object.Object["metadata"], Status: object.Object["status"],
+			})
+		}
+	}
+	if err := roleProfileKeepKubernetesRead(filepath.Join(dir, "sandboxes.json"), objects, sandboxErr); err != nil {
+		return err
+	}
+	readCtx, stop = context.WithTimeout(ctx, 10*time.Second)
+	pods, podErr := l.run.kube.CoreV1().Pods(roleProfileNamespace).List(readCtx, options)
+	stop()
+	objects = nil
+	if podErr == nil {
+		objects = make([]roleProfileKubernetesObjectEvidence, 0, len(pods.Items))
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			objects = append(objects, roleProfileKubernetesObjectEvidence{
+				APIVersion: "v1", Kind: "Pod", Metadata: &pod.ObjectMeta, Status: &pod.Status,
+			})
+		}
+	}
+	if err := roleProfileKeepKubernetesRead(filepath.Join(dir, "pods.json"), objects, podErr); err != nil {
+		return err
+	}
+	if sandboxErr == nil {
+		for i := range sandboxes.Items {
+			if err := keepEvents("sandbox", &sandboxes.Items[i]); err != nil {
+				return err
+			}
+		}
+	}
+	if podErr == nil {
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if err := keepEvents("pod", pod); err != nil {
+				return err
+			}
+			logDir := filepath.Join(dir, "logs", pod.Name)
+			if err := os.MkdirAll(logDir, 0o755); err != nil {
+				return err
+			}
+			keepLog := func(container string, previous bool) error {
+				name := container + ".log"
+				if previous {
+					name = container + ".previous.log"
+				}
+				return l.run.keepPodLog(ctx, filepath.Join(logDir, name), pod.Name, container, previous)
+			}
+			for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+				for _, container := range containers {
+					if err := keepLog(container.Name, false); err != nil {
+						return err
+					}
+				}
+			}
+			for _, container := range pod.Spec.EphemeralContainers {
+				if err := keepLog(container.Name, false); err != nil {
+					return err
+				}
+			}
+			for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses, pod.Status.EphemeralContainerStatuses} {
+				for _, status := range statuses {
+					if status.RestartCount > 0 {
+						if err := keepLog(status.Name, true); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+	fmt.Printf("   Kubernetes pre-cleanup evidence for %s: %s\n", options.LabelSelector, dir)
+	return nil
+}
+
+// deleteSandboxes deletes only this leg's project, narrowed to issue when nonempty, and waits for
+// both the Sandboxes and their pods to disappear. Only prepareKubernetes supplies both clients:
+// other live proofs also use a roleProfileRun as a tools container without owning this lifecycle.
+func (l *roleProfileLeg) deleteSandboxes(ctx context.Context, issue string) error {
+	r := l.run
+	if r.runtime != "kubernetes" || r.kube == nil || r.sandboxes == nil {
+		return nil
+	}
+	if l.ptoken == "" {
+		return errors.New("refuse Sandbox cleanup without the leg's project token")
+	}
+	selector := "legion.dev/project=" + l.ptoken
+	if issue != "" {
+		selector += ",legion.dev/issue=" + issue
+	}
+	options := metav1.ListOptions{LabelSelector: selector}
+	bound := testwait.Bounded(r.t, 3*time.Minute, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	if err := l.keepKubernetesEvidence(ctx, issue, options); err != nil {
+		return fmt.Errorf("save Kubernetes evidence before cleaning up namespace %s matching %q: %w", roleProfileNamespace, selector, err)
+	}
+	deadline, _ := ctx.Deadline()
+	foreground := metav1.DeletePropagationForeground
+	var cleanupErr error
+	gone := testwait.Holds(time.Until(deadline), time.Second, func() bool {
+		if cleanupErr = ctx.Err(); cleanupErr != nil {
+			return true
+		}
+		objects, err := r.sandboxes.List(ctx, options)
+		if err != nil {
+			cleanupErr = fmt.Errorf("list Sandboxes: %w", err)
+			return true
+		}
+		for i := range objects.Items {
+			object := &objects.Items[i]
+			if object.GetDeletionTimestamp() != nil {
+				continue
+			}
+			uid := object.GetUID()
+			err := r.sandboxes.Delete(ctx, object.GetName(), metav1.DeleteOptions{
+				PropagationPolicy: &foreground, Preconditions: &metav1.Preconditions{UID: &uid},
+			})
+			if err != nil && !apierrors.IsNotFound(err) {
+				cleanupErr = fmt.Errorf("delete Sandbox %s: %w", object.GetName(), err)
+				return true
+			}
+		}
+		pods, err := r.kube.CoreV1().Pods(roleProfileNamespace).List(ctx, options)
+		if err != nil {
+			cleanupErr = fmt.Errorf("list pods: %w", err)
+			return true
+		}
+		return len(objects.Items) == 0 && len(pods.Items) == 0
+	})
+	if !gone && cleanupErr == nil {
+		cleanupErr = context.DeadlineExceeded
+	}
+	if cleanupErr != nil {
+		return fmt.Errorf("clean up namespace %s matching %q: %w", roleProfileNamespace, selector, cleanupErr)
+	}
+	return nil
 }
 
 // operator posts op on c's claim through the operator's API and answers whether the daemon took
@@ -1397,8 +1650,8 @@ func (l *roleProfileLeg) operator(c *roleProfileCheck, w *roleProfileClaim, op s
 	return true
 }
 
-// stop suspends what still runs, stops the daemon and, under tmux, ends the project's private
-// server.
+// stop stops the daemon before deleting the leg's remaining Kubernetes Sandboxes, including its
+// controller and repository cache. Under tmux it ends the project's private server as before.
 func (l *roleProfileLeg) stop() {
 	r := l.run
 	if l.d != nil {
@@ -1406,6 +1659,9 @@ func (l *roleProfileLeg) stop() {
 	}
 	if r.tmux {
 		r.killTmux("legion-" + l.ptoken)
+	}
+	if err := l.deleteSandboxes(context.Background(), ""); err != nil {
+		r.t.Fatalf("clean up completed leg %s: %v", l.spec.name, err)
 	}
 }
 

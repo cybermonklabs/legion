@@ -388,6 +388,7 @@ REACH = (
     "scripts/e2e/stage1-skeleton.sh",
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
+    "scripts/e2e/automatic-upgrade-kind.sh",
     "scripts/e2e/role-profile-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
@@ -421,6 +422,12 @@ IMAGE_FROM = {
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"
+    ),
+    ("scripts/e2e/automatic-upgrade-kind.sh", "image"): (
+        "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
+        "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
+        "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
+        "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
         "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "

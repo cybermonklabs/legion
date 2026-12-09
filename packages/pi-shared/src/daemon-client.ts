@@ -359,8 +359,9 @@ export interface LegionDaemonClient {
   /** A root architect's report that its stall watch stopped short of the step that would free a
    * stuck tool call (`POST /legion/v1/stall/stopped`, entry 20261130090804, stall-stopped): the
    * call, and which stop it was, as typed fields. The daemon writes the alert from them and
-   * delivers it to its alert topic, or, where its alert route has no topic, to the controller;
-   * the same stop of the same call reported again queues nothing. Refused for a grant that is no
+   * delivers it to its alert topic. Without a topic, the alert is logged as undelivered and
+   * reaches no controller. The same stop of the same call reported again queues nothing.
+   * Refused for a grant that is no
    * architect's (`ARCHITECT_REQUIRED`), and for a stop or call the route does not take
    * (`INVALID_STALL_STOP`, `INVALID_STALL_CALL`). A daemon that predates the route answers 404
    * with no code. */

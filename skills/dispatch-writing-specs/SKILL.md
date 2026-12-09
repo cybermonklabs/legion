@@ -86,6 +86,7 @@ Read `skill://asking-well` before asking a person.
    Never narrate an edit.
 
 2. Before a version goes to the person, give the whole spec to a fresh subagent to find its gaps and check its facts.
+   Read its answer with `wait`.
 
 3. Name each version with `dispatch doc-edit --summary`.
 

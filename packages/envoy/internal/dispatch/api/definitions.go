@@ -278,6 +278,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if writer != "" {
+		// The side question reaches the writer session as a frame with no event, which no write's
+		// recipients are read from, so the answer cannot name who the write reaches. A send that
+		// reports an error leaves it so: the frame can have reached the session before the error,
+		// a receipt that timed out (recordSideQuestionNotSent).
+		partialWriteRecipients(ctx)
 		frame := systemFrame{
 			id: id, body: question, writer: writer, key: "definition:" + id, mode: "btw", expects: contracts.ExpectsReplyRequired,
 		}

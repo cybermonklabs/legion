@@ -25,7 +25,7 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 - **A returned report.** Read the exact versions and summaries that the task names, including a failed deployment step without a handoff. Use `skill://legion-pr-state/references/step-protocol.md`. Without a reviewer, update the PR's `Not proven / risk` after each tester step.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
 - **Retro findings follow the task's route.** Use `skill://legion-retro`. While the issue is open, beside the merge too, report a defect with `report_defect`. After a close, or a merge into another issue's branch, send findings to the root architect's topic that your task names.
-- **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `subagent-driven-development` and `executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
+- **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `skill://subagent-driven-development` and `skill://executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

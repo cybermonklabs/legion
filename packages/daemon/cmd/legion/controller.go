@@ -101,7 +101,7 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 // blank or unreadable Dispatch token file under `dispatch_token_file`, an instructions file that
 // is missing or blank, and an Oh My Pi invocation that does not resolve;
 // then probe the launch prefix and the resolved Oh My Pi invocation with the controller's
-// credentials and legacy placeholder profile and start message, in
+// credentials and start message, in
 // `<state_dir>/controller`, created for it, at the operator's terminal — and refuse a
 // pi-legion it does not load, loads without pi-envoy or beside the pre-split package, or loads
 // speaking another daemon API contract than this binary's, each of which would refuse the

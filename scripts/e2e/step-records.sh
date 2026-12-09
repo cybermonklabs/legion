@@ -33,15 +33,6 @@
 #   - a-write-that-names-another-session-is-refused: a step write sent with the agent's bearer
 #     and the actor ses_step_agent is refused 403 STEP_WRITER and leaves no record; control: the
 #     same body with the daemon's own credential and the actor legion-daemon:<PROJECT> is taken.
-# Each read of the runs also wants each step and the retro to print
-# `set stand-in/model answered stand-in/model=1(100%) profile legacy`.
-# The merge prints `set - answered unknown`, since its agent never registers.
-#
-# The final a-launch-profile step uses another issue on the same native rig. It changes the
-# setting, refuses a relaunch try and holds its retry: both answers must still name legacy.
-# The actual same-session relaunch opens a distinct rebuilt run; an unchanged relaunch stays
-# in that run. Both immutable launch rows and CLI runs are read, with swapped-profile controls.
-# The actual CLI answer is kept as actual-launch-profile-steps.txt in the evidence directory.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as

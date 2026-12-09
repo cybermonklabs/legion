@@ -47,7 +47,7 @@ The implementer runs Claude Code through `worker_backends`, and every other role
 The driver releases one held start at a time, reads its first request, then suspends it.
 Every model request reaches the driver's Anthropic stand-in and is saved whole.
 The GitHub stand-in serves real Git trees and blobs from each scratch repository copy.
-Plain, overlay and replace copies have one role file per role except merger, plus a skill under each repository skill directory.
+Plain, overlay and replace copies have one role file per role, plus a skill under each repository skill directory.
 Each skill has its own marked reference file.
 The clone that each workspace runs contains none of these stand-in files.
 

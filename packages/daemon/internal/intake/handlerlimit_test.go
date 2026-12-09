@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -11,8 +12,10 @@ import (
 )
 
 // The handler limit grows with the acknowledgement window that bounds each read.
-// The first test checks this across supported windows. The live test measures the
-// deadline the consumer actually gives the review and its reads.
+// The first test checks this across supported windows. The second holds every function field of
+// ConsumerSpec to a classification, so a read added to the spec cannot leave boundedReadsPerFact,
+// the count of reads the limit multiplies, behind. The live test measures the deadline the
+// consumer actually gives the review and its reads.
 
 // maxTimerWindow is the largest worker_rpc_timeout_seconds a legion.yaml may carry: the largest
 // whole number of seconds whose milliseconds fit a signed 32-bit timer, the bound both daemons
@@ -110,6 +113,102 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 					row.spec.AckWait, row.spec.HandlerLimit, normalized.HandlerLimit, row.want)
 			}
 		})
+	}
+}
+
+// reviewBoundedReads are the ConsumerSpec function fields a review fact's handling reads, by field
+// name, with what each one reads: the reads boundedReadsPerFact counts, each of them cut at one
+// AckWait inside handleMessage and made one after another, so they add up rather than overlap.
+var reviewBoundedReads = map[string]string{
+	"ReviewBody":       "a truncated review-App review's full body, read from GitHub so the workflow can read the Legion footer the cap cut off (resolveReviewBody)",
+	"ReviewPermission": "whether the review's author may write to the repository, which is what lets the review decide a round (resolveReviewPermission)",
+}
+
+// otherBoundedReads are the ConsumerSpec function fields the handling of some message other than a
+// review reads, by field name, with the message that makes the read and why its handling makes
+// fewer of them than a review's does. They are bounded reads like the two above, and they are not
+// counted, because boundedReadsPerFact is the most any one handling makes and no handling here
+// makes more than one.
+var otherBoundedReads = map[string]string{
+	"PrepareRepository":  "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all",
+	"PrepareArtifact":    "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all",
+	"WatchedRunReplaced": "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
+}
+
+// consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
+// name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
+var consumerSpecNotReads = map[string]string{
+	"Now":        "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
+	"RankWatch":  "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
+	"WakeOutbox": "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
+}
+
+// recordedPullRequestRead is the one bounded read of a review's handling that reflection cannot
+// find: recordedPullRequest asks the pool whether the review's pull request is recorded, under
+// one AckWait of its own and before either GitHub read, and it reads the pool the Consumers were
+// opened on rather than a function field of the spec, so ConsumerSpec has no field for it to be
+// classified as. The row below names it here, by hand, because leaving it out would make the
+// count come to one less than boundedReadsPerFact and the guard would read as a derivation that
+// overcounts.
+const recordedPullRequestRead = 1
+
+// This row is the guard that keeps boundedReadsPerFact honest, and it is the one thing in the
+// tree that can: the constant is the count of the bounded reads one fact's handling makes, the
+// derivation multiplies it, and a read added to ConsumerSpec later compiles, runs and is bounded
+// at AckWait without a single existing test noticing that the limit no longer covers it. So the
+// row reads ConsumerSpec's own function fields, the way
+// packages/daemon/internal/api/settings_test.go reads config.Config's
+// (settingsConfigTypes, TestSettingsOfClassifiesEveryConfigField), and holds every one of them to
+// exactly one of three tables: a bounded read a review makes, a bounded read the handling of some
+// other message makes, or no read at all. A field in none of them fails this row by name, so
+// whoever adds the read has to say which it is and bring boundedReadsPerFact with them.
+func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
+	t.Parallel()
+	tables := map[string]map[string]string{
+		"reviewBoundedReads":   reviewBoundedReads,
+		"otherBoundedReads":    otherBoundedReads,
+		"consumerSpecNotReads": consumerSpecNotReads,
+	}
+	spec := reflect.TypeFor[ConsumerSpec]()
+	seen := map[string]bool{}
+	for i := range spec.NumField() {
+		field := spec.Field(i)
+		// Only a function field can be a read: every other field the spec carries is a value the
+		// caller sets. Alerts is the one of them a handling waits on, and it is a publish rather
+		// than a read: a failed watched run's alert, which alertline bounds itself, in the handling
+		// that makes the WatchedRunReplaced read.
+		if field.Type.Kind() != reflect.Func {
+			continue
+		}
+		seen[field.Name] = true
+		var in []string
+		for name, table := range tables {
+			if _, ok := table[field.Name]; ok {
+				in = append(in, name)
+			}
+		}
+		switch len(in) {
+		case 1:
+		case 0:
+			t.Errorf("ConsumerSpec.%s is in none of reviewBoundedReads, otherBoundedReads and consumerSpecNotReads: decide whether a review's handling makes this read, whether the handling of some other message does, or whether it is no read at all, put it in one of the three tables, and have boundedReadsPerFact count it where it counts",
+				field.Name)
+		default:
+			t.Errorf("ConsumerSpec.%s is in more than one table (%v): a read a review makes, a read another message makes and no read at all are three different things for the limit", field.Name, in)
+		}
+	}
+	for name, table := range tables {
+		for field := range table {
+			if !seen[field] {
+				t.Errorf("%s names %s, which is no function field of ConsumerSpec", name, field)
+			}
+		}
+	}
+
+	// And the count itself: a review's reads are the two the spec carries plus the one it does
+	// not (recordedPullRequestRead), and that is the number the derivation gives a window each.
+	if counted := len(reviewBoundedReads) + recordedPullRequestRead; counted != boundedReadsPerFact {
+		t.Errorf("a review's handling makes %d bounded reads (%d function fields of ConsumerSpec and recordedPullRequest), while boundedReadsPerFact is %d: HandlerLimitFor gives each read a window, so the two must agree",
+			counted, len(reviewBoundedReads), boundedReadsPerFact)
 	}
 }
 

@@ -1,9 +1,9 @@
 //go:build e2e
 
-// The world the driver of dispatch://INFRA-6331's c-mode-switch (mode_switch_live_test.go) runs
-// in, on the rig (RIG.md): the whole daemon as `legion start` boots it, with `role_profile:
-// rebuilt`, a real Oh My Pi under the real `legion worker-shim` with this checkout's plugins, the
-// listener production pins and NATS with production's grants.
+// The world the mode-switch driver (mode_switch_live_test.go) runs in, on the rig (RIG.md):
+// the whole daemon as `legion start` boots it, a real Oh My Pi under the real
+// `legion worker-shim` with this checkout's plugins, the listener production pins and NATS with
+// production's grants.
 //
 // What this file adds to the rig:
 //

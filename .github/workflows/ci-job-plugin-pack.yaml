@@ -47,9 +47,9 @@ name: CI job plugin-pack
 #     entry.
 # That job starts no database, no tmux, no uv and no container image.
 #
-# What the step-models-chain job runs is the two e2e-tagged tests of the same package that
-# STEP_MODELS_CHAIN_TESTS names, and beside them the e2e-tagged unit tests of the live proofs'
-# stand-ins that STANDIN_UNIT_TESTS names. What it holds is below its own `if:`.
+# What the step-models-chain job runs is the e2e-tagged tests of the same package that
+# STEP_MODELS_CHAIN in packages/daemon/internal/daemon/test_groups.bzl names: the step-models chain
+# and the unit tests of the live proofs' stand-ins. What it holds is below its own `if:`.
 #
 # Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of

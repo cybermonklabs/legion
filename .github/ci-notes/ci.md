@@ -1610,7 +1610,7 @@ workflow's ci-ok, pending, under `pull_request_review`. Whether GitHub refuses
 workflow there. The first such approval answers it, and until it does, whoever enqueues a pull
 request labelled `large-pr` waits for its review-event ci-ok to conclude first, and enqueues
 only on success. Legion's merger enqueues with `enqueuePullRequest` and waits for a required
-check still running (packages/daemon/internal/prompts/roles/merger.md, steps 1 and 6), but
+check still running (`packages/daemon/internal/prompts/roles/merger.md`), but
 Legion's own readers do not read checks as GitHub does: cistore keeps one check run per name and
 GitHubLink.tsx the newest per name, workflow and event, where GitHub's rollup reads every one of
 them, so either can show a head green that GitHub holds (dispatch://INFRA-5728). The seconds

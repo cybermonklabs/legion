@@ -298,6 +298,15 @@ pg_image=$REGISTRY@$NATS
 docker run -d "\$pg_image" postgres
 docker run --rm "\$kind_busybox" true
 YAML
+  # The upgrade proof starts its own Postgres, and pulls and runs the worker image of the commit
+  # under test, which IMAGE_FROM covers.
+  cat > "$root/scripts/e2e/automatic-upgrade-kind.sh" <<YAML
+#!/usr/bin/env bash
+pg_image=$REGISTRY@$NATS
+docker run -d "\$pg_image" postgres
+docker pull --quiet "\$image"
+docker run -d --entrypoint sleep "\$image" infinity
+YAML
   # The shape of the real tar-pin.sh: each container's image is a variable the same file assigns
   # a literal reference to.
   cat > "$root/scripts/e2e/tar-pin.sh" <<YAML

@@ -2014,8 +2014,7 @@ func taskSentence(w Walk) string {
 // itself a way of counting, waking the architect to decide a round nobody spent.
 //
 // The pr-blocked notice goes at every counted round at or above the cap, one for each, for every
-// project: each such round is work that has not converged, which the architect diagnoses again
-// (dispatch://INFRA-6331, the stalled work of the architect's part).
+// project: each such round is work that has not converged, which the architect diagnoses again.
 // Its reason ends by naming the diagnosis skill (stalledWorkWords).
 //
 // The cap's message and its prompts go once for each value the cap holds, and not on every
@@ -2095,7 +2094,7 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if !tell {
 		return nil
 	}
-	prompt := capPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
+	prompt := capPrompt(issue.Key, w, e.cfg.ReviewRoundCap, counted, agents)
 	for _, to := range agents {
 		if err := e.enqueue(ctx, tx, to.issue, record.CapPrompt{Role: to.role, Claim: to.token, Body: prompt}); err != nil {
 			return err
@@ -2106,27 +2105,26 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // stalledWorkWords is what a pr-blocked notice adds after its reason: the skill the architect
 // follows when work stops converging, which has it
-// diagnose before it acts (dispatch://INFRA-6331). The cap's message on the issue, which a person
-// reads, does not carry it.
+// diagnose before it acts. The cap's message on the issue, which a person reads, does not carry it.
 const stalledWorkWords = "The work is not converging: load skill://legion-stalled-work and diagnose why before you act."
 
-// capAgent is one agent the review round cap prompts: its step's worker claim and the type of that
-// step, which says whether it writes the task's patch.
+// capAgent is one agent the review round cap prompts: its worker claim and the types of the
+// task's steps that claim works, which give its part in the cap's procedure (capPrompt).
 type capAgent struct {
 	addressedRole
-	typ plan.Type
+	types []plan.Type
 }
 
 // capAgents is every agent the review round cap prompts on issue: the agent of each step of the
-// task of w, the walk of its run, whose role has the type implementation, testing or review, a
-// deployment's own role of one of those types included, as the plan's rows store each step's
-// type. They come in the order of the steps, once for each worker claim, each resolved by the
-// task's step-worker rule (ScopeWorker, record.StepWorkerAt) at that step's own place. Two agents
-// of one role are both prompted; two steps one claim works prompt it once. The owner's acceptance
-// is a step of the type review whose agent is the owner, which the cap's pr-blocked notice tells,
-// so it is not prompted; a step of any other type is not, and neither is the merger, which works
-// no step of a task. An agent whose claim cannot be named is logged and left out, and the move
-// goes on (logUnnamable).
+// task of w, the walk of its run, whose role has the type planning, implementation, testing or
+// review, a deployment's own role of one of those types included, as the plan's rows store each
+// step's type. They come in the order of the steps, once for each worker claim, each resolved by
+// the task's step-worker rule (ScopeWorker, record.StepWorkerAt) at that step's own place. Two
+// agents of one role are both prompted; two steps one claim works prompt it once, with the types
+// of both steps. No step the owner works is prompted: the owner's acceptance, of the type review,
+// is the owner's, which the cap's pr-blocked notice tells. A step of any other type is not
+// prompted, and neither is the merger, which works no step of a task. An agent whose claim cannot
+// be named is logged and left out, and the move goes on (logUnnamable).
 func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]capAgent, error) {
 	workers, err := e.workersOf(ctx, tx, issue)
 	if err != nil {
@@ -2148,70 +2146,103 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			}
 			continue
 		}
-		if slices.ContainsFunc(agents, func(to capAgent) bool { return to.token == token }) {
+		if i := slices.IndexFunc(agents, func(to capAgent) bool { return to.token == token }); i >= 0 {
+			if !slices.Contains(agents[i].types, step.Type) {
+				agents[i].types = append(agents[i].types, step.Type)
+			}
 			continue
 		}
-		agents = append(agents, capAgent{addressedRole: addressedRole{token: token, role: role, issue: issue.Key}, typ: step.Type})
+		agents = append(agents, capAgent{addressedRole: addressedRole{token: token, role: role, issue: issue.Key}, types: []plan.Type{step.Type}})
 	}
 	return agents, nil
 }
 
-// capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents).
-var capPromptTypes = []plan.Type{plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
+// capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents):
+// the agent of the planning step revises the task's plan, and the agents of the other three finish
+// it (capPrompt).
+var capPromptTypes = []plan.Type{plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// capWriters names each agent whose step has the type implementation by its claim's agent
-// (factAgent), the role's own where the token names none, including a deployment's own role.
-// A round the cap counts returns the work to such a step (returnOf), so a task the cap prompts has one;
-// where its agent's claim could not be named (capAgents), the step is named by its type.
-func capWriters(agents []capAgent) string {
-	var writers []string
+// capNamed names each of agents that works a step of one of types by its claim's agent
+// (factAgent), the role's own where the token names none, so two agents of one role stay
+// distinct: "the planner", in the order of agents.
+func capNamed(agents []capAgent, types ...plan.Type) []string {
+	var named []string
 	for _, to := range agents {
-		if to.typ == plan.TypeImplementation {
-			writers = append(writers, "the "+string(factAgent(to.role, to.token)))
+		if slices.ContainsFunc(to.types, func(typ plan.Type) bool { return slices.Contains(types, typ) }) {
+			named = append(named, "the "+string(factAgent(to.role, to.token)))
 		}
 	}
-	if len(writers) == 0 {
-		return "the agent of the task's implementation step"
-	}
-	return listed(writers, "or")
+	return named
 }
 
-// capPrompt is the prompt the review round cap sends each of agents (capAgents): the issue, the
-// task, the cap and the counted rounds, each agent's name (factAgent) and role topic, and the ask.
-// The name is the token's agent, or the role's own where the token names none. The agents of the
-// task's implementation steps (capWriters) record the list and close it with one final patch, and
-// every other agent reads that patch against the list.
-func capPrompt(issue, task string, value, counted int, agents []capAgent) string {
+// capPrompt is the prompt the review round cap sends each of agents (capAgents), the agents of the
+// task of w: the issue, the task, the cap and the counted rounds, each agent's name (capNamed) and
+// role topic, and the work that takes the place of another review round. The architect, which the
+// round's pr-blocked notice tells, gives its choice of remedy to the agents of the task's planning
+// and testing steps, who agree on Envoy a revised plan that answers every finding; the agents of
+// its implementation, testing and review steps then finish that plan together on Envoy. The
+// architect writes the plan of a task with no planning step, so there it revises the plan with the
+// agents of the testing steps. A planning step whose agent was not prompted, the owner's or one
+// whose claim could not be named, is named by its type, and so are the finishing agents where none
+// could be named. The prompt says that it moves no phase and holds no step: the move that reached
+// the cap starts the next role as every request for changes does.
+func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) string {
 	topics := make([]string, len(agents))
 	for i, to := range agents {
 		topics[i] = fmt.Sprintf("the %s at `%s%s`", factAgent(to.role, to.token), notify.RoleTopicPrefix, to.token)
 	}
-	return fmt.Sprintf("Task %s of %s reached review_round_cap=%d with %d counted review rounds, so Legion prompts each agent of the task's implementation, testing and review steps: %s. "+
-		"Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it. "+
-		"Then %s records that list on %s and closes it with one final patch, and every other agent reads that patch against the list. "+
-		"An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round. "+
-		"This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes.",
-		task, issue, value, counted, listed(topics, "and"), capWriters(agents), issue)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Task %s of %s reached review_round_cap=%d with %d counted review rounds. "+
+		"Legion prompts each agent of the task's planning, implementation, testing and review steps: %s.",
+		w.Task, issue, value, counted, listed(topics, "and"))
+	planners := capNamed(agents, plan.TypePlanning)
+	if len(planners) == 0 && slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return step.Type == plan.TypePlanning }) {
+		planners = []string{"the agent of the task's planning step"}
+	}
+	testers := capNamed(agents, plan.TypeTesting)
+	// given is who the architect gives its choice of remedy to, and revisers who revise the plan.
+	given := append(slices.Clone(planners), testers...)
+	revisers := given
+	if len(planners) == 0 {
+		b.WriteString(" The task has no planner step, so the architect, who writes its plan, takes the planner's part.")
+		revisers = append([]string{"the architect"}, testers...)
+	}
+	switch {
+	case len(given) == 0:
+		b.WriteString(" The architect writes a revised plan that applies its choice of remedy and answers every finding.")
+	case len(revisers) == 1:
+		fmt.Fprintf(&b, " The architect gives its choice of remedy to %s. With it, %s writes a revised plan that answers every finding.",
+			revisers[0], revisers[0])
+	default:
+		fmt.Fprintf(&b, " The architect gives its choice of remedy to %s. With it, %s agree on Envoy a revised plan that answers every finding.",
+			listed(given, "and"), listed(revisers, "and"))
+	}
+	switch finishers := capNamed(agents, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview); len(finishers) {
+	case 0:
+		b.WriteString(" Then the agents of the task's implementation, testing and review steps finish it together on Envoy, in place of another review round.")
+	case 1:
+		fmt.Fprintf(&b, " Then %s finishes it on Envoy, in place of another review round.", finishers[0])
+	default:
+		fmt.Fprintf(&b, " Then %s finish it together on Envoy, in place of another review round.", listed(finishers, "and"))
+	}
+	b.WriteString(" This prompt moves no phase and holds no step.")
+	return b.String()
 }
 
 // capPrompted is the sentence the cap's message adds for agents, the agents of w's task it
 // prompted (capPrompt), and "" where it prompted none. It names the task by the one rule the
 // message's own task sentence names it by (taskSentence): on a run with plan rows, which can hold
 // more than one task, and not on a run with none, which has no task to name. Each agent's prompt
-// names the task whatever the run (capPrompt). Each recipient is named by the token's agent
-// (factAgent), the role's own where the token names none, so two agents of one role stay distinct.
+// names the task whatever the run (capPrompt). Each recipient is named as its prompt names it
+// (capNamed), so two agents of one role stay distinct.
 func capPrompted(w Walk, agents []capAgent) string {
 	if len(agents) == 0 {
 		return ""
-	}
-	named := make([]string, len(agents))
-	for i, to := range agents {
-		named[i] = "the " + string(factAgent(to.role, to.token))
 	}
 	of := ""
 	if taskSentence(w) != "" {
 		of = " of task " + w.Task
 	}
-	return fmt.Sprintf(" Legion prompted %s%s to agree on one list of every finding still open, which %s records on the issue and closes with one final patch.",
-		listed(named, "and"), of, capWriters(agents))
+	return fmt.Sprintf(" Legion prompted %s%s to revise the plan and finish it together on Envoy, in place of another review round.",
+		listed(capNamed(agents, capPromptTypes...), "and"), of)
 }

@@ -1,7 +1,7 @@
 //go:build e2e
 
-// The automatic-upgrade live proof (c-automatic-upgrades of dispatch://INFRA-6331's Verification),
-// run by scripts/e2e/automatic-upgrade-kind.sh on a throwaway kind cluster: the whole daemon,
+// The automatic-upgrade live proof, run by scripts/e2e/automatic-upgrade-kind.sh on a throwaway
+// kind cluster: the whole daemon,
 // booted as `legion start` boots it, on its Agent Sandbox runtime, with one task of a scratch
 // project in a pod under gVisor, on the worker image the run starts from. The task's implementer,
 // on Oh My Pi, scripted by the run's model stand-in (automatic_upgrade_world_live_test.go), commits
@@ -505,8 +505,10 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 
 // seed records the task as the daemon's start path leaves it, in one transaction whose commit runs
 // its hooks (seedTransact): one root of its own tree in implementing, on an open pull request at
-// its own branch, its design gate approved (as Dispatch shows it too), holding a slot, and its
-// implementer started as a promoted member's phase worker is.
+// its own branch, its design gate approved (as Dispatch shows it too), holding a slot, its owner's
+// plan in force at version 1 (one task, running at its one step, the implementer's, whose agent is
+// the role's own name: the plan nameSecondImplementer writes the next version of), and its
+// implementer started on that step as a promoted member's phase worker is.
 func (r *upgradeRun) seed(s *upgradeStep) {
 	t := r.t
 	ctx := context.Background()
@@ -538,6 +540,20 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 			return err
 		}
 		if err := proof.admit(ctx, tx, r.issue); err != nil {
+			return err
+		}
+		architect, err := claim.NewToken(r.ptoken, r.issue, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx,
+			record.PlanVersion{Issue: r.issue, Generation: issue.Generation, Version: 1, ArtifactID: "plan-" + r.issue, Source: record.PlanSourceOwner,
+				GivenBy: architect, GivenAt: time.Now()},
+			[]record.PlanTask{{Issue: r.issue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: issue.Title,
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}},
+			[]record.PlanStep{{Issue: r.issue, Generation: issue.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer),
+				Type: record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type, Agent: claim.RoleAgentName(claim.RoleImplementer)}},
+		); err != nil {
 			return err
 		}
 		return startRoles(ctx, tx, records, engine, issue, []claim.Role{claim.RoleImplementer})

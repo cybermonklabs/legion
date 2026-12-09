@@ -15,7 +15,7 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
   It comes only through `@legion/proof-editor` and its entries; tests use `@legion/proof-editor/testing`.
   This package declares none of that stack.
 
-- A document's live edits go through the Dispatch server's collaborative room, over the Hocuspocus provider (`.dispatch/architecture/dispatch-docs.md`).
+- A document's live edits go through the Dispatch server's collaborative room, over the Hocuspocus provider.
 
 ## Modules (paths under `web/src/`)
 

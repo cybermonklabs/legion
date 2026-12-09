@@ -4,7 +4,7 @@ diff --git a/packages/daemon/internal/prompts/roles/architect-child.md b/package
 @@ -9,2 +9,2 @@
 -- **Each change to what the work delivers goes up.** It goes into the root's spec through the architect above you. So does a person's later request on your issue. So does each statement of The Spec that your work adds or changes. Your spec then follows that version. An answer about how to build goes into your plan.
 +- **Each change to what the work delivers goes up.** It goes into the root's spec through the architect above you. So does each statement of The Spec that your work adds or changes. Your spec then follows that version. An answer about how to build goes into your plan.
- - **The person reads no child spec.** Send each question that only the person can answer to the architect above you, on its role topic. Send there too each request for the person to act, and your own children's questions.
+ - **The person reads no child spec.** Send each question that only the person can answer to the architect above you, on its role topic. Include only such questions from your own children. Send requests for the person to act there too.
 diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
 --- a/packages/daemon/internal/prompts/roles/architect.md
 +++ b/packages/daemon/internal/prompts/roles/architect.md

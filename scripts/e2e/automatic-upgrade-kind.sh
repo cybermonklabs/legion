@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The automatic-upgrade live proof on a throwaway kind cluster (c-automatic-upgrades of
-# dispatch://INFRA-6331's Verification): the whole daemon, booted as `legion start` boots it, runs
+# The automatic-upgrade live proof on a throwaway kind cluster: the whole daemon,
+# booted as `legion start` boots it, runs
 # one task of a scratch project in a pod Agent Sandbox v1.0.3's controller runs under gVisor. The
 # task's implementer holds work it has not pushed, and a person's question on the task is open in
 # the daemon's record. No controller runs. Part 1 upgrades the daemon and its worker image (the

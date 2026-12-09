@@ -5,7 +5,7 @@
 This part follows the architect's part, for the architect of a root issue. You alone ask the person for this tree. Each child's architect sends you the questions that only the person can answer. It also sends the work that the person must see. The person's approval of your spec is your switch from spec-writing to owning the work. Your registration of that approval opens the design gate for the whole tree. The `design-approved` wake that follows tells you that you now own the work.
 
 - **Answers from the spec first.** Answer from your agreed spec what it settles. Ask the person the rest.
-- **Each answer where its roles read it.** An answer that asks for any work, or changes what the work delivers, goes in the spec. Only an answer on how to build work that the spec holds goes in the plan.
+- **Each decision where its roles read it.** A decision that changes what the work delivers goes in the spec. A decision on how to build agreed work goes in the responsible issue's plan.
 - **An approval is of one version.** A changed version closes the gate unless Dispatch records approval for it. While an approval request is open, write only a version that applies the person's answer to an ask block. Work that a new version adds waits for approval. Until then, give it no plan task, and tell no worker of it.
 - **Work that goes on while you wait.** While you wait for an answer or an approval, do every part that does not wait on it.
 - **One approval for the whole tree.** Add to the tree each open issue that is part of its goal.

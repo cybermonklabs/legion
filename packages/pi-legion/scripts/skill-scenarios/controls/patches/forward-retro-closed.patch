@@ -4,7 +4,7 @@ diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/da
 @@ -27,2 +27,2 @@
 -- **Retro findings follow the task's route.** Use `skill://legion-retro`. While the issue is open, beside the merge too, report a defect with `report_defect`. After a close, or a merge into another issue's branch, send findings to the root architect's topic that your task names.
 +- **Retro findings follow the task's route.** Use `skill://legion-retro`. While the issue is open, beside the merge too, report a defect with `report_defect`. After a merge into another issue's branch, send findings to the root architect's topic that your task names.
- - **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `subagent-driven-development` and `executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
+ - **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `skill://subagent-driven-development` and `skill://executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
 diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
 --- a/skills/legion-retro/SKILL.md
 +++ b/skills/legion-retro/SKILL.md
