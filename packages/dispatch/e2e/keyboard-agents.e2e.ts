@@ -1049,9 +1049,8 @@ test.describe("agents page", () => {
   // composer, pulling the reader into the box they had sent from. `@webkit` for Safari's press,
   // which the `webkit` project lists, as the row below: the landing gives the focus that press
   // walks to back to the field, and this row shows, in WebKit too, that it gives back none a live
-  // update left on the body. `@phone` for the phone's layout: there the page stands at its lowest
-  // scroll as the send lands, and the conversation the landing draws above the composer can move
-  // the window, which no wider layout does.
+  // update left on the body. `@phone` because the narrow layout can shift the window when the
+  // conversation appears above the composer.
   // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
   // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
   test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit @phone", async ({
