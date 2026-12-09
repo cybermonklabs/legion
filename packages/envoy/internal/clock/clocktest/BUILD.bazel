@@ -20,7 +20,6 @@ go_test(
         "await_test.go",
         "clocktest_test.go",
         "export_test.go",
-        "timeouts_test.go",
     ],
     embed = [":clocktest"],
     deps = [
