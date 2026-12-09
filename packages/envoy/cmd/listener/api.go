@@ -1218,8 +1218,22 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		judge := func(held contracts.Envelope, seq uint64, at time.Time) error {
+			if frameRole(held, "") == "" {
+				return nil
+			}
+			role := item.Role
+			if role == "" {
+				role = frameRole(held, "")
+			}
+			return settleRoleStoredCopy(ctx, *d.delivery, held, seq, at, role, item.Topic, targetSession)
+		}
+		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item, judge)
 		if err != nil {
+			if errors.Is(err, errLateFrameKeyConflict) {
+				record.refuse(w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
+				return
+			}
 			record.refuseBusUnavailable(w, err)
 			return
 		}
@@ -1819,7 +1833,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			return d.client.PublishAckOn(ctx, item, jetStream)
 		}
-		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
+		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item, nil)
 		if err != nil {
 			if reportsPublishBusCalls() {
 				logger.Info("listener publish bus call failed", slog.String("topic", item.Topic), slog.String("error", err.Error()))

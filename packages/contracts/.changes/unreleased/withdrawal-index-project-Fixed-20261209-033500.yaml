@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Both subject-project readers classify the listener-owned withdrawn-frame metadata subtree by
+  its validated kept-role claim key, excluding the terminal original stream sequence.
+  Shared fixtures cover project-qualified roles, private projects and malformed identities.
+  Project classification does not authorize ordinary publication, registration or consumption.
+time: 2026-12-09T03:35:00Z
+custom:
+  Issue: withdrawal-index-project

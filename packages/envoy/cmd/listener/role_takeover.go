@@ -274,6 +274,8 @@ type takeoverFaultSet struct {
 	// duplicate verdict names, with the role and that sequence, in place of either.
 	lateCopyPublish func(role string, frameSeq uint64) error
 	lateMarkRead    func(role string, keptSeq uint64) error
+	// withdrawalRead replaces a prompt index lookup's read failure in product tests.
+	withdrawalRead func(role string, frameSeq uint64) error
 }
 
 // takeoverFaultHooks is one listener's takeover-copy seam set (listenerDeliveryHandlerConfig's
@@ -775,7 +777,15 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenRoleCopy:
 			// Even an unanswered publish might have stored a copy.
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
-			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, frame.envelope(), message.Sequence); err != nil {
+			item := frame.envelope()
+			if err := acceptPromptRoleFrame(ctx, cfg, item, message.Sequence, message.Time, frame.role); err != nil {
+				return stop(err)
+			}
+			ack, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence)
+			if err != nil {
+				return stop(err)
+			}
+			if err := takenRoleFrameOutcome(ctx, cfg, frame.role, item, message.Sequence, message.Time, ack); err != nil {
 				return stop(err)
 			}
 			copied++
@@ -1156,9 +1166,6 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 // (natsgrant.Edge), so a copy would never store and the frame would be given back at every
 // delivery. The frame goes to the session as every frame does.
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) bool {
-	if m.cfg.edge != nil {
-		return false
-	}
 	frame, err := readRoleFrame(msg.Data)
 	if err != nil || frame.role == "" {
 		return false
@@ -1176,6 +1183,13 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.String("error", errors.Join(err, nakErr).Error()))
 		return true
 	}
+	item := frame.envelope()
+	if err := acceptPromptRoleFrame(ctx, m.cfg, item, msg.StreamSeq, msg.StoredAt, role); err != nil {
+		return giveBack("its withdrawal state did not confirm delivery", err)
+	}
+	if m.cfg.edge != nil {
+		return false
+	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err != nil {
 		return giveBack("its role's claim could not be read", err)
@@ -1183,7 +1197,6 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	if holder == sessionID {
 		return false
 	}
-	item := frame.envelope()
 	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq); err != nil {
 		return giveBack("its copy to the role's kept lane did not store", err)
 	}
@@ -1226,6 +1239,9 @@ func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 	}
 	copyCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepPublishWindow)
 	defer cancel()
-	_, err := keepTakenRoleFrame(copyCtx, cfg, role, item, seq)
-	return err
+	ack, err := keepTakenRoleFrame(copyCtx, cfg, role, item, seq)
+	if err != nil {
+		return err
+	}
+	return takenRoleFrameOutcome(copyCtx, cfg, role, item, seq, time.Time{}, ack)
 }

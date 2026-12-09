@@ -119,7 +119,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	if !read {
 		return held, false, true
 	}
-	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role)
+	withdrawn, err := roleFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role)
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
@@ -186,6 +186,9 @@ func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFa
 
 func frameRole(frame contracts.Envelope, fallback string) string {
 	if role, ok := roleOfLaneTopic(frame.Topic); ok {
+		return role
+	}
+	if role, ok := roleOfLaneTopic(contracts.RoleTopicPrefix + frame.Role); ok {
 		return role
 	}
 	return fallback

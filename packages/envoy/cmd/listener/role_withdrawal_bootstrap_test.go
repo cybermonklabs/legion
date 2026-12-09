@@ -1,0 +1,268 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func legacyIndexFixture(t *testing.T, client *bus.Client, holder, role string) (bus.StoredMessage, bus.StoredMessage) {
+	t.Helper()
+	item, original := indexOriginal(t, client, holder, role)
+	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	ack, err := client.PublishStoredAck(testwait.Context(t), bus.KeptRoleSubject(role), withdrawnFrame(item, key, original.Sequence), takenFrameMsgID(key, role, original.Sequence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark, err := readStoredAt(testwait.Context(t), client, bus.KeptRoleSubject(role), ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return original, mark
+}
+
+func runIndexBinary(t *testing.T, url string, args ...string) (withdrawalAudit, error, string) {
+	t.Helper()
+	binary := cmdtest.Build(t, "envoy-listener")
+	cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"withdrawal-index"}, args...)...)
+	cmd.Env = []string{"NATS_URLS=" + url, "ENVOY_INSTANCE_ID=index-operator-test", "ENVOY_MACHINE_ID=index-operator-test"}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	data, err := cmd.Output()
+	var audit withdrawalAudit
+	if len(data) != 0 {
+		if decode := json.Unmarshal(data, &audit); decode != nil {
+			t.Fatalf("operator output is not audit JSON: %s (%v), stderr: %s", data, decode, stderr.String())
+		}
+	}
+	return audit, err, stderr.String()
+}
+
+func indexWriteSetFile(t *testing.T, frames ...withdrawalSelection) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "approved-set.json")
+	data, err := json.Marshal(withdrawalWriteSet{Frames: frames, Count: len(frames)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
+	t.Run("empty audit writes nothing", func(t *testing.T) {
+		client := setupPublishTestClient(t)
+		before, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		audit, err, output := runIndexBinary(t, client.Connection().ConnectedUrl(), "audit")
+		if err != nil {
+			t.Fatalf("empty audit: %v %s", err, output)
+		}
+		after, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !audit.Complete || len(audit.Missing.Frames) != 0 || after.State.LastSeq != before.State.LastSeq || after.State.Consumers != before.State.Consumers {
+			t.Fatalf("empty audit wrote state or was incomplete: before=%+v after=%+v audit=%+v", before.State, after.State, audit)
+		}
+	})
+	for _, name := range []string{"bootstrap writes only the supplied set", "new missing fact is outside the supplied set", "lost acknowledgement or restart stays within the supplied set"} {
+		t.Run(name, func(t *testing.T) {
+			client := setupPublishTestClient(t)
+			original, mark := legacyIndexFixture(t, client, "ses_bootstrap_a", "bootstrap-a")
+			_, _ = legacyIndexFixture(t, client, "ses_bootstrap_b", "bootstrap-b")
+			audit, err := auditWithdrawalIndex(testwait.Context(t), client)
+			if err != nil || !audit.Complete || audit.Missing.Count != 2 {
+				t.Fatalf("legacy audit: %+v %v", audit, err)
+			}
+			selected := withdrawalSelection{Role: "bootstrap-a", FrameSequence: original.Sequence}
+			set := withdrawalWriteSet{Frames: []withdrawalSelection{selected}, Count: 1}
+			if name == "new missing fact is outside the supplied set" {
+				_, _ = legacyIndexFixture(t, client, "ses_bootstrap_c", "bootstrap-c")
+			}
+			if name == "lost acknowledgement or restart stays within the supplied set" {
+				publisher := func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
+					ack, err := client.PublishRetained(ctx, subject, data, msgID)
+					if err == nil {
+						return ack, errors.New("the stored metadata's acknowledgement was lost")
+					}
+					return ack, err
+				}
+				if _, err := bootstrapWithdrawalIndex(testwait.Context(t), client, set, publisher); err == nil {
+					t.Fatal("lost acknowledgement was reported as a confirmed write")
+				}
+			}
+			beforeBootstrap, err := client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			alreadyIndexed := countIndexFacts(t, client)
+			result, err, output := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected))
+			if err != nil {
+				t.Fatalf("bootstrap: %v %s", err, output)
+			}
+			if !result.Complete {
+				t.Fatal("bootstrap returned an incomplete audit")
+			}
+			afterBootstrap, err := client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if afterBootstrap.State.Msgs != beforeBootstrap.State.Msgs+uint64(1-alreadyIndexed) {
+				t.Fatal("bootstrap stored something outside the exact supplied metadata set")
+			}
+			subject, _ := withdrawalIndexSubject(selected.Role, selected.FrameSequence)
+			stored, found, err := client.ExactStoredMessage(testwait.Context(t), subject)
+			if err != nil || !found {
+				t.Fatalf("selected fact: %t %v", found, err)
+			}
+			var fact withdrawalFact
+			if err := json.Unmarshal(stored.Data, &fact); err != nil || fact.LegacyMark != mark.Sequence {
+				t.Fatalf("materialized provenance: %+v %v", fact, err)
+			}
+			before, err := client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err, output := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected)); err != nil {
+				t.Fatalf("restart: %v %s", err, output)
+			}
+			after, err := client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.State.LastSeq != before.State.LastSeq {
+				t.Fatal("restart wrote duplicate metadata or a user-message copy")
+			}
+			count := countIndexFacts(t, client)
+			if count != 1 {
+				t.Fatalf("bootstrap wrote %d facts, want exactly the supplied set of 1", count)
+			}
+			for _, want := range []bus.StoredMessage{original, mark} {
+				got, err := readStoredAt(testwait.Context(t), client, want.Subject, want.Sequence)
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("bootstrap changed an original record: %+v %v", got, err)
+				}
+			}
+		})
+	}
+	t.Run("changed original or conflicting fact refuses the selected write", func(t *testing.T) {
+		client := setupPublishTestClient(t)
+		original, mark := legacyIndexFixture(t, client, "ses_bootstrap_conflict", "bootstrap-conflict")
+		// A retained conflicting fact is one already materialized from this legacy mark, under
+		// the bootstrap's own idempotent metadata id, whose content contradicts the original.
+		// A plant under the steady-state arbitration id would meet the legacy mark instead and
+		// store nothing, which is the arbitration working, not a conflicting retained fact.
+		conflicting := indexFixture(t, client, nil, original, func(f *withdrawalFact) {
+			f.LegacyMark, f.EventID = mark.Sequence, "another-event"
+		})
+		if conflicting.Duplicate {
+			t.Fatal("the conflicting fact fixture stored nothing")
+		}
+		before, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err, _ = runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, withdrawalSelection{Role: "bootstrap-conflict", FrameSequence: original.Sequence}))
+		if err == nil {
+			t.Fatal("bootstrap accepted a conflicting fact")
+		}
+		after, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if before.State.LastSeq != after.State.LastSeq {
+			t.Fatal("bootstrap overwrote the conflicting fact")
+		}
+	})
+	t.Run("absent past original is obsolete but unreadable state is unknown", func(t *testing.T) {
+		client := setupPublishTestClient(t)
+		original, _ := legacyIndexFixture(t, client, "ses_bootstrap_absent", "bootstrap-absent")
+		if err := client.JS().DeleteMsg(bus.Stream, original.Sequence); err != nil {
+			t.Fatal(err)
+		}
+		audit, err := auditWithdrawalIndex(testwait.Context(t), client)
+		if err != nil || !audit.Complete || len(audit.Evidence) != 1 || audit.Evidence[0].State != "obsolete" || countIndexFacts(t, client) != 0 {
+			t.Fatalf("absent past original: %+v %v", audit, err)
+		}
+		if _, err := client.PublishRetained(testwait.Context(t), bus.KeptRoleSubject("unreadable"), []byte("{"), "bad-legacy-fixture"); err != nil {
+			t.Fatal(err)
+		}
+		audit, err = auditWithdrawalIndex(testwait.Context(t), client)
+		if err == nil || audit.Complete {
+			t.Fatalf("unreadable legacy data became a complete audit: %+v %v", audit, err)
+		}
+	})
+	t.Run("invalid or missing supplied set authorizes no writes", func(t *testing.T) {
+		client := setupPublishTestClient(t)
+		_, _ = legacyIndexFixture(t, client, "ses_bootstrap_invalid", "bootstrap-invalid")
+		if _, err, _ := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap"); err == nil {
+			t.Fatal("missing supplied set authorized a bootstrap")
+		}
+		if got := countIndexFacts(t, client); got != 0 {
+			t.Fatalf("missing supplied set wrote %d facts", got)
+		}
+	})
+	t.Run("an unanswered original read is unknown, never obsolete", func(t *testing.T) {
+		client := setupPublishTestClient(t)
+		original, mark := legacyIndexFixture(t, client, "ses_bootstrap_timeout", "bootstrap-timeout")
+		relay := testnats.StartUnansweredRelayOn(t, client.Connection().ConnectedUrl(), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+		reader, err := bus.Connect([]string{relay.URL()}, heldClient(t)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		relay.Arm(1)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		type answer struct {
+			evidence withdrawalEvidence
+			err      error
+		}
+		done := make(chan answer, 1)
+		go func() {
+			evidence, err := legacyWithdrawalEvidence(ctx, reader, mark, "bootstrap-timeout", mark.Sequence)
+			done <- answer{evidence, err}
+		}()
+		testwait.Eventually(t, "the operator's original-frame GET to be dropped", func() bool { return relay.Sent() == 1 })
+		cancel()
+		got := testwait.Receive(t, "the unanswered original-frame read to end", done)
+		if got.err == nil || got.evidence.State == "obsolete" || got.evidence.FrameSequence != original.Sequence || countIndexFacts(t, client) != 0 {
+			t.Fatalf("unanswered original became obsolete or invented metadata: %+v %v", got.evidence, got.err)
+		}
+	})
+}
+
+func countIndexFacts(t *testing.T, client *bus.Client) int {
+	t.Helper()
+	count := 0
+	for next := uint64(1); ; {
+		stored, err := client.NextStoredMessage(testwait.Context(t), withdrawalIndexPrefix+">", next)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			return count
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		count++
+		next = stored.Sequence + 1
+	}
+}

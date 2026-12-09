@@ -3,6 +3,7 @@ package contracts
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -151,6 +152,18 @@ func init() {
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
 			if (rest[0] == "role" || rest[0] == "cursor") && len(rest) >= 2 {
 				return roleLaneProject(rest[1:]), ""
+			}
+			if rest[0] == "withdrawn" && (len(rest) == 3 || len(rest) == 4) {
+				sequence := rest[len(rest)-1]
+				seq, err := strconv.ParseUint(sequence, 10, 64)
+				roleTokens := rest[1 : len(rest)-1]
+				role := strings.Join(roleTokens, ".")
+				project, name := ParseRoleClaimKey(role)
+				if err == nil && seq != 0 && strconv.FormatUint(seq, 10) == sequence &&
+					name != "" && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == "" &&
+					name[0] != '_' && name[0] != '-' && RoleClaimKey(project, name) == role {
+					return roleLaneProject(roleTokens), ""
+				}
 			}
 			return NoProject, ""
 		}},

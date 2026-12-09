@@ -185,7 +185,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 					cancel()
 				}
 				return bus.StoredAck{}, inProcess
-			}, &requestRecord{}, requestSender{}, &item)
+			}, &requestRecord{}, requestSender{}, &item, nil)
 		})
 		return err
 	}
@@ -196,7 +196,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
 		_, err := publishHeld(context.Background(), reader, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 			return bus.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
-		}, &requestRecord{}, requestSender{}, &item)
+		}, &requestRecord{}, requestSender{}, &item, nil)
 		return err
 	}
 	for _, row := range []struct {

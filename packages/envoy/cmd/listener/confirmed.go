@@ -295,9 +295,20 @@ func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution) {
 // answer still names the holder this send resolved, or none for a frame of another role. A copy
 // that cannot be read is answered as heldCopy answers it.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
-	if held, _, read := s.heldCopy(ctx, recipient, seq); read {
-		s.deliveredCopy(held, outcome)
+	held, storedAt, read := s.heldCopy(ctx, recipient, seq)
+	if !read {
+		return
 	}
+	if err := settleRoleStoredCopy(ctx, *s.d.delivery, held, seq, storedAt, s.role, contracts.LegacyAgentSubject(recipient), s.holder); err != nil {
+		if errors.Is(err, errLateFrameKeyConflict) {
+			s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
+			s.settle(sendDeliveryFailed)
+		} else {
+			s.maybeStored(err)
+		}
+		return
+	}
+	s.deliveredCopy(held, outcome)
 }
 
 // heldCopy reads back the forward the stream holds at seq on recipient's agent subject

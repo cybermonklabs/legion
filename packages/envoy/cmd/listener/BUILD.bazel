@@ -42,6 +42,8 @@ go_library(
         "role_lane.go",
         "role_lane_refusal.go",
         "role_takeover.go",
+        "role_withdrawal_index.go",
+        "role_withdrawal_operator.go",
         "send_role.go",
         "sender_limit.go",
         "session_consumer_delete.go",
@@ -334,6 +336,10 @@ go_test(
         "role_takeover_unanswered_test.go",
         "role_takeover_unrecorded_warning_test.go",
         "role_window_unchanged_test.go",
+        "role_withdrawal_arbitration_test.go",
+        "role_withdrawal_bootstrap_test.go",
+        "role_withdrawal_cost_test.go",
+        "role_withdrawal_index_test.go",
         "roles_from_claims_test.go",
         "roll_window_topic_test.go",
         "self_health_role_lane_order_test.go",
@@ -426,6 +432,7 @@ go_test(
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-forms.jq",  # keep
         # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep

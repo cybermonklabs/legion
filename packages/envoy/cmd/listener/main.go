@@ -1287,6 +1287,12 @@ var processStart = time.Now()
 // listenerCredentialWait (newNATSStart, Phase 5; TestTheListenerStartEndsAtTheCredentialBound
 // reads its start in the source).
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "withdrawal-index" {
+		if err := withdrawalIndexCommand(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
