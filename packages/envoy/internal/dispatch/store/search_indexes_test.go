@@ -378,7 +378,7 @@ func slowSearchIndex(t *testing.T, store *Store) SearchIndex {
 		from generate_series(1, 150) i`); err != nil {
 		t.Fatalf("write the slow index's rows of search_items: %v", err)
 	}
-	return SearchIndex{slowSearchIndexName, `on search_items ((search_index_test_slow(length(id))))`}
+	return SearchIndex{slowSearchIndexName, `on search_items ((search_index_test_slow(length(id))))`, ``}
 }
 
 // buildSlowIndex is buildSearchIndexGroups over the slow index alone (slowSearchIndex), on

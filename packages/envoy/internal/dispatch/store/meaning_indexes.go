@@ -5,9 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // The binary meaning graphs are two HNSW indexes of embeddings, one for the vectors of the comment
@@ -102,19 +99,12 @@ func meaningGraphBuildMemory(rows, elementBytes int64) string {
 }
 
 // meaningGraphBuildMemoryOf is how BuildSearchIndexes sizes the build of each binary graph
-// (meaningIndexGroup), at elementBytes a row: it counts the rows the graph will hold, those of its
-// kind that have a vector, on the build's connection, and sizes the build from them
+// (meaningIndexGroup) from the rows it will hold, those of its kind that have a vector, which the
+// build counts by the graph's predicate (indexRows), at elementBytes a row
 // (meaningGraphBuildMemory). The count reads the kind's rows and none of their vectors, which the
 // build then reads every one of.
-func meaningGraphBuildMemoryOf(elementBytes int64) func(context.Context, *pgx.Conn, SearchIndex) (string, int64, error) {
-	return func(ctx context.Context, conn *pgx.Conn, index SearchIndex) (string, int64, error) {
-		var rows int64
-		if err := conn.QueryRow(ctx, `select count(*) from embeddings where kind = $1 and embedding is not null`,
-			strings.TrimPrefix(index.Name, meaningIndexPrefix)).Scan(&rows); err != nil {
-			return "", 0, fmt.Errorf("count the rows of %s: %w", index.Name, err)
-		}
-		return meaningGraphBuildMemory(rows, elementBytes), rows, nil
-	}
+func meaningGraphBuildMemoryOf(elementBytes int64) func(rows int64) string {
+	return func(rows int64) string { return meaningGraphBuildMemory(rows, elementBytes) }
 }
 
 // meaningIndexes are the two binary graphs, in the order BuildSearchIndexes builds them after
@@ -124,18 +114,15 @@ var meaningIndexes = []SearchIndex{
 	meaningIndex("document_block"),
 }
 
-// meaningIndexPrefix is how the name of each binary graph begins, before the kind of the vectors
-// it holds (meaningIndex), which its build's count reads off the name (meaningGraphBuildMemoryOf).
-const meaningIndexPrefix = "embeddings_hamming_"
-
 // meaningIndex is the binary graph of kind's vectors, embeddings_hamming_<kind>, partial on kind
 // and on a vector being there, the predicate each walk of it repeats as literals so a generic plan
-// proves it too. Its definition is its table, its method, its key and operator class, and that
-// predicate. Its build is CREATE INDEX CONCURRENTLY, as every one of searchIndexes is, with
-// pgvector's HNSW defaults (m 16, ef_construction 64).
+// proves it too, and the build's count of its rows reads. Its definition is its table, its method,
+// and its key and operator class. Its build is CREATE INDEX CONCURRENTLY, as every one of
+// searchIndexes is, with pgvector's HNSW defaults (m 16, ef_construction 64).
 func meaningIndex(kind string) SearchIndex {
-	return SearchIndex{Name: meaningIndexPrefix + kind,
-		definition: "on embeddings using hnsw ((" + meaningGraphKey("embedding") + ") " + meaningGraphOps + ")\n    where kind = '" + kind + "' and embedding is not null"}
+	return SearchIndex{Name: "embeddings_hamming_" + kind,
+		definition: "on embeddings using hnsw ((" + meaningGraphKey("embedding") + ") " + meaningGraphOps + ")",
+		predicate:  "kind = '" + kind + "' and embedding is not null"}
 }
 
 // MeaningIndexes is every binary graph BuildSearchIndexes builds, in the order it builds them, for

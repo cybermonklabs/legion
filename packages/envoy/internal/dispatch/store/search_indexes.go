@@ -33,37 +33,48 @@ import (
 // The same build builds the two binary meaning graphs of embeddings after them (meaningIndexes),
 // which no search waits for.
 
-// SearchIndex is one index BuildSearchIndexes builds: its name, and its definition, what follows
-// the name in its CREATE INDEX (its table, method, key, options and predicate), from which both
-// its statements are made (Statement, InTransaction). Each of searchIndexes is on search_items and
-// each of meaningIndexes on embeddings (searchIndexGroup).
+// SearchIndex is one index BuildSearchIndexes builds: its name; its definition, what follows the
+// name in its CREATE INDEX up to its predicate (its table, method, key and options); and its
+// predicate, the rows a partial index holds, "" for one over every row. Both its statements are
+// made from them (Statement, InTransaction), and a build that sizes its memory counts the rows the
+// predicate holds (buildSearchIndexGroups). Each of searchIndexes is on search_items and each of
+// meaningIndexes on embeddings (searchIndexGroup).
 type SearchIndex struct {
 	Name       string
 	definition string
+	predicate  string
 }
 
 // Statement is the statement that builds the index concurrently, whose IF NOT EXISTS skips an
 // index already built.
 func (index SearchIndex) Statement() string {
-	return "create index concurrently if not exists " + index.Name + "\n    " + index.definition + ";"
+	return "create index concurrently if not exists " + index.Name + "\n    " + index.definition + index.where() + ";"
 }
 
 // InTransaction is the index's statement as a transaction can run it: CREATE INDEX with neither
 // CONCURRENTLY, which Postgres refuses inside a transaction block, nor IF NOT EXISTS, for a caller
 // that has dropped the index and builds it again in one (dispatch-seed's writeEmbeddings).
 func (index SearchIndex) InTransaction() string {
-	return "create index " + index.Name + "\n    " + index.definition
+	return "create index " + index.Name + "\n    " + index.definition + index.where()
+}
+
+// where is the index's predicate as its statements carry it, "" for an index over every row.
+func (index SearchIndex) where() string {
+	if index.predicate == "" {
+		return ""
+	}
+	return "\n    where " + index.predicate
 }
 
 // searchIndexGroup is the indexes BuildSearchIndexes builds on one table, which the catalog reads
 // of them name (searchIndexState, indexesReady), and buildMemory, which sizes the
 // maintenance_work_mem the session sets before each of their builds from the rows the index will
-// hold, read on the build's connection, and answers that size and those rows; nil for the runner's
-// own (pgmigrate.IndexBuildMaintenanceWorkMem).
+// hold, those of the table its predicate holds, which the build counts on its connection
+// (indexRows); nil for the runner's own (pgmigrate.IndexBuildMaintenanceWorkMem).
 type searchIndexGroup struct {
 	table       string
 	indexes     []SearchIndex
-	buildMemory func(ctx context.Context, conn *pgx.Conn, index SearchIndex) (memory string, rows int64, err error)
+	buildMemory func(rows int64) string
 }
 
 // The two groups, in the order BuildSearchIndexes builds them: the indexes a search of the present
@@ -142,33 +153,25 @@ var (
 // builds through the runner's own ExecNonTransactional.
 var searchIndexes = []SearchIndex{
 	{"search_items_bm25_issue", `on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'issue'`},
+    with (text_config = 'english')`, `kind = 'issue'`},
 	{"search_items_bm25_document", `on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'document'`},
+    with (text_config = 'english')`, `kind = 'document'`},
 	{"search_items_bm25_comment", `on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'comment'`},
+    with (text_config = 'english')`, `kind = 'comment'`},
 	{"search_items_bm25_ask", `on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'ask'`},
+    with (text_config = 'english')`, `kind = 'ask'`},
 	{"search_items_bm25_message", `on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'message'`},
+    with (text_config = 'english')`, `kind = 'message'`},
 	{"search_items_name_bm25_issue", `on search_items using bm25 (name)
-    with (text_config = 'english')
-    where kind = 'issue' and name <> ''`},
+    with (text_config = 'english')`, `kind = 'issue' and name <> ''`},
 	{"search_items_name_bm25_document", `on search_items using bm25 (name)
-    with (text_config = 'english')
-    where kind = 'document' and name <> ''`},
+    with (text_config = 'english')`, `kind = 'document' and name <> ''`},
 	{"search_items_bm25", `on search_items using bm25 ((text || ''))
-    with (text_config = 'english')`},
+    with (text_config = 'english')`, ``},
 	{"search_items_name_bm25", `on search_items using bm25 ((name || ''))
-    with (text_config = 'english')
-    where name <> ''`},
-	{"search_items_search", `on search_items using gin (search) with (fastupdate = off)`},
-	{"search_items_kind_written_at", `on search_items (kind, written_at desc, id)`},
+    with (text_config = 'english')`, `name <> ''`},
+	{"search_items_search", `on search_items using gin (search) with (fastupdate = off)`, ``},
+	{"search_items_kind_written_at", `on search_items (kind, written_at desc, id)`, ``},
 }
 
 // SearchIndexes is every index BuildSearchIndexes builds on search_items, the indexes a search of
@@ -320,10 +323,11 @@ func (s *Store) buildSearchIndexGroups(ctx context.Context, groups []searchIndex
 			started := time.Now()
 			building := []any{"index", index.Name, "table", group.table, "leftover", state == searchIndexLeftover}
 			if group.buildMemory != nil {
-				memory, rows, err := group.buildMemory(ctx, conn, index)
+				rows, err := indexRows(ctx, conn, group.table, index)
 				if err != nil {
-					return built, fmt.Errorf("size the maintenance_work_mem of the search index %s: %w", index.Name, err)
+					return built, err
 				}
+				memory := group.buildMemory(rows)
 				// Session-level, so the runner's restore after the build leaves it for the group's
 				// next build, which sets its own; the builds' connection is closed once they end
 				// (freeKeyThenClose).
@@ -349,6 +353,21 @@ func (s *Store) buildSearchIndexGroups(ctx context.Context, groups []searchIndex
 		}
 	}
 	return built, nil
+}
+
+// indexRows counts the rows of table that index will hold, those its predicate holds, on conn: the
+// count that sizes a build of a group that sizes its builds (searchIndexGroup's buildMemory). It
+// reads the predicate the index's statements carry, so it counts what the build will index.
+func indexRows(ctx context.Context, conn *pgx.Conn, table string, index SearchIndex) (int64, error) {
+	count := "select count(*) from " + table
+	if index.predicate != "" {
+		count += " where " + index.predicate
+	}
+	var rows int64
+	if err := conn.QueryRow(ctx, count).Scan(&rows); err != nil {
+		return 0, fmt.Errorf("count the rows of the search index %s: %w", index.Name, err)
+	}
+	return rows, nil
 }
 
 // buildOutlivingContext runs build on pooled's connection (locking.ExecNonTransactional, with
