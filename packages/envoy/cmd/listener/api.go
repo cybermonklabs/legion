@@ -3584,12 +3584,14 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // answers none, and that answer stands (sessionDelivery.register). The loop keeps the gap because
 // only the pass that creates the consumer is told its start fell below the stream's first sequence
 // or was clamped from past its end (bus.SessionConsumers.Ensure). A later pass finds the consumer
-// already made and reports neither. A resume point naming another stream is answered a gap on
-// every pass, whether it creates the consumer or finds it (sessionDelivery.consumerFor).
+// already made and reports neither. A resume point naming another stream, or one of this stream
+// past its end, is answered a gap on every pass, whether it creates the consumer or finds it
+// (sessionDelivery.consumerFor).
 // The flag starts false, is read out of each pass's answer and never back out of it, and the loop
 // sets it on the answer of the pass that answers, which is the answer this registration returns.
 // The loop keeps it within this registration's passes alone: the session's next registration
-// finds the consumer there and is told no gap unless its resume point names another stream.
+// finds the consumer there and is told no gap unless its resume point names another stream or is
+// past the stream's end.
 //
 // A registration this listener can give no consumer is refused, which the caller answers by
 // name: a session is delivered to through its own consumer alone, so such a registration must

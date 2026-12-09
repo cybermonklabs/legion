@@ -1,5 +1,5 @@
 kind: Fixed
-body: Registrations report a delivery gap when a resume point names another stream or when a consumer start beyond the stream's end is reset to its first sequence. Resume records that safely lower the start still report no gap, and consumer start positions do not change.
+body: Registrations report a delivery gap when a resume point names another stream, or names this stream with a sequence above the stream's last, wherever the consumer starts - reset to the stream's first sequence, lowered to the session's resume record, or kept where an existing consumer stands. Consumer start positions and the messages delivered do not change.
 time: 2026-12-09T19:29:18Z
 custom:
     Issue: resume-recovery-gap

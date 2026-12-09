@@ -1066,11 +1066,22 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 // carries and a session's resume point names, and ErrNoStreamID for a stream that carries none
 // (sessionStreamState.streamID), as Client.StreamID does.
 func (s *SessionConsumers) StreamID(ctx context.Context) (string, error) {
+	id, _, err := s.StreamIDAndLastSequence(ctx)
+	return id, err
+}
+
+// StreamIDAndLastSequence returns the stream's identity, as StreamID does, and the last sequence
+// the stream stored, both from one read of the stream's state (streamState), as
+// Client.StreamIDAndLastSequence does: a stream with no identity returns its last sequence with
+// ErrNoStreamID. A registration reads both, to judge its resume point against the stream's end
+// (cmd/listener consumerFor).
+func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return state.streamID()
+	id, err := state.streamID()
+	return id, state.lastSeq, err
 }
 
 // sessionConsumerTarget names sessionID's consumer and reduces subjects to its filters

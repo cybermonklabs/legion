@@ -153,9 +153,12 @@ func TestARegistrationWhoseResumePointIsPastTheStreamsEndIsCreatedAtTheFirstSequ
 // start would be clamped again, to the stream's first sequence, and the session handed again every
 // message it acked (bus.SessionConsumers.create). So its next consumer starts at F + 1, the answer
 // says so, and the session is handed the messages stored while it was away and nothing it had
-// acked. The listener logs the lowering in one INFO line naming the session, the start the
-// registration asked for, the record's floor and the stream's identity, and the second create,
-// which the record kept inside the stream, adds no clamp line to the first's.
+// acked. That answer still reads gap: true, as the first did: the resume point is still above the
+// stream's last sequence, which says the stream's sequences went back under it, and the record
+// moves where the consumer starts, not that point (sessionDelivery.consumerFor). The listener logs
+// the lowering in one INFO line naming the session, the start the registration asked for, the
+// record's floor and the stream's identity, and the second create, which the record kept inside
+// the stream, adds no clamp line to the first's.
 func TestASessionClampedOnceComesBackFromItsResumeRecordAndLosesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRig(t)
@@ -201,8 +204,8 @@ func TestASessionClampedOnceComesBackFromItsResumeRecordAndLosesNothing(t *testi
 	if again.Delivery == nil || again.Delivery.ConsumerStart != floor+1 {
 		t.Errorf("answer %s, want consumer_start %d, the floor %d its resume record holds plus one, not the stream's first sequence", again.raw, floor+1, floor)
 	}
-	if again.Delivery == nil || again.Delivery.Gap == nil || *again.Delivery.Gap {
-		t.Errorf("answer %s, want gap false: the resume record lowered the start inside the stream, so the session lost nothing", again.raw)
+	if again.Delivery == nil || again.Delivery.Gap == nil || !*again.Delivery.Gap {
+		t.Errorf("answer %s, want gap true: the resume point %d is still past the stream's end, though the resume record lowered the start inside the stream", again.raw, lastSeq+pastTheEnd)
 	}
 	rig.requireOneLogLine(t, "INFO", loweredStartLine, sessionID, map[string]any{
 		"asked_start":  lastSeq + pastTheEnd + 1,
@@ -213,5 +216,96 @@ func TestASessionClampedOnceComesBackFromItsResumeRecordAndLosesNothing(t *testi
 		t.Errorf("the listener logged %d lines %q for %s, want one, the first registration's: %v", len(lines), clampedStartLine, sessionID, lines)
 	}
 	requireFrames(t, standIn.receive(t, len(away)), away...)
+	rig.noneThroughMarker(t, standIn, sessionID)
+}
+
+// A session whose consumer stands registers again, as every heartbeat does, with a resume point
+// above the stream's last sequence and the stream's unchanged identity: a point a session holds
+// from before the stream's sequences went back under it. The registration finds the consumer and
+// it keeps its place (bus.SessionConsumers.Ensure): the answer's consumer_start and the consumer's
+// start are the start it was created at, no create runs, so the listener logs neither a clamp nor
+// a lowered start, and the next frame is the next message stored for the session, not one it was
+// handed before. The answer reads gap: true all the same, as it does for a create clamped or
+// lowered from such a point (sessionDelivery.consumerFor): messages stored after the point may be
+// gone. The nearest such point, the stream's last sequence plus one, reads the gap too.
+//
+// The controls read no gap: the same consumer registering at the stream's last sequence, and, once
+// one more message is stored and handed over, at that message's sequence, the stream's new last.
+// The stream read the gap is judged against begins after the registration was made
+// (bus.SessionConsumers.streamState), and a session holds the sequence of a message only once the
+// stream stored it, so a point the session was handed is never past that read's end, and a point
+// past it is held to a second read before it is answered a gap.
+func TestAStandingConsumerRegisteredAgainPastTheStreamsEndKeepsItsPlaceAndIsAnsweredAGap(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	const sessionID = "ses_resume_past_end_standing"
+	agent := contracts.LegacyAgentSubject(sessionID)
+	// Another session's messages, so the consumer starts above the stream's first sequence.
+	for range 3 {
+		rig.store(t, contracts.LegacyAgentSubject("ses_resume_past_end_standing_bystander"))
+	}
+	streamID := rig.streamID(t)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+
+	created := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if created.Delivery == nil || created.Delivery.Mode != "consumer" {
+		t.Fatalf("answer %s, want delivery mode consumer", created.raw)
+	}
+	start := created.Delivery.ConsumerStart
+	if first, _ := rig.streamSeqs(t); start <= first {
+		t.Fatalf("answer %s, want a consumer_start above the stream's first sequence %d: this case tells a consumer that kept its place from one moved to the first sequence", created.raw, first)
+	}
+	taken, takenSeq := rig.storeEvent(t, agent)
+	requireFrames(t, standIn.receive(t, 1), taken)
+	awaitAcked(t, rig.consumers, sessionID, takenSeq)
+
+	// Each registration finds the consumer and keeps it where it stands.
+	requireKept := func(answer subscribeAnswer, what string) {
+		t.Helper()
+		if answer.Delivery == nil || answer.Delivery.ConsumerStart != start {
+			t.Errorf("answer %s to a resume point %s, want consumer_start %d, the start of the consumer it found", answer.raw, what, start)
+		}
+		if got := rig.startSeq(t, sessionID); got != start {
+			t.Errorf("the consumer of %s starts at %d after a resume point %s, want %d: it was found and keeps its place", sessionID, got, what, start)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		past    uint64
+		wantGap bool
+	}{
+		{"at the stream's last sequence", 0, false},
+		{"one past the stream's last sequence", 1, true},
+		{"far past the stream's end", pastTheEnd, true},
+	} {
+		_, last := rig.streamSeqs(t)
+		resume := last + tc.past
+		answer := rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-1", streamID, resume))
+
+		if answer.Delivery == nil || answer.Delivery.Gap == nil || *answer.Delivery.Gap != tc.wantGap {
+			t.Errorf("answer %s to a resume point %s (%d, the stream's last sequence being %d), want gap %t", answer.raw, tc.name, resume, last, tc.wantGap)
+		}
+		requireKept(answer, tc.name)
+	}
+
+	// The consumer kept its place: the next frame is the next message stored, and the session
+	// holds its sequence, the stream's new last, as its resume point.
+	next, nextSeq := rig.storeEvent(t, agent)
+	requireFrames(t, standIn.receive(t, 1), next)
+	awaitAcked(t, rig.consumers, sessionID, nextSeq)
+	if _, last := rig.streamSeqs(t); last != nextSeq {
+		t.Fatalf("the stream's last sequence is %d, want %d, the message just stored for the session", last, nextSeq)
+	}
+	answer := rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-1", streamID, nextSeq))
+
+	if answer.Delivery == nil || answer.Delivery.Gap == nil || *answer.Delivery.Gap {
+		t.Errorf("answer %s to a resume point at %d, the message last stored and handed over, want gap false", answer.raw, nextSeq)
+	}
+	requireKept(answer, "at the message last stored")
+	for _, line := range []string{clampedStartLine, loweredStartLine} {
+		if lines := rig.logLines(t, line, sessionID); len(lines) != 0 {
+			t.Errorf("the listener logged %d lines %q for %s, whose consumer every registration found, want none: %v", len(lines), line, sessionID, lines)
+		}
+	}
 	rig.noneThroughMarker(t, standIn, sessionID)
 }
