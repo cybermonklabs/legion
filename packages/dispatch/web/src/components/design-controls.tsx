@@ -5,11 +5,13 @@ import { focusVisibleRing } from "../theme/shell-classes";
 
 /**
  * The design language's controls on the ask card and the issue header (dispatch://INFRA-6758,
- * the design's Part 3 and Part 5, rule 3): one height, 28 px from 768 px up and 36 px on a phone;
- * the ghost look, words that fill with the control-edge grey under the pointer; and `ds-control`,
- * which keeps the height at every width and gives a finger a 44 px target (styles.css).
+ * the design's Part 3 and Part 5, rule 3): one height, 36 px and 28 px from `layout-md` (the
+ * width of the frame it stands in on the new issue page, the body frame's in the body, and the
+ * window's elsewhere); the ghost look, words that fill with the control-edge grey under the
+ * pointer; and `ds-control`, which keeps the height at every width and gives a finger a 44 px
+ * target (styles.css).
  */
-export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
+export const dsGhostControl = `ds-control inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 layout-md:h-7 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
 
 /** A ghost control that starts a line: the same box, pulled left by its own 8 px of padding, so
  *  its words begin at the card's content edge and line up with the question's rather than
@@ -23,7 +25,7 @@ export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
  *  colours (`components/RefusableButton.tsx`'s `LOOKS`), so a send that says why it refuses and
  *  one that cannot refuse draw the same box. */
 export const dsControlBox =
-  "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9";
+  "ds-control inline-flex h-9 items-center rounded-md px-3 text-sm layout-md:h-7";
 
 /** The trigger of the shared list (`components/MultiSelect.tsx`) where a ghost control stands:
  *  the same look as `dsGhostControl`, narrowing with the row it is in. The trigger is the button
@@ -43,7 +45,7 @@ export const dsGhostTriggerFace = "flex items-center";
  *  the person a question is asked of - rather than the page's own: it shrinks with the row it is
  *  in and grows past the one line where the value is longer than the room, so the value wraps
  *  inside its card rather than runs past it (the design's Part 5, 21.2 rule 4). */
-export const dsGhostTriggerValue = `ds-control inline-flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:min-h-9 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
+export const dsGhostTriggerValue = `ds-control inline-flex min-h-9 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 layout-md:min-h-7 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
 
 /** A 16 px stroke icon, the design language's one icon size, hidden from assistive technology:
  *  the control that holds it names it. */

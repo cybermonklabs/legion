@@ -165,10 +165,10 @@ test("a part given a title is named by it, as the Inbox names Blocked on you by 
 test("the switch takes its size from the page", () => {
   const view = render(<SegmentedControl {...LAYOUTS} size="compact" />);
   try {
-    for (const part of partsOf("Layout")) expect(part).toHaveClass("md:min-h-8");
+    for (const part of partsOf("Layout")) expect(part).toHaveClass("layout-md:min-h-8");
     view.rerender(<SegmentedControl {...LAYOUTS} size="comfortable" />);
     for (const part of partsOf("Layout")) {
-      expect(part).not.toHaveClass("md:min-h-8");
+      expect(part).not.toHaveClass("layout-md:min-h-8");
       expect(part).toHaveClass("min-h-11");
     }
   } finally {

@@ -24,11 +24,12 @@ const ROW_TONES: Record<AskUrgency, string> = {
  * (the design's Part 5, 21.2 rule 7; the Inbox list's item 1). Each place keeps what it draws:
  *
  * - `card`, the ask card's head (`inbox/AskFrameHead.tsx`) and a document's ask block
- *   (`ask-body/AskHeader.tsx`): the word stands on the head's line of controls, 28 px tall and
- *   36 px below 768 px, in the page's ink and grey; it is an image named "Urgency: High", and
- *   inside `NoTooltips` it carries the mark of the page's own words (`pageChrome`); High is
- *   orange where the reader chose the coloured proposal in Settings (`prototype-choices.ts`,
- *   `colour`). Rows find it by `data-ask-urgency`.
+ *   (`ask-body/AskHeader.tsx`): the word stands on the head's line of controls, 36 px tall and
+ *   28 px from `layout-md` (the frame's width on the new issue page, the window's elsewhere), in
+ *   the page's ink and grey; it is an image named "Urgency: High", and inside `NoTooltips` it
+ *   carries the mark of the page's own words (`pageChrome`); High is orange where the reader
+ *   chose the coloured proposal in Settings (`prototype-choices.ts`, `colour`). Rows find it by
+ *   `data-ask-urgency`.
  * - `row`, an Inbox row beside the reading pane and on a phone: the word alone, as tall as its
  *   text and never wrapped, in the row's ink and grey whatever the reader chose, read as the word
  *   it is. Rows find it by `data-inbox-urgency`.
@@ -69,7 +70,7 @@ function CardUrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
   return (
     <span
       aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
-      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${tone}`}
+      className={`inline-flex h-9 shrink-0 items-center text-xs font-semibold layout-md:h-7 ${tone}`}
       data-ask-urgency={urgency}
       role="img"
       {...page?.pageChrome}

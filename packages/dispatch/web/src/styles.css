@@ -928,8 +928,9 @@ html:has([data-issue-page]) {
 
 /* The design language's controls (dispatch://INFRA-6758 R2): the issue header's and the ask
    card's, each marked `ds-control`. Each draws at its own classes' height at every width -
-   28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a text
-   box keeps its 14 px words under a mouse. With a finger the press lands on a box of at least
+   28 px from `layout-md` and 36 px below it, by the frame it stands in on the issue page and by
+   the window elsewhere - so the 44 px floor above gives way to it, and a text box keeps its
+   14 px words under a mouse. With a finger the press lands on a box of at least
    44 by 44 px centred on the control, which its `::after` draws and which takes no room in the
    layout (WCAG 2.2's 2.5.5); a text box takes it from the `label` around it, which carries the
    class. Each selector below names the element's kind beside the class and repeats the `:not()`s

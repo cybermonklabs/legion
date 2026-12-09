@@ -284,7 +284,7 @@ test("inside NoTooltips a chip whose host names no shape keeps Chip's own shape 
     "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap";
   const sizes = [
     ["comfortable", "min-h-11 px-3 py-2"],
-    ["compact", "min-h-11 px-2 py-1 md:min-h-8"],
+    ["compact", "min-h-11 px-2 py-1 layout-md:min-h-8"],
   ] as const;
   for (const [size, room] of sizes) {
     const chip = (

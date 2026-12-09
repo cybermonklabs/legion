@@ -62,7 +62,7 @@ export function AskThreadDisclosure({
     return (
       <button
         aria-expanded="false"
-        className={`ds-control mt-3 inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
+        className={`ds-control mt-3 inline-flex h-9 items-center text-sm font-medium layout-md:h-7 ${linkText} ${linkHoverText}`}
         onClick={() => {
           void thread.refetch();
         }}
@@ -124,7 +124,7 @@ export function AskThreadDisclosure({
       <button
         aria-controls={composerId}
         aria-expanded={composerOpen}
-        className={`ds-control mt-3 inline-flex h-7 items-center text-sm font-medium first:mt-0 max-md:h-9 ${linkText} ${linkHoverText}`}
+        className={`ds-control mt-3 inline-flex h-9 items-center text-sm font-medium first:mt-0 layout-md:h-7 ${linkText} ${linkHoverText}`}
         onClick={() => setComposerOpen((open) => !open)}
         type="button"
       >

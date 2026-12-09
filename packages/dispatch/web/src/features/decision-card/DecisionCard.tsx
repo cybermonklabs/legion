@@ -394,7 +394,7 @@ export function DecisionCard({
             own page, and 9.7 row 1 leaves the line out there. */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-decision-card-head="">
           <span
-            className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 ${tones.ink}`}
+            className={`inline-flex h-9 shrink-0 items-center gap-2 text-sm font-semibold layout-md:h-7 ${tones.ink}`}
             data-decision-kind={decision.kind}
             {...marks?.pageChrome}
           >

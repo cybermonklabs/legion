@@ -59,8 +59,9 @@ export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
  *
  * `look` is what the trigger draws (dispatch://INFRA-6758): `badge`, the Inbox row's and the
  * pane head's tinted badge, or `design`, the ask card's head - a ghost control of the design
- * language's one height with the clock, whose word gives way to the clock alone on a phone, the
- * list's name staying the trigger's.
+ * language's one height with the clock, whose word gives way to the clock alone below
+ * `layout-md` (the width of the frame the card stands in on the new issue page, the window's
+ * elsewhere), the list's name staying the trigger's.
  */
 export function SnoozePick({
   badge,
@@ -124,10 +125,14 @@ export function SnoozePick({
           <span className="inline-flex items-center gap-1">
             <ClockIcon />
             {/* Inside `NoTooltips` the control's word is the page's own (R21). */}
-            <span aria-hidden="true" className="max-md:sr-only" {...page?.pageChrome}>
+            <span
+              aria-hidden="true"
+              className="sr-only layout-md:not-sr-only"
+              {...page?.pageChrome}
+            >
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden" />
+            <ChevronDownIcon className="hidden layout-md:block" />
           </span>
         ) : (
           <span
@@ -206,7 +211,7 @@ export function SnoozeControl({
   label: string;
   /** `badge`, the Inbox row's and the pane head's; `design`, the ask card's head
    *  (dispatch://INFRA-6758): the design language's ghost controls with the clock, whose words
-   *  give way to the clock alone on a phone. */
+   *  give way to the clock alone below `layout-md`. */
   look?: "badge" | "design";
   /** The row's own snooze while its moment is still ahead; null on an ordinary row. */
   snoozedUntil: string | null;
@@ -262,16 +267,16 @@ export function SnoozeControl({
 
   // The row's return time, which a snooze in flight already shows: it is the moment being saved.
   // In the design language's look it is the clock and its words, which give way to the clock
-  // alone on a phone, with the whole sentence as the control's title where one is drawn.
+  // alone below `layout-md`, with the whole sentence as the control's title where one is drawn.
   const returnTime =
     snoozedUntil === null ? null : design ? (
       <span
-        className={`inline-flex h-7 min-w-0 items-center gap-1 text-sm max-md:h-9 ${dsLinkText}`}
+        className={`inline-flex h-9 min-w-0 items-center gap-1 text-sm layout-md:h-7 ${dsLinkText}`}
         data-inbox-snoozed-until={snoozedUntil}
         title={isIndefinite(snoozedUntil) ? ASK_SNOOZE_WORDS.until_cleared : undefined}
       >
         <ClockIcon paused={isIndefinite(snoozedUntil)} />
-        <span className="max-md:sr-only">
+        <span className="sr-only layout-md:not-sr-only">
           {isIndefinite(snoozedUntil) ? (
             ASK_SNOOZE_WORDS.until_cleared
           ) : (

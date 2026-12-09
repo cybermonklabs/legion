@@ -890,7 +890,7 @@ export function AskThread({
       {pinned && !threadOnScreen
         ? pinnedBlock(
             <button
-              className={`ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
+              className={`ds-control inline-flex h-9 items-center text-sm font-medium layout-md:h-7 ${linkText} ${linkHoverText}`}
               data-ask-answer-jump=""
               // The reader's place moves through the one module that records it, so the
               // landing correction does not read this jump as the reader's own scroll.

@@ -68,8 +68,8 @@ export function PriorityControl({
   /** Whether the `design` control draws the chevron that says it opens a list
    *  (`PriorityEditor`): a settled ask card's head draws none. */
   chevron?: boolean;
-  /** Whether an unset priority draws its bars alone below 768 px (`PriorityEditor`): the ask
-   *  card's head is one line there. */
+  /** Whether an unset priority draws its bars alone below `layout-md` (`PriorityEditor`): the
+   *  ask card's head is one line there. */
   compact?: boolean;
   disabled?: boolean;
   issueKey: string;
@@ -97,7 +97,7 @@ export function PriorityControl({
  * "Priority" tag when unset), and the badge is the trigger of the shared list's single pick
  * (`MultiSelect`) of Unset and P0–P3, whose text box narrows them as the reader types. It is the
  * same list on desktop and iPhone. The trigger fills the wrapper's tap target, 44 px (32 px from
- * `md`), while the badge keeps its size, and the wrapper draws the keyboard focus ring. The
+ * `layout-md`), while the badge keeps its size, and the wrapper draws the keyboard focus ring. The
  * trigger is named `Priority of <KEY>` and then the badge's words, and it carries the mark
  * `PRIORITY_TRIGGER_SELECTOR` finds: the board's `p` reaches it through the focused card, and the
  * issue page's keys reach it in the header.
@@ -145,8 +145,9 @@ export function PriorityEditor({
   /** Whether the `design` control draws its chevron: a settled ask card's head draws none, since
    *  the card asks nothing more there. */
   chevron?: boolean;
-  /** Whether an unset priority draws its bars alone below 768 px: the ask card's head holds one
-   *  36 px line there, and the word would take a second (c-fixes row 1 at 390 px). */
+  /** Whether an unset priority draws its bars alone below `layout-md` (the width of the frame
+   *  the card stands in on the new issue page, the window's elsewhere): the ask card's head
+   *  holds one 36 px line there, and the word would take a second (c-fixes row 1 at 390 px). */
   compact?: boolean;
   disabled?: boolean;
   issueKey: string;
@@ -322,26 +323,26 @@ function DesignPriorityFace({
       ) : (
         <PriorityBars priority={priority} />
       )}
-      {/* In a head of one 36 px line an unset priority is its bars alone below 768 px:
+      {/* In a head of one 36 px line an unset priority is its bars alone below `layout-md`:
           "No priority" takes room that line has not got (`compact`; c-fixes row 1 at
           390 px, `inbox-phone.e2e.ts`). A priority that is set is two characters and
           stays. Inside `NoTooltips` "No priority" is the page's own word and a priority
           that is set is the issue's value, so each carries its own mark (R21). */}
       {priority === null ? (
-        <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
+        <span className={compact ? "hidden layout-md:inline" : undefined} {...page?.pageChrome}>
           No priority
         </span>
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
-      {/* The chevron says the control opens a list. Below 768 px the card's head is
+      {/* The chevron says the control opens a list. Below `layout-md` the card's head is
           one 36 px line, which this chevron took past its room: the head stood on two
           rows and the strip's issue lost its width (row 69). So the card keeps it from
-          768 px up, and the header's own priority draws it at every width, which is
+          `layout-md` up, and the header's own priority draws it at every width, which is
           where the round read it missing (the design's Part 5, 22.8 fault 7, left open
           for the card at 390 px; the triage's item 56). A settled card draws none
           (`chevron`). */}
-      {chevron ? <ChevronDownIcon className="max-md:hidden" /> : null}
+      {chevron ? <ChevronDownIcon className="hidden layout-md:block" /> : null}
     </span>
   );
 }

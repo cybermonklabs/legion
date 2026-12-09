@@ -484,17 +484,18 @@ export function AskCard({
           words stand within the 92 px the 44 px strip and the 36 px head line leave above them
           (c-fixes row 1 at 390 px, `inbox-phone.e2e.ts`; Verification v25).
 
-          The body's side padding is the head's own at each width - 16 px from 768 px up, 12 px
-          below it - so the head's words and the body's stand on one content edge whatever
-          shape the card is drawn in (`AskFrameHead`'s `px-4 max-md:px-3`; the design's Part 5,
-          21.2 rule 1; the triage's item 33, which read a compact card's body 4 px inside its
-          head). That padding is handed on as `--ask-card-pad`: the pinned answer's ground
-          paints across it (`AskThread.tsx`'s `pinnedBlock`), and a ground wider than the
-          padding reaches past the card and makes the column it stands in scroll sideways -
-          4 px of it at the reading view's wider windows, where the body was `px-3` under a
-          `px-4` head (c-fixes row 26 at 1022 px). One pair of values says both. */}
+          The body's side padding is the head's own at each width - 12 px, and 16 px from
+          `layout-md`, the width of the frame the card stands in on the new issue page and the
+          window's elsewhere - so the head's words and the body's stand on one content edge
+          whatever shape the card is drawn in (`AskFrameHead`'s `px-3 layout-md:px-4`; the
+          design's Part 5, 21.2 rule 1; the triage's item 33, which read a compact card's body
+          4 px inside its head). That padding is handed on as `--ask-card-pad`: the pinned
+          answer's ground paints across it (`AskThread.tsx`'s `pinnedBlock`), and a ground wider
+          than the padding reaches past the card and makes the column it stands in scroll
+          sideways - 4 px of it at the reading view's wider windows, where the body was `px-3`
+          under a `px-4` head (c-fixes row 26 at 1022 px). One pair of values says both. */}
       <div
-        className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] ${
+        className={`px-3 [--ask-card-pad:12px] layout-md:px-4 layout-md:[--ask-card-pad:16px] ${
           dense ? "pt-2 pb-3" : variant === "compact" ? "pt-3 pb-3" : "pt-3 pb-4"
         }`}
       >

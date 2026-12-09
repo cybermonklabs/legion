@@ -146,7 +146,7 @@ export function KindLabel({
   const tooltips = useTooltips();
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 ${pageInkText}`}
+      className={`inline-flex h-9 shrink-0 items-center gap-2 text-sm font-semibold layout-md:h-7 ${pageInkText}`}
       data-ask-kind={kind}
       title={compact && tooltips ? ASK_KIND_WORDS[kind] : undefined}
       {...page?.pageChrome}
@@ -185,7 +185,7 @@ function StateWord({
   const page = usePageWords();
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${pageInkText}`}
+      className={`inline-flex h-9 shrink-0 items-center text-xs font-semibold layout-md:h-7 ${pageInkText}`}
       data-ask-state={state}
       {...page?.pageChrome}
     >
@@ -434,8 +434,9 @@ export function AskMoreMenu({
 
 /**
  * The ask card's frame head (dispatch://INFRA-6758; the design's Part 2, 9.2 rows 1 and 2, with
- * the owner's requests of R2): one line of the design language's controls, 28 px from 768 px up
- * and 36 px below it, 8 px above and below. From the left: the kind with its mark, then the
+ * the owner's requests of R2): one line of the design language's controls, 36 px and 28 px from
+ * `layout-md` (the width of the frame the card stands in on the new issue page, and the
+ * window's elsewhere), 8 px above and below. From the left: the kind with its mark, then the
  * urgency word while the ask is open and the state word once it is settled ("Answered",
  * "Declined"), the issue's priority beside it (R2: "those should be in the same spot"), and
  * where the host draws it the issue as one unit, cut to the line's room so the head stays one
@@ -455,7 +456,7 @@ export function AskMoreMenu({
  * me stands in the "⋯" menu, since the measured line holds 286 px of controls in 302 px and
  * Assign to me needs 44 px more (the owner's finding of 2026-11-30 16:03Z, c-fixes rows 1 and
  * 15; INFRA-6758's architect, Verification v25). Once snoozed, the snooze in words stands under
- * the controls below 768 px, since Snooze shows its clock alone there (design 9.2 row 3). The
+ * the controls below `layout-md`, since Snooze shows its clock alone there (design 9.2 row 3). The
  * head is the card's actions line as well (`data-ask-card-actions`): one line holds them, so no
  * second line of actions stands under the question.
  */
@@ -661,7 +662,7 @@ export function AskFrameHead({
       sessionAuthor={sessionAuthor}
     />
   );
-  const frameHead = `@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3 ${inReadingView ? "max-md:py-0" : ""} ${dsCardHead}`;
+  const frameHead = `@container/askhead flex flex-wrap items-center gap-x-2 gap-y-2 rounded-t-lg px-3 ${inReadingView ? "py-0 layout-md:py-2" : "py-2"} layout-md:gap-y-1 layout-md:px-4 ${dsCardHead}`;
   // The issue stands once: in the phone reading view's strip, which carries it over the card,
   // and in the head everywhere else the host asks for it (Verification v25).
   const issueLine = head.issueLine && !inReadingView ? owner : null;
@@ -709,21 +710,21 @@ export function AskFrameHead({
           {headAssign}
         </span>
       )}
-      {/* The controls stand 8 px apart from 768 px up and 12 px apart below it, so the centres
-          of two 32 px controls stand 44 px apart and each finger's target is its own. */}
+      {/* The controls stand 12 px apart and 8 px apart from `layout-md`, so the centres of two
+          32 px controls stand 44 px apart and each finger's target is its own. */}
       {/* Each control inside keeps its own width (`dsGhostControl`, `dsGhostTrigger`), so the
           group holds none: the "⋯" menu's values - a session's id, its title, its tmux target -
           wrap inside the menu rather than being held on one line by a group above them. */}
-      <span className="ml-auto flex items-center gap-2 max-md:gap-3" data-ask-head-controls="">
+      <span className="ml-auto flex items-center gap-3 layout-md:gap-2" data-ask-head-controls="">
         {snooze}
         {more}
         {head.acts}
       </span>
       {snoozedUntil === null ? null : (
-        // Below 768 px Snooze's own control shows its clock alone, so the head says the snooze
-        // in words on a line of its own (design 9.2 row 3).
+        // Below `layout-md` Snooze's own control shows its clock alone, so the head says the
+        // snooze in words on a line of its own (design 9.2 row 3).
         <p
-          className={`basis-full text-xs md:hidden @max-[28rem]/askhead:order-last ${pageMutedText}`}
+          className={`basis-full text-xs layout-md:hidden @max-[28rem]/askhead:order-last ${pageMutedText}`}
           data-ask-snoozed=""
         >
           {isIndefinite(snoozedUntil) ? (

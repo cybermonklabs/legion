@@ -378,7 +378,7 @@ function DeclineView({
   const question = useQuestionLabel(ask);
   const words = write.isPending ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline;
   // Inside `NoTooltips` (the new issue page, which draws the card on its rows) no control sets
-  // a `title`: its `aria-label` names it, and below 768 px, where the control is its mark
+  // a `title`: its `aria-label` names it, and below `layout-md`, where the control is its mark
   // alone, that label is what a reader hears.
   const tooltips = useTooltips();
   return (
@@ -389,8 +389,10 @@ function DeclineView({
       {question.reads}
       {/* A quiet control at the one control height, in the ink: Decline is no answer, so it
           takes neither Answer's fill nor Ask back's outline, and it is no link either (CR-6;
-          the design's Part 5, 21.2 rule 3). Below 768 px it is its mark alone, named by its
-          tooltip, so the box's four controls hold one line on a phone (critic v7's fault 2). */}
+          the design's Part 5, 21.2 rule 3). Below `layout-md` (the width of the frame the card
+          stands in on the new issue page, the window's elsewhere) it is its mark alone, named
+          by its tooltip, so the box's four controls hold one line on a phone (critic v7's
+          fault 2). */}
       <button
         aria-label={words}
         className={`${dsGhostControl} ${TONES[palette].control}`}
@@ -399,8 +401,8 @@ function DeclineView({
         type="button"
         {...marks?.pageChrome}
       >
-        <DeclineIcon className="hidden max-md:block" />
-        <span className="max-md:hidden">{words}</span>
+        <DeclineIcon className="block layout-md:hidden" />
+        <span className="hidden layout-md:inline">{words}</span>
       </button>
       {/* A decline refused while the dialog was not drawn: the Inbox holds the write, and this
           card was drawn for the ask again after the reader moved away. */}
