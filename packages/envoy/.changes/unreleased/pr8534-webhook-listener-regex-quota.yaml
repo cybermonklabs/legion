@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy-infra:aws:WebhookListener` registers eight CloudWatch log metric filters, five of them
+  holding a regular expression, within AWS's limit of five regex-bearing filters per log group.
+  One filter now counts the three CI-refusal log shapes into `WebhookRefusals` instead of two
+  filters. The other filters and all six alarms, their metrics and their actions are unchanged.
+time: 2026-12-09T22:06:13Z
+custom:
+  Issue: pr8534
