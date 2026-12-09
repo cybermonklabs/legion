@@ -245,24 +245,25 @@ export async function pruneStaleSessionTurns(
       // Cannot establish the session's last activity: keep its take evidence.
       continue
     }
-    let newest = 0
-    let readable = true
-    for (let index = 0; index < inspect.length; index++) {
+    // The session stays once one entry shows activity inside STATE_FILE_MAX_AGE_MS, or once one
+    // cannot be read: nothing read after either can change that, so the rest is not read.
+    let keep = false
+    for (let index = 0; index < inspect.length && !keep; index++) {
       const file = inspect[index]
       if (file === undefined) continue
       try {
         const info = await lstat(file)
-        newest = Math.max(newest, info.mtimeMs, info.isFile() ? info.atimeMs : 0)
-        if (info.isDirectory()) {
+        const touched = Math.max(info.mtimeMs, info.isFile() ? info.atimeMs : 0)
+        if (Date.now() - touched <= STATE_FILE_MAX_AGE_MS) keep = true
+        else if (info.isDirectory()) {
           for (const name of await readdir(file)) inspect.push(join(file, name))
         }
       } catch (error) {
         if (hasErrnoCode(error, "ENOENT")) continue
-        readable = false
-        break
+        keep = true
       }
     }
-    if (!readable || Date.now() - newest <= STATE_FILE_MAX_AGE_MS) continue
+    if (keep) continue
     for (const file of files) await rm(file, { recursive: true, force: true })
   }
 }

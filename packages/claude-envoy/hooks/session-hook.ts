@@ -686,16 +686,21 @@ async function refreshedAnswers(
 const FINAL_COMMAND_OUTCOMES: ReadonlySet<string> = new Set(["ran", "refused", "not_sent"])
 
 /** Read takes after the answers read: a take written while Dispatch answered already counts.
- *  Only the markers of listed targeted messages without a final outcome are read, and older
- *  servers and lists without such messages do no additional filesystem work. */
+ *  Only the markers of targeted messages the list prints without a final outcome are read,
+ *  and older servers and lists without such messages do no additional filesystem work. An item
+ *  the cap or the window left out is never left out by `sessionAnswersAfterTakes` either, so its
+ *  marker, even an unreadable one, decides nothing and is not read. */
 async function answersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
   session: string,
 ): Promise<Read> {
+  const printed = new Set<string>()
+  for (const { kind, id } of read.snapshot?.shown ?? []) if (kind === "message") printed.add(id)
   const candidates = new Set<string>()
   for (const item of read.snapshot?.items ?? []) {
     if (
       item.kind === "message" &&
+      printed.has(item.id) &&
       item.targeted === true &&
       !FINAL_COMMAND_OUTCOMES.has(item.command_outcome ?? "")
     ) {

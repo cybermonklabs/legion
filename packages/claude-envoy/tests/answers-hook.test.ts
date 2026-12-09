@@ -1624,6 +1624,55 @@ test("unreadable or unset take state excludes only targeted items, and old serve
   expect(oldServer.stderr).not.toContain("could not read message takes")
 }, 60_000)
 
+for (const host of ["claude", "codex"] as const) {
+  test(`${host} answers read only the markers of targeted messages the list prints: a corrupt marker of a capped or expired one hides nothing`, async () => {
+    const dispatch = standinDispatch()
+    const { home, state } = await scratch()
+    const pluginData = join(home, "plugin-data")
+    const env = {
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: dispatch.base,
+      DISPATCH_TOKEN,
+      CLAUDE_PLUGIN_DATA: host === "claude" ? pluginData : join(home, "wrong-plugin-data"),
+      ...(host === "codex" ? { PLUGIN_DATA: pluginData } : {}),
+    }
+    const printed = targetedMessage("printed-taken", { text: "PRINTED-TAKEN-WORDS" })
+    const unrelated = targetedMessage("unrelated", { targeted: false, text: "UNRELATED-WORDS" })
+    const fillers = Array.from({ length: 4 }, (_, index) =>
+      answer(`ask-filler-${index}`, `FILLER-${index}: ${"word ".repeat(380)}`, index + 1),
+    )
+    const capped = targetedMessage("capped-untaken", { text: "CAPPED-TARGET-WORDS" })
+    const expired = targetedMessage("expired-untaken", {
+      text: "EXPIRED-TARGET-WORDS",
+      at: new Date(Date.now() - 73 * 3_600_000).toISOString(),
+    })
+    const items = [printed, unrelated, ...fillers, capped, expired]
+    const main = renderSessionAnswers(items, { now: Date.now(), total: items.length })
+    // The case's precondition: main prints the taken target and the unrelated message, and the
+    // cap leaves out the capped target and the window the expired one.
+    const shown = main.shown.map(({ id }) => id)
+    expect(shown).toContain(printed.id)
+    expect(shown).toContain(unrelated.id)
+    expect(shown).not.toContain(capped.id)
+    expect(shown).not.toContain(expired.id)
+    expect(main.text).toContain("older item")
+    dispatch.route = { kind: "list", items }
+    await answersRead(state, dispatch.base, items)
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: printed.id })
+    const markers = takenMessagesDirectory(pluginData, SESSION)
+    await writeFile(join(markers, `${capped.id}.taken`), "corrupt")
+    await writeFile(join(markers, `${expired.id}.taken`), "corrupt")
+    const run = await runHook(env, sessionStart("resume", home), { host })
+    // Nothing is left out: the printed target is taken, and the two corrupt markers belong to
+    // targets the list does not print, so they are never read. The list is main's, word for
+    // word, with the same cut and the same left-out line, and no capped item takes a place.
+    expect(allowedOutcome(contextOf(run, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
+    expect(run.stderr).not.toContain("could not read message takes")
+    expectWithinDeadline(run)
+  }, 60_000)
+}
+
 test("the detached answers refresher retains the snapshot and the receiving hook gates it by current takes", async () => {
   const dispatch = standinDispatch()
   const items = [
