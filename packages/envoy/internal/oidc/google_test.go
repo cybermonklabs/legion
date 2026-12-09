@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -65,7 +66,7 @@ func TestGooglesSchemelessIssuerIsGooglesOwn(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "google-signing-key")
 	issuer.Publish(signing)
-	keys, err := NewKeys(context.Background(), issuer.URL())
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
 	}

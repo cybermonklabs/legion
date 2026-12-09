@@ -11,7 +11,7 @@ import (
 
 // TimeoutsAtGiveUp keeps c's timestamps, timers, sleeps and backoffs, but arms WithTimeout
 // contexts at the test's absolute wall-clock give-up. The parent context can still end them
-// sooner. Bus-owned request limits and legacy JetStream MaxWait are not changed.
+// sooner.
 func TimeoutsAtGiveUp(t testing.TB, c clock.Clock) clock.Clock {
 	return timeoutsAtGiveUp{Clock: c, arm: testwait.BoundArm(t)}
 }

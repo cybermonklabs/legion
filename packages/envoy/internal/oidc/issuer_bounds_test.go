@@ -79,6 +79,24 @@ func (r *recordingArm) bounds() []time.Duration {
 	return bounds
 }
 
+// newSilentServer starts a test HTTP server that holds every request until the request context
+// ends or the test finishes.
+func newSilentServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+	return server
+}
+
 // Every stage of a sign-in uses its own production bound, or the supplied arm.
 // An armed refresh must not also arm a timeout on the flow's fake clock.
 func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
@@ -90,15 +108,7 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	if got := product.http.Timeout; got != TokenTimeout {
 		t.Fatalf("a flow with no arm bounds a code exchange by %s, want TokenTimeout (%s)", got, TokenTimeout)
 	}
-	release := make(chan struct{})
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	defer silent.Close()
-	defer close(release)
+	silent := newSilentServer(t)
 	refreshed := make(chan error, 1)
 	go func() {
 		response, err := product.refreshClient.Get(silent.URL + "/token")
@@ -180,15 +190,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	soon := func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
 		return context.WithTimeout(ctx, 100*time.Millisecond)
 	}
-	release := make(chan struct{})
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	defer silent.Close()
-	defer close(release)
+	silent := newSilentServer(t)
 	response, err := armedTokenClient(soon).Get(silent.URL)
 	if err == nil {
 		response.Body.Close()
@@ -228,11 +230,12 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(cause.Error(), func(t *testing.T) {
-			parent, cancel := context.WithCancel(context.Background())
+			var parent context.Context
+			var cancel context.CancelFunc
 			if cause == context.DeadlineExceeded {
-				cancel()
 				parent, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 			} else {
+				parent, cancel = context.WithCancel(context.Background())
 				cancel()
 			}
 			defer cancel()

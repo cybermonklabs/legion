@@ -343,16 +343,17 @@ func idTokenClaims(t *testing.T, raw string) map[string]any {
 // refused. The last sign-in goes through Dispatch's own client and both its rules, which name the
 // default person. Every ID token is verified on the row's fake, the issuer's clock.
 func TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued(t *testing.T) {
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
 	// The trailing newline is the file's, not the secret's.
 	issuerURL := startRun(t, fake, "--code-flow", testClientID+"="+secretFile(t, testClientSecret+"\n")+"="+testCallback, "--sign-in-as", "Alice@D.example", "--sign-in-group", "dispatch-members")
 
 	authorizeEndpoint, tokenEndpoint := discoveryEndpoints(t, issuerURL)
-	verifier, err := oidc.NewOn(ctx, issuerURL, testClientID, fake)
+	keys, err := oidc.NewKeys(ctx, issuerURL, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifier := oidc.NewWithKeysOn(issuerURL, testClientID, keys, fake)
 	signIn := func(nonce string) map[string]any {
 		t.Helper()
 		code := authorize(t, authorizeURL(authorizeEndpoint, testClientID, "state-"+nonce, nonce), "state-"+nonce)
@@ -405,7 +406,7 @@ func TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued(t *testing.T) {
 		t.Fatalf("token exchange with another secret: status %d, body %s, want 401 invalid_client", status, body)
 	}
 
-	flow := oidc.NewCodeFlow(issuerURL, testClientID, testClientSecret, testDomain)
+	flow := oidc.NewCodeFlow(issuerURL, testClientID, testClientSecret, testDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
 	flow.VerifyTokensOn(fake)
 	authURL, err := flow.AuthURL(ctx, testRedirect, "state-3", "nonce-3")
 	if err != nil {
