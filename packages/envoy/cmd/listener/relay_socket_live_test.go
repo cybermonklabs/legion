@@ -551,12 +551,12 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 
 // Row 3: a send to S from a second session makes A probe S's relay subject, which B's socket
 // subscribes; the send reads S connected, and the client is sent the message and no probe frame.
-// The probe's reply is A's inbox, under the edge machine's inbox prefix and no relay receipt, so
-// forward's filters of the probe's header and of the stray reply each keep it from the client:
-// the control that makes the row fail is both removed ("the socket forwarded the connection
-// probe"); either alone removed, the other stops the probe and the row passes. Its second half is
-// its own control: the socket closed first, and a send reads S stopped once B's unsubscribe has
-// reached the server.
+// The probe's reply is A's inbox, under the edge machine's inbox prefix and no relay receipt, and
+// it carries no relay header (relayHeaderSubject), so three steps of forward each keep it from the
+// client: the probe's header's filter, the stray reply's filter, and the edge's rule
+// (edgeFrameVerdict), which withholds a frame whose relay header names no project; no one or two
+// of them removed forwards the probe. Its second half is its own control: the socket closed first,
+// and a send reads S stopped once B's unsubscribe has reached the server.
 func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -598,7 +598,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	if err := client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("close the socket: %v", err)
 	}
-	<-client.closed
+	testwait.Receive(t, "B's answer to the client's close frame on client.closed", client.closed)
 	var state string
 	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
 		state = send()

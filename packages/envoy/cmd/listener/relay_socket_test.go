@@ -107,8 +107,8 @@ func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 // agent-stream control subject is answered subject_not_granted under its sid, and the replica
 // holds no subscription to either, so a frame published to the other session never reaches this
 // socket; a pub to a reply subject the socket never forwarded is publish_not_granted, and nothing
-// is published on it. Control: the subject check removed; the other session's frame reaches the
-// socket and the row fails naming it.
+// is published on it. Control: the replica also subscribes the other session's relay subject for
+// this socket's forward, after the count of its subscriptions; the row fails naming the frame.
 func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
@@ -163,11 +163,11 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("watch %s: %v", never, err)
 	}
-	if err := watcher.Flush(); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watcher: %v", err)
 	}
 	client.pub(never, relayReplyDone)
-	if frame := client.next(5 * time.Second); frame.Op != "err" || frame.Code != "publish_not_granted" || frame.SID != nil {
+	if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "err" || frame.Code != "publish_not_granted" || frame.SID != nil {
 		t.Fatalf("a pub to a reply never forwarded was answered %s, want err publish_not_granted naming no sid", frame.raw)
 	}
 	if msg, err := heard.NextMsg(500 * time.Millisecond); err == nil {
@@ -178,14 +178,14 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 // Row 3, in one process: a send to S probes S's relay subject (probeSessionConnection) while the
 // socket's replica subscribes it; the probe reads connected, since a subscriber that answers
 // nothing reads connected, and the session's client receives no probe frame. The probe's reply is
-// the prober's own inbox, which is no relay receipt, so two filters of forward each keep it from
-// the client: the probe's header, and the stray reply. A message carrying the probe's header with
-// a relay receipt's reply, which only the header's filter stops, is not forwarded either.
-// Controls: the header's filter removed, the second message is forwarded and the row fails naming
-// it; the header's and the stray reply's filters removed together, the probe is forwarded too.
-// (Either filter alone removed passes the probe's half: the other stops it.) The row's second half
-// is its own control: the socket closed first, the replica holds no subscription, and the same
-// probe reads stopped.
+// the prober's own inbox, which is no relay receipt, and it carries no relay header
+// (relayHeaderSubject), so three steps of forward each keep it from the client: the probe's
+// header's filter, the stray reply's filter, and the edge's rule (edgeFrameVerdict), which
+// withholds a frame whose relay header names no project; no one or two of them removed forwards
+// the probe. A message carrying the probe's header with a relay receipt's reply, which only the
+// header's filter stops, is not forwarded either. Control: the header's filter removed, the second
+// message is forwarded and the row fails naming it. The row's second half is its own control: the
+// socket closed first, the replica holds no subscription, and the same probe reads stopped.
 func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
