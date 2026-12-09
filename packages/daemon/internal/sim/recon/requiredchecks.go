@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -147,12 +148,7 @@ func (s *checksState) read() ([]string, string) {
 		return nil, "classic protection has an empty context"
 	}
 	contexts := slices.Clone(s.classic)
-	ids := make([]int64, 0, len(s.sets))
-	for id := range s.sets {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
+	for _, id := range slices.Sorted(maps.Keys(s.sets)) {
 		checks, why := rulesetContexts(s.sets[id], s.input)
 		if why != "" {
 			return nil, why
@@ -219,7 +215,9 @@ func rulesetApplies(set Ruleset, in RequiredChecksInput) (bool, string) {
 			if decodeJSONField(condition.Parameters, &params, "ref_name parameters") != nil || params.Include == nil || params.Exclude == nil {
 				return false, "invalid ref_name parameters"
 			}
-			matched, why := matchRefConditions(params.Include, params.Exclude, in.Branch, in.DefaultBranch)
+			matched, why := matchConditions(params.Include, params.Exclude, "ref", func(pattern string) (bool, bool) {
+				return MatchRef(pattern, in.Branch, in.DefaultBranch)
+			})
 			if why != "" {
 				return false, why
 			}
@@ -237,7 +235,9 @@ func rulesetApplies(set Ruleset, in RequiredChecksInput) (bool, string) {
 				return false, "unsupported repository_name parameters"
 			}
 			_, name, _ := strings.Cut(in.Repository, "/")
-			matched, why := matchRepositoryNames(params.Include, params.Exclude, name)
+			matched, why := matchConditions(params.Include, params.Exclude, "repository", func(pattern string) (bool, bool) {
+				return matchRepositoryName(pattern, name)
+			})
 			if why != "" {
 				return false, why
 			}
@@ -267,25 +267,13 @@ func rulesetApplies(set Ruleset, in RequiredChecksInput) (bool, string) {
 	return refMatches && repoMatches, ""
 }
 
-func matchRepositoryNames(include, exclude []string, name string) (bool, string) {
-	included, excluded := false, false
-	for _, group := range []struct {
-		patterns []string
-		exclude  bool
-	}{{include, false}, {exclude, true}} {
-		for _, pattern := range group.patterns {
-			if (strings.HasPrefix(pattern, "~") && pattern != "~ALL") || strings.ContainsAny(pattern, "[]?{}\\") {
-				return false, "unsupported repository pattern " + pattern
-			}
-			matched := pattern == "~ALL" || matchGlob(pattern, name)
-			if group.exclude {
-				excluded = excluded || matched
-			} else {
-				included = included || matched
-			}
-		}
+// matchRepositoryName matches a repository_name condition's pattern against a repository's name.
+// The second result is false for syntax outside the documented subset.
+func matchRepositoryName(pattern, name string) (bool, bool) {
+	if (strings.HasPrefix(pattern, "~") && pattern != "~ALL") || strings.ContainsAny(pattern, "[]?{}\\") {
+		return false, false
 	}
-	return included && !excluded, ""
+	return pattern == "~ALL" || matchGlob(pattern, name), true
 }
 
 func ruleContexts(parameters json.RawMessage) ([]string, error) {

@@ -29,19 +29,6 @@ type neededBase struct {
 	Questions []conflicts.Question `json:"Questions"`
 }
 
-func isFullSHA(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
-
 // loadQuestions reads a plain or gzipped JSON file in replay.Needed shape and
 // validates its repository name and every commit SHA of Bases and Listing without
 // echoing any SHA in returned errors. It refuses a file that holds neither Bases nor
@@ -101,17 +88,17 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 		bases []neededBase
 	}{{"bases", needed.Bases}, {"listing", needed.Listing}} {
 		for i, b := range family.bases {
-			if !isFullSHA(b.Base) {
+			if !conflicts.IsFullSHA(b.Base) {
 				return neededSet{}, 0, fmt.Errorf("%s[%d].base is not a 40-char lowercase hex commit SHA", family.name, i)
 			}
 			for j, q := range b.Questions {
-				if !isFullSHA(q.Head) {
+				if !conflicts.IsFullSHA(q.Head) {
 					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].head is not a 40-char lowercase hex commit SHA", family.name, i, j)
 				}
-				if !isFullSHA(q.Protected) {
+				if !conflicts.IsFullSHA(q.Protected) {
 					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].protected is not a 40-char lowercase hex commit SHA", family.name, i, j)
 				}
-				if q.Below != "" && !isFullSHA(q.Below) {
+				if q.Below != "" && !conflicts.IsFullSHA(q.Below) {
 					return neededSet{}, 0, fmt.Errorf("%s[%d].questions[%d].below is not a 40-char lowercase hex commit SHA", family.name, i, j)
 				}
 			}

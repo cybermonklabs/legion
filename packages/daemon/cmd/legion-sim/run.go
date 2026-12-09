@@ -273,12 +273,7 @@ func printRun(stdout io.Writer, report sim.Report) {
 		for _, kind := range slices.Sorted(maps.Keys(report.OtherVerdictCounts)) {
 			fmt.Fprintf(stdout, "    %s: %d\n", kind, report.OtherVerdictCounts[kind])
 		}
-		for _, questions := range report.Questions {
-			fmt.Fprintf(stdout, "  %s\n", questionsLine(questions))
-			for _, line := range listingLines(questions) {
-				fmt.Fprintf(stdout, "  %s\n", line)
-			}
-		}
+		printQuestions(stdout, "  ", report.Questions)
 		for _, v := range report.EntryVerdicts {
 			fmt.Fprintf(stdout, "  %s at %s entry #%d: #%d %s %s (queue cap %d, %s mode)\n",
 				v.Repo, v.At, v.Entry, v.PullRequest, v.Head, v.Kind, v.QueueCap, v.ApprovalMode)
@@ -292,12 +287,7 @@ func printRun(stdout io.Writer, report sim.Report) {
 		}
 	}
 	if len(report.EntryVerdicts) == 0 {
-		for _, questions := range report.Questions {
-			fmt.Fprintln(stdout, questionsLine(questions))
-			for _, line := range listingLines(questions) {
-				fmt.Fprintln(stdout, line)
-			}
-		}
+		printQuestions(stdout, "", report.Questions)
 	}
 	printRuleJudgement(stdout, report.RuleJudgement)
 	fmt.Fprintln(stdout, "measures:")
@@ -305,6 +295,17 @@ func printRun(stdout io.Writer, report sim.Report) {
 		fmt.Fprintf(stdout, "  %s: mean %s, 95%% interval %s to %s, standard error %s\n",
 			measure.Measure, sim.Number(measure.Mean), sim.Number(measure.Low), sim.Number(measure.High),
 			sim.Number(measure.StandardError))
+	}
+}
+
+// printQuestions prints each repository's account of its Git questions (questionsLine) and its
+// merge list (listingLines), each line after indent.
+func printQuestions(stdout io.Writer, indent string, reports []sim.QuestionReport) {
+	for _, questions := range reports {
+		fmt.Fprintln(stdout, indent+questionsLine(questions))
+		for _, line := range listingLines(questions) {
+			fmt.Fprintln(stdout, indent+line)
+		}
 	}
 }
 

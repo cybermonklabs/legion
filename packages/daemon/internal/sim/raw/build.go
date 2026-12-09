@@ -238,7 +238,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	}
 	reach := manifest.From.Add(-time.Duration(manifest.Before)).UTC()
 	for _, entry := range manifest.Unread {
-		if factKind(entry.Kind) {
+		if window.IsFactKind(entry.Kind) {
 			continue // scoped failures are Repository.UnreadSpans
 		}
 		if listed[entry.Kind+"\x00"+entry.Subject] || historyCoversTheReach(entry, data, reach) {

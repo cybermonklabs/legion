@@ -171,11 +171,11 @@ func (f QuestionFile) check() error {
 	carried := make(map[[16]byte]struct{}, len(f.Carries))
 	for i, carry := range f.Carries {
 		switch {
-		case !fullSHA(carry.Base):
+		case !conflicts.IsFullSHA(carry.Base):
 			return fmt.Errorf("the questions file's Carries[%d].Base is no full commit SHA", i)
-		case !fullSHA(carry.From):
+		case !conflicts.IsFullSHA(carry.From):
 			return fmt.Errorf("the questions file's Carries[%d].From is no full commit SHA", i)
-		case !fullSHA(carry.To):
+		case !conflicts.IsFullSHA(carry.To):
 			return fmt.Errorf("the questions file's Carries[%d].To is no full commit SHA", i)
 		case !fresh(carried, carry.Base, carry.From, carry.To):
 			return fmt.Errorf("the questions file's Carries[%d] repeats a carry question", i)
@@ -193,7 +193,7 @@ func checkBases(field string, family []BaseQuestions) error {
 	}
 	asked := make(map[[16]byte]struct{}, count)
 	for i, base := range family {
-		if !fullSHA(base.Base) {
+		if !conflicts.IsFullSHA(base.Base) {
 			return fmt.Errorf("the questions file's %s[%d].Base is no full commit SHA", field, i)
 		}
 		for k, q := range base.Questions {
@@ -232,17 +232,17 @@ func (f AnswerFile) check(repo string) error {
 	for i, carry := range f.Carries {
 		pair := carry.Answer.Pair
 		switch {
-		case !fullSHA(carry.Base):
+		case !conflicts.IsFullSHA(carry.Base):
 			return fmt.Errorf("the answers file's Carries[%d].Base is no full commit SHA", i)
-		case !fullSHA(pair.From):
+		case !conflicts.IsFullSHA(pair.From):
 			return fmt.Errorf("the answers file's Carries[%d].Answer.pair.from is no full commit SHA", i)
-		case !fullSHA(pair.To):
+		case !conflicts.IsFullSHA(pair.To):
 			return fmt.Errorf("the answers file's Carries[%d].Answer.pair.to is no full commit SHA", i)
 		case !fresh(carried, carry.Base, pair.From, pair.To):
 			return fmt.Errorf("the answers file's Carries[%d] repeats a carry question", i)
 		}
 		for k, merge := range carry.Answer.ConflictMerges {
-			if !fullSHA(merge) {
+			if !conflicts.IsFullSHA(merge) {
 				return fmt.Errorf("the answers file's Carries[%d].Answer.conflict_merges[%d] is no full commit SHA", i, k)
 			}
 		}
@@ -258,7 +258,7 @@ func checkAnswers(field string, family []BaseAnswer) error {
 	for i, conflict := range family {
 		q := conflict.Answer.Question
 		switch bad := badCommit(q); {
-		case !fullSHA(conflict.Base):
+		case !conflicts.IsFullSHA(conflict.Base):
 			return fmt.Errorf("the answers file's %s[%d].Base is no full commit SHA", field, i)
 		case bad != "":
 			return fmt.Errorf("the answers file's %s[%d].Answer.question.%s is no full commit SHA", field, i, bad)
@@ -276,27 +276,14 @@ func checkAnswers(field string, family []BaseAnswer) error {
 // may be empty: nothing stands below Head.
 func badCommit(q Question) string {
 	switch {
-	case q.Below != "" && !fullSHA(q.Below):
+	case q.Below != "" && !conflicts.IsFullSHA(q.Below):
 		return "below"
-	case !fullSHA(q.Head):
+	case !conflicts.IsFullSHA(q.Head):
 		return "head"
-	case !fullSHA(q.Protected):
+	case !conflicts.IsFullSHA(q.Protected):
 		return "protected"
 	}
 	return ""
-}
-
-// fullSHA reports whether s is a full commit SHA: 40 lowercase hex digits.
-func fullSHA(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := range len(s) {
-		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // fresh adds the key of parts to seen and reports whether seen lacked it. The key is the first

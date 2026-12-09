@@ -73,7 +73,7 @@ func listingOf(t *testing.T, r *Rule, in bridge.SnapshotInput, e bridge.Evaluati
 // repository's merge list.
 func listingWith(t *testing.T, r *Rule, in bridge.SnapshotInput, e bridge.Evaluation, record *window.Repository, entry sim.QueueEntry) sim.ListingReport {
 	t.Helper()
-	r.list(ruleInput(in, e, nil), record, []sim.QueueEntry{entry}, ruleNow)
+	r.list(newScene(ruleInput(in, e, nil)), record, []sim.QueueEntry{entry}, ruleNow)
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
@@ -326,7 +326,7 @@ func TestListedMergesPastTheirBoundRefuseTheRun(t *testing.T) {
 		answerAt("parent", "head1", bridge.VerdictClean), answerAt("squash", "head1", bridge.VerdictChangeConflictsBase),
 		answerAt("parent", "head2", bridge.VerdictClean), answerAt("squash", "head2", bridge.VerdictChangeConflictsBase),
 	})
-	r.list(ruleInput(in, judgedBy(t, in, 0, nil), nil), mergeRecord(3, "ACME-3"), []sim.QueueEntry{mergeEntry(3, "ACME-3")}, ruleNow)
+	r.list(newScene(ruleInput(in, judgedBy(t, in, 0, nil), nil)), mergeRecord(3, "ACME-3"), []sim.QueueEntry{mergeEntry(3, "ACME-3")}, ruleNow)
 	for _, text := range []string{"listed merges reached their bound of 1", "acme/rules", momentText(ruleNow), "drops none"} {
 		if r.err == nil || !strings.Contains(r.err.Error(), text) {
 			t.Fatalf("listing past the bound: %v; want a refusal naming %q", r.err, text)
@@ -518,7 +518,7 @@ func TestTheListerAsksTheListingQuestionsOfACapturedClone(t *testing.T) {
 	record := mergeRecord(2, "ACME-2")
 	onCommits(record, base, conflicting)
 	for range 2 {
-		r.list(ruleInput(in, bridge.Evaluation{}, nil), record, []sim.QueueEntry{mergeEntry(2, "ACME-2")}, ruleNow)
+		r.list(newScene(ruleInput(in, bridge.Evaluation{}, nil)), record, []sim.QueueEntry{mergeEntry(2, "ACME-2")}, ruleNow)
 		if r.err != nil {
 			t.Fatal(r.err)
 		}

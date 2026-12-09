@@ -670,7 +670,7 @@ func provedClean(w window.Window, bases *baseIndexes, iss *window.Issue, move wi
 	read := &iss.Timeline.MergeStateReads[at]
 	name := cmp.Or(read.Repo, iss.Repo)
 	repo := w.Repositories[name]
-	pull := pullNumbered(repo, read.PullRequest)
+	pull := repo.PullNumbered(read.PullRequest)
 	head := cmp.Or(read.HeadSHA, read.RecordedHead)
 	if head == "" && pull != nil {
 		head = pull.HeadAt(read.At)
@@ -688,20 +688,6 @@ func provedClean(w window.Window, bases *baseIndexes, iss *window.Issue, move wi
 	}
 	conflict, reason := gitVerdict(w, index, pull, head, base)
 	return !conflict && reason == ""
-}
-
-// pullNumbered is the first pull request with that number in the repository. A run's own lookup
-// reads it the same way (run.pullsByNumber). It is nil where the repository holds none.
-func pullNumbered(repo *window.Repository, number int) *window.PullRequest {
-	if repo == nil {
-		return nil
-	}
-	for at := range repo.PullRequests {
-		if repo.PullRequests[at].Number == number {
-			return &repo.PullRequests[at]
-		}
-	}
-	return nil
 }
 
 // issueLoops is the conflict loops of one issue's record: for each backward move a conflict

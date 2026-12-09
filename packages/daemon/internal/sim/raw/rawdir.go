@@ -302,12 +302,12 @@ func readRawDir(dir string) (*rawDirData, error) {
 	}
 	for i, record := range manifest.Recorded {
 		if (record.Repo == "") == (record.Owner == "") || record.From.IsZero() || record.To.IsZero() || record.To.Before(record.From) ||
-			(!factKind(record.Kind) && record.Kind != "audit") {
+			(!window.IsFactKind(record.Kind) && record.Kind != "audit") {
 			return nil, fmt.Errorf("raw.json recorded entry %d has invalid scope, kind or interval", i+1)
 		}
 	}
 	for i, unread := range manifest.Unread {
-		if !factKind(unread.Kind) {
+		if !window.IsFactKind(unread.Kind) {
 			continue
 		}
 		repo, owner, _ := unreadScope(unread)
@@ -345,7 +345,7 @@ func readRawDir(dir string) (*rawDirData, error) {
 		}
 	}
 	for _, unread := range manifest.Unread {
-		if repo, _, _ := unreadScope(unread); factKind(unread.Kind) && repo != "" {
+		if repo, _, _ := unreadScope(unread); window.IsFactKind(unread.Kind) && repo != "" {
 			data.repo(repo) // keep a wholly refused repository's named fact gaps
 		}
 	}

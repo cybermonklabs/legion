@@ -170,33 +170,14 @@ type RuleReport struct {
 	Known    map[Cause][]RuleBreak
 }
 
-// Add merges other's counts and violations into r (the replay adds one report per moment).
-func (r *RuleReport) Add(other RuleReport) {
-	if r.Checked == nil {
-		r.Checked = map[string]int{}
-	}
-	if r.Unjudged == nil {
-		r.Unjudged = map[Unjudged]int{}
-	}
-	if r.Known == nil {
-		r.Known = map[Cause][]RuleBreak{}
-	}
-	for key, n := range other.Checked {
-		r.Checked[key] += n
-	}
-	for gap, n := range other.Unjudged {
-		r.Unjudged[gap] += n
-	}
-	r.Breaks = append(r.Breaks, other.Breaks...)
-	for cause, breaks := range other.Known {
-		r.Known[cause] = append(r.Known[cause], breaks...)
-	}
-}
-
 // CheckRules checks in's evaluation against every predicate of rules_checks.go, each evaluated where
 // the moment's facts allow, and names R5's and R9's facts the record does not hold as gaps.
 func CheckRules(in RuleInput) RuleReport {
-	s := newScene(in)
+	return checkScene(newScene(in))
+}
+
+// checkScene is CheckRules over the scene newScene built of its input.
+func checkScene(s *scene) RuleReport {
 	s.unrecorded()
 	s.holdersReady()
 	s.holdersHigher()
@@ -547,16 +528,6 @@ func (t tri) or(u tri) tri {
 		return no
 	}
 	return maybe
-}
-
-// firstGap is the first gap of gaps that is not "".
-func firstGap(gaps ...string) string {
-	for _, gap := range gaps {
-		if gap != "" {
-			return gap
-		}
-	}
-	return ""
 }
 
 // short is a commit's first seven characters, as a line names it.

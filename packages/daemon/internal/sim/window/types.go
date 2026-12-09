@@ -518,6 +518,32 @@ type RecordedFact struct {
 	To   time.Time `json:"to"`
 }
 
+// The fact kinds a collection records of a repository.
+const (
+	FactDraft              = "draft"
+	FactHead               = "head"
+	FactBase               = "base"
+	FactStack              = "stack"
+	FactChecks             = "checks"
+	FactStatuses           = "statuses"
+	FactRequiredChecks     = "required-checks"
+	FactReviewerPermission = "reviewer-permission"
+)
+
+// PullFactKinds are the kinds a pull request's GraphQL facts give, in their recorded order.
+func PullFactKinds() []string {
+	return []string{FactDraft, FactHead, FactBase, FactStack}
+}
+
+// IsFactKind says whether kind is one of the fact kinds a collection records.
+func IsFactKind(kind string) bool {
+	switch kind {
+	case FactDraft, FactHead, FactBase, FactStack, FactChecks, FactStatuses, FactRequiredChecks, FactReviewerPermission:
+		return true
+	}
+	return false
+}
+
 // UnreadSpan names a fact that cannot be supplied on [From, To).
 // Subject is a pull request (#number), branch or reviewer; "" means every subject.
 // A zero endpoint extends to that end of the window.

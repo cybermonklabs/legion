@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -218,13 +217,8 @@ func (c *collection) readLinked(ctx context.Context) error {
 	return c.readIssues(ctx, reads)
 }
 
-// pullLink is a link to a GitHub pull request, as an issue's external_links name one: the
-// repository and the number.
-var pullLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/pull/([0-9]+)/?$`)
-
 // linkedRepos is each repository, in lower case, a pull request the event's external_links name
-// is of: the payload member the window's reader reads an issue's links from, each link a URL or
-// an object holding one.
+// is of: the payload member the window's reader reads an issue's links from (raw.PullRequestLinks).
 func linkedRepos(event json.RawMessage) []string {
 	var named struct {
 		Payload struct {
@@ -235,20 +229,8 @@ func linkedRepos(event json.RawMessage) []string {
 		return nil
 	}
 	var repos []string
-	for _, link := range named.Payload.ExternalLinks {
-		var target string
-		if json.Unmarshal(link, &target) != nil {
-			var object struct {
-				URL string `json:"url"`
-			}
-			if json.Unmarshal(link, &object) != nil {
-				continue
-			}
-			target = object.URL
-		}
-		if match := pullLink.FindStringSubmatch(target); match != nil {
-			repos = append(repos, strings.ToLower(match[1]))
-		}
+	for repo := range raw.PullRequestLinks(named.Payload.ExternalLinks) {
+		repos = append(repos, strings.ToLower(repo))
 	}
 	return repos
 }

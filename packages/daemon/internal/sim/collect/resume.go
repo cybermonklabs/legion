@@ -154,24 +154,12 @@ func (m marker) differences(held marker, refresh bool) []string {
 	named("after", time.Duration(held.After), time.Duration(m.After))
 	named("parts", held.Parts, m.Parts)
 	named("skipRepositories", held.SkipRepositories, m.SkipRepositories)
-	var lacking []string
-	for _, clone := range held.Clones {
-		if !slices.Contains(m.Clones, clone) {
-			lacking = append(lacking, clone)
-		}
-	}
-	if len(lacking) > 0 {
+	if lacking := absentFrom(held.Clones, m.Clones); len(lacking) > 0 {
 		differ = append(differ, fmt.Sprintf("clones (the directory was collected with a clone of %s, and this "+
 			"collection was given none of it; it holds %v, and this collection %v)",
 			strings.Join(lacking, ", "), held.Clones, m.Clones))
 	}
-	var ungranted []string
-	for _, owner := range held.AdminGrants {
-		if !slices.Contains(m.AdminGrants, owner) {
-			ungranted = append(ungranted, owner)
-		}
-	}
-	if len(ungranted) > 0 {
+	if ungranted := absentFrom(held.AdminGrants, m.AdminGrants); len(ungranted) > 0 {
 		differ = append(differ, fmt.Sprintf("adminGrants (the directory was collected with the admin read grant of %s, "+
 			"and this collection was given none of it; it holds %v, and this collection %v)",
 			strings.Join(ungranted, ", "), held.AdminGrants, m.AdminGrants))
@@ -188,6 +176,17 @@ func (m marker) differences(held marker, refresh bool) []string {
 		named("manifests", held.Manifests, m.Manifests)
 	}
 	return differ
+}
+
+// absentFrom is each of held that now does not hold, in held's order, nil where now holds them all.
+func absentFrom(held, now []string) []string {
+	var absent []string
+	for _, value := range held {
+		if !slices.Contains(now, value) {
+			absent = append(absent, value)
+		}
+	}
+	return absent
 }
 
 // earlier is what a collection before this one left in the output directory: every input file it

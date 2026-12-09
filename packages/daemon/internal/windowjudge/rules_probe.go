@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	bridge "github.com/sjawhar/envoy/mergewindowreplay"
@@ -133,7 +132,7 @@ func probeOrder(evaluate func(bridge.SnapshotInput, bridge.Answers) (bridge.Eval
 
 // heldBy is whether verdict v holds its pull request for pull request q.
 func heldBy(v bridge.PullRequestVerdict, q int) bool {
-	return v.Kind == bridge.Held && slices.ContainsFunc(v.Holders, func(h bridge.Holder) bool { return h.Number == q })
+	return v.Kind == bridge.Held && namesHolder(v, q)
 }
 
 // probeSnapshot is probe/rank, read completely at probeNow, with #1 of a and #2 of b, each at its own

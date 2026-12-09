@@ -303,9 +303,9 @@ func (r *Rule) evaluate(in bridge.SnapshotInput, at time.Time, place momentPlace
 // the facts only the record holds at at (recordFacts), the repository's cap and the evaluator's
 // rank as the probe found it; at the repository's first judged moment it judges the cap's tail
 // trim too (initialTailTrim). fresh says at is an instant of the repository not judged before,
-// and place where it stands among the repository's steps. It answers the moment as it judged it,
-// which the merge lister reads at an entry step (list).
-func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answers, at time.Time, fresh bool, place momentPlace) RuleInput {
+// and place where it stands among the repository's steps. It answers the scene of the moment as it
+// judged it, which the merge lister reads at an entry step (list).
+func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answers, at time.Time, fresh bool, place momentPlace) *scene {
 	j := r.judged
 	_, judgedBefore := j.last[in.Repo]
 	j.judgements++
@@ -331,12 +331,13 @@ func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers 
 	if !judgedBefore {
 		r.count(initialTailTrim(input))
 	}
-	r.count(CheckRules(input))
+	s := newScene(input)
+	r.count(checkScene(s))
 	if r.err == nil {
 		r.count(judgedAgainOnRecovery(j.gave[in.Repo], input))
 	}
 	j.gave[in.Repo] = GaveWay(input)
-	return input
+	return s
 }
 
 // initialTailTrim (R26): the cap's one removal of the queue's tail, which the replay applies once,
@@ -394,9 +395,7 @@ func (r *Rule) RuleJudgement() *sim.RuleJudgement {
 		return nil
 	}
 	out := &sim.RuleJudgement{
-		Base: sim.RankBase{
-			CrossProject: r.base.CrossProject, BoardFirst: r.base.BoardFirst, TieBreak: r.base.TieBreak, BlockedBy: r.base.BlockedBy,
-		},
+		Base:    sim.RankBase(r.base),
 		OneRank: r.base.OneRank(), FullConformance: r.base.OneRank(),
 		Caps:    []sim.QueueCapSetting{},
 		Moments: j.moments, Between: j.between, AfterSteps: j.after, Judgements: j.judgements,

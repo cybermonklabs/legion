@@ -32,7 +32,7 @@ const branchNotProtected = "Branch not protected"
 // protection GitHub answers 404 "Branch not protected" of is none; any other refusal of it is
 // held as that branch's refusal. A snapshot the collection before this one wrote whole is taken.
 func (c *collection) readRules(ctx context.Context, r *repoReads) error {
-	scope := window.UnreadableInput{Repo: r.name, Kind: kindRequiredChecks}
+	scope := window.UnreadableInput{Repo: r.name, Kind: window.FactRequiredChecks}
 	// The read of the snapshot stands for the earlier entries of the kind, a want of the admin
 	// grant among them: a resume given the grant names what this read leaves unread alone.
 	c.triedIn(scope)
@@ -94,7 +94,7 @@ func (c *collection) readRules(ctx context.Context, r *repoReads) error {
 // each for every branch, and each branch's classic protection, for that branch. A snapshot taken
 // from the collection before this one names them as the one written did.
 func (c *collection) rulesUnread(r *repoReads) {
-	scope := window.UnreadableInput{Repo: r.name, Kind: kindRequiredChecks, Reason: ReasonRefused}
+	scope := window.UnreadableInput{Repo: r.name, Kind: window.FactRequiredChecks, Reason: ReasonRefused}
 	for _, refused := range []struct{ what, text string }{
 		{"rulesets", r.rules.RulesetsRefusal}, {"organization rulesets", r.rules.OrganizationRulesetsRefusal},
 	} {
@@ -120,7 +120,8 @@ const ReasonRefused = "refused"
 // from the repository or the organization its source names, in the order of their ids: a tag
 // ruleset too, which requires no context of a branch. A ruleset GitHub refuses is held as a refusal
 // of the snapshot, an organization's apart, and so is one of a target the reconstruction does not
-// read, which the snapshot cannot hold.
+// read, which the snapshot cannot hold. An organization's ruleset is read once a collection for
+// every repository of the owner (readOrg).
 func (c *collection) readRulesets(ctx context.Context, r *repoReads, pages []json.RawMessage, snapshot *raw.RawRules) error {
 	type listed struct {
 		id     int64
@@ -155,17 +156,17 @@ func (c *collection) readRulesets(ctx context.Context, r *repoReads, pages []jso
 	admin := grant{owner: r.owner, admin: true}
 	for _, set := range sets {
 		id := strconv.FormatInt(set.id, 10)
-		var page *url.URL
+		var body json.RawMessage
+		var err error
 		switch set.source {
 		case "Repository":
-			page = c.repository(r.name).JoinPath("rulesets", id)
+			body, _, err = c.github.readAs(ctx, admin, c.repository(r.name).JoinPath("rulesets", id))
 		case "Organization":
-			page = c.github.api.JoinPath("orgs", cmp.Or(set.from, r.owner), "rulesets", id)
+			body, err = c.readOrgAs(ctx, admin, c.github.api.JoinPath("orgs", cmp.Or(set.from, r.owner), "rulesets", id))
 		default:
 			orgRefused = append(orgRefused, fmt.Sprintf("ruleset %s of the source %q is not read", id, set.source))
 			continue
 		}
-		body, _, err := c.github.readAs(ctx, admin, page)
 		reason, detail, failed := readFailure(err)
 		switch {
 		case failed && set.source == "Organization":
@@ -234,7 +235,7 @@ func (c *collection) baseBranches(r *repoReads) []string {
 		}
 	}
 	delete(branches, "")
-	return slices.Sorted(maps.Keys(branches))
+	return sortedKeys(branches)
 }
 
 // orgGrants is what a collection read of an owner's organization for the grants of each of its
@@ -254,7 +255,7 @@ type orgGrants struct {
 // is left out and held as a refusal of its own. A snapshot the collection before this one wrote
 // whole is taken.
 func (c *collection) readGrants(ctx context.Context, r *repoReads) error {
-	scope := window.UnreadableInput{Repo: r.name, Kind: kindReviewerPermission}
+	scope := window.UnreadableInput{Repo: r.name, Kind: window.FactReviewerPermission}
 	// The read of the snapshot stands for the earlier entries of the kind, a want of the admin
 	// grant among them.
 	c.triedIn(scope)
@@ -272,15 +273,7 @@ func (c *collection) readGrants(ctx context.Context, r *repoReads) error {
 	}
 	admin := grant{owner: r.owner, admin: true}
 	snapshot := raw.RawGrants{ReadAt: c.github.clock().UTC(), Refusals: map[string]string{}}
-	// refused holds the refusal of a piece under key, and answers any other error.
-	refused := func(key string, err error) error {
-		reason, detail, failed := readFailure(err)
-		if !failed {
-			return fmt.Errorf("collect: the grants of %s, %s: %w", r.name, key, err)
-		}
-		snapshot.Refusals[key] = refusalText(reason, detail)
-		return nil
-	}
+	refused := refusalInto(snapshot.Refusals, "the grants of "+r.name)
 	collaborators := c.repository(r.name).JoinPath("collaborators")
 	collaborators.RawQuery = url.Values{"affiliation": {"direct"}, "per_page": {strconv.Itoa(pageSize)}}.Encode()
 	var direct []struct {
@@ -328,7 +321,7 @@ func (c *collection) readGrants(ctx context.Context, r *repoReads) error {
 // names them as the one written did.
 func (c *collection) grantsUnread(r *repoReads) {
 	for _, key := range sortedKeys(r.grants.Unread) {
-		c.cannotReadIn(window.UnreadableInput{Repo: r.name, Kind: kindReviewerPermission, Reason: ReasonRefused,
+		c.cannotReadIn(window.UnreadableInput{Repo: r.name, Kind: window.FactReviewerPermission, Reason: ReasonRefused,
 			Detail: key + ": " + r.grants.Unread[key]})
 	}
 }
@@ -345,10 +338,11 @@ type grantTeam struct {
 
 // readTeams reads the repository's teams, each team's parent chain up to a team with none, read
 // whole where the repository's listing does not hold it (with no permission of its own on the
-// repository), and the members of each, in the order of their slugs. A refused piece is handed to
-// refused: the listing as "teams", which answers no team, the read of a team's parent as
-// team:<child>:parent, which leaves the chain above it out, and the members of a team as
-// team:<slug>:members, which leave them out.
+// repository), and the members of each, in the order of their slugs. A team's parent and members
+// are the organization's, read once a collection for every repository of the owner (readOrg). A
+// refused piece is handed to refused: the listing as "teams", which answers no team, the read of a
+// team's parent as team:<child>:parent, which leaves the chain above it out, and the members of a
+// team as team:<slug>:members, which leave them out.
 func (c *collection) readTeams(ctx context.Context, r *repoReads, refused func(string, error) error) ([]raw.RawGrantTeam, error) {
 	admin := grant{owner: r.owner, admin: true}
 	listing := c.repository(r.name).JoinPath("teams")
@@ -364,7 +358,7 @@ func (c *collection) readTeams(ctx context.Context, r *repoReads, refused func(s
 		}
 		teams[team.Slug] = team
 	}
-	for pending := slices.Sorted(maps.Keys(teams)); len(pending) > 0; pending = pending[1:] {
+	for pending := sortedKeys(teams); len(pending) > 0; pending = pending[1:] {
 		team := teams[pending[0]]
 		if team.Parent == nil || team.Parent.Slug == "" {
 			continue
@@ -373,7 +367,7 @@ func (c *collection) readTeams(ctx context.Context, r *repoReads, refused func(s
 			continue
 		}
 		var parent grantTeam
-		body, _, err := c.github.readAs(ctx, admin, c.github.api.JoinPath("orgs", r.owner, "teams", team.Parent.Slug))
+		body, err := c.readOrgAs(ctx, admin, c.github.api.JoinPath("orgs", r.owner, "teams", team.Parent.Slug))
 		if err == nil && (json.Unmarshal(body, &parent) != nil || parent.Slug == "") {
 			err = &unreadableAnswer{what: "GitHub's answer of the team " + team.Parent.Slug + " names no slug"}
 		}
@@ -388,7 +382,7 @@ func (c *collection) readTeams(ctx context.Context, r *repoReads, refused func(s
 		pending = append(pending, parent.Slug)
 	}
 	kept := make([]raw.RawGrantTeam, 0, len(teams))
-	for _, slug := range slices.Sorted(maps.Keys(teams)) {
+	for _, slug := range sortedKeys(teams) {
 		team := teams[slug]
 		held := raw.RawGrantTeam{Slug: slug, Permission: team.Permission, Parent: json.RawMessage("null")}
 		if team.Parent != nil && team.Parent.Slug != "" {
@@ -396,13 +390,19 @@ func (c *collection) readTeams(ctx context.Context, r *repoReads, refused func(s
 		}
 		members := c.github.api.JoinPath("orgs", r.owner, "teams", slug, "members")
 		members.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
-		var logins []grantLogin
-		if err := c.readList(ctx, admin, members, &logins); err != nil {
+		body, err := c.readOrg(admin, members, func() (json.RawMessage, error) {
+			var logins []grantLogin
+			if err := c.readList(ctx, admin, members, &logins); err != nil {
+				return nil, err
+			}
+			return json.Marshal(orEmpty(logins))
+		})
+		if err != nil {
 			if err := refused("team:"+slug+":members", err); err != nil {
 				return nil, err
 			}
-		} else if held.Members, err = json.Marshal(orEmpty(logins)); err != nil {
-			return nil, err
+		} else {
+			held.Members = body
 		}
 		kept = append(kept, held)
 	}
@@ -412,6 +412,55 @@ func (c *collection) readTeams(ctx context.Context, r *repoReads, refused func(s
 // grantLogin is an account of a listing, by its login alone.
 type grantLogin struct {
 	Login string `json:"login"`
+}
+
+// refusalInto is a refused callback of the reads of what: it holds the refusal of a piece under
+// its key in refusals, and answers any other error.
+func refusalInto(refusals map[string]string, what string) func(key string, err error) error {
+	return func(key string, err error) error {
+		reason, detail, failed := readFailure(err)
+		if !failed {
+			return fmt.Errorf("collect: %s, %s: %w", what, key, err)
+		}
+		refusals[key] = refusalText(reason, detail)
+		return nil
+	}
+}
+
+// orgPlace is a place of an organization that the admin grant of owner reads.
+type orgPlace struct{ owner, place string }
+
+// orgAnswer is GitHub's answer of an organization's place, or its refusal of the read.
+type orgAnswer struct {
+	body json.RawMessage
+	err  error
+}
+
+// readOrg is read's answer of place, a place of an organization that g, an owner's admin grant,
+// reads the same for each repository of the owner: it is read once a collection, and each later
+// read of it answers the body, or the refusal, the first read gave. An error that ends the
+// collection, which no refusal is (readFailure), is never kept.
+func (c *collection) readOrg(g grant, place *url.URL, read func() (json.RawMessage, error)) (json.RawMessage, error) {
+	key := orgPlace{owner: g.owner, place: place.String()}
+	if held, ok := c.orgReads[key]; ok {
+		return held.body, held.err
+	}
+	body, err := read()
+	if _, _, failed := readFailure(err); err == nil || failed {
+		if c.orgReads == nil {
+			c.orgReads = map[orgPlace]orgAnswer{}
+		}
+		c.orgReads[key] = orgAnswer{body: body, err: err}
+	}
+	return body, err
+}
+
+// readOrgAs is the answer of page, a place of an organization read with g (readOrg).
+func (c *collection) readOrgAs(ctx context.Context, g grant, page *url.URL) (json.RawMessage, error) {
+	return c.readOrg(g, page, func() (json.RawMessage, error) {
+		body, _, err := c.github.readAs(ctx, g, page)
+		return body, err
+	})
 }
 
 // readOrgGrants is what the collection reads of the owner's organization for its repositories'
@@ -424,14 +473,7 @@ func (c *collection) readOrgGrants(ctx context.Context, owner string) (*orgGrant
 	}
 	admin := grant{owner: owner, admin: true}
 	org := &orgGrants{members: map[string]json.RawMessage{}, refusals: map[string]string{}}
-	refused := func(key string, err error) error {
-		reason, detail, failed := readFailure(err)
-		if !failed {
-			return fmt.Errorf("collect: the organization %s, %s: %w", owner, key, err)
-		}
-		org.refusals[key] = refusalText(reason, detail)
-		return nil
-	}
+	refused := refusalInto(org.refusals, "the organization "+owner)
 	body, _, err := c.github.readAs(ctx, admin, c.github.api.JoinPath("orgs", owner))
 	var base struct {
 		Permission string `json:"default_repository_permission"`
@@ -605,7 +647,7 @@ func (c *collection) readAudits(ctx context.Context) error {
 	for _, r := range c.repos {
 		owners[r.owner] = append(owners[r.owner], r)
 	}
-	for _, owner := range slices.Sorted(maps.Keys(owners)) {
+	for _, owner := range sortedKeys(owners) {
 		scope := window.UnreadableInput{Owner: owner, Kind: kindAudit}
 		if _, held := c.github.admin[owner]; !held {
 			scope.Reason, scope.Detail = ReasonNoAdminGrant, noAdminGrant(owner)
@@ -643,7 +685,7 @@ func (c *collection) readAudits(ctx context.Context) error {
 			// Every reconstruction of the owner's repositories undoes the log's entries, so a
 			// family the collection could not read leaves both of them unread.
 			for _, r := range owners[owner] {
-				for _, kind := range []string{kindRequiredChecks, kindReviewerPermission} {
+				for _, kind := range []string{window.FactRequiredChecks, window.FactReviewerPermission} {
 					c.cannotReadIn(window.UnreadableInput{Repo: r.name, Kind: kind, Reason: "audit-unread",
 						Detail: "the audit log of " + owner + " was not read in full: the families " + strings.Join(unread, ", ")})
 				}
@@ -657,10 +699,10 @@ func (c *collection) readAudits(ctx context.Context) error {
 		c.record(raw.RawRecorded{Owner: owner, Kind: kindAudit, From: c.cfg.From.UTC(), To: to.UTC(), Families: families})
 		for _, r := range owners[owner] {
 			if r.rules != nil {
-				c.recordRepo(r, kindRequiredChecks)
+				c.recordRepo(r, window.FactRequiredChecks)
 			}
 			if r.grants != nil {
-				c.recordRepo(r, kindReviewerPermission)
+				c.recordRepo(r, window.FactReviewerPermission)
 			}
 		}
 	}

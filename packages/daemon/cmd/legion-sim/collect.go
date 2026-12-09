@@ -219,30 +219,7 @@ func readRepoPaths(flag, what string, values []string) (map[string]string, error
 // broker releases the token of one owner a run, so a window whose pull requests lie in the
 // repositories of several owners takes a flag an owner. It prints no variable's value.
 func readGitHubTokens(values []string) (map[string]string, error) {
-	tokens := make(map[string]string, len(values))
-	for _, value := range values {
-		owner, name, found := strings.Cut(value, "=")
-		if !found {
-			owner, name = "", value
-		}
-		if (found && owner == "") || name == "" {
-			return nil, usageError{fmt.Errorf("--github-token-env %q is no <owner>=<VARIABLE> and no <VARIABLE>", value)}
-		}
-		named := "every owner no other names"
-		if owner != "" {
-			named = owner
-		}
-		if _, taken := tokens[owner]; taken {
-			return nil, usageError{fmt.Errorf("--github-token-env names two variables for %s", named)}
-		}
-		token := os.Getenv(name)
-		if token == "" {
-			return nil, fmt.Errorf("the environment variable %s, which --github-token-env names for %s, holds no GitHub token",
-				name, named)
-		}
-		tokens[owner] = token
-	}
-	return tokens, nil
+	return readTokenFlags("--github-token-env", true, values)
 }
 
 // readGitHubAdminTokens is the admin read token of each owner the --github-admin-token-env flags
@@ -252,19 +229,37 @@ func readGitHubAdminTokens(values []string) (map[string]string, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
+	return readTokenFlags("--github-admin-token-env", false, values)
+}
+
+// readTokenFlags is the token of each owner the values of flag name, by owner: <owner>=<VARIABLE>,
+// and, where bare holds, a bare <VARIABLE> the token of every owner no other value names, which the
+// empty owner holds. It prints no variable's value.
+func readTokenFlags(flag string, bare bool, values []string) (map[string]string, error) {
+	shape := "<owner>=<VARIABLE>"
+	if bare {
+		shape += " and no <VARIABLE>"
+	}
 	tokens := make(map[string]string, len(values))
 	for _, value := range values {
 		owner, name, found := strings.Cut(value, "=")
-		if !found || owner == "" || name == "" {
-			return nil, usageError{fmt.Errorf("--github-admin-token-env %q is no <owner>=<VARIABLE>", value)}
+		if !found && bare {
+			owner, name = "", value
+		}
+		if ((found || !bare) && owner == "") || name == "" {
+			return nil, usageError{fmt.Errorf("%s %q is no %s", flag, value, shape)}
+		}
+		named := "every owner no other names"
+		if owner != "" {
+			named = owner
 		}
 		if _, taken := tokens[owner]; taken {
-			return nil, usageError{fmt.Errorf("--github-admin-token-env names two variables for %s", owner)}
+			return nil, usageError{fmt.Errorf("%s names two variables for %s", flag, named)}
 		}
 		token := os.Getenv(name)
 		if token == "" {
-			return nil, fmt.Errorf("the environment variable %s, which --github-admin-token-env names for %s, holds no "+
-				"GitHub token", name, owner)
+			return nil, fmt.Errorf("the environment variable %s, which %s names for %s, holds no GitHub token",
+				name, flag, named)
 		}
 		tokens[owner] = token
 	}
@@ -467,10 +462,7 @@ func printSpending(out io.Writer, spending []collect.GitHubSpend) {
 		if spent.Resource != "" && spent.Resource != spent.Kind {
 			kind += " (" + spent.Resource + ")"
 		}
-		units := "requests"
-		if spent.Kind == collect.SpendGraphQL {
-			units = "points"
-		}
+		units := collect.UnitsOf(spent.Kind)
 		if spent.Limit <= 0 || spent.Reset.IsZero() {
 			fmt.Fprintf(out, "GitHub reads, %s with %s: %d requests; GitHub named no rate limit of them\n",
 				kind, spent.Grant, spent.Requests)

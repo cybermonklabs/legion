@@ -496,14 +496,6 @@ func decodeRecorded(body []byte, into any) error {
 	return nil
 }
 
-func factKind(kind string) bool {
-	switch kind {
-	case "draft", "head", "base", "stack", "checks", "statuses", "required-checks", "reviewer-permission":
-		return true
-	}
-	return false
-}
-
 func permissionRefusal(unread map[string]string, login string) string {
 	var reasons []string
 	for _, key := range slices.Sorted(maps.Keys(unread)) {

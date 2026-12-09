@@ -250,25 +250,6 @@ func TestUnrecordedFactsOfR5AndR9AreGapsAtEveryMomentNeverChecks(t *testing.T) {
 	}
 }
 
-func TestRuleReportAddMergesEachMoment(t *testing.T) {
-	t.Parallel()
-	gap := Unjudged{Rule: "R3", Predicate: "holdersReady", Reason: gapChecks}
-	first := RuleBreak{Rule: "R3", Predicate: "holdersHigher", Pull: 2, Holder: 1}
-	second := RuleBreak{Rule: "R26", Predicate: "capByRank", Pull: 1, Holder: 2}
-	each := RuleReport{
-		Checked:  map[string]int{"R3 holdersHigher": 2},
-		Unjudged: map[Unjudged]int{gap: 1},
-		Breaks:   []RuleBreak{first},
-		Known:    map[Cause][]RuleBreak{CausePriorityFirst: {second}},
-	}
-	var total RuleReport
-	total.Add(each)
-	total.Add(each)
-	if total.Checked["R3 holdersHigher"] != 4 || total.Unjudged[gap] != 2 || len(total.Breaks) != 2 || len(total.Known[CausePriorityFirst]) != 2 {
-		t.Errorf("two moments merged into %+v", total)
-	}
-}
-
 func TestGaveWayNamesEachVerdictThatGivesWay(t *testing.T) {
 	t.Parallel()
 	e := verdictsOf(verdict(1, bridge.GivesWay), verdict(2, bridge.Held, 1))

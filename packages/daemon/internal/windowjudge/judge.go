@@ -380,9 +380,9 @@ func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 				r.record(q, pulls, evaluation, missing, at)
 			}
 			if r.err == nil {
-				input := r.judgeRules(in, evaluation, answers, at, fresh, atStep)
+				s := r.judgeRules(in, evaluation, answers, at, fresh, atStep)
 				if r.err == nil && len(q.Waiting) > 0 {
-					r.list(input, q.Record, q.Waiting, at)
+					r.list(s, q.Record, q.Waiting, at)
 				}
 			}
 		}
@@ -670,7 +670,7 @@ func (b *questionBook) count(base string, planned bool, questions []bridge.Quest
 			b.listing.overlap++
 		}
 		if b.file != nil {
-			if err := b.keepConflict(base, q); err != nil {
+			if err := b.keepQuestion("conflict", &b.keptConflicts, b.bases, &b.file.Bases, base, q); err != nil {
 				return err
 			}
 		}
@@ -717,22 +717,23 @@ func insert(set map[[16]byte]struct{}, capped *bool, key [16]byte) bool {
 	return true
 }
 
-// keepConflict adds q, listed at base for the first time, to the recorded file.
-func (b *questionBook) keepConflict(base string, q bridge.Question) error {
-	if b.keptConflicts >= recordBound {
-		return b.pastRecordBound("conflict")
+// keepQuestion adds q, listed at base for the first time, to family, the recorded file's questions
+// of kind: bases is the place of each base in family, and kept how many questions family holds.
+func (b *questionBook) keepQuestion(kind string, kept *int, bases map[string]int, family *[]bridge.BaseQuestions, base string, q bridge.Question) error {
+	if *kept >= recordBound {
+		return b.pastRecordBound(kind)
 	}
 	if err := b.fileFull(); err != nil {
 		return err
 	}
-	at, held := b.bases[base]
+	at, held := bases[base]
 	if !held {
-		at = len(b.file.Bases)
-		b.bases[base] = at
-		b.file.Bases = append(b.file.Bases, bridge.BaseQuestions{Base: base})
+		at = len(*family)
+		bases[base] = at
+		*family = append(*family, bridge.BaseQuestions{Base: base})
 	}
-	b.file.Bases[at].Questions = append(b.file.Bases[at].Questions, q)
-	b.keptConflicts++
+	(*family)[at].Questions = append((*family)[at].Questions, q)
+	*kept++
 	return nil
 }
 
@@ -844,7 +845,8 @@ func classifyGaps(repo string, unreadable []window.UnreadableInput) *gaps {
 			// These legacy inputs describe queue settings. Required contexts
 			// are independently rebuilt from rules and audit history;
 			// their failures are required-checks spans, not this route's refusal.
-		case "draft", "head", "base", "stack", "checks", "statuses", "required-checks", "reviewer-permission":
+		case window.FactDraft, window.FactHead, window.FactBase, window.FactStack, window.FactChecks, window.FactStatuses,
+			window.FactRequiredChecks, window.FactReviewerPermission:
 			// Recorded-fact failures are scoped and timed in Repository.UnreadSpans.
 			// Their feed entries affect the named fact, never the whole repository.
 		case "base-branch":
@@ -1022,8 +1024,7 @@ func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, field
 			// fact entry supplies the effect; applying it here would widen a
 			// reviewer's or another pull's failure to the whole repository.
 			kind, _, _ := strings.Cut(strings.TrimPrefix(missing.Field, "unread:"), ":")
-			switch kind {
-			case "draft", "head", "base", "stack", "checks", "statuses", "required-checks", "reviewer-permission":
+			if window.IsFactKind(kind) {
 				e, known = 0, true
 			}
 		}

@@ -893,6 +893,7 @@ An Outside row is not called by any replay, or is called only to construct, vali
 | `worker.go` | `newWorker` | Outside the model | the shared worker's slots and caches; the carry comparison constructs it through `newHandler`, but compares no construction decision |
 | `worker.go` | `newHandler` | Outside the model | the HTTP routes over the shared worker |
 | `worker.go` | `handler.ServeHTTP` | Replayed | `TestWindowCarryAgreesWithTheModel`: serves the forward-merge route whose response `Client.ForwardMerges` reads |
+| `worker.go` | `IsFullSHA` | Outside the model | validation of a commit SHA of a questions or answers file (`mergewindowreplay`, `merge-window-replay`); no replay compares a refusal |
 | `worker.go` | `CheckRepo` | Outside the model | repository-name validation; no replay compares a refusal |
 | `worker.go` | `parseRepo` | Outside the model | validation of a request's repository; the carry replay's requests pass it, and no refusal is compared |
 | `worker.go` | `parseCommit` | Outside the model | validation of a commit SHA, as `parseRepo` |
@@ -1013,9 +1014,9 @@ An Outside row is not called by any replay, or is called only to construct, vali
 | `stats.go` | `keepLatest` | Outside the model | the bound of kept statistics |
 | `stats.go` | `gitSubcommand` | Outside the model | the statistics key of a git call |
 
-The table has 133 rows, one for each declaration: 4 of `batch.go`, 5 of `client.go`, 31 of `worker.go`, 34 of `method.go`, 40 of `gitrepo.go`, 4 of `origin.go`, 5 of `packs.go` and 10 of `stats.go`.
-`awk '/^func /{n++} END{print n}'` over those eight files prints 133.
-Of the rows, none is Modeled, 15 are Replayed and 118 Outside the model; none is left not classified.
+The table has 134 rows, one for each declaration: 4 of `batch.go`, 5 of `client.go`, 32 of `worker.go`, 34 of `method.go`, 40 of `gitrepo.go`, 4 of `origin.go`, 5 of `packs.go` and 10 of `stats.go`.
+`awk '/^func /{n++} END{print n}'` over those eight files prints 134.
+Of the rows, none is Modeled, 15 are Replayed and 119 Outside the model; none is left not classified.
 A Replayed row names a comparison path, not a result: no row binds anything before its run passes ("Results at this revision").
 
 ### Stack deadlock controls

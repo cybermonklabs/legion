@@ -208,6 +208,20 @@ var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][
 // A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
 var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// IsFullSHA reports whether s is a commit as shaRule reads one: 40 lowercase hex digits. It reads
+// the bytes itself, since a questions file holds millions of commits and a match costs more.
+func IsFullSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
 // The name must fit with any .git suffix it was supplied with, and callers keep that suffix as
 // supplied.

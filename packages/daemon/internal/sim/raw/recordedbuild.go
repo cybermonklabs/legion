@@ -22,33 +22,34 @@ func buildRecordedFacts(name string, r *rawRepoData, wr *window.Repository, data
 	entries, auditHeld := data.audit[owner]
 	manifest := data.manifest
 	if len(r.pullFacts) == 0 && len(r.checkRuns) == 0 && len(r.statuses) == 0 && r.rules == nil && r.grants == nil &&
-		!slices.ContainsFunc(manifest.Unread, func(unread window.UnreadableInput) bool { return factKind(unread.Kind) }) {
+		!slices.ContainsFunc(manifest.Unread, func(unread window.UnreadableInput) bool { return window.IsFactKind(unread.Kind) }) {
 		return nil
 	}
+	end := manifest.To.Add(time.Duration(manifest.After))
 	available := func(kind string) bool {
 		switch kind {
-		case "draft", "head", "base", "stack":
+		case window.FactDraft, window.FactHead, window.FactBase, window.FactStack:
 			return len(r.pullFacts) > 0
-		case "checks":
+		case window.FactChecks:
 			return len(r.checkRuns) > 0
-		case "statuses":
+		case window.FactStatuses:
 			return len(r.statuses) > 0
-		case "required-checks":
+		case window.FactRequiredChecks:
 			return r.rules != nil && auditHeld
-		case "reviewer-permission":
+		case window.FactReviewerPermission:
 			return r.grants != nil && auditHeld
 		}
 		return false
 	}
 	for _, record := range manifest.Recorded {
-		if !factKind(record.Kind) || !available(record.Kind) || !recordFor(record, name, renames) {
+		if !window.IsFactKind(record.Kind) || !available(record.Kind) || !recordFor(record.Repo, record.Owner, name, owner, renames) {
 			continue
 		}
 		to := record.To
-		if record.Kind == "required-checks" && r.rules.ReadAt.Before(to) {
+		if record.Kind == window.FactRequiredChecks && r.rules.ReadAt.Before(to) {
 			to = r.rules.ReadAt
 		}
-		if record.Kind == "reviewer-permission" && r.grants.ReadAt.Before(to) {
+		if record.Kind == window.FactReviewerPermission && r.grants.ReadAt.Before(to) {
 			to = r.grants.ReadAt
 		}
 		wr.RecordedFacts = append(wr.RecordedFacts, window.RecordedFact{Kind: record.Kind, From: record.From.UTC(), To: to.UTC()})
@@ -56,9 +57,9 @@ func buildRecordedFacts(name string, r *rawRepoData, wr *window.Repository, data
 	for i := range wr.PullRequests {
 		pull := &wr.PullRequests[i]
 		if facts, held := r.pullFacts[pull.Number]; held {
-			buildPullFacts(pull, facts, wr, manifest.To.Add(time.Duration(manifest.After)))
+			buildPullFacts(pull, facts, wr, end)
 		} else if len(r.pullFacts) > 0 {
-			for _, kind := range []string{"draft", "head", "base", "stack"} {
+			for _, kind := range window.PullFactKinds() {
 				wr.UnreadSpans = append(wr.UnreadSpans, window.UnreadSpan{Kind: kind, Subject: "#" + strconv.Itoa(pull.Number), Why: "pull facts were not read"})
 			}
 		}
@@ -71,12 +72,12 @@ func buildRecordedFacts(name string, r *rawRepoData, wr *window.Repository, data
 			if runs, held := r.checkRuns[head.SHA]; held {
 				pull.CheckRuns = append(pull.CheckRuns, runs...)
 			} else if len(r.checkRuns) > 0 {
-				unreadHead(wr, pull, head.SHA, window.UnreadSpan{Kind: "checks", Why: "check runs of head " + head.SHA + " were not read"}, manifest.To.Add(time.Duration(manifest.After)))
+				unreadHead(wr, pull, head.SHA, window.UnreadSpan{Kind: window.FactChecks, Why: "check runs of head " + head.SHA + " were not read"}, end)
 			}
 			if statuses, held := r.statuses[head.SHA]; held {
 				pull.Statuses = append(pull.Statuses, statuses...)
 			} else if len(r.statuses) > 0 {
-				unreadHead(wr, pull, head.SHA, window.UnreadSpan{Kind: "statuses", Why: "statuses of head " + head.SHA + " were not read"}, manifest.To.Add(time.Duration(manifest.After)))
+				unreadHead(wr, pull, head.SHA, window.UnreadSpan{Kind: window.FactStatuses, Why: "statuses of head " + head.SHA + " were not read"}, end)
 			}
 		}
 		slices.SortStableFunc(pull.CheckRuns, func(a, b window.HeadCheckRun) int {
@@ -87,31 +88,31 @@ func buildRecordedFacts(name string, r *rawRepoData, wr *window.Repository, data
 		})
 	}
 	if r.rules != nil && auditHeld {
-		if err := buildRequiredFacts(name, r.rules, wr, manifest, entries); err != nil {
+		if err := buildRequiredFacts(name, owner, r.rules, wr, manifest, entries); err != nil {
 			return err
 		}
 	}
 	if r.grants != nil && auditHeld {
-		if err := buildPermissionFacts(name, r.grants, wr, manifest, entries); err != nil {
+		if err := buildPermissionFacts(name, owner, r.grants, wr, manifest, entries); err != nil {
 			return err
 		}
 	}
 	for _, unread := range manifest.Unread {
-		if !factKind(unread.Kind) {
+		if !window.IsFactKind(unread.Kind) {
 			continue
 		}
 		repo, failedOwner, subject := unreadScope(unread)
-		if (repo == "" || renames.key(repo) != strings.ToLower(name)) && (failedOwner == "" || failedOwner != owner) {
+		if !recordFor(repo, failedOwner, name, owner, renames) {
 			continue
 		}
 		why := unread.Reason
 		if unread.Detail != "" {
 			why += ": " + unread.Detail
 		}
-		if (unread.Kind == "checks" || unread.Kind == "statuses" || unread.Kind == "head") && IsCommitSHA(subject) {
+		if (unread.Kind == window.FactChecks || unread.Kind == window.FactStatuses || unread.Kind == window.FactHead) && IsCommitSHA(subject) {
 			found := false
 			for i := range wr.PullRequests {
-				found = unreadHead(wr, &wr.PullRequests[i], subject, window.UnreadSpan{Kind: unread.Kind, Why: why, From: unread.From, To: unread.To}, manifest.To.Add(time.Duration(manifest.After))) || found
+				found = unreadHead(wr, &wr.PullRequests[i], subject, window.UnreadSpan{Kind: unread.Kind, Why: why, From: unread.From, To: unread.To}, end) || found
 			}
 			if !found {
 				wr.UnreadSpans = append(wr.UnreadSpans, window.UnreadSpan{Kind: unread.Kind, From: unread.From, To: unread.To, Why: "unplaced head " + subject + ": " + why})
@@ -131,9 +132,10 @@ func buildRecordedFacts(name string, r *rawRepoData, wr *window.Repository, data
 	return wr.CheckRecordedFacts()
 }
 
-func recordFor(record RawRecorded, name string, renames repoRenames) bool {
-	owner, _, _ := strings.Cut(name, "/")
-	return (record.Repo != "" && renames.key(record.Repo) == strings.ToLower(name)) || (record.Owner != "" && record.Owner == owner)
+// recordFor says whether a manifest entry of repo, or of owner, is one of repository name's, whose
+// owner is nameOwner, under the window's renames.
+func recordFor(repo, owner, name, nameOwner string, renames repoRenames) bool {
+	return (repo != "" && renames.key(repo) == strings.ToLower(name)) || (owner != "" && owner == nameOwner)
 }
 
 // unreadScope extracts an explicit scope or the repository prefix of an older
@@ -194,7 +196,7 @@ func buildPullFacts(pull *window.PullRequest, facts RawPullFacts, repo *window.R
 		repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: kind, Subject: subject, Why: why})
 	}
 	if facts.Refusal != "" {
-		for _, kind := range []string{"draft", "head", "base", "stack"} {
+		for _, kind := range window.PullFactKinds() {
 			unread(kind, facts.Refusal)
 		}
 		return
@@ -204,7 +206,7 @@ func buildPullFacts(pull *window.PullRequest, facts RawPullFacts, repo *window.R
 		pull.Base = *facts.BaseRefName
 	}
 	if pull.HeadRef == "" {
-		unread("head", "headRefName was not read")
+		unread(window.FactHead, "headRefName was not read")
 	}
 	if pull.Created.IsZero() {
 		pull.Created = facts.CreatedAt.UTC()
@@ -214,7 +216,7 @@ func buildPullFacts(pull *window.PullRequest, facts RawPullFacts, repo *window.R
 		if pull.Created.IsZero() {
 			why = "pull request creation time was not read"
 		}
-		for _, kind := range []string{"draft", "head", "base", "stack"} {
+		for _, kind := range window.PullFactKinds() {
 			unread(kind, why)
 		}
 		return
@@ -256,7 +258,7 @@ func buildPullFacts(pull *window.PullRequest, facts RawPullFacts, repo *window.R
 	pull.Bases = []window.BaseAt{{At: pull.Created, Name: initialBase}}
 	pull.Stacks = []window.StackAt{{At: pull.Created, Number: initialStack, Trunk: trunks[initialStack].BaseRefName}}
 	if initialBase == "" {
-		unread("base", "baseRefName was not read")
+		unread(window.FactBase, "baseRefName was not read")
 	}
 	for _, node := range facts.TimelineItems.Nodes {
 		switch node.Type {
@@ -273,7 +275,7 @@ func buildPullFacts(pull *window.PullRequest, facts RawPullFacts, repo *window.R
 			pull.Stacks = append(pull.Stacks, window.StackAt{At: node.CreatedAt.UTC()})
 		case "HeadRefForcePushedEvent":
 			if node.BeforeCommit == nil || node.AfterCommit == nil {
-				unread("head", "force-push beforeCommit or afterCommit was not read")
+				unread(window.FactHead, "force-push beforeCommit or afterCommit was not read")
 			}
 		}
 	}
@@ -290,14 +292,14 @@ func buildPullFacts(pull *window.PullRequest, facts RawPullFacts, repo *window.R
 			why += ": " + refusal
 		}
 		if step.At.Before(to) {
-			repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: "stack", Subject: subject, From: step.At, To: to, Why: why})
+			repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: window.FactStack, Subject: subject, From: step.At, To: to, Why: why})
 		}
 	}
 	buildForcePushes(pull, facts.TimelineItems.Nodes)
 	if len(pull.Heads) == 0 {
-		unread("head", "no pushed head was read")
+		unread(window.FactHead, "no pushed head was read")
 	} else if pull.Created.Before(pull.Heads[0].At) {
-		repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: "head", Subject: subject,
+		repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: window.FactHead, Subject: subject,
 			From: pull.Created, To: pull.Heads[0].At, Why: "no head was read before the first recorded push"})
 	}
 	slices.SortFunc(pull.BaseChanges, time.Time.Compare)
@@ -371,7 +373,7 @@ func auditThrough(entries []recon.AuditEntry, to time.Time) []recon.AuditEntry {
 	return entries[:sort.Search(len(entries), func(i int) bool { return entries[i].At.After(to) })]
 }
 
-func buildPermissionFacts(name string, facts *GrantsFacts, repo *window.Repository, manifest RawManifest, entries []recon.AuditEntry) error {
+func buildPermissionFacts(name, owner string, facts *GrantsFacts, repo *window.Repository, manifest RawManifest, entries []recon.AuditEntry) error {
 	in := facts.Input
 	in.Repository, in.From, in.To = name, manifest.From.UTC(), facts.ReadAt.UTC()
 	in.Audit = auditThrough(entries, in.To)
@@ -384,7 +386,6 @@ func buildPermissionFacts(name string, facts *GrantsFacts, repo *window.Reposito
 	}
 	slices.Sort(in.Logins)
 	in.Logins = slices.Compact(in.Logins)
-	owner, _, _ := strings.Cut(name, "/")
 	coverage := auditCoverage(manifest, owner, in.To, "repo", "team", "org", "integration_installation")
 	humanRefusal := permissionRefusal(facts.Unread, "")
 	botRefusal := permissionRefusal(facts.Unread, "[bot]")
@@ -396,7 +397,7 @@ func buildPermissionFacts(name string, facts *GrantsFacts, repo *window.Reposito
 		}
 		why = cmp.Or(coverage, why)
 		if why != "" {
-			repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: "reviewer-permission", Subject: login, From: in.From, To: in.To, Why: why})
+			repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: window.FactReviewerPermission, Subject: login, From: in.From, To: in.To, Why: why})
 		} else {
 			readable = append(readable, login)
 		}
@@ -409,11 +410,11 @@ func buildPermissionFacts(name string, facts *GrantsFacts, repo *window.Reposito
 	for _, span := range result.Spans {
 		repo.Permissions = append(repo.Permissions, window.PermissionSpan{Login: span.Login, From: span.From, To: span.To, Level: span.Level})
 	}
-	appendReconUnread(repo, "reviewer-permission", result.Unread)
+	appendReconUnread(repo, window.FactReviewerPermission, result.Unread)
 	return nil
 }
 
-func buildRequiredFacts(name string, facts *RulesFacts, repo *window.Repository, manifest RawManifest, entries []recon.AuditEntry) error {
+func buildRequiredFacts(name, owner string, facts *RulesFacts, repo *window.Repository, manifest RawManifest, entries []recon.AuditEntry) error {
 	branches := make(map[string]bool)
 	for _, pull := range repo.PullRequests {
 		if pull.Base != "" {
@@ -430,7 +431,6 @@ func buildRequiredFacts(name string, facts *RulesFacts, repo *window.Repository,
 			branches[group.Base] = true
 		}
 	}
-	owner, _, _ := strings.Cut(name, "/")
 	coverage := auditCoverage(manifest, owner, facts.ReadAt, "repository_ruleset", "protected_branch")
 	for _, branch := range slices.Sorted(maps.Keys(branches)) {
 		contexts, held := facts.Contexts[branch]
@@ -440,7 +440,7 @@ func buildRequiredFacts(name string, facts *RulesFacts, repo *window.Repository,
 		}
 		if why != "" {
 			repo.RequiredChecks = append(repo.RequiredChecks, window.RequiredChecksAt{Branch: branch, From: manifest.From})
-			repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: "required-checks", Subject: branch, From: manifest.From, To: facts.ReadAt, Why: why})
+			repo.UnreadSpans = append(repo.UnreadSpans, window.UnreadSpan{Kind: window.FactRequiredChecks, Subject: branch, From: manifest.From, To: facts.ReadAt, Why: why})
 			continue
 		}
 		result, err := recon.RequiredChecks(recon.RequiredChecksInput{Repository: name, RepositoryID: facts.RepositoryID, Branch: branch,
@@ -452,7 +452,7 @@ func buildRequiredFacts(name string, facts *RulesFacts, repo *window.Repository,
 		for _, step := range result.Steps {
 			repo.RequiredChecks = append(repo.RequiredChecks, window.RequiredChecksAt{Branch: branch, From: step.From, Contexts: step.Contexts, Read: step.Read})
 		}
-		appendReconUnread(repo, "required-checks", result.Unread)
+		appendReconUnread(repo, window.FactRequiredChecks, result.Unread)
 	}
 	return nil
 }

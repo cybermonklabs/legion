@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // fullCommit is a full commit SHA whose every digit is d.
@@ -165,7 +167,7 @@ func TestQuestionFileHoldsTheReaderKeysAndOnlyCommits(t *testing.T) {
 				walk(at+"[]", value)
 			}
 		case string:
-			if !fullSHA(v) && !(v == "" && at == ".Bases[].Questions[].below") && !(v == "acme/repo" && at == ".Repo") {
+			if !conflicts.IsFullSHA(v) && !(v == "" && at == ".Bases[].Questions[].below") && !(v == "acme/repo" && at == ".Repo") {
 				t.Errorf("the questions file holds %q at %s", v, at)
 			}
 		default:
@@ -400,12 +402,12 @@ func TestListingHoldsOnlyCommits(t *testing.T) {
 		t.Fatalf("the written Listing holds %d bases; want 2: %s", len(parsed.Listing), data)
 	}
 	for _, base := range parsed.Listing {
-		if len(base) != 2 || !fullSHA(base["Base"].(string)) {
+		if len(base) != 2 || !conflicts.IsFullSHA(base["Base"].(string)) {
 			t.Errorf("a Listing entry holds %v; want its Base and Questions alone", base)
 		}
 		for _, q := range base["Questions"].([]any) {
 			question := q.(map[string]any)
-			if len(question) != 3 || question["below"] != "" || !fullSHA(question["head"].(string)) || question["head"] != question["protected"] {
+			if len(question) != 3 || question["below"] != "" || !conflicts.IsFullSHA(question["head"].(string)) || question["head"] != question["protected"] {
 				t.Errorf("a Listing question holds %v; want an empty below and one head, protected by itself", question)
 			}
 		}

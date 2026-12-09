@@ -293,7 +293,7 @@ func TestTheWalkHoldsNoBodyOfTheAnswersItReads(t *testing.T) {
 		end:   at(t, "2001-03-06T00:00:00Z"),
 		files: map[string]string{},
 	}
-	reader, err := newGitHubReader(cfg, &c.counts.GitHubReads, &c.mu)
+	reader, err := newGitHubReader(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

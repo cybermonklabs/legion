@@ -4,13 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,12 +70,12 @@ func (e *BudgetStop) Error() string {
 	return fmt.Sprintf("collect: stopped before a %s request of the %s: this collection has spent %d of the %d %s an hour of "+
 		"GitHub's %s limit until %s, and the next request would take %d more, past the half (%d) a collection spends of "+
 		"a limit in one hour; every finished file stays, and --resume after %s carries the collection on",
-		e.Kind, e.Grant, e.Spent, e.Limit, unitsOf(e.Kind), cmp.Or(e.Resource, e.Kind), stamp(e.Reset), e.Next, e.Limit/2,
+		e.Kind, e.Grant, e.Spent, e.Limit, UnitsOf(e.Kind), cmp.Or(e.Resource, e.Kind), stamp(e.Reset), e.Next, e.Limit/2,
 		stamp(e.Reset))
 }
 
-// unitsOf is what one kind's limit counts.
-func unitsOf(kind string) string {
+// UnitsOf is what one kind's limit counts.
+func UnitsOf(kind string) string {
 	if kind == SpendGraphQL {
 		return "points"
 	}
@@ -278,16 +274,9 @@ func (b *githubBudget) spendingLocked() []GitHubSpend {
 	return spent
 }
 
-// load takes the windows of the record the collection before this one left in dir, each by the
+// load takes the windows of content, the record the collection before this one left, each by the
 // grant and kind that name it: a grant no token of this collection carries is left out.
-func (b *githubBudget) load(dir string) error {
-	content, err := os.ReadFile(filepath.Join(dir, collectBudgetFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("collect: read %s of the collection before this one: %w", collectBudgetFile, err)
-	}
+func (b *githubBudget) load(content []byte) error {
 	var record budgetRecord
 	if err := json.Unmarshal(content, &record); err != nil {
 		return fmt.Errorf("collect: read %s of the collection before this one: %w", collectBudgetFile, err)

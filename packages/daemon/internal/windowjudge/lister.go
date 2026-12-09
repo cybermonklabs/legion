@@ -1,6 +1,7 @@
 package windowjudge
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -87,8 +88,8 @@ type listedPair struct {
 	squash, parent string
 }
 
-// list reads the merge list at one entry step of a repository: input is the step's moment as the
-// rule judge judged it (judgeRules), record the repository's record, waiting the pull requests that
+// list reads the merge list at one entry step of a repository: s is the step's moment as the rule
+// judge judged it (judgeRules), record the repository's record, waiting the pull requests that
 // ask to enter its queue there, and at the step's moment. Each waiting pull request M whose
 // recorded stay ended in a merge makes a pair with each other pull request H of the snapshot. In
 // this order, the pair is:
@@ -116,14 +117,14 @@ type listedPair struct {
 // asked of the repository's source of Git answers once for each base, through the memo the
 // entry-base questions read (gitReader.ask), which answers a question asked before. A run lists at
 // most listedBound merges: one more sets r.err, which refuses the run rather than drop it.
-func (r *Rule) list(input RuleInput, record *window.Repository, waiting []sim.QueueEntry, at time.Time) {
-	repo := input.Snapshot.Repo
+func (r *Rule) list(s *scene, record *window.Repository, waiting []sim.QueueEntry, at time.Time) {
+	repo := s.in.Snapshot.Repo
 	book := r.books[repo]
 	if book == nil {
 		return
 	}
 	l := &book.listing
-	var s *scene
+	var recorded map[int]*window.PullRequest
 	var pairs []listedPair
 	var bases []string
 	byBase := map[string][]bridge.Question{}
@@ -132,11 +133,11 @@ func (r *Rule) list(input RuleInput, record *window.Repository, waiting []sim.Qu
 		if !entry.RecordedMerged {
 			continue
 		}
-		if s == nil {
-			s = newScene(input)
+		if recorded == nil {
+			recorded = recordedPulls(record)
 		}
 		m := entry.PullRequest
-		pull := recordedPull(record, m)
+		pull := recorded[m]
 		squash, merged := squashOf(pull), mergedAt(pull)
 		parent := ""
 		if squash != "" {
@@ -154,7 +155,7 @@ func (r *Rule) list(input RuleInput, record *window.Repository, waiting []sim.Qu
 				continue
 			}
 			l.considered++
-			if headMerged := mergedAt(recordedPull(record, h)); !headMerged.IsZero() {
+			if headMerged := mergedAt(recorded[h]); !headMerged.IsZero() {
 				if merged.IsZero() {
 					l.unjudge(listNoMergeTime)
 					continue
@@ -217,7 +218,7 @@ func (r *Rule) list(input RuleInput, record *window.Repository, waiting []sim.Qu
 	if len(pairs) == 0 {
 		return
 	}
-	unknown := r.gaps[repo].answers(input.Snapshot.PullRequests)
+	unknown := r.gaps[repo].answers(s.in.Snapshot.PullRequests)
 	reader := r.readers[repo]
 	if reader != nil {
 		for _, base := range bases {
@@ -230,7 +231,7 @@ func (r *Rule) list(input RuleInput, record *window.Repository, waiting []sim.Qu
 	for _, p := range pairs {
 		before, beforeGap := listingVerdict(reader, unknown, p.parent, p.q)
 		after, afterGap := listingVerdict(reader, unknown, p.squash, p.q)
-		if gap := firstGap(beforeGap, afterGap); gap != "" {
+		if gap := cmp.Or(beforeGap, afterGap); gap != "" {
 			l.unjudge(gap)
 			continue
 		}
@@ -247,7 +248,7 @@ func (r *Rule) list(input RuleInput, record *window.Repository, waiting []sim.Qu
 				listedBound, repo, at.UTC().Format(time.RFC3339Nano))
 			return
 		}
-		l.merges = append(l.merges, s.listedMerge(input.Evaluation, p.entry, p.h, at, p.merged, p.squash, p.parent))
+		l.merges = append(l.merges, s.listedMerge(s.in.Evaluation, p.entry, p.h, at, p.merged, p.squash, p.parent))
 	}
 }
 
@@ -307,17 +308,19 @@ func (r *Rule) listedMerges() int {
 	return listed
 }
 
-// recordedPull is pull request n of record, nil where record holds none.
-func recordedPull(record *window.Repository, n int) *window.PullRequest {
+// recordedPulls is each pull request of record by number, the first where record repeats a number,
+// and none for no record.
+func recordedPulls(record *window.Repository) map[int]*window.PullRequest {
 	if record == nil {
-		return nil
+		return map[int]*window.PullRequest{}
 	}
+	pulls := make(map[int]*window.PullRequest, len(record.PullRequests))
 	for i := range record.PullRequests {
-		if record.PullRequests[i].Number == n {
-			return &record.PullRequests[i]
+		if _, held := pulls[record.PullRequests[i].Number]; !held {
+			pulls[record.PullRequests[i].Number] = &record.PullRequests[i]
 		}
 	}
-	return nil
+	return pulls
 }
 
 // squashOf is the squash commit of pull's recorded merge: its merge commit where the record shows
@@ -437,7 +440,10 @@ func (b *questionBook) countListing(base string, q bridge.Question) error {
 			l.overlap++
 		}
 		if b.file != nil {
-			if err := b.keepListing(base, q); err != nil {
+			if l.bases == nil {
+				l.bases = make(map[string]int)
+			}
+			if err := b.keepQuestion("listing", &l.kept, l.bases, &b.file.Listing, base, q); err != nil {
 				return err
 			}
 		}
@@ -446,29 +452,6 @@ func (b *questionBook) countListing(base string, q bridge.Question) error {
 		return fmt.Errorf("the distinct listing questions of %s passed the %d keys a count holds, so its questions file would lose some",
 			b.file.Repo, distinctBound)
 	}
-	return nil
-}
-
-// keepListing adds q, listed at base for the first time, to the recorded file's Listing.
-func (b *questionBook) keepListing(base string, q bridge.Question) error {
-	l := &b.listing
-	if l.kept >= recordBound {
-		return b.pastRecordBound("listing")
-	}
-	if err := b.fileFull(); err != nil {
-		return err
-	}
-	if l.bases == nil {
-		l.bases = make(map[string]int)
-	}
-	at, held := l.bases[base]
-	if !held {
-		at = len(b.file.Listing)
-		l.bases[base] = at
-		b.file.Listing = append(b.file.Listing, bridge.BaseQuestions{Base: base})
-	}
-	b.file.Listing[at].Questions = append(b.file.Listing[at].Questions, q)
-	l.kept++
 	return nil
 }
 

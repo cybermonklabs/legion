@@ -81,12 +81,12 @@ func TestCollectedRecordedFactsBuild(t *testing.T) {
 		t.Fatal("the other project's linked issue was not read")
 	}
 	if !slices.ContainsFunc(repo.UnreadSpans, func(v window.UnreadSpan) bool {
-		return v.Kind == kindStack && v.Subject == "#10" && strings.Contains(v.Why, "stack 8")
+		return v.Kind == window.FactStack && v.Subject == "#10" && strings.Contains(v.Why, "stack 8")
 	}) {
 		t.Errorf("unread historical stack: %+v", repo.UnreadSpans)
 	}
 	if !slices.ContainsFunc(collected.Unread, func(v window.UnreadableInput) bool {
-		return v.Repo == "acme/repo-1" && v.Kind == kindChecks && v.Subject == fixtureForcedHead && strings.Contains(v.Detail, "#10") && v.Reason == "http-500"
+		return v.Repo == "acme/repo-1" && v.Kind == window.FactChecks && v.Subject == fixtureForcedHead && strings.Contains(v.Detail, "#10") && v.Reason == "http-500"
 	}) {
 		t.Errorf("failed head scope: %+v", collected.Unread)
 	}
@@ -115,7 +115,7 @@ func TestCollectedRecordedFactsBuild(t *testing.T) {
 		t.Errorf("audit interval/families: %+v", manifest.Recorded)
 	}
 	if !slices.ContainsFunc(repo.UnreadSpans, func(v window.UnreadSpan) bool {
-		return v.Kind == kindRequiredChecks && v.Subject == "release" && strings.Contains(v.Why, "403")
+		return v.Kind == window.FactRequiredChecks && v.Subject == "release" && strings.Contains(v.Why, "403")
 	}) {
 		t.Errorf("refused classic protection: %+v", repo.UnreadSpans)
 	}
@@ -155,11 +155,11 @@ func TestAdminRefusalsAreScopedUnreadEntries(t *testing.T) {
 	}
 	for _, want := range []struct{ repo, owner, kind, subject, reason, detail string }{
 		{owner: "acme", kind: kindAudit, subject: "team", reason: "http-403", detail: "synthetic audit refusal"},
-		{repo: "acme/repo-1", kind: kindRequiredChecks, reason: "audit-unread", detail: "team"},
-		{repo: "acme/repo-1", kind: kindReviewerPermission, reason: "audit-unread", detail: "team"},
-		{repo: "acme/repo-1", kind: kindReviewerPermission, reason: ReasonRefused, detail: "installations: 403"},
-		{repo: "acme/repo-1", kind: kindRequiredChecks, reason: ReasonRefused, detail: "organization rulesets: ruleset 3: 403"},
-		{repo: "acme/repo-1", kind: kindRequiredChecks, subject: "release", reason: ReasonRefused, detail: "classic protection: 403"},
+		{repo: "acme/repo-1", kind: window.FactRequiredChecks, reason: "audit-unread", detail: "team"},
+		{repo: "acme/repo-1", kind: window.FactReviewerPermission, reason: "audit-unread", detail: "team"},
+		{repo: "acme/repo-1", kind: window.FactReviewerPermission, reason: ReasonRefused, detail: "installations: 403"},
+		{repo: "acme/repo-1", kind: window.FactRequiredChecks, reason: ReasonRefused, detail: "organization rulesets: ruleset 3: 403"},
+		{repo: "acme/repo-1", kind: window.FactRequiredChecks, subject: "release", reason: ReasonRefused, detail: "classic protection: 403"},
 	} {
 		if !slices.ContainsFunc(got.Unread, func(v window.UnreadableInput) bool {
 			return v.Repo == want.repo && v.Owner == want.owner && v.Kind == want.kind && v.Subject == want.subject &&
@@ -172,7 +172,7 @@ func TestAdminRefusalsAreScopedUnreadEntries(t *testing.T) {
 		t.Error("an audit log with a refused family was written as a read")
 	}
 	if slices.ContainsFunc(got.Recorded, func(v raw.RawRecorded) bool {
-		return v.Kind == kindAudit || v.Kind == kindRequiredChecks || v.Kind == kindReviewerPermission
+		return v.Kind == kindAudit || v.Kind == window.FactRequiredChecks || v.Kind == window.FactReviewerPermission
 	}) {
 		t.Errorf("recorded a reconstruction without its audit log: %+v", got.Recorded)
 	}
@@ -204,7 +204,7 @@ func TestAnAdminGrantGivenOnResumeClearsItsWant(t *testing.T) {
 	if slices.ContainsFunc(manifest.Unread, wanting) || slices.ContainsFunc(got.Unread, wanting) {
 		t.Errorf("the resume given the grant still names its want: %+v", manifest.Unread)
 	}
-	for _, kind := range []string{kindAudit, kindRequiredChecks, kindReviewerPermission} {
+	for _, kind := range []string{kindAudit, window.FactRequiredChecks, window.FactReviewerPermission} {
 		if !slices.ContainsFunc(manifest.Recorded, func(v raw.RawRecorded) bool { return v.Kind == kind }) {
 			t.Errorf("the resume given the grant recorded no %s: %+v", kind, manifest.Recorded)
 		}
@@ -237,9 +237,8 @@ func TestAGraphQLRateLimitAnswerIsWaitedOutAndSentAgain(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	reads, readsMu := 0, sync.Mutex{}
 	reader, err := newGitHubReader(Config{GitHubAPI: server.URL, GitHubTokens: map[string]string{"acme": "synthetic-token"},
-		Stderr: io.Discard}, &reads, &readsMu)
+		Stderr: io.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,9 +283,8 @@ func TestOnlyBranchNotProtectedReadsAsNoProtection(t *testing.T) {
 				fmt.Fprint(w, row.body)
 			}))
 			t.Cleanup(server.Close)
-			reads, mu := 0, sync.Mutex{}
 			reader, err := newGitHubReader(Config{GitHubAPI: server.URL, GitHubTokens: map[string]string{"acme": "synthetic-token"},
-				GitHubAdminTokens: map[string]string{"acme": fixtureAdminToken}, Stderr: io.Discard}, &reads, &mu)
+				GitHubAdminTokens: map[string]string{"acme": fixtureAdminToken}, Stderr: io.Discard})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -316,7 +314,7 @@ func TestCollectionWithoutAdminGrantSendsNoAdminRead(t *testing.T) {
 			t.Errorf("admin read without grant: %+v", sent)
 		}
 	}
-	for _, kind := range []string{kindRequiredChecks, kindReviewerPermission, kindAudit} {
+	for _, kind := range []string{window.FactRequiredChecks, window.FactReviewerPermission, kindAudit} {
 		if !slices.ContainsFunc(got.Unread, func(v window.UnreadableInput) bool {
 			return v.Kind == kind && v.Reason == ReasonNoAdminGrant && (v.Repo == "acme/repo-1" || v.Owner == "acme")
 		}) {
@@ -341,7 +339,7 @@ func TestGraphQLErrorsAreNamedReadFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, kind := range pullFactKinds {
+			for _, kind := range window.PullFactKinds() {
 				if !slices.ContainsFunc(got.Unread, func(v window.UnreadableInput) bool {
 					return v.Repo == "acme/repo-1" && v.Subject == "#20" && v.Kind == kind && v.Reason == "graphql-error"
 				}) {
@@ -368,7 +366,7 @@ func TestOrganizationRulesetRefusalStaysUnread(t *testing.T) {
 	}
 	repo := built.Repositories["acme/repo-1"]
 	if !slices.ContainsFunc(repo.UnreadSpans, func(v window.UnreadSpan) bool {
-		return v.Kind == kindRequiredChecks && strings.Contains(v.Why, "ruleset 3") && strings.Contains(v.Why, "403")
+		return v.Kind == window.FactRequiredChecks && strings.Contains(v.Why, "ruleset 3") && strings.Contains(v.Why, "403")
 	}) {
 		t.Errorf("organization refusal: %+v", repo.UnreadSpans)
 	}
@@ -381,8 +379,7 @@ func TestMutationAndSubscriptionBodiesAreRefusedBeforeARequest(t *testing.T) {
 	var served int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served++; fmt.Fprint(w, `{"data":{}}`) }))
 	t.Cleanup(server.Close)
-	reads, mu := 0, sync.Mutex{}
-	reader, err := newGitHubReader(Config{GitHubAPI: server.URL, GitHubTokens: map[string]string{"acme": "synthetic-token"}}, &reads, &mu)
+	reader, err := newGitHubReader(Config{GitHubAPI: server.URL, GitHubTokens: map[string]string{"acme": "synthetic-token"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,8 +395,8 @@ func TestMutationAndSubscriptionBodiesAreRefusedBeforeARequest(t *testing.T) {
 			t.Errorf("attempted body %q: %v", body, err)
 		}
 	}
-	if served != 0 || reads != 0 {
-		t.Errorf("refused bodies sent %d requests, counted %d", served, reads)
+	if served != 0 {
+		t.Errorf("refused bodies sent %d requests", served)
 	}
 	for _, query := range []string{`query Safe { repository(owner:"mutation",name:"subscription"){name} }`, "# mutation\nquery Safe { viewer { login } }", `query Safe { field(text:"""mutation subscription""") }`} {
 		if err := queryOnly(query); err != nil {
@@ -506,11 +503,11 @@ func TestBudgetStopsBeforeUnit51AndResumeInTheNextWindowFinishes(t *testing.T) {
 func TestGraphQLProbeAndPointsStopBeforeUnit51(t *testing.T) {
 	t.Parallel()
 	f := recordedCollection(t, filepath.Join(t.TempDir(), "raw"), &recordedFixture{queryLimit: 100})
-	reads, mu := 0, sync.Mutex{}
-	reader, err := newGitHubReader(f.cfg, &reads, &mu)
+	reader, err := newGitHubReader(f.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	mark := f.github.count()
 	query := `query($owner:String!,$name:String!){rateLimit{cost remaining resetAt limit} repository(owner:$owner,name:$name){p20:pullRequest(number:20){isDraft}}}`
 	variables := map[string]any{"owner": "acme", "name": "repo-1"}
 	for range 49 {
@@ -518,43 +515,42 @@ func TestGraphQLProbeAndPointsStopBeforeUnit51(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if reads != 50 {
-		t.Fatalf("49 queries and the counted probe sent %d requests", reads)
+	if sent := f.github.count() - mark; sent != 50 {
+		t.Fatalf("49 queries and the counted probe sent %d requests", sent)
 	}
 	var stop *BudgetStop
 	if _, err := reader.query(context.Background(), "acme", query, variables); !errors.As(err, &stop) ||
 		stop.Kind != SpendGraphQL || stop.Spent != 50 || stop.Next != 1 || stop.Limit != 100 {
 		t.Fatalf("GraphQL points stop: %+v, %v", stop, err)
 	}
-	if reads != 50 {
-		t.Fatalf("sent request 51: reads=%d", reads)
+	if sent := f.github.count() - mark; sent != 50 {
+		t.Fatalf("sent request 51: reads=%d", sent)
 	}
 }
 
 func TestGraphQLUnexpectedCostStopsAndChargesTheDifference(t *testing.T) {
 	t.Parallel()
 	f := recordedCollection(t, filepath.Join(t.TempDir(), "raw"), &recordedFixture{queryLimit: 100, queryCost: 2})
-	reads, mu := 0, sync.Mutex{}
-	reader, err := newGitHubReader(f.cfg, &reads, &mu)
+	reader, err := newGitHubReader(f.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	mark := f.github.count()
 	query := `query($owner:String!,$name:String!){rateLimit{cost remaining resetAt limit} repository(owner:$owner,name:$name){p20:pullRequest(number:20){isDraft}}}`
 	_, err = reader.query(context.Background(), "acme", query, map[string]any{"owner": "acme", "name": "repo-1"})
 	var stop *BudgetStop
 	if !errors.As(err, &stop) || stop.Bound != 1 || stop.Reported != 2 || stop.Query != query || stop.Spent != 3 {
 		t.Fatalf("unexpected cost must charge the probe plus all reported points: %+v / %v", stop, err)
 	}
-	if reads != 2 {
-		t.Errorf("sent %d requests after a cost surprise, want probe plus one query", reads)
+	if sent := f.github.count() - mark; sent != 2 {
+		t.Errorf("sent %d requests after a cost surprise, want probe plus one query", sent)
 	}
 }
 
 func TestKnownTinyLimitRefusesEvenTheFirstRequest(t *testing.T) {
 	t.Parallel()
 	f := recordedCollection(t, filepath.Join(t.TempDir(), "raw"), &recordedFixture{})
-	reads, mu := 0, sync.Mutex{}
-	reader, err := newGitHubReader(f.cfg, &reads, &mu)
+	reader, err := newGitHubReader(f.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +563,7 @@ func TestKnownTinyLimitRefusesEvenTheFirstRequest(t *testing.T) {
 	if !errors.As(err, &stop) || stop.Spent != 0 || stop.Next != 1 || stop.Limit != 1 {
 		t.Fatalf("tiny-limit stop: %+v / %v", stop, err)
 	}
-	if reads != 0 || len(f.github.all()) != 0 {
+	if len(f.github.all()) != 0 {
 		t.Fatal("a request was sent although one unit exceeded the known half-limit")
 	}
 }

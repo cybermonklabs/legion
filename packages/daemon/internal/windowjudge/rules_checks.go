@@ -1,6 +1,7 @@
 package windowjudge
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -132,7 +133,7 @@ func (s *scene) judgedBelow(r ranker, members []int, n, q int) (tri, string) {
 	if a == b && a != maybe {
 		return a, ""
 	}
-	return maybe, firstGap(keepsGap, noneGap, aGap, bGap)
+	return maybe, cmp.Or(keepsGap, noneGap, aGap, bGap)
 }
 
 // holdersConflict (R3, R25; the model's holdersConflict): a holder receives a conflict from the held
@@ -331,7 +332,7 @@ func (s *scene) mustWait(r ranker, members []int, n, q int) (tri, string) {
 	if a == b && a != maybe {
 		return a, ""
 	}
-	return maybe, firstGap(keepsGap, noneGap, aGap, bGap)
+	return maybe, cmp.Or(keepsGap, noneGap, aGap, bGap)
 }
 
 // stackNeverHoldsItself (R7, R6; the model's stackNeverHoldsItself): no holder is the held pull
@@ -754,18 +755,21 @@ func (s *scene) placesBefore() capCount {
 			case !held:
 			case queuedAndRead(p.PullRequest):
 				queuedHere = true
-			case s.onItsWayIn(v.Number) || s.named(v.Number) && queuePlaceUnread(p.PullRequest):
+			case queuePlaceUnread(p.PullRequest):
 				unreadMove = true
 			}
 		}
 		free := 0
 		for _, v := range h.PullRequests {
-			if _, held := s.pulls[v.Number]; !held || s.named(v.Number) {
+			p, held := s.pulls[v.Number]
+			if !held || s.named(v.Number) {
 				// An entry of the recorded queue is counted among its entries.
 				continue
 			}
 			switch {
-			case s.onItsWayIn(v.Number):
+			case queuePlaceUnread(p.PullRequest):
+				// On its way in: its queue place was not read at its head, and the recorded queue does
+				// not name it, as after an entry the queue was not read again.
 				c.high++
 			case queuedHere:
 				c.low++
@@ -819,8 +823,8 @@ func (s *scene) capRespected() {
 	low, high := c.low, c.high
 	for _, f := range c.freed {
 		n := numbersOfKind(f.head, bridge.Free)[0]
-		fitsLow := low+f.places <= limit || low == 0
-		fitsHigh := high+f.places <= limit || high == 0
+		fitsLow := fitsCap(f.places, limit-low, limit)
+		fitsHigh := fitsCap(f.places, limit-high, limit)
 		switch {
 		case fitsHigh:
 			s.check(rule, predicate)
@@ -861,21 +865,13 @@ func (s *scene) named(n int) bool {
 	return slices.ContainsFunc(s.in.Snapshot.Queue, func(e bridge.QueueEntry) bool { return e.Number == n })
 }
 
-// onItsWayIn is whether pull request n may be in the merge queue though no read says so: its queue
-// place was not read at its head, and the recorded queue does not name it, as after an entry the
-// queue was not read again. R26 counts it among the queue's entries.
-func (s *scene) onItsWayIn(n int) bool {
-	p := s.pulls[n]
-	return !queuedAndRead(p.PullRequest) && queuePlaceUnread(p.PullRequest) && !s.named(n)
-}
-
 // staysAt is whether a pull request at h is in the merge queue, or may be: in it by a read of its queue
 // place, on its way in, or named by the recorded queue though its queue place was not read at its
 // head. h's one check stays a success for such a stay (R4), and the cap frees nobody new at it.
 func (s *scene) staysAt(h bridge.HeadVerdict) bool {
 	return slices.ContainsFunc(h.PullRequests, func(v bridge.PullRequestVerdict) bool {
 		p, held := s.pulls[v.Number]
-		return held && (queuedAndRead(p.PullRequest) || s.onItsWayIn(v.Number) || s.named(v.Number) && queuePlaceUnread(p.PullRequest))
+		return held && (queuedAndRead(p.PullRequest) || queuePlaceUnread(p.PullRequest))
 	})
 }
 
@@ -978,7 +974,7 @@ func (s *scene) capWaitsOnlyWhenFull() {
 		case high == yes && low == no:
 			return maybe, gapQueuePlace
 		}
-		return maybe, firstGap(highGap, lowGap)
+		return maybe, cmp.Or(highGap, lowGap)
 	})
 }
 
@@ -1031,14 +1027,14 @@ func (s *scene) capAhead(r ranker, xs, gs []int) (tri, string) {
 	rg, gReady, gGap := s.headReady(gs)
 	byReadiness := rx.and(rg.not())
 	same := rx.and(rg).or(rx.not().and(rg.not()))
-	above, aboveGap := maybe, firstGap(xGap, gGap)
+	above, aboveGap := maybe, cmp.Or(xGap, gGap)
 	if rx != maybe && rg != maybe {
 		above, aboveGap = s.setAbove(r, rankedBy(xs, xReady, rx), rankedBy(gs, gReady, rg))
 	}
 	if ahead := byReadiness.or(same.and(above)); ahead != maybe {
 		return ahead, ""
 	}
-	return maybe, firstGap(xGap, gGap, aboveGap)
+	return maybe, cmp.Or(xGap, gGap, aboveGap)
 }
 
 // headReady is whether a pull request of ns is ready, those that are, and the gap of the first whose

@@ -30,6 +30,7 @@ go_test(
     embed = [":mergewindowreplay"],
     deps = [
         "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
     ],
 )

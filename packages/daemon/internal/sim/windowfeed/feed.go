@@ -160,11 +160,16 @@ type repository struct {
 	record *window.Repository
 }
 
-// viewIndex is one selected repository's pull presentation order and read gaps.
+// viewIndex is one selected repository's pull presentation order and read gaps, whether any of its
+// pull requests links an issue, and the places of its unread spans by subject ("" holding the spans
+// of every subject) and of its permission spans by login, each in recorded order.
 type viewIndex struct {
-	pulls      []int
-	unreadable []window.UnreadableInput
-	branches   []string
+	pulls       []int
+	unreadable  []window.UnreadableInput
+	branches    []string
+	linked      bool
+	spans       map[string][]int
+	permissions map[string][]int
 }
 
 // New selects repositories, or all recorded repositories when names is empty. Repeated names
@@ -369,7 +374,7 @@ func (f *Feed) At(at time.Time) ([]View, error) {
 		r, index := selected.record, &f.views[i]
 		v := f.repositoryAt(i, at)
 		for _, j := range index.pulls {
-			f.appendPullAt(&v, &r.PullRequests[j], r, at, issues)
+			f.appendPullAt(&v, &r.PullRequests[j], r, index, at, issues)
 		}
 		for j := range r.MergeGroups {
 			appendGroupAt(&v, &r.MergeGroups[j], r.BaseBranch, at)
@@ -405,7 +410,7 @@ func (f *Feed) Select(repo string, at time.Time, pulls, groups []int) (View, err
 				continue
 			}
 			for ; pos < len(index.pulls) && r.PullRequests[index.pulls[pos]].Number == number; pos++ {
-				f.appendPullAt(&v, &r.PullRequests[index.pulls[pos]], r, at, issues)
+				f.appendPullAt(&v, &r.PullRequests[index.pulls[pos]], r, index, at, issues)
 			}
 		}
 	}
@@ -428,7 +433,7 @@ func (f *Feed) repositoryAt(i int, at time.Time) View {
 	r, index := selected.record, &f.views[i]
 	recorded := len(r.CompleteReads) > 0
 	v := View{Repo: selected.name, At: at.UTC(), BaseBranch: r.BaseBranch,
-		PullRequests: []PullRequest{}, MergeGroups: []MergeGroup{}, MissingAncestors: f.window.MissingAncestors, Missing: repositoryMissing(r, at, recorded)}
+		PullRequests: []PullRequest{}, MergeGroups: []MergeGroup{}, MissingAncestors: f.window.MissingAncestors, Missing: repositoryMissing(r, at, recorded, index.linked)}
 	if read, ok := r.CompleteReadAt(at); ok {
 		read = read.UTC()
 		v.CompleteRead = &read
@@ -452,7 +457,7 @@ func (f *Feed) repositoryAt(i int, at time.Time) View {
 		v.Missing = append(v.Missing, Missing{"base_sha", "base commit SHA not recorded"})
 	}
 	for _, branch := range index.branches {
-		if !r.RecordedAt("required-checks", at) {
+		if !r.RecordedAt(window.FactRequiredChecks, at) {
 			break
 		}
 		if contexts, read := r.RequiredContextsAt(branch, at); read {
@@ -462,13 +467,13 @@ func (f *Feed) repositoryAt(i int, at time.Time) View {
 			v.RequiredChecks[branch] = contexts
 		}
 	}
-	if r.RecordedAt("required-checks", at) {
+	if r.RecordedAt(window.FactRequiredChecks, at) {
 		if _, read := v.RequiredChecks[r.BaseBranch]; !read {
 			v.Missing = append(v.Missing, Missing{"required_check_contexts_course", "the default branch's required contexts were not read at this moment"})
 		}
 	}
 	for _, span := range r.UnreadSpans {
-		if spanAt(span, at) {
+		if span.Covers(at) {
 			v.Missing = append(v.Missing, unreadMissing(span))
 		}
 	}
@@ -479,12 +484,11 @@ func (f *Feed) repositoryAt(i int, at time.Time) View {
 	return v
 }
 
-func (f *Feed) appendPullAt(v *View, p *window.PullRequest, r *window.Repository, at time.Time, issues map[string]*Issue) {
+func (f *Feed) appendPullAt(v *View, p *window.PullRequest, r *window.Repository, index *viewIndex, at time.Time, issues map[string]*Issue) {
 	if !p.Created.IsZero() && p.Created.After(at) {
 		return
 	}
-	links := !slices.ContainsFunc(v.Missing, func(m Missing) bool { return m.Field == "other_project_attribution_rank" })
-	projected := f.pullAt(p, r, at, issues, links)
+	projected := f.pullAt(p, r, index, at, issues)
 	if projected.ReviewsRead && len(v.Unreadable) > 0 {
 		subject := fmt.Sprintf("%s#%d", v.Repo, p.Number)
 		if slices.ContainsFunc(v.Unreadable, func(gap window.UnreadableInput) bool {
@@ -540,18 +544,30 @@ func (f *Feed) indexViews() {
 	f.views = make([]viewIndex, len(f.repos))
 	byName := make(map[string]*viewIndex, len(f.repos))
 	for i, selected := range f.repos {
-		pulls := selected.record.PullRequests
+		r := selected.record
+		pulls := r.PullRequests
 		order := make([]int, len(pulls))
 		for j := range order {
 			order[j] = j
 		}
 		slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(pulls[a].Number, pulls[b].Number) })
 		f.views[i].pulls = order
-		for _, step := range selected.record.RequiredChecks {
+		for _, step := range r.RequiredChecks {
 			f.views[i].branches = append(f.views[i].branches, step.Branch)
 		}
 		slices.Sort(f.views[i].branches)
 		f.views[i].branches = slices.Compact(f.views[i].branches)
+		f.views[i].linked = linkedIssues(r)
+		f.views[i].spans = make(map[string][]int)
+		for j := range r.UnreadSpans {
+			subject := r.UnreadSpans[j].Subject
+			f.views[i].spans[subject] = append(f.views[i].spans[subject], j)
+		}
+		f.views[i].permissions = make(map[string][]int)
+		for j := range r.Permissions {
+			login := r.Permissions[j].Login
+			f.views[i].permissions[login] = append(f.views[i].permissions[login], j)
+		}
 		byName[selected.name] = &f.views[i]
 	}
 	for _, unread := range f.window.Unreadable {
@@ -644,10 +660,7 @@ func (f *Feed) indexMoments() {
 				add(stay.Entered)
 				add(stay.Exited)
 			}
-			key := p.Issue
-			if p.LinkedIssue != "" {
-				key = p.LinkedIssue
-			}
+			key := p.IssueKey()
 			if issues[key] {
 				continue
 			}
@@ -673,7 +686,7 @@ func (f *Feed) indexMoments() {
 	f.moments = slices.CompactFunc(moments, time.Time.Equal)
 }
 
-func (f *Feed) pullAt(p *window.PullRequest, r *window.Repository, at time.Time, issues map[string]*Issue, links bool) PullRequest {
+func (f *Feed) pullAt(p *window.PullRequest, r *window.Repository, index *viewIndex, at time.Time, issues map[string]*Issue) PullRequest {
 	out := PullRequest{Number: p.Number, HeadSHA: p.HeadAt(at), RecordedBase: p.Base,
 		Attribution: "unknown", Reviews: []window.Review{}, Runs: runsAt(p.Checks, at),
 		Queue:   Queue{Stays: []QueueStay{}},
@@ -739,7 +752,7 @@ func (f *Feed) pullAt(p *window.PullRequest, r *window.Repository, at time.Time,
 			untimedReview = true
 		}
 	}
-	if (len(out.Reviews) == 0 && !r.RecordedAt("reviewer-permission", at)) || untimedReview {
+	if (len(out.Reviews) == 0 && !r.RecordedAt(window.FactReviewerPermission, at)) || untimedReview {
 		out.Missing = append(out.Missing, Missing{"review_observations", "no observations reached or an observation lacks time; absence is not no reviews"})
 	}
 	if len(out.Runs) == 0 {
@@ -790,10 +803,7 @@ func (f *Feed) pullAt(p *window.PullRequest, r *window.Repository, at time.Time,
 	if p.OtherProject {
 		out.Attribution = "other_project"
 	}
-	key := p.Issue
-	if p.LinkedIssue != "" {
-		key = p.LinkedIssue
-	}
+	key := p.IssueKey()
 	if key != "" {
 		if out.Issue = issues[key]; out.Issue == nil {
 			out.Issue = f.issueAt(key, at)
@@ -804,7 +814,7 @@ func (f *Feed) pullAt(p *window.PullRequest, r *window.Repository, at time.Time,
 	if out.Issue == nil {
 		out.Missing = append(out.Missing, Missing{"issue_attribution_and_rank", "no recorded issue; other-project or unknown is not lowest rank"})
 	}
-	projectRecorded(&out, p, r, at, links)
+	projectRecorded(&out, p, r, index, at)
 	return out
 }
 

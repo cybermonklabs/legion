@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"maps"
 	"regexp"
 	"slices"
@@ -630,31 +631,40 @@ func readIssueExtra(raw json.RawMessage) (repo string, linked map[PullKey]bool) 
 	case p.Payload.Repo != nil:
 		repo = *p.Payload.Repo
 	}
-	for _, link := range p.Payload.ExternalLinks {
-		var url string
-		if json.Unmarshal(link, &url) != nil {
-			var obj struct {
-				URL string `json:"url"`
-			}
-			if json.Unmarshal(link, &obj) != nil {
-				continue
-			}
-			url = obj.URL
-		}
-		m := pullRequestLinkRe.FindStringSubmatch(url)
-		if m == nil {
-			continue
-		}
-		n, err := strconv.Atoi(m[2])
+	for linkRepo, number := range PullRequestLinks(p.Payload.ExternalLinks) {
+		n, err := strconv.Atoi(number)
 		if err != nil {
 			continue
 		}
 		if linked == nil {
 			linked = make(map[PullKey]bool)
 		}
-		linked[PullKey{Repo: strings.ToLower(m[1]), Number: n}] = true
+		linked[PullKey{Repo: strings.ToLower(linkRepo), Number: n}] = true
 	}
 	return repo, linked
+}
+
+// PullRequestLinks yields, in their order, each link of links, an issue's external_links, that
+// names a GitHub pull request, each link a URL or an object holding one: the repository, as the
+// link spells it, and the number's digits, which may not fit an int.
+func PullRequestLinks(links []json.RawMessage) iter.Seq2[string, string] {
+	return func(yield func(repo, number string) bool) {
+		for _, link := range links {
+			var url string
+			if json.Unmarshal(link, &url) != nil {
+				var obj struct {
+					URL string `json:"url"`
+				}
+				if json.Unmarshal(link, &obj) != nil {
+					continue
+				}
+				url = obj.URL
+			}
+			if m := pullRequestLinkRe.FindStringSubmatch(url); m != nil && !yield(m[1], m[2]) {
+				return
+			}
+		}
+	}
 }
 
 func mergerConflictPost(raw json.RawMessage) bool {

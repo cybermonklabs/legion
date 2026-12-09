@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -83,13 +82,12 @@ func TestAReadWaitsWhileTheQuotaStandsAtTheReserve(t *testing.T) {
 
 	var stderr bytes.Buffer
 	var waited []time.Duration
-	reads, mu := 0, sync.Mutex{}
 	reader, err := newGitHubReader(Config{
 		GitHubAPI:    server.URL,
 		GitHubTokens: map[string]string{"": "github-token-of-the-test"},
 		Reserve:      5,
 		Stderr:       &stderr,
-	}, &reads, &mu)
+	})
 	if err != nil {
 		t.Fatalf("newGitHubReader: %v", err)
 	}

@@ -1,6 +1,7 @@
 package windowjudge
 
 import (
+	"cmp"
 	"math"
 
 	bridge "github.com/sjawhar/envoy/mergewindowreplay"
@@ -440,7 +441,7 @@ func (s *scene) stackMates(a, b int) (tri, string) {
 		return yes, ""
 	}
 	if same, gap := s.sameStack(a, b); same != no {
-		return maybe, firstGap(gap, gapStackRead)
+		return maybe, cmp.Or(gap, gapStackRead)
 	}
 	return no, ""
 }

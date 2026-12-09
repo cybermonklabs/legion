@@ -58,7 +58,9 @@ func matchGlob(pattern, value string) bool {
 	return previous[len(value)]
 }
 
-func matchRefConditions(include, exclude []string, branch, defaultBranch string) (bool, string) {
+// matchConditions matches a condition's include and exclude patterns, each through match, and
+// refuses the first pattern match does not support, naming it a pattern of kind.
+func matchConditions(include, exclude []string, kind string, match func(pattern string) (matched, supported bool)) (bool, string) {
 	included, excluded := false, false
 	// Validate all patterns, even when another pattern has already matched.
 	for _, patterns := range []struct {
@@ -66,9 +68,9 @@ func matchRefConditions(include, exclude []string, branch, defaultBranch string)
 		exclude bool
 	}{{include, false}, {exclude, true}} {
 		for _, pattern := range patterns.values {
-			matched, supported := MatchRef(pattern, branch, defaultBranch)
+			matched, supported := match(pattern)
 			if !supported {
-				return false, "unsupported ref pattern " + pattern
+				return false, "unsupported " + kind + " pattern " + pattern
 			}
 			if patterns.exclude {
 				excluded = excluded || matched

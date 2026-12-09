@@ -223,11 +223,11 @@ type Collected struct {
 	Files                      map[string]string
 	Reused                     int
 	PeakMemory                 int64
-	// DispatchReads and GitHubReads are how many requests the collection sent each system, and
-	// GitHubSpend what it spent of each GitHub rate limit, by the token's owner and the kind of
-	// request, with the limit and the reset GitHub named.
-	DispatchReads, GitHubReads int
-	GitHubSpend                []GitHubSpend
+	// DispatchReads is how many requests the collection sent Dispatch, and GitHubSpend what it
+	// spent of each GitHub rate limit, by the token's owner and the kind of request, with the limit
+	// and the reset GitHub named.
+	DispatchReads int
+	GitHubSpend   []GitHubSpend
 	// Recorded is each recorded fact the collection read in full, as the manifest names it.
 	Recorded []raw.RawRecorded
 }
@@ -377,10 +377,13 @@ type collection struct {
 	renames      map[string]string
 	renamed      []raw.RawRenamed
 	repositories map[string]repositoryRead
-	// recorded is each recorded fact read in full (record), and orgs what the collection read of
-	// each owner's organization for its repositories' grants (readOrgGrants).
+	// recorded is each recorded fact read in full (record), orgs what the collection read of
+	// each owner's organization for its repositories' grants (readOrgGrants), and orgReads each
+	// answer of a place of an organization an owner's admin grant read for its repositories'
+	// rules and grants (readOrg).
 	recorded []raw.RawRecorded
 	orgs     map[string]*orgGrants
+	orgReads map[orgPlace]orgAnswer
 	// earlier is what the collection before this one left in the output directory, which a
 	// resume reuses (resume.go), and verdicts is git's verdict of each pair of commits this one
 	// has merged or took from the collections beside it, so a merge two readings share is made
@@ -472,15 +475,17 @@ func newCollection(cfg Config) (*collection, error) {
 		return nil, err
 	}
 	c.dispatch = newDispatchReader(cfg, &c.counts.DispatchReads, &c.mu)
-	reader, err := newGitHubReader(cfg, &c.counts.GitHubReads, &c.mu)
+	reader, err := newGitHubReader(cfg)
 	if err != nil {
 		return nil, err
 	}
 	c.github = reader
 	// A resume takes on the count of each rate limit's window the collection before it spent,
 	// so that two runs in one hour spend no more than half of a limit together.
-	if c.resumes() {
-		if err := reader.budget.load(c.in()); err != nil {
+	if content, held, err := c.readRecord(collectBudgetFile); err != nil {
+		return nil, err
+	} else if held {
+		if err := reader.budget.load(content); err != nil {
 			return nil, err
 		}
 	}

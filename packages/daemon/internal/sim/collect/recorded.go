@@ -40,22 +40,9 @@ const (
 	rateLimitSelection = `rateLimit{cost remaining resetAt limit}`
 )
 
-// The fact kinds the window records of a repository (raw.RawRecorded), and the audit kind of an
-// owner.
-const (
-	kindDraft              = "draft"
-	kindHead               = "head"
-	kindBase               = "base"
-	kindStack              = "stack"
-	kindChecks             = "checks"
-	kindStatuses           = "statuses"
-	kindRequiredChecks     = "required-checks"
-	kindReviewerPermission = "reviewer-permission"
-	kindAudit              = "audit"
-)
-
-// pullFactKinds are the kinds a pull request's GraphQL facts give.
-var pullFactKinds = []string{kindDraft, kindHead, kindBase, kindStack}
+// kindAudit is the kind of an owner's audit log, recorded beside the fact kinds the window records
+// of a repository (window.FactDraft and the others, raw.RawRecorded).
+const kindAudit = "audit"
 
 // readRecorded reads the recorded facts of the repository: each other pull request of the week
 // with its timeline (readWeek), each pull request's GraphQL facts (readPullFacts), each head's
@@ -77,7 +64,7 @@ func (c *collection) readRecorded(ctx context.Context, r *repoReads) error {
 		return err
 	}
 	if _, held := c.github.admin[r.owner]; !held {
-		for _, kind := range []string{kindRequiredChecks, kindReviewerPermission} {
+		for _, kind := range []string{window.FactRequiredChecks, window.FactReviewerPermission} {
 			c.cannotReadIn(window.UnreadableInput{Repo: r.name, Kind: kind, Reason: ReasonNoAdminGrant, Detail: noAdminGrant(r.owner)})
 		}
 		return nil
@@ -110,8 +97,8 @@ func (c *collection) recordRepo(r *repoReads, kinds ...string) {
 // recordedFacts is each kind the collection read in full, by its repository or owner and in the
 // order of the kinds, as the manifest holds them.
 func (c *collection) recordedFacts() []raw.RawRecorded {
-	order := []string{kindDraft, kindHead, kindBase, kindStack, kindChecks, kindStatuses, kindRequiredChecks,
-		kindReviewerPermission, kindAudit}
+	order := []string{window.FactDraft, window.FactHead, window.FactBase, window.FactStack, window.FactChecks, window.FactStatuses,
+		window.FactRequiredChecks, window.FactReviewerPermission, kindAudit}
 	recorded := slices.Clone(c.recorded)
 	slices.SortStableFunc(recorded, func(a, b raw.RawRecorded) int {
 		return cmp.Or(strings.Compare(cmp.Or(a.Repo, a.Owner), cmp.Or(b.Repo, b.Owner)),
@@ -265,7 +252,7 @@ func (c *collection) readPullFacts(ctx context.Context, r *repoReads) error {
 		}
 		r.facts[number] = facts
 	}
-	c.recordRepo(r, pullFactKinds...)
+	c.recordRepo(r, window.PullFactKinds()...)
 	return nil
 }
 
@@ -455,7 +442,7 @@ func (c *collection) queryPulls(ctx context.Context, r *repoReads, document stri
 
 // cannotReadPull names each kind a pull request's GraphQL facts give unread, for the reason.
 func (c *collection) cannotReadPull(r *repoReads, number int, reason, detail string) {
-	for _, kind := range pullFactKinds {
+	for _, kind := range window.PullFactKinds() {
 		c.cannotReadIn(window.UnreadableInput{Repo: r.name, Kind: kind, Subject: "#" + strconv.Itoa(number), Reason: reason,
 			Detail: detail})
 	}
@@ -463,7 +450,7 @@ func (c *collection) cannotReadPull(r *repoReads, number int, reason, detail str
 
 // triedPull is tried of each kind a pull request's GraphQL facts give.
 func (c *collection) triedPull(r *repoReads, number int) {
-	for _, kind := range pullFactKinds {
+	for _, kind := range window.PullFactKinds() {
 		c.triedIn(window.UnreadableInput{Repo: r.name, Kind: kind, Subject: "#" + strconv.Itoa(number)})
 	}
 }
@@ -476,13 +463,13 @@ func (c *collection) triedPull(r *repoReads, number int) {
 func (c *collection) readHeadResults(ctx context.Context, r *repoReads) error {
 	heads := c.headsOf(r)
 	for _, sha := range slices.Sorted(maps.Keys(heads)) {
-		for _, kind := range []string{kindChecks, kindStatuses} {
+		for _, kind := range []string{window.FactChecks, window.FactStatuses} {
 			if err := c.readHeadResult(ctx, r, sha, heads[sha], kind); err != nil {
 				return err
 			}
 		}
 	}
-	c.recordRepo(r, kindChecks, kindStatuses)
+	c.recordRepo(r, window.FactChecks, window.FactStatuses)
 	return nil
 }
 
@@ -496,6 +483,10 @@ func (c *collection) headsOf(r *repoReads) map[string][]int {
 		if raw.IsCommitSHA(sha) && !slices.Contains(heads[sha], number) {
 			heads[sha] = append(heads[sha], number)
 		}
+	}
+	reads := make(map[int][]*mergeStateRead)
+	for i := range r.reads {
+		reads[r.reads[i].number] = append(reads[r.reads[i].number], &r.reads[i])
 	}
 	for _, number := range r.factPulls() {
 		for _, event := range r.timelines[number] {
@@ -511,11 +502,9 @@ func (c *collection) headsOf(r *repoReads) map[string][]int {
 				}
 			}
 		}
-		for _, read := range r.reads {
-			if read.number == number {
-				add(read.headSHA, number)
-				add(read.recordedHead, number)
-			}
+		for _, read := range reads[number] {
+			add(read.headSHA, number)
+			add(read.recordedHead, number)
 		}
 	}
 	return heads
@@ -525,7 +514,7 @@ func (c *collection) headsOf(r *repoReads) map[string][]int {
 func (c *collection) readHeadResult(ctx context.Context, r *repoReads, sha string, pulls []int, kind string) error {
 	dir, route := raw.RawChecksDir, "check-runs"
 	query := url.Values{"per_page": {strconv.Itoa(pageSize)}}
-	if kind == kindStatuses {
+	if kind == window.FactStatuses {
 		dir, route = raw.RawStatusesDir, "statuses"
 	} else {
 		// GitHub's listing gives the latest run of each name alone unless asked for all of them,
@@ -567,7 +556,7 @@ func (c *collection) readHeadResult(ctx context.Context, r *repoReads, sha strin
 // head, status, conclusion, start and completion, and of a status its context, state and
 // creation. It refuses a page its parser refuses.
 func keptHeadPage(kind string, page []byte) (json.RawMessage, error) {
-	if kind == kindStatuses {
+	if kind == window.FactStatuses {
 		var listed []struct {
 			Context string          `json:"context"`
 			State   string          `json:"state"`

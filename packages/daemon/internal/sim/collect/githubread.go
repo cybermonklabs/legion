@@ -90,8 +90,6 @@ type githubReader struct {
 	share   *githubShare
 	budget  *githubBudget
 	probed  map[string]bool
-	reads   *int
-	mu      *sync.Mutex
 }
 
 // githubShare is what the reader keeps of its use of the quota, under mu: the moment the reserve
@@ -104,8 +102,8 @@ type githubShare struct {
 	next             time.Time
 }
 
-// newGitHubReader is the reader of the GitHub cfg names, counting its reads under mu.
-func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, error) {
+// newGitHubReader is the reader of the GitHub cfg names.
+func newGitHubReader(cfg Config) (*githubReader, error) {
 	api, err := url.Parse(strings.TrimRight(cmp.Or(cfg.GitHubAPI, DefaultGitHubAPI), "/"))
 	if err != nil || (api.Scheme != "https" && api.Scheme != "http") || api.Host == "" {
 		return nil, fmt.Errorf("collect: %q is no http or https URL of GitHub's API", cfg.GitHubAPI)
@@ -121,7 +119,6 @@ func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, err
 		api: api, graphql: graphqlEndpoint(api), tokens: maps.Clone(cfg.GitHubTokens), admin: maps.Clone(cfg.GitHubAdminTokens),
 		client: &http.Client{Timeout: time.Minute}, wait: waitOf(cfg), stderr: stderrOf(cfg), now: cfg.Now,
 		reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, budget: newBudget(cfg.GitHubTokens, cfg.GitHubAdminTokens),
-		reads: reads, mu: mu,
 	}, nil
 }
 
@@ -427,9 +424,6 @@ func (r *githubReader) get(ctx context.Context, call githubCall) ([]byte, http.H
 	if call.body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	r.mu.Lock()
-	*r.reads++
-	r.mu.Unlock()
 	response, err := r.client.Do(request)
 	if err != nil {
 		return nil, nil, fmt.Errorf("collect: %s %s: %w: %w", call.method, call.page.Path, errUnanswered, err)

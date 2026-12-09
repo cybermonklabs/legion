@@ -1,6 +1,7 @@
 package window
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"time"
@@ -73,6 +74,26 @@ func (r *Repository) BaseSHA(place int) string {
 		return ""
 	}
 	return r.BaseCommits[place].SHA
+}
+
+// PullNumbered is the first pull request with that number in the repository. A run's own lookup
+// reads it the same way (run.pullsByNumber). It is nil where the repository holds none.
+func (r *Repository) PullNumbered(number int) *PullRequest {
+	if r == nil {
+		return nil
+	}
+	for i := range r.PullRequests {
+		if r.PullRequests[i].Number == number {
+			return &r.PullRequests[i]
+		}
+	}
+	return nil
+}
+
+// IssueKey is the issue the pull request's work stands for: its linked issue, which can name any
+// read project, and its own issue where it links none.
+func (p *PullRequest) IssueKey() string {
+	return cmp.Or(p.LinkedIssue, p.Issue)
 }
 
 // PullAt is the pull request of the issue key the record shows at at: the last of its pull
@@ -170,7 +191,7 @@ func (p PullRequest) StackAt(at time.Time) (StackAt, bool) {
 // where that step and the branch's unread spans allow it.
 // The returned contexts belong to the window and must not be changed.
 func (r *Repository) RequiredContextsAt(branch string, at time.Time) ([]string, bool) {
-	if r == nil || r.UnreadAt("required-checks", branch, at) {
+	if r == nil || r.UnreadAt(FactRequiredChecks, branch, at) {
 		return nil, false
 	}
 	var found *RequiredChecksAt
@@ -188,7 +209,7 @@ func (r *Repository) RequiredContextsAt(branch string, at time.Time) ([]string, 
 
 // PermissionAt returns login's level on its half-open recorded span.
 func (r *Repository) PermissionAt(login string, at time.Time) (string, bool) {
-	if r == nil || r.UnreadAt("reviewer-permission", login, at) {
+	if r == nil || r.UnreadAt(FactReviewerPermission, login, at) {
 		return "", false
 	}
 	for _, span := range r.Permissions {
@@ -252,11 +273,16 @@ func (r *Repository) RecordedAt(kind string, at time.Time) bool {
 func (r *Repository) UnreadAt(kind, subject string, at time.Time) bool {
 	if r != nil {
 		for _, span := range r.UnreadSpans {
-			if span.Kind == kind && (span.Subject == "" || span.Subject == subject) &&
-				(span.From.IsZero() || !at.Before(span.From)) && (span.To.IsZero() || at.Before(span.To)) {
+			if span.Kind == kind && (span.Subject == "" || span.Subject == subject) && span.Covers(at) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// Covers says whether at falls inside the span's half-open interval [From, To), whose zero
+// endpoints are open.
+func (s UnreadSpan) Covers(at time.Time) bool {
+	return (s.From.IsZero() || !at.Before(s.From)) && (s.To.IsZero() || at.Before(s.To))
 }
