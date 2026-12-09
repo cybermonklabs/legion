@@ -5,6 +5,7 @@ import { DIALOG_SCOPE } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import type { InboxRoute } from "./inbox-route";
+import { useRememberedView, withRemembered } from "./remembered-view";
 
 /**
  * The Inbox as a peek over whatever page is open (LEGION-547): the same list, cards and actions
@@ -23,14 +24,17 @@ import type { InboxRoute } from "./inbox-route";
  * `aside` rather than in the window, so it is also the box the Inbox's viewport anchor is given
  * (`scroller`): without it the anchor compensates a removed row with `window.scrollBy`, which
  * moves nothing here, and the row the reader's hand is on jumps by a card's height. What the
- * reader's browser keeps - the thread order, and which bands they folded - is theirs rather than
- * the address's, so the drawer and the page agree.
+ * reader's browser keeps - the thread order, which bands they folded, and the view they last set
+ * (`remembered-view.ts`) - is theirs rather than the address's, so the drawer and the page agree.
  */
 export function InboxDrawer({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  // An empty route is the Inbox as it opens: the reader's own work, newest first, banded by
-  // priority, every thread they have not dismissed, and nothing typed in the search box.
+  // An empty route is the Inbox as it opens: the view the reader last set (`remembered-view.ts`),
+  // else their own work, newest first, banded by priority, every thread they have not dismissed,
+  // and nothing typed in the search box. The page and the drawer read one stored view, and the
+  // list writes the reader's changes to it, so a view set or cleared in either is the other's.
   const [filter, setFilter] = useState<InboxRoute>({});
+  const [remembered] = useRememberedView();
   const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
   useCloseOnNavigation(open, onClose);
 
@@ -49,7 +53,7 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
         role="dialog"
       >
         <Inbox
-          filter={filter}
+          filter={withRemembered(filter, remembered)}
           header={{ closeRef: closeButtonRef, kind: "drawer", onClose }}
           keymapScope={DIALOG_SCOPE}
           onFilterChange={setFilter}

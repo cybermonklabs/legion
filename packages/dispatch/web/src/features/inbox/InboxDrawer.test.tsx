@@ -12,6 +12,7 @@ import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
+import { userPreferenceStorageKey } from "../shell/userPreference";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 
@@ -130,6 +131,39 @@ test("picking an assignee inside the drawer lists that person there, writes noth
     getAsk.mockRestore();
     getInbox.mockRestore();
     listUsers.mockRestore();
+  }
+});
+
+test("the drawer opens on the view the reader last set, and Clear filters in it forgets that view", async () => {
+  const user = userEvent.setup();
+  const bobs = issueAsk({
+    id: "ask-bob",
+    issue: { assignee: "bob", key: "CORE-2", title: "Bob's issue" },
+    issue_key: "CORE-2",
+    question: "Bob's question?",
+  });
+  const rows = [issueAsk(), bobs];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const key = userPreferenceStorageKey("alice", "inbox.view");
+  window.localStorage.setItem(key, "?assignee=alice&assignee=bob");
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    await within(dialog).findByText("Bob's question?");
+    expect(screen.getByTestId("location").textContent).toBe("");
+
+    await user.click(within(dialog).getByRole("button", { name: "Clear filters" }));
+    await waitFor(() =>
+      expect(within(dialog).queryByText("Bob's question?")).not.toBeInTheDocument()
+    );
+    expect(window.localStorage.getItem(key)).toBe("");
+    expect(screen.getByTestId("location").textContent).toBe("");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
   }
 });
 
