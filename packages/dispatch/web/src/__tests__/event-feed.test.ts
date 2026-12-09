@@ -10,6 +10,7 @@ import {
   prependEventToLog,
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
+import { issueMapQuery } from "../api/issue-map";
 import {
   advancesIssuesQuery,
   agentMessagesQuery,
@@ -127,6 +128,7 @@ const READS = {
     key: ["references", "to", "dispatch://CORE/artifact/plan-md"],
   },
   grandparent: { key: issueQuery("CORE-00").queryKey },
+  grandparentMap: { key: issueMapQuery("CORE-00").queryKey },
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
   inboxThreads: { key: inboxThreadsQuery().queryKey },
@@ -136,6 +138,9 @@ const READS = {
   },
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
+  // The map of CORE-1's tree, which its Children tab draws above its list of children: its cards
+  // are CORE-1's children and grandchildren, so an event of one of them moves it.
+  map: { key: issueMapQuery("CORE-1").queryKey },
   message: { key: messageQuery("CORE-1", "message-1").queryKey },
   messageBlock: {
     data: { edges: [], node: { id: "message/message-0#b1", kind: "block" } },
@@ -175,6 +180,7 @@ const READS = {
   // Another issue's step records, which the Steps tab of CORE-9 reads.
   otherSteps: { key: issueStepsQuery("CORE-9").queryKey },
   parent: { key: issueQuery("CORE-0").queryKey },
+  parentMap: { key: issueMapQuery("CORE-0").queryKey },
   // CORE-1 is CORE-0's child: CORE-0's panel lists the `child_of` edge from it.
   parentPanel: {
     data: {
@@ -295,6 +301,7 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
+  unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
@@ -838,16 +845,27 @@ const rules: Record<string, Rule> = {
     refreshes: ["parent", "parentPanel"],
     spares: ["issuePanel", "detail"],
   },
-  "a claim refreshes the issue, its collaborators, its steps and its project list only": {
-    event: event("issue.claimed", {
-      claim: { actor: { id: "planner", kind: "session" }, at: "2026-10-26T00:00:00Z" },
-      key: "CORE-1",
-      reason: "claimed",
-      status: "in_progress",
-    }),
-    refreshes: ["collaborators", "detail", "log", "projectList", "steps"],
-    spares: ["summary", "pinned", "inbox", "projects", "replies", "userState"],
-  },
+  "a claim refreshes the issue, its collaborators, its steps, its project list and the maps drawing it":
+    {
+      event: event("issue.claimed", {
+        ancestors: ["CORE-0", "CORE-00"],
+        claim: { actor: { id: "planner", kind: "session" }, at: "2026-10-26T00:00:00Z" },
+        key: "CORE-1",
+        reason: "claimed",
+        status: "in_progress",
+      }),
+      refreshes: [
+        "collaborators",
+        "detail",
+        "grandparentMap",
+        "log",
+        "map",
+        "parentMap",
+        "projectList",
+        "steps",
+      ],
+      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState", "unrelatedMap"],
+    },
   "a release refreshes the issue's steps, since a role's run ended": {
     event: event("issue.released", { claim: null, key: "CORE-1" }),
     refreshes: ["detail", "steps"],
