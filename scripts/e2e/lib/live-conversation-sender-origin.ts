@@ -59,12 +59,6 @@ function pastedBlocks(tag: string): { kind: string; body: string }[] {
   ];
 }
 
-async function sendFromView(view: ConversationPage, body: string): Promise<StoredSend> {
-  const stored = await view.send(body);
-  await view.endSendWatch();
-  return stored;
-}
-
 /** Each failed native operation invalidates every report that depends on it. */
 function judged(reports: Report[], failed: (report: Report) => string | undefined): Report[] {
   for (const report of reports) {
@@ -142,7 +136,7 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     await attempt(operation, async () => {
       const body = message.body();
       if (body === "") throw new Error("No card text to paste");
-      sent.set(operation, await sendFromView(view, body));
+      sent.set(operation, await view.sendAndEndWatch(body));
       await seen("the pane's row of the person's message", (row) => exactUserText(row, body));
       await waitIdle(runtime, signal);
     });
@@ -193,28 +187,28 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     for (let index = 1; index <= count; index++) {
       await padWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
     }
-    const rows = await waitFor(
+    const { written, echoes } = await waitFor(
       "the native Claude Code padding command echoes",
       async () => {
-        const written = scope(await journal.read()).filter((row) => row.line > padFloor);
-        return written.filter((row) =>
-          messageBody(row).join("\n").includes("<command-name>/effort</command-name>")
-        ).length >= count
-          ? written
-          : undefined;
+        const written = scope(await journal.read())
+          .filter((row) => row.line > padFloor)
+          .map((row) => ({ row, words: messageBody(row).join("\n") }));
+        const echoes = written.filter(({ words }) =>
+          words.includes("<command-name>/effort</command-name>")
+        );
+        return echoes.length >= count ? { written, echoes } : undefined;
       },
       60000,
       signal
     );
-    const echoes = rows.filter((row) =>
-      messageBody(row).join("\n").includes("<command-name>/effort</command-name>")
+    const ids = new Set(echoes.map(({ row }) => text(row.uuid)));
+    const drawable = written.filter(
+      ({ row }) => ids.has(text(row.uuid)) || ids.has(text(row.parentUuid))
     );
-    const ids = new Set(echoes.map((row) => text(row.uuid)));
-    const drawable = rows.filter((row) => ids.has(text(row.uuid)) || ids.has(text(row.parentUuid)));
     padding = {
       rows: drawable.length,
-      characters: drawable.reduce((sum, row) => sum + messageBody(row).join("\n").length, 0),
-      modelCalls: rows.filter((row) => roleOf(row) === "assistant").length,
+      characters: drawable.reduce((sum, { words }) => sum + words.length, 0),
+      modelCalls: written.filter(({ row }) => roleOf(row) === "assistant").length,
     };
     if (padding.rows <= AGENT_STREAM_LIMITS.historyMessages || padding.modelCalls !== 0) {
       throw new Error(

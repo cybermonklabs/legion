@@ -33,7 +33,10 @@ const FRAMES_FILE = new URL(
   "../../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json",
   import.meta.url
 );
-const FRAMES: readonly AgentStreamFrame[] = JSON.parse(readFileSync(FRAMES_FILE, "utf8"));
+/** The committed file's bytes, read once: the row parses them, and hashes the same bytes where it
+ *  holds a host's evidence to them. */
+const FRAMES_BYTES = readFileSync(FRAMES_FILE);
+const FRAMES: readonly AgentStreamFrame[] = JSON.parse(FRAMES_BYTES.toString("utf8"));
 
 /** A runtime event's id starts with this: `AGENT_STREAM_EVENT_ID_PREFIX` in
  *  `packages/contracts/src/agent-stream.ts`. Spelled out rather than imported, since the case's
@@ -340,7 +343,7 @@ function hostFrames(): HostFrames | undefined {
     throw invalid("which names no host");
   }
   if (typeof rollout !== "string") throw invalid("which names no rollout");
-  const committed = createHash("sha256").update(readFileSync(FRAMES_FILE)).digest("hex");
+  const committed = createHash("sha256").update(FRAMES_BYTES).digest("hex");
   if (wireObject(evidence?.committedFrames)?.sha256 !== committed) {
     throw invalid(`whose host was held to other committed frames than ${FRAMES_FILE.pathname}`);
   }
@@ -410,17 +413,19 @@ function messageIds(frames: readonly AgentStreamFrame[]): string[] {
   return [...new Set(ids)].sort();
 }
 
-/** What the thread `rows` show once the page has drawn what its live socket carried: a row of
+/** What the thread `rows` show once the page has drawn what its live socket carried: one row of
  *  each of `carriedIds`, the messages the transport carried, and of no other, every fold open, no
  *  body still waiting for its parse, and two reads a poll apart agreeing. The ids are what the
- *  page took, never what it should show: a page that draws no row of a message it took, or a row
- *  of one no frame carried, leaves in doubt what it took, which is no proof and ends the row. */
+ *  page took, never what it should show: a page that draws no row of a message it took, two rows
+ *  of one, or a row of one no frame carried, leaves in doubt what it took, which is no proof and
+ *  ends the row. */
 async function settledThread(
   rows: Locator,
   carriedIds: readonly string[],
   when: string
 ): Promise<ShownRow[]> {
-  const drawnIds = async () => [...new Set(await rowIds(rows))].sort();
+  // Every row's id as drawn, so a message drawn twice is two ids against its one.
+  const drawnIds = async () => (await rowIds(rows)).sort();
   const undrawn = `invalid proof, ${when}: the rows are not one of each message the page took`;
   await expect.poll(drawnIds, { message: undrawn }).toEqual(carriedIds);
   await openFolds(rows, `${when}: the thread`);

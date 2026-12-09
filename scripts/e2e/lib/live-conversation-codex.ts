@@ -74,7 +74,7 @@ function payloadIdOf(row: Fields): string {
 }
 
 /** A `UserMessage` the rollout records as completed, or undefined for any other line. */
-function userMessageOf(row: Fields): Fields | undefined {
+export function userMessageOf(row: Fields): Fields | undefined {
   const payload = fields(row.payload);
   const item = fields(payload.item);
   return row.type === "event_msg" &&

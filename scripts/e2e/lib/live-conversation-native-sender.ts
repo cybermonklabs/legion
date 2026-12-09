@@ -2,11 +2,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report } from "./live-conversation-check";
-import { type CodexDelivery, cardCase, personCase } from "./live-conversation-codex";
+import { type CodexDelivery, cardCase, personCase, userMessageOf } from "./live-conversation-codex";
 import {
   type NativeCodex,
   type NativeCodexThread,
-  nativeUser,
   nativeWords,
   startNativeCodex,
 } from "./live-conversation-native-codex";
@@ -29,12 +28,6 @@ const unknownSender = "sender not recorded: a realtime delegation or an app-serv
 
 export type NativeSenderOptions = { scratch: string; evidence: string; cli?: string };
 type PastedBlock = { kind: string; body: string };
-
-async function send(view: ConversationPage, body: string): Promise<StoredSend> {
-  const stored = await view.send(body);
-  await view.endSendWatch();
-  return stored;
-}
 
 function inbox(runtime: NativeCodex, target: NativeCodexThread) {
   return join(runtime.pluginData, "codex-inbox", encodeURIComponent(target.id));
@@ -131,7 +124,7 @@ async function delivery(
 ): Promise<CodexDelivery> {
   const row = await runtime.user(target, marker, after);
   await runtime.terminalCompleted(target, row);
-  const item = nativeUser(row) ?? {};
+  const item = userMessageOf(row) ?? {};
   const got = nativeWords(item);
   const clientId = text(item.client_id);
   if (clientId[14] !== "7") throw new Error("Native codex queue did not record its v7 client id");
@@ -172,7 +165,7 @@ async function delivery(
 }
 
 function nativePerson(kind: string, operation: string, row: TranscriptRow, body: string): Check {
-  const item = nativeUser(row) ?? {};
+  const item = userMessageOf(row) ?? {};
   if (nativeWords(item) !== body || text(item.client_id)[14] !== "4") {
     throw new Error(
       "The terminal did not record the whole typed body with its native v4 client id"
@@ -192,7 +185,7 @@ function nativePerson(kind: string, operation: string, row: TranscriptRow, body:
 }
 
 function ambiguous(kind: string, row: TranscriptRow, body: string): Check {
-  const item = nativeUser(row) ?? {};
+  const item = userMessageOf(row) ?? {};
   if (nativeWords(item) !== body || text(item.client_id) !== "") {
     throw new Error(`${kind}: native input has different words or a recorded client id`);
   }
@@ -232,7 +225,7 @@ async function evidence(runtime: NativeCodex, target: NativeCodexThread) {
     // Complete non-secret producer envelopes, not a selection of purported sender correlations.
     producerRows: rows.filter(
       (row) =>
-        nativeUser(row) !== undefined ||
+        userMessageOf(row) !== undefined ||
         row.type === "turn_context" ||
         fields(row.payload).type === "thread_settings_applied" ||
         fields(row.payload).type === "task_started"
@@ -377,7 +370,7 @@ async function terminalCases(
   const inputs = [{ kind: "pasted Envoy card", body: card.got }, ...(baseline ? [] : pasted)];
   for (const input of inputs) {
     const floor = (await target.journal.read()).length;
-    const stored = await send(view, input.body);
+    const stored = await view.sendAndEndWatch(input.body);
     const taken = await delivery(
       runtime,
       target,
@@ -420,7 +413,7 @@ async function terminalCases(
   const twice = `CONVERSATION-ORIGIN-TWICE-${tag}: the same words twice.`;
   for (const number of [1, 2]) {
     const floor = (await target.journal.read()).length;
-    const stored = await send(view, twice);
+    const stored = await view.sendAndEndWatch(twice);
     const taken = await delivery(runtime, target, twice, floor, "person", view.signal, {
       dispatchMessageId: stored.id,
     });
@@ -465,7 +458,7 @@ async function terminalCases(
       view.signal
     );
     const hookInput = await runtime.user(target, hookMarker, hookFloor);
-    const hookInputId = text(nativeUser(hookInput)?.id);
+    const hookInputId = text(userMessageOf(hookInput)?.id);
     // The plugin's rollout reader marks the turn running at its task_started, before it publishes
     // any row after it (`followRollout`, codex-history.ts; codex-server.ts turnStarted), and this
     // UserMessage follows task_started: its frame shows the delivery takes the running-turn path.
@@ -490,7 +483,7 @@ async function terminalCases(
       view.signal
     );
     // The plugin accepts this Send with Dispatch now, and writes it once the hook took the card.
-    const stored = await send(view, `${typed.body}\nThe native hook took this one.`);
+    const stored = await view.sendAndEndWatch(`${typed.body}\nThe native hook took this one.`);
     hookStored = stored;
     held.release(0);
     await waitFor(

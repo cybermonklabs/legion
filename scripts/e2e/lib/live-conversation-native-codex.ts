@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Terminal as ScreenTerminal } from "@xterm/headless";
 import type { ConversationPage } from "./live-conversation-browser";
+import { userMessageOf } from "./live-conversation-codex";
 import {
   blocks,
   type Fields,
@@ -215,17 +216,7 @@ function startModel(): NativeModel {
   };
 }
 
-export type NativeCodexThread = { id: string; transcript: string; journal: Journal };
-
-export function nativeUser(row: TranscriptRow): Fields | undefined {
-  const payload = fields(row.payload);
-  const item = fields(payload.item);
-  return row.type === "event_msg" &&
-    payload.type === "item_completed" &&
-    item.type === "UserMessage"
-    ? item
-    : undefined;
-}
+export type NativeCodexThread = { id: string; journal: Journal };
 
 export function nativeWords(item: Fields): string {
   return blocks(item.content)
@@ -264,16 +255,12 @@ export type NativeCodexOptions = {
 };
 
 export type NativeCodex = {
-  binary: string;
   receipt: Fields;
-  evidence: string;
   pluginData: string;
   cwd: string;
-  codexHome: string;
   model: NativeModel;
   packets: Journal;
   call(method: string, params: Fields): Promise<Fields>;
-  thread(id: string): Promise<NativeCodexThread>;
   startThread(): Promise<NativeCodexThread>;
   startTurn(target: NativeCodexThread, body: string, overrides?: Fields): Promise<string>;
   completed(target: NativeCodexThread, turn: string): Promise<void>;
@@ -306,15 +293,13 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
   if (!selected)
     throw new Error("Set SESSION_DELIVERY_NATIVE_CODEX or --native-codex to Codex 0.154.0");
   const binary = await nativeExecutable(selected);
+  // This call's own scratch directory, the only one its cleanup removes.
   const root = await mkdtemp(join(await realpath(options.scratch), "nco."));
   const evidence = options.evidence;
-  await mkdir(evidence, { recursive: true, mode: 0o700 });
-  const model = startModel();
   const home = join(root, "home");
   const codexHome = join(root, "c");
   const cwd = join(root, "work");
   const temp = join(root, "tmp");
-  for (const path of [home, codexHome, cwd, temp]) await mkdir(path, { recursive: true });
   const env = {
     PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
     HOME: home,
@@ -332,6 +317,10 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
   let screen: ScreenTerminal | undefined;
   let terminalOutput = "";
   let closing: Promise<void> | undefined;
+  // Set as the start makes each, so the cleanup of a start that failed part way stops the model
+  // only once it started, and keeps the installation's state only once its directories exist.
+  let stopModel: (() => Promise<void>) | undefined;
+  let installed = false;
   const threads = new Map<string, NativeCodexThread>();
   const commands = join(evidence, "native-commands.jsonl");
   const writeEvidence = (file: string, value: unknown) =>
@@ -446,13 +435,16 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         problems.push(error);
       }
     };
-    await step(keepTerminalState);
-    await step(keepInboxState);
-    await step(stopProcesses);
-    terminal?.close();
-    screen?.dispose();
-    await step(keepRollouts);
-    await step(() => model.close());
+    // A start that failed before the installation's directories existed ran nothing in it.
+    if (installed) {
+      await step(keepTerminalState);
+      await step(keepInboxState);
+      await step(stopProcesses);
+      terminal?.close();
+      screen?.dispose();
+      await step(keepRollouts);
+    }
+    if (stopModel !== undefined) await step(stopModel);
     await rm(root, { recursive: true, force: true });
     if (problems.length === 1) throw problems[0];
     if (problems.length > 1) throw new AggregateError(problems, "Native Codex cleanup failed");
@@ -537,6 +529,11 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
   }
 
   try {
+    await mkdir(evidence, { recursive: true, mode: 0o700 });
+    const model = startModel();
+    stopModel = () => model.close();
+    for (const path of [home, codexHome, cwd, temp]) await mkdir(path, { recursive: true });
+    installed = true;
     signal.addEventListener("abort", onAbort, { once: true });
     const version = await command(["--version"], "native-version");
     if (version !== "codex-cli 0.154.0")
@@ -659,7 +656,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         60000,
         signal
       );
-      const created = { id, transcript, journal: new Journal(transcript) };
+      const created = { id, journal: new Journal(transcript) };
       threads.set(id, created);
       return created;
     }
@@ -673,7 +670,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       const id = text(native.id);
       const transcript = text(native.path);
       if (!id || !transcript) throw new Error("Native thread/start returned no persistent rollout");
-      const created = { id, transcript, journal: new Journal(transcript) };
+      const created = { id, journal: new Journal(transcript) };
       threads.set(id, created);
       return created;
     }
@@ -716,7 +713,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         "the native UserMessage",
         async () =>
           (await target.journal.read()).find((row) => {
-            const item = nativeUser(row);
+            const item = userMessageOf(row);
             return row.line > after && item !== undefined && nativeWords(item).includes(marker);
           }),
         90000,
@@ -811,14 +808,14 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
             const rows = await journal.read();
             if (
               !rows.some((row) => {
-                const item = nativeUser(row);
+                const item = userMessageOf(row);
                 return item && nativeWords(item) === bootstrap;
               })
             )
               continue;
             const meta = rows.find((row) => row.type === "session_meta");
             const id = text(fields(meta?.payload).id);
-            const target = { id, transcript: join(codexHome, name), journal };
+            const target = { id, journal };
             threads.set(id, target);
             return target;
           }
@@ -926,16 +923,12 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       };
     }
     return {
-      binary,
       receipt,
-      evidence,
       pluginData,
       cwd,
-      codexHome,
       model,
       packets,
       call,
-      thread,
       startThread,
       startTurn,
       completed,

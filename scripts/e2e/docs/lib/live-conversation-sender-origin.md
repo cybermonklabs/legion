@@ -2,12 +2,15 @@
 
 `senderOriginScenario`, the c-sender-origin step of [`live-conversation.ts`](../live-conversation.md#live-conversationts): a row's sender comes from what the plugin knew when it delivered the row, never from the row's words.
 
-On the Codex session, through [`lib/live-conversation-codex.ts`](./live-conversation-codex.md#liblive-conversation-codexts), the plugin delivers two Envoy cards at once, so it runs `codex queue` for one right after the other, and each must be its own row under `Envoy message from conversation-driver`.
-Concurrent reads of their shared journal share one byte read, decode and append, so each native line is added once.
-The person then sends, from the live view's composer, the first card's whole text as Codex got it, a whole `<realtime_delegation>` block, a Claude Code `<local-command-stdout>` block, a `<bash-stdout>` block, a message with a typed Dispatch item header inside it, and twice one message in the same words.
-Each must be the person's own row, in its exact words, tagged with its own Dispatch message alone, and in one piece.
-A hook turn then takes an Envoy card and the person's typed header together, and the card must be its own row under its sender and the person's message one row of theirs.
-Every case is checked live and after a reload.
+On native Codex, `lib/live-conversation-native-sender.ts` runs a private installation of the real Codex binary with the stack's packed plugin, as [A row's sender from its delivery](../live-conversation.md#a-rows-sender-from-its-delivery) says.
+The listener delivers two Envoy cards at once, Codex takes each through native `codex queue`, and each must be its own row under `Envoy message from conversation-driver`.
+Concurrent reads of their shared rollout share one byte read, decode and append, so each native line is added once.
+The person then sends, from the live view's composer, the first card's whole text as Codex got it, a whole `<realtime_delegation>` block, a Claude Code `<local-command-stdout>` block, a `<bash-stdout>` block, a message with a typed Dispatch item header inside it, and twice one message in the same words, and pastes the first five into the native terminal.
+Each must be the person's own row, in its exact words and in one piece: a Send tagged with its own Dispatch message alone, and a paste under the v4 client id Codex itself recorded.
+A held turn then runs two real `exec_command` calls, and their two PostToolUse hooks take one delivery each: the first an Envoy card, and the second, once the plugin recorded that delivery, the person's Send of a message with a typed header.
+The card must be its own row under its sender and the person's message one row of theirs, each joined to Codex's own `hooks.additional_context` item and the plugin's record of it.
+An input from the app-server or from native realtime that carries no client id and no delivery must name `sender not recorded: a realtime delegation or an app-server input`.
+Every case is checked live and after a reload, then again once it has left the opening replay and the person presses "Load earlier turns".
 
 On the Claude Code pane, the listener delivers a card, which the pane's inbox claims and the view draws under its sender.
 The card's case is the row the pane wrote of it, found by its own `id:` line as the pane takes it, and is judged by that row's native id alone, as a Codex card is: the person's paste of the card and the resumed session's start context hold the card's words too.

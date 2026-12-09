@@ -643,8 +643,12 @@ export class ConversationPage {
             if (!watched) continue;
             // A record holds the replaced value alone: the value it set is the one the row's next
             // record in this batch replaced, or, for its last, the row's value now.
-            const next = changes.slice(index + 1).find(([later]) => later.target === row);
-            const to = next ? next[0].oldValue : row.getAttribute("data-dispatch-turn");
+            let next: MutationRecord | undefined;
+            for (let later = index + 1; later < changes.length && next === undefined; later++) {
+              const candidate = changes[later]?.[0];
+              if (candidate?.target === row) next = candidate;
+            }
+            const to = next === undefined ? row.getAttribute("data-dispatch-turn") : next.oldValue;
             if (to === null || to === change.oldValue || !to.startsWith("dispatch:")) continue;
             const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
             order.turn = {
@@ -673,8 +677,9 @@ export class ConversationPage {
             if (mutation.type === "attributes") changes.push([mutation, seq]);
             for (const node of mutation.addedNodes) {
               if (!(node instanceof Element)) continue;
-              for (const row of [node, ...node.querySelectorAll("[data-message-id]")]) {
-                if (row.matches("[data-message-id]") && !added.has(row)) added.set(row, seq);
+              if (node.matches("[data-message-id]") && !added.has(node)) added.set(node, seq);
+              for (const row of node.querySelectorAll("[data-message-id]")) {
+                if (!added.has(row)) added.set(row, seq);
               }
             }
           }
@@ -791,6 +796,14 @@ export class ConversationPage {
       await this.endSendWatch().catch(() => {});
       throw error;
     }
+  }
+
+  /** Send `message` as `send` does by default, and end its watch once Dispatch stored it, for a
+   *  Send whose watch no check reads. */
+  async sendAndEndWatch(message: string): Promise<StoredSend> {
+    const stored = await this.send(message);
+    await this.endSendWatch();
+    return stored;
   }
 
   /**

@@ -601,19 +601,17 @@ export function assess(
     preview.length < displayBody.length &&
     displayBody.startsWith(preview.slice(0, -1)) &&
     !preview.includes(piLongTail);
-  // An event's exact frame: its source heading, then its body, or a Pi Envoy card's single part.
-  const wanted =
-    label === undefined || body === undefined
-      ? undefined
-      : check.piCard
-        ? [`${label}\n\n${displayBody ?? ""}`]
-        : [label, ...body];
-  const eventFrame =
-    message.role === "user" &&
-    message.id === nativeId &&
-    wanted !== undefined &&
-    parts.length === wanted.length &&
-    parts.every((part, index) => part.type === "text" && part.text === wanted[index]);
+  // Whether the frame is the event's exact frame: its source heading, then its body, or a Pi
+  // Envoy card's single part. Only the branches of a row drawn from an event read it.
+  const isEventFrame = (): boolean => {
+    if (message.role !== "user" || message.id !== nativeId) return false;
+    if (label === undefined || body === undefined) return false;
+    const wanted = check.piCard ? [`${label}\n\n${displayBody ?? ""}`] : [label, ...body];
+    return (
+      parts.length === wanted.length &&
+      parts.every((part, index) => part.type === "text" && part.text === wanted[index])
+    );
+  };
   let source = false;
   if (
     dom &&
@@ -645,7 +643,7 @@ export function assess(
             normalize(card.output) === normalize(tool.output)));
     } else if (styledEvent) {
       source =
-        eventFrame &&
+        isEventFrame() &&
         ids.has(dom.id) &&
         dom.event.source === label &&
         dom.event.body === displayBody &&
@@ -659,7 +657,7 @@ export function assess(
       // That web renders the row's words as markdown, so they are not the frame's raw words: the
       // exact frame holds every word, and the row, drawn under the frame's own id, starts with
       // the frame's source heading.
-      source = eventFrame && dom.id === nativeId && firstLine(dom) === label;
+      source = isEventFrame() && dom.id === nativeId && firstLine(dom) === label;
     } else if (baselinePersonId && row) {
       source =
         message.role === "user" &&
