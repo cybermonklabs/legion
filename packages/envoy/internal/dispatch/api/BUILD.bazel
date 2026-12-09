@@ -1751,6 +1751,7 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
+        "//packages/dispatch:web/src/features/doc/__fixtures__/text-reads.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep

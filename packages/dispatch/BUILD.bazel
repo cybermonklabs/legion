@@ -549,12 +549,14 @@ exports_files(
 )
 
 # Files the Dispatch API's tests read from the checkout (//packages/envoy/internal/dispatch/api):
-# premortem_convert_test.go parses the captured pre-mortem, and interaction_credential_test.go
-# holds the web app's NODE_LABELS table to the node kinds the API declares.
+# premortem_convert_test.go parses the captured pre-mortem, interaction_credential_test.go
+# holds the web app's NODE_LABELS table to the node kinds the API declares, and
+# web_text_read_fixture_test.go compares the served text reads with the web app's fixture of them.
 # keep
 exports_files(
     [
         "e2e/fixtures/acme-1098-premortem.json",
+        "web/src/features/doc/__fixtures__/text-reads.json",
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],

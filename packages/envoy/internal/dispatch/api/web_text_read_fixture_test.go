@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 var writeWebTextReadFixture = flag.Bool("write", false, "write the web fixture from the current HTTP responses")
@@ -68,6 +69,7 @@ type webTextReadMarkSeed struct {
 //
 //	go test ./internal/dispatch/api/ -run '^TestWebTextReadFixture$' -count=1 -args --write
 func TestWebTextReadFixture(t *testing.T) {
+	t.Parallel()
 	handler, db, documents := sourceDocumentServer(t, nil)
 	createReferenceAPIProject(t, handler, "CORE")
 	target := createReferenceAPIIssue(t, handler, "CORE")
@@ -234,8 +236,11 @@ func TestWebTextReadFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	data = append(data, '\n')
+	// The fixture sits in the web app beside the tests that read it. Under Bazel the source path
+	// runtime.Caller names is the workspace's, which testcheckout.Runfile places in the runfiles
+	// tree that api_test's data fills.
 	_, source, _, _ := runtime.Caller(0)
-	path := filepath.Join(filepath.Dir(source), "../../../../dispatch/web/src/features/doc/__fixtures__/text-reads.json")
+	path := filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "../../../../dispatch/web/src/features/doc/__fixtures__/text-reads.json")
 	if *writeWebTextReadFixture {
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			t.Fatal(err)
