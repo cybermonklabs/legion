@@ -24,6 +24,13 @@ set -eu
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . .github/scripts/ci-log-guard.sh
 
+# Refuse with the caller's annotation, then replay the server log inside a guard.
+refuse() {
+  echo "::error::$1" >&2
+  ci_log_guard cat "$RUNNER_TEMP/weed.log"
+  exit 1
+}
+
 # s3 <seconds> <what> <curl argument>...: one request to the store, bounded by seconds.
 s3() {
   seconds=$1 what=$2
@@ -31,9 +38,7 @@ s3() {
   curl -q -g --proto =http -sf --max-time "$seconds" "$@" && return 0
   status=$?
   if [ "$status" = 28 ]; then
-    echo "::error::the file store took the connection for $what and did not answer within $seconds s" >&2
-    ci_log_guard cat "$RUNNER_TEMP/weed.log"
-    exit 1
+    refuse "the file store took the connection for $what and did not answer within $seconds s"
   fi
   return "$status"
 }
@@ -44,21 +49,21 @@ s3() {
 # same start.
 deadline=$(( $(date +%s) + 120 ))
 until s3 10 "the S3 port's first request" -o /dev/null http://127.0.0.1:18333/; do
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the file store's S3 port did not answer within two minutes" >&2; ci_log_guard cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  [ "$(date +%s)" -lt "$deadline" ] || refuse "the file store's S3 port did not answer within two minutes"
   sleep 1
 done
 packages/envoy/internal/tests3/one-collection.sh prepare dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
 store=http://127.0.0.1:18333/dispatch-e2e-files
-s3 10 "the bucket" -X PUT -o /dev/null -- "$store" || { echo "::error::the file store made no bucket" >&2; ci_log_guard cat "$RUNNER_TEMP/weed.log"; exit 1; }
+s3 10 "the bucket" -X PUT -o /dev/null -- "$store" || refuse "the file store made no bucket"
 deadline=$(( $(date +%s) + 60 ))
 until s3 15 "the readiness object" -X PUT --data-binary ready -o /dev/null -- "$store/readiness"; do
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the file store took no object" >&2; ci_log_guard cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  [ "$(date +%s)" -lt "$deadline" ] || refuse "the file store took no object"
   sleep 1
 done
 # Read into a file, not a command substitution, whose subshell would keep s3's exit from
 # ending the step.
 s3 10 "the readiness object's read" -o "$RUNNER_TEMP/readiness" -- "$store/readiness" && [ "$(cat "$RUNNER_TEMP/readiness")" = ready ] ||
-  { echo "::error::the file store did not serve back what it stored" >&2; ci_log_guard cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  refuse "the file store did not serve back what it stored"
 s3 10 "the readiness object's delete" -X DELETE -o /dev/null -- "$store/readiness" ||
-  { echo "::error::the file store did not delete the readiness object" >&2; ci_log_guard cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  refuse "the file store did not delete the readiness object"
 packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"

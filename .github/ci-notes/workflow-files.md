@@ -67,7 +67,7 @@ The checkout keeps no credential.
 The second check is "Check every network command a step runs is guarded or allowed with its reason".
 It reads every workflow and composite action, the shell scripts they reach, shell_commands.py, shell_pairs.py, workflow_paths.py and the two guard TSVs.
 ci-filters runs the same checker through `//.github/scripts:check_log_guard`.
-The native test job queues the kept library harness; `//.github/scripts:ci_log_guard_test` declares its inputs for the Bazel inventory.
+The native test job queues the library harness; `//.github/scripts:ci_log_guard_test` declares its inputs for the Bazel inventory.
 
 An allow row is tab-separated: file, job, step, exact command/routing identity, reason.
 Scripts use `-` for job and step; a composite action uses `-` for job.
@@ -77,5 +77,5 @@ An unread row is file, unresolved script word, reason.
 Missing, duplicate, empty-reason and stale rows fail.
 
 The guarantee is local to a helper call and its immediate consumer.
-Later printing of retained data, downstream diagnostics, unresolved dynamic bindings, inherited tracing, cross-file shadowing and unread non-.sh programs require the separate audit in docs/research/ci-log-guard-audit.md.
+docs/research/ci-log-guard-audit.md#limits-and-measurements lists the limits that require a separate audit.
 The job has a 10-minute limit.

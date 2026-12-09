@@ -1004,7 +1004,7 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job test: the kept log-guard behavior cases, reading every actual inline definition.
+# Job test: the log-guard behavior cases, reading every actual inline definition.
 harness_test(
     name = "ci_log_guard_test",
     src = "ci-log-guard.test.sh",

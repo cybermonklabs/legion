@@ -13,7 +13,6 @@ This audit covers reusable workflows, composite actions and their shell-script c
 | `gh_wait_reset` and `gh_read` | Saved stderr is replayed through `_gh_read_block`; stdout sent to stderr is blocked there too. | Successful data stdout, stdin, retry limits, rate-limit budgets and cleanup keep the helper's existing contract. |
 | `gh_wait_reset --stderr FILE` | The final attempt's stderr stays bare in FILE, not in the log. | Its caller owns any later replay; every live replay named below is guarded or reduced to a safe first-line annotation. |
 | `{ …; } 2>&1 \| ci_log_guard cat` | One merged log stream is blocked after data has been retained. | `pipefail`, existing pipeline failure handling and `tee`'s original event files remain in place. |
-| Canonical executable Bash adapter | The queued program's whole log is blocked after the real library is sourced successfully. | The pool still receives a program, not a shell function; cwd, argv and the queued child's status are unchanged. |
 | Verified inline template | Markers and payload share stderr in order. | Credentialed, no-checkout and selected-checkout jobs need no branch library for logging. |
 
 Every open marker starts with `\n::stop-commands::<token>\n`.
@@ -21,19 +20,6 @@ Every close starts with a newline too.
 An unterminated preceding stderr line therefore cannot swallow either marker.
 Step annotations beside a guard stay outside its blocks on stderr.
 The results action's `add-mask` line stays on stdout in its separate report step, after the build step's blocks have ended.
-
-The canonical queued form is exactly:
-
-```bash
-.github/scripts/harness-pool.sh start NAME bash -c '. "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh" && ci_log_guard "$@"' _ CMD ARG...
-```
-
-`&&` prevents the client from running after a failed source.
-The `_` occupies Bash's `$0`; every client argument remains in `"$@"`.
-The checker preserves the complete outer identity and reads through its trailing argv, rather than treating an arbitrary shell body as guarded.
-The inventory recognizes only that exact adapter when looking through its trailing argv.
-A different body, wrong `$0` or an extra command is not the transparent form.
-The harness pool itself remains unchanged: raw recorder files, cancellation behavior, timings and first-party annotations keep their original handling.
 
 The visual runner uses the existing token/open/close primitives explicitly.
 It validates the token before Docker can run, and tests the real open rather than a preliminary write.
@@ -54,7 +40,7 @@ The table distinguishes these source-backed cases:
 - A response is discarded or retained in a file or capture, with every live replay accounted for below.
 - A command reads only local metadata, a no-requirement fixture module or a `file://` fixture repository.
 - A shell harness supplies a specific fake client, or never enters the parsed live-only function.
-- A client executes behind the exact queued Bash adapter, or behind a later guarded replay that the simple-command inventory cannot collapse into the command itself.
+- A client executes behind a later guarded replay that the simple-command inventory cannot collapse into the command itself.
 - A local actionlint or ShellCheck container runs with `--pull=never` after a guarded pull; the check's own annotations must remain commands.
 
 Fixture reasons are tied to the current callers, not to all uses of those production scripts.
@@ -94,11 +80,10 @@ The private-name workflow executes main's trusted checkout, never candidate scri
 | `dispatch-grant-backfill.yaml` `gh-error` | Each API failure replays the retained file through the self-contained inline guard. Render and download clients use that guard too; the job never sources candidate logging code. |
 | Browser/two-build connection-count captures | The count still must be a positive whole number. Failure annotations quote `ci_log_first_line`; successful values go to `GITHUB_OUTPUT`. The read-model pin has the same error text. |
 | File-store readiness and `one-collection.sh` request/server logs | The readiness script guards `weed.log` replays. The embedded collection script has a self-contained copy for its no-checkout SeaweedFS container, and guards retained request files and log tails while leaving its own error outside. |
-| Local Envoy end-to-end, refill and callout acceptance | Their workflow callers guard the complete log-only scripts, including later response-file and server-log prints. These scripts emit plain PASS/FAIL/ERR text, not first-party workflow annotations. The end-to-end refusal harness is guarded too because its first-run witness runs the real acceptance driver. |
-| Role-takeover smoke | The pool entry uses the exact executable adapter around the whole smoke, so retained listener health/metrics notes and helper response bodies cannot become commands in the pool's replay. |
+| Local Envoy end-to-end, refill and callout acceptance | The native local end-to-end step guards the complete `packages/envoy/scripts/e2e-local.sh` driver, including later response-file and server-log prints. The refusal harness, refill proof and callout proof run as Bazel units whose test logs bazel-test guards. These scripts emit plain PASS/FAIL/ERR text, not first-party workflow annotations. |
 | `packages/dispatch/web/scripts/clone-gate.ts` `said()` | `oneLine` collapses whitespace and every caller embeds the diagnostic in `annotation`, which escapes CR, LF and percent before logging it. The guarded migration reader's markers may appear as quoted diagnostic text; they are not replayed as independent runner lines. |
-| `database-skips.sh`, `backend-count.sh`, `forced-order.sh` and infra `race-unit.sh` | Raw events, counts and retained logs keep their data files. Log replay is guarded after capture or `tee`; Bazel targets declare the logging library as an input. The deleted infra `natslive.sh` stays deleted. |
-| `database-skips.test.sh` package-name lookup | It runs real `go list` over repository packages, not a fake client. Its workflow caller guards the whole plain-PASS/FAIL harness log, including dependency diagnostics, while leaving the test at its base text. |
+| `database-skips.sh`, `backend-count.sh`, `forced-order.sh` and infra `race-unit.sh` | Raw events, counts and retained logs keep their data files. Log replay is guarded after capture or `tee`; Bazel targets declare the logging library as an input. |
+| `database-skips.test.sh` package-name lookup | It runs real `go list` over repository packages, not a fake client. Its workflow caller guards the whole plain-PASS/FAIL harness log, including dependency diagnostics. |
 | `ci-ok-reconcile.sh` check-run `external_id` | The retained marker is printed through `ci_log_guard printf`, not interpolated into a bare log line. |
 | `ci-ok-hold.sh` creation time and `release-push.sh` npm error code | Own failure annotations quote `ci_log_first_line`; the raw values still drive the original date/E404 decisions. |
 | `ci-results.yaml` service read-back | An inline-guarded prefetch makes an old script's bare fetch unnecessary. The selected script then runs outside a block so its own setting errors annotate CI; failed prefetch never falls through to an old bare retry. |
@@ -151,15 +136,14 @@ The test job queues the guard library harness beside the release-credential harn
 Their verdict is the existing "Wait for the script harnesses and judge them" step.
 The checker runs in `ci-filters` and `workflow-files`.
 `workflow-files` keeps all `.github`, `bazel` and `.dispatch` inputs and shell scripts at every depth with non-cone checkout patterns.
-The `check_log_guard` Bazel target declares the full tree; `ci_log_guard_test` declares the kept behavior cases and their workflow/action inputs.
-The release-credential harness includes `shell_pairs.py`, and kept harnesses and job-step targets declare the logging library they source.
+The `check_log_guard` Bazel target declares the full tree; `ci_log_guard_test` declares the behavior cases and their workflow/action inputs.
+The release-credential harness includes `shell_pairs.py`, and harnesses and job-step targets declare the logging library they source.
 Lint's release-credential check is ungated and already has a full checkout, so it needs no separate lint read gate.
 
 The workflow shape rules remove output guard wrappers while retaining their original command, pipeline and permitted `|| status=1` suffix.
 The reporting forms and browser cache-fill comparisons still apply in `ci_workflow_rules.py`.
-The reporter-action harness supplies an absolute action directory after removing an inherited `GITHUB_ACTION_PATH`; it checks the commands actually run rather than a `buildLines` source equality.
-The kept release and credential-check fixtures keep the library beside the script.
-The Python CI selector and expansion engine, their gate files and the owned checker self-tests stay deleted.
+The reporter-action harness supplies an absolute action directory after removing an inherited `GITHUB_ACTION_PATH` and checks the commands actually run.
+The release and credential-check fixtures keep the library beside the script.
 Native fallback jobs retain their complete commands; modelled jobs use main's existing Bazel targets.
 
 ## Limits and measurements
@@ -173,6 +157,10 @@ A repository executable named `env` or `time` is not a trusted system runner.
 The shared reader's exact-array cap is 32 alternatives.
 shell_commands.py records the cap's corpus and adversarial measurements.
 Above the cap it conservatively collects every possible value instead of enumerating exponentially many lists.
+
+A full `bash .github/scripts/check-log-guard.sh` run read 100 workflow/action files and 191 shell scripts in 45.183 seconds.
+It reported 74 exact allow-listed network commands, no unread shell steps and 21 explicitly listed unresolved script names.
+The child-process `RUSAGE_CHILDREN.ru_maxrss` measurement was 67,664 KiB.
 
 
 Changing `ci-image-build.yaml` changes the recipe that `ci_images.recipe_sha256` hashes with each image's Dockerfile and context.

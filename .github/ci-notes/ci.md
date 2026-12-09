@@ -4139,21 +4139,12 @@ The result action's add-mask remains outside the build step's separate blocks.
 ## What the log-guard check proves and what its audit must cover
 
 The checker proves routing for each discovered helper call and its immediate consumer.
-It does not prove arbitrary later printing of retained values/files, a downstream program's own diagnostics, unresolved dynamic bindings, inherited or dynamic tracing, cross-file command shadowing, or unread non-.sh programs.
-docs/research/ci-log-guard-audit.md records the live later-use audit and command-specific exception evidence.
+docs/research/ci-log-guard-audit.md#limits-and-measurements records its limits, the live later-use audit and command-specific exception evidence.
 A known leaking caller must be fixed rather than put in that limits list.
 
-An executable runner cannot call a shell function.
-Queued network programs use the canonical Bash adapter, which sources the real library successfully before forwarding the exact argv to ci_log_guard.
-The checker still inventories the client and the complete adapter/routing identity; its audited row names that route.
 The workflow shape rules read only output guard wrappers transparently.
-The harness pool keeps its original raw files, statuses, timing, cleanup and first-party annotations.
-The check changes no job limit; generator-bound and precision-threshold self-tests are not retained.
-
-
-The local end-to-end, refill and callout steps guard their complete log-only drivers, including retained response files.
-The end-to-end refusal harness also runs a real first driver, so its complete output uses that route too.
-The role-takeover pool entry uses the same exact Bash adapter around the smoke's later health and metrics notes.
+The native local end-to-end step guards the complete log-only `packages/envoy/scripts/e2e-local.sh` driver, including retained response files.
+The refusal harness, refill proof and callout proof run as Bazel units; bazel-test guards their test logs.
 These drivers print plain PASS, FAIL and ERR text, not workflow annotations.
 File-store readiness guards retained server logs; one-collection.sh keeps the verified template inside its embedded, no-checkout script.
 Its own error remains outside the blocks.
@@ -4163,17 +4154,21 @@ Go-leg steps finish go_legs.py's stdout into an owned temporary file before star
 The producer's own annotations are therefore outside consumer blocks without relying on xargs waiting for EOF of small input.
 Both raw Go diagnostic sites in go_legs.py have their own stderr blocks.
 Even a failed producer's partial output is passed to xargs unchanged; a consumer failure takes precedence, otherwise the producer's status is returned, matching pipefail.
-EXIT removes the temporary file; no Python CI selector or expansion engine remains.
+EXIT removes the temporary file.
 
 ## The log guard after the Bazel cutover
 
 The ci-filters unit includes `//.github/scripts:check_log_guard` beside its workflow, actionlint and link checks.
 That target runs the checker in the checkout and declares `//:tree`, because the checker reads workflows, actions and every shell script they reach.
 The standalone workflow-files job runs the same checker with main's `bazel/` and `.dispatch/` inputs plus shell scripts at every depth.
-The native test job queues the kept `ci-log-guard.test.sh` behavior cases without a removed matched-filter condition.
+The native test job queues the `ci-log-guard.test.sh` behavior cases.
 `//.github/scripts:ci_log_guard_test` declares those cases and their workflow/action fixtures for the test inventory.
 
 The shared bazel-test action guards Bazel's log streams and retains converted Go events through `ci_log_guard_stderr`.
 Direct Bazel build, test and run steps use the same log-only guard; a captured cquery keeps stdout and guards stderr.
 The ci-image-build workflow takes over browser-image's inline guards because its selected checkout can predate the library.
-The deleted gate files, Python selector engine and owned checker self-tests stay deleted.
+
+## Changelog base
+
+A dispatch that names `migration-base` checks the fragments added since that commit.
+That is the base the changes job measured the dispatch against, and the script reads the input only from `MIGRATION_BASE`.

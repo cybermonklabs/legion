@@ -123,7 +123,6 @@ jobs:
             printf '\n::%s::\n' "$t" >&2
             return "$s"
           }
-          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           publish=true
           why="no built row yet; publish a digest for the next push to record"
           # Read the amd64 child when the row points to an index.

@@ -171,13 +171,12 @@ done
 # would otherwise be the container's 64 MB /dev/shm. `--user` keeps every file the run writes -
 # a new baseline, a diff, a trace - owned by the person who ran it, and `HOME=/tmp` gives that
 # uid, which the image has no home for, a writable one.
-# Marker writes must not kill this shell before its EXIT cleanup. Generate the token separately:
-# an entropy failure stays closed, while an unavailable log stream can be replaced by /dev/null
-# before any client runs. Test the real open, not a probe whose reader could disappear afterwards.
+# Marker writes must not kill this shell before its EXIT cleanup. ci_log_token already validates
+# the token, so an entropy failure stays closed. An unavailable log stream can be replaced by
+# /dev/null before any client runs. Test the real open, not a probe whose reader could disappear.
 # A caught PIPE handler survives a gone reader without changing docker's signal disposition.
 trap : PIPE
 log_token=$(ci_log_token) || exit 1
-_ci_log_token_ok "$log_token" || exit 1
 ci_log_block_open "$log_token" || exec 2>/dev/null
 status=0
 # shellcheck disable=SC2086

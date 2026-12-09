@@ -140,14 +140,12 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-action-pins.test.sh .github/scripts/check-action-pins.test.sh
       - name: Test the workflow file check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-files.test.sh .github/scripts/check-workflow-files.test.sh
-
       - name: Test the private-name check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names.test.sh .github/scripts/check-private-names.test.sh
       - name: Test the private-name check's term list
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-terms.test.sh .github/scripts/check-private-names-terms.test.sh
       - name: Test the private-name check's issue-key rule
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-keys.test.sh .github/scripts/check-private-names-keys.test.sh
-
       - name: Test the plugin-name check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-plugin-names.test.sh .github/scripts/check-plugin-names.test.sh
       - name: Test the kept-for-one-release list check
@@ -162,10 +160,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
       - name: Test the release credential check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
-
       - name: Test the log guard that keeps a server's text from becoming a workflow command
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-log-guard.test.sh .github/scripts/ci-log-guard.test.sh
-
       - name: Test the private-names sweep
         run: .github/scripts/harness-pool.sh start .github/scripts/private-names-sweep.test.sh .github/scripts/private-names-sweep.test.sh
       - name: Test the repository path derivation
@@ -186,7 +182,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/large-pr-lanes.test.sh .github/scripts/large-pr-lanes.test.sh
       - name: Test the pull request payload both pr-title checks read (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/find-pr-payload.test.sh .github/scripts/find-pr-payload.test.sh
-
       - name: Test the merge-group cancel decision
         run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
       - name: Test the merge queue's cancel acts and their report (a stand-in gh)
@@ -259,8 +254,6 @@ jobs:
       # wrapper over a scratch module, with a build cache, module cache and GOFLAGS of its own.
       - name: Test the Go CPU record's wrapper and runner
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
-
-
       # After setup-go: the build harness builds and lists a scratch legion for two targets.
       - name: Test the legion release build
         run: .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh

@@ -262,8 +262,8 @@ if [ "$event_name" = pull_request ]; then
     fail "git could not write $change as one commit on its base, $unread"
 else
   # The group's pull requests, from merge-group-entries.sh run in the fetched repository, whose
-  # HEAD it reads as the group's head. What it says goes to stdout when it answers, and to stderr,
-  # its ::error:: line among it, when it does not.
+  # HEAD it reads as the group's head. Its output is replayed to stderr, including its ::error::
+  # line when it cannot answer, so nested fetch blocks stay on their marker stream.
   git -C "$repo" update-ref --no-deref HEAD "$head" ||
     fail "git could not point the fetched repository's HEAD at $head, $unread"
   if ! range=$(cd "$repo" && "$script_dir/merge-group-entries.sh" "$number" 2> "$work/entries.log"); then

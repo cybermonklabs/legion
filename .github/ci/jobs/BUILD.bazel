@@ -1367,6 +1367,7 @@ job_steps_test(
     data = [
         # The module notes, which check and prove read and prove copies whole.
         "//:dispatch_architecture",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:dispatch-modules-mode.sh",
         # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
         "//.github/scripts:fetch-depth-if-shallow.sh",
@@ -1433,6 +1434,7 @@ job_steps_test(
         ":dispatch_two_builds_same_go_srcs",
         "//:bun_install_inputs",
         "//:go_work",
+        "//.github/scripts:ci-log-guard.sh",
         "//packages/contracts:head_build_inputs",
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:dispatch_cli",

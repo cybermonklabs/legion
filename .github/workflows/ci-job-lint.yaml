@@ -227,7 +227,7 @@ jobs:
             : > "$RUNNER_TEMP/alone"; : > "$RUNNER_TEMP/together"; while IFS=$'\t' read -r -d '' size f; do printf '%s\0' "$f" >> "$RUNNER_TEMP/$( [ "$size" -ge 409600 ] && echo alone || echo together )"; done < <(du -0b --files0-from="$RUNNER_TEMP/shell-files")
             read -r jobs cap < <(awk '/^MemAvailable:/ {j = int($2 / 4194304); c = int($2 / 1048576) - 1; print (j < 1 ? 1 : j), (c < 4 ? 4 : c)}' /proc/meminfo); jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
             . .github/scripts/ci-log-guard.sh || return $?
-            ci_log_guard docker pull "$IMAGE" || return $?
+            if [ -s "$RUNNER_TEMP/alone" ] || [ -s "$RUNNER_TEMP/together" ]; then ci_log_guard docker pull "$IMAGE" || return $?; fi
             sc=(docker run --pull=never --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
             a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
             xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"

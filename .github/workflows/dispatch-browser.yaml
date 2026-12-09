@@ -612,7 +612,7 @@ jobs:
           echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
         working-directory: packages/dispatch
       - name: Build the Dispatch server
-        # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-builds-the-dispatch-server-itself
+        # why: .github/ci-notes/dispatch-browser.md#multiprocess-server
         run: |
           . ../../.github/scripts/ci-log-guard.sh
           ci_log_guard go build -o ./dispatch-e2e ./cmd/dispatch
@@ -750,7 +750,7 @@ jobs:
           fi
           mv "$from" packages/dispatch/web/dist
       - name: Build the Dispatch server for the embedder lane
-        # why: .github/ci-notes/dispatch-browser.md#why-the-embedder-jobs-server-build-carries-the-lane-in-its-name
+        # why: .github/ci-notes/dispatch-browser.md#embedder-server
         run: |
           . ../../.github/scripts/ci-log-guard.sh
           ci_log_guard go build -o ./dispatch-e2e ./cmd/dispatch
@@ -976,7 +976,7 @@ jobs:
           mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
-        # why: .github/ci-notes/dispatch-browser.md#why-the-visual-job-pulls-the-pinned-playwright-copy-first
+        # why: .github/ci-notes/dispatch-browser.md#visual-image
         run: |
           . .github/scripts/ci-log-guard.sh
           ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f

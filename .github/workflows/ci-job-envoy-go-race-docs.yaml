@@ -104,7 +104,7 @@ jobs:
       # The sampler reads the native go test -json stream, records the tests at each memory sample,
       # and fails above 8 GiB. The cleanup detector runs beside the race detector.
       # go_legs.py lists the current package tests before assigning their anchored -run pattern.
-      # pipefail preserves a refused listing; xargs -r starts no test on empty output.
+      # The recorded listing status survives a successful consumer; xargs -r starts no test on empty output.
       - name: Race-test the document service
         run: |
           . ../../.github/scripts/ci-log-guard.sh

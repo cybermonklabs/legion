@@ -41,7 +41,7 @@ bash`). Any other body is text, but
 with an unquoted WORD bash expands its `$(…)` and backtick substitutions, which are read as the
 commands they run; commands_of's `every_body`, the release check's rule, reads every body as
 commands instead, in a string the text hands a shell (`bash -c '…'`, eval, a trap) too, and
-every array's values as a command, as main's reader did, so a copy, a slice, an element or a
+every array's values as a command, so a copy, a slice, an element or a
 nameref of the array that runs them is read. Such a
 string is read by the rules of the text that holds it, sharing its arrays and aliases, so an array
 an eval or `bash -c` string assigns is the text's too (`eval 'a=(cmd)'`, then `"${a[@]}"`). Arithmetic (`$(( … ))`, `(( … ))`) runs no command but its substitutions
@@ -99,7 +99,7 @@ from collections.abc import Container
 
 # The matched-pair reads (where a quoted string, a substitution or a subshell ends), a module of
 # their own: they read text and an index and know nothing of the Scanner below.
-from shell_pairs import (ansi_c, ansi_c_end, arithmetic_end, double_quote_end, is_arithmetic,
+from shell_pairs import (COMMAND_WORDS, ansi_c, ansi_c_end, arithmetic_end, double_quote_end, is_arithmetic,
                          nonarithmetic_substitution, substitutions)
 
 EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
@@ -110,7 +110,7 @@ ELEMENT_ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\[([0-9]+)\]=(.*)", re
 # pairs conservatively instead of enumerating exponentially many combinations (bound_array).
 # Measured with the reader unbounded: the largest array of main's
 # workflow steps, actions and .sh files (4290530d: 1,568 texts, 1,280 arrays) takes 17 lists
-# (scripts/e2e/pack-memory-probe.sh's `expected`), while n numbered assignments, then `a[0]=curl`
+# (`scripts/e2e/pack-memory-probe.sh#expected`), while n numbered assignments, then `a[0]=curl`
 # and `"${a[@]}"`, read as 4,096 commands in 0.15 s at n=12, 8,192 in 0.69 s at n=13 and 16,384
 # in 2.3 s at n=14. 32 keeps every array of that tree read exactly, as below the bound.
 ARRAY_ALTERNATIVES = 32
@@ -138,12 +138,12 @@ def named_program(word: str, names: Container[str]) -> bool:
     return path.startswith(SYSTEM_PROGRAMS) and path.rsplit("/", 1)[-1] in names
 
 
+# The library wrappers and verified inline copies each run the words after them as a command.
+WRAPPERS = ("ci_log_guard", "ci_log_guard_stderr")
 SKIP_WORDS = {
     "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "in",
     "time", "exec", "env", "!", "{", "}", "case", "esac",
-    # .github/scripts/ci-log-guard.sh's wrappers, and the copy a credentialed release step defines
-    # inline: each runs the words after it as a command, so that command is the one a rule reads.
-    "ci_log_guard", "ci_log_guard_stderr",
+    *WRAPPERS,
 }
 # Transparent in command position: the command is the word after the interpreter and its flags (an
 # `-o`, `+o`, `-O` or `+O`, alone or ending a cluster such as `-eo`, takes the next word as the
@@ -153,9 +153,6 @@ INTERPRETERS = {"bash", "sh", "dash", "zsh", "source", "."}
 # The word before a redirection operator that names the descriptor it redirects (`2` of
 # `2>/dev/null`, `{fd}` of `{fd}>&-`), when nothing in it is quoted or escaped.
 FD_WORD = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
-# The reserved words after which the next word still stands where a command does, so an opener or a
-# closer of a compound command there is one (`then {`, `! (`, `do while`).
-COMPOUND_LEAD = frozenset({"!", "then", "do", "else", "elif", "if", "while", "until", "{", "time"})
 # Each word that opens a compound command, and the word that closes it.
 OPENERS = {"{": "}", "if": "fi", "while": "done", "until": "done", "for": "done", "select": "done", "case": "esac"}
 
@@ -368,13 +365,13 @@ class Scanner:
 
     def compound(self, word: str) -> None:
         """Opens or closes the compound command that `word`, just read, stands for where a command
-        does (after nothing but COMPOUND_LEAD); an opener just after a function's name and `()`,
+        does (after nothing but COMMAND_WORDS); an opener just after a function's name and `()`,
         or after `function NAME`, opens that function's body. `esac` closes in end_word and
         pattern_char, which read the end of a `case`."""
         lead = self.words[:-1]
         function = self.defining or (len(lead) == 2 and lead[0] == "function")
         self.defining = False
-        if not function and not all(lead_word in COMPOUND_LEAD for lead_word in lead):
+        if not function and not all(lead_word in COMMAND_WORDS for lead_word in lead):
             return
         if word in OPENERS:
             self.open_group(OPENERS[word], function)
@@ -480,7 +477,6 @@ class Scanner:
                     values.append(value)
         del lists[ARRAY_ALTERNATIVES:]
 
-
     def expand(self, words: list[str]) -> list[list[str]]:
         """The words a command runs: each `"${name[@]}"` or `"${name[*]}"` of an array the text
         assigns read as that array's values (one command for each list an assignment gives it),
@@ -566,9 +562,9 @@ class Scanner:
             if self.words not in lists:
                 lists.append(list(self.words))
             self.bound_array(name)
-        # The release check's rule (every_body) reads an array's values as a command too, as main's
-        # reader did: a copy (`b=("${a[@]}")`), a slice (`"${a[@]:0}"`), an element (`${a[0]}`) or a
-        # nameref (`declare -n r=a`) of the array can run them, and this reader expands none of those.
+        # The release check's rule (every_body) reads an array's values as a command too: a copy
+        # (`b=("${a[@]}")`), a slice (`"${a[@]:0}"`), an element (`${a[0]}`) or a nameref
+        # (`declare -n r=a`) of the array can run them, and this reader expands none of those.
         if self.every_body and self.words and not self.collecting:
             self.commands += command_of(list(self.words), self)
         self.restore(saved)
@@ -972,7 +968,6 @@ def alias_words(text: str) -> list[str]:
     return list(_alias_words(text))
 
 
-
 # The `()` after a function's name, with any blanks inside it.
 FUNCTION_PARENS = re.compile(r"\([ \t]*\)")
 # The assignment word an array's values interrupt, as suspend leaves it: its name, and `+` for `+=`.
@@ -1217,7 +1212,6 @@ def shed_prefix(words: list[str], keywords: frozenset | set = frozenset(), runne
                 words.pop(0)
         else:
             break
-
 
 
 def command_of(words: list[str], within: "Scanner | None" = None) -> list[list[str]]:

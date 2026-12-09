@@ -75,14 +75,11 @@ repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as ow
 script_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/ci-log-guard.sh"
 text=$(mktemp -d)
 work=$(mktemp -d)
 trap 'rm -rf "$text" "$work"' EXIT
-
-# ci_log_first_line (ci-log-guard.sh, which gh-read.sh sources) reads each file of a client's
-# words, a server's reply among them, that this script quotes inside an ::error:: line of its
-# own: its first line, each carriage return in it written as a space, since the runner ends a line
-# at a lone `\r` too, and a carriage return left in would start a line of the server's.
 
 pull="$work/pull.json"
 if ! jq -e '.pull_request' "$event" > "$pull"; then

@@ -87,9 +87,7 @@
 # Its last line counts the steps under a shell other than bash or sh, which it does not read, and
 # the unread words, which `unresolved` lists.
 #
-# Limits: later printing of a retained value/file, a downstream program's own diagnostics, unresolved
-# dynamic bindings, inherited/dynamic tracing, cross-file shadowing, programs in other languages
-# and non-.sh repository programs, and clients under unnamed wrappers are not proved safe here.
+# Limits and audit evidence: docs/research/ci-log-guard-audit.md#limits-and-measurements.
 # run_commands reads harness-pool start's queued command and gotestsum --raw-command --'s command.
 #
 #   .github/scripts/check-log-guard.sh             check
@@ -113,7 +111,7 @@ from collections import Counter, deque
 from pathlib import Path
 
 import yaml
-from shell_commands import (ASSIGNMENT, EXPRESSION, INTERPRETERS, RUNNERS, SKIP_WORDS, STDIN_SHELLS, FdWord,
+from shell_commands import (ASSIGNMENT, EXPRESSION, INTERPRETERS, RUNNERS, SKIP_WORDS, STDIN_SHELLS, WRAPPERS, FdWord,
                             Scanner, command_of, named_program, printed_text, shed_prefix, strip_runner)
 from shell_pairs import arithmetic_end, is_arithmetic, nonarithmetic_substitution, substitutions
 from workflow_paths import UniqueKeyLoader
@@ -123,7 +121,6 @@ ALLOW = Path(".github/log-guard-allow.tsv")
 # The script names no file answers, each with the reason the check need not read it (an absent file
 # lists none).
 UNREAD = Path(".github/log-guard-unread.tsv")
-WRAPPERS = ("ci_log_guard", "ci_log_guard_stderr")
 # gh-read.sh's two: each prints the stderr of every run it makes inside a stop-commands block, and
 # stdout inside one only where the caller sent it to stderr, so each is read as ci_log_guard_stderr
 # is, stdout and all. `--stderr <file>` writes the stderr of the run it ends on to that file bare,
@@ -134,14 +131,6 @@ GH_READ = ("gh_wait_reset", "gh_read")
 # command after one target with that target's environment. The command is read as if it stood in
 # the function's place, so a guard there routes it.
 FUNCTION_RUNNERS = {"for_target": 1}
-# The executable adapter used when a program runner cannot invoke a shell function. Its
-# trailing argv stays an unrouted inventory finding; its allow row records this exact route.
-LOG_GUARD_ADAPTER_BODY = '. "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh" && ci_log_guard "$@"'
-
-
-def log_guard_adapter(words: list) -> bool:
-    return (len(words) > 4 and words[:2] == ["bash", "-c"]
-            and words[2] == LOG_GUARD_ADAPTER_BODY and words[3] == "_")
 
 
 # env, exec and time are runners here (RUNNERS), read with their options, not keywords shed before
@@ -155,7 +144,7 @@ GROUP = re.compile(r"\{[ \t]*([^{}]*);[ \t]*\}[ \t]*2>&1[ \t]*\|[ \t]*ci_log_gua
 # command redirects it (stdout_safe), or a capture retains it. A capture printed by echo/printf,
 # or read through <(…), <<< or an expanding here-document, is judged by the enclosing command's
 # output, not by the presence of the capture alone (capture_safe).
-STDERR_CALL = re.compile(r"(?<![\w-])(?:ci_log_guard_stderr|gh_wait_reset|gh_read)[ \t]+")
+STDERR_CALL = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, (*WRAPPERS[1:], *GH_READ))) + r")[ \t]+")
 SHELLS = {None, "bash", "sh"}
 # The two expressions a step names the repository root and a composite action's own directory
 # with, read as the variables they equal before every other expression is elided.
@@ -165,7 +154,7 @@ DIRECTORY_EXPRESSIONS = ((re.compile(r"\$\{\{\s*github\.workspace\s*\}\}"), "$GI
 # client -> the subcommands that reach a server, or None for every use of the client. bun and bunx
 # are not here: the audit's probe of bun 1.4.4 (`bun install`, `bunx`) against a server answering
 # 504 with a planted body printed the status code and never the body. A bunx that runs Playwright's
-# own installer is read as the client `playwright` (network_client), whose downloader nobody probed.
+# own installer is read as the client `playwright` (client_of), whose downloader nobody probed.
 # bazel is here for its fetch of external repositories (a go_repository's failure prints go's own
 # `server response:` lines) and for the test logs it prints; skopeo prints a registry's error reply.
 NETWORK = {
@@ -235,7 +224,7 @@ class RawScanner(Scanner):
             self.commands.append((True, Words(words[1:], self.context)))
         elif words[0] in FUNCTION_RUNNERS and len(words) > FUNCTION_RUNNERS[words[0]] + 1:
             self.record(words[FUNCTION_RUNNERS[words[0]] + 1:])
-        elif log_guard_adapter(words) or named_program(words[0], RUNNERS):
+        elif named_program(words[0], RUNNERS):
             self.commands.append((False, Words(words, self.context)))
         else:
             for found in command_of(words, self):
@@ -485,8 +474,6 @@ def stdout_safe(line: str, start: int, frames: list, after_guard: bool = False,
         elif ch == "&":
             if nxt == ">" or line[i - 1:i] in (">", "<", "&"):
                 continue
-            if nxt == "&":
-                break
             break
         elif ch == ">" and line[i - 1:i] not in (">", "<"):
             prefix = re.search(r"(?<!\S)([0-9]+)$", line[scan_start:i])
@@ -1087,8 +1074,6 @@ def run_commands(words: list, within=None) -> list:
         separator = words.index("--")
         if "--raw-command" in words[1:separator]:
             return run_commands(words[separator + 1:], within)
-    if log_guard_adapter(words):
-        return run_commands(words[4:], within)
     if named_program(words[0], INTERPRETERS) or words[0] == "eval":
         found = []
         if within is not None:
@@ -1103,11 +1088,6 @@ def run_commands(words: list, within=None) -> list:
     if words[0].rsplit("/", 1)[-1] == "find":
         return [run for i, word in enumerate(words) if word in FIND_EXEC for run in run_commands(words[i + 1:], within)]
     return [(False, words)]
-
-
-def network_client(words: list) -> str:
-    """The client of NETWORK the words run against a server, or ''."""
-    return client_of(run_commands(words))
 
 
 def client_of(runs: list) -> str:

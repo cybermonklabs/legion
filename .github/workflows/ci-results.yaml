@@ -118,7 +118,9 @@ jobs:
           }
           # Older checked-out scripts fetch this revision without a guard. Make that fetch
           # unnecessary before running the script bare, so its own annotations remain active.
-          if [ -n "${WORKFLOW_REPOSITORY:-}" ] && [ -n "${WORKFLOW_SHA:-}" ] &&
+          if [[ ${WORKFLOW_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] &&
+            [[ /$WORKFLOW_REPOSITORY/ != */./* && /$WORKFLOW_REPOSITORY/ != */../* ]] &&
+            [[ ${WORKFLOW_SHA:-} =~ ^[0-9a-f]{40}$ ]] &&
             [ "$(git rev-parse HEAD)" != "$WORKFLOW_SHA" ] &&
             ! git cat-file -e "$WORKFLOW_SHA^{commit}" 2>/dev/null; then
             url=${GITHUB_SERVER_URL:-https://github.com}/$WORKFLOW_REPOSITORY
