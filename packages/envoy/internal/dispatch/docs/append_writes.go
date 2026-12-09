@@ -253,7 +253,7 @@ func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
 // write, so a route that goes on to append an event (an upload, issue creation) holds it before
 // its event, as an answer marking this document a copy owed does (owedCopiesOf);
 // Ledger.Commit's later recordLatestEditSource then waits on nothing.
-func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads Queryer, room string, head int64, updates []BrowserUpdate, owes bool) (appendPlan, error) {
+func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Queryer, room string, head int64, updates []BrowserUpdate, owes bool) (appendPlan, error) {
 	if len(updates) == 0 {
 		return appendPlan{}, errors.New("append document updates: no update to append")
 	}

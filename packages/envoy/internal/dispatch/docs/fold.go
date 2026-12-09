@@ -242,7 +242,7 @@ type updateSource func(use func([]byte) error) error
 
 // storedUpdates replays the room's stored updates through version, reading them one row at a time
 // through q, the transaction or connection the caller is inside (eachUpdateThrough).
-func storedUpdates(ctx context.Context, q Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
+func storedUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
 	return func(use func([]byte) error) error {
 		return eachUpdateThrough(ctx, q, room, version, cuts, use)
 	}
@@ -355,7 +355,7 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 	return doc, nil
 }
 
-func eachUpdateThrough(ctx context.Context, q Queryer, room string, version persistence.Version, cuts *guardedCuts, use func([]byte) error) error {
+func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, version persistence.Version, cuts *guardedCuts, use func([]byte) error) error {
 	rows, err := q.Query(ctx, `
 		select version, update from doc_updates
 		where artifact_id = $1 and version <= $2

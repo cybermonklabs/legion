@@ -9,6 +9,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // guardedRange is a half-open Yjs client-clock range. Client ids retain all their bits when
@@ -83,7 +85,7 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 	return kept, cut, nil
 }
 
-func readGuardedCuts(ctx context.Context, q Queryer, room string, through int64) (*guardedCuts, error) {
+func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
 	rows, err := q.Query(ctx, `
 		select retained.version, g.client, g.clock, g.length
 		from doc_guarded_ranges g
@@ -208,7 +210,7 @@ func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, upda
 
 // cutRefusedGuards runs under the append's durable room lock, in a statement after that lock's
 // acquisition. A refusal that committed first can therefore never be undone by a held append.
-func cutRefusedGuards(ctx context.Context, q Queryer, room string, updates []BrowserUpdate) ([]BrowserUpdate, error) {
+func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates []BrowserUpdate) ([]BrowserUpdate, error) {
 	if !slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return len(update.guarded) > 0 }) {
 		return updates, nil
 	}
@@ -306,7 +308,7 @@ const landedGuardRowsStatement = `
 // says; the stored-order check would otherwise find the change one row early, when the
 // predecessor's row drains the unmarked guarded copy. A rewrite changes the row's xmin, so a
 // compaction that read the row first drops its write. The marker deletion follows the rewrites.
-func landedGuardRewrites(ctx context.Context, q Queryer, room string, landed []guardedRange) ([]writeStatement, error) {
+func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, landed []guardedRange) ([]writeStatement, error) {
 	if len(landed) == 0 {
 		return nil, nil
 	}

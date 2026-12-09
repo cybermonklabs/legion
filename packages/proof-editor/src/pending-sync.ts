@@ -23,6 +23,9 @@ export interface PendingState {
   rebuiltAt: number | undefined;
   /** Whether this browser has an IndexedDB store for these edits. */
   stored: boolean;
+  /** When the oldest of those rows, the edit that has waited longest for the server, was
+   * recorded, in milliseconds since the epoch. Absent while no row is held or stored. */
+  oldestAt?: number;
 }
 
 /**
@@ -683,12 +686,22 @@ export function startPendingSync({
           rebuiltAt,
           stored: durable,
         };
+        if (durable && count > 0) {
+          const oldestAt = await edits.oldestAt();
+          // A row written while this read was in flight is one the count above did not hold,
+          // so this report yields to the one that row's write asks for, as above.
+          if (countedThrough !== recordedThrough) continue;
+          if (oldestAt !== undefined) {
+            state.oldestAt = oldestAt;
+          }
+        }
         if (
           lastState === undefined ||
           lastState.count !== state.count ||
           lastState.readOnly !== state.readOnly ||
           lastState.rebuiltAt !== state.rebuiltAt ||
-          lastState.stored !== state.stored
+          lastState.stored !== state.stored ||
+          lastState.oldestAt !== state.oldestAt
         ) {
           lastState = state;
           onChange(state);

@@ -1475,7 +1475,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 // transaction WriteOneTreeCases writes its cases in.
 type eventWriter interface {
 	legion.Execer
-	legion.RowQueryer
+	store.Queryer
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
