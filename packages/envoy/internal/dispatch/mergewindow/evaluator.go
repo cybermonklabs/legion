@@ -45,8 +45,18 @@ const (
 	questionsPerRequest = 64
 	// requestsAtOnce is the most requests to the worker one repository's pass has open at once.
 	requestsAtOnce = 4
-	// askTimeout bounds every question of one repository's pass, the worker's cold start included.
+	// askTimeout bounds the worker's work of one repository's pass, its approval carry and every
+	// question, the worker's cold start included, from the moment judge makes the worker's context.
 	askTimeout = 5 * time.Minute
+	// carryTimeout bounds the approval carry of one repository's pass (carry): the first half of
+	// askTimeout, so a forward-merge request the worker holds leaves the conflict questions (ask)
+	// the other half at least, and a carry that ends sooner leaves them its unused time too.
+	carryTimeout = askTimeout / 2
+	// accountReadReserve is how long before the carry's end its forward-merge requests end: the
+	// time its live reads of the conflict merges' accounts (conflictMergeAccounts) keep, so the
+	// answers of the requests that completed prove approvals in the same pass even where the
+	// worker holds another request to its end.
+	accountReadReserve = 30 * time.Second
 	// verdictRowLife is how long a posted verdict of a head the window no longer judges is kept.
 	verdictRowLife = 7 * 24 * time.Hour
 	// verdictRules names the rules a pass judges and posts by: Evaluate, Ready and its approval
@@ -631,6 +641,13 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 // check-run write. It answers the repository's publication where it planned it. Where it could
 // not, it settles the repository itself, with its pass line and its pending input left incomplete
 // (finishPass), and answers nil and the moment the repository is due again.
+//
+// The worker's work has askTimeout from the moment judge makes the worker's context, the token
+// mint included. The approval carry runs under a context that ends carryTimeout after that moment,
+// half of it, whenever the carry starts; the conflict questions (ask) then run under what is left
+// of the whole, with no budget of their own, so a forward-merge request the worker holds to its
+// end leaves them half the budget at least, and a carry that ends sooner leaves them its unused
+// time too.
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	// Committed before the repository's first check-run write, not after it. A failed pass
@@ -654,7 +671,8 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		e.logMintFailure(log, m.repo, m.mintErr)
 		return nil, settle(m.state.mintRetryAt)
 	}
-	workerCtx, cancel := e.clock().WithTimeout(ctx, askTimeout)
+	started := e.clock().Now()
+	workerCtx, cancel := e.clock().WithDeadline(ctx, started.Add(askTimeout))
 	defer cancel()
 	// With no base read (s.BaseSHA, before the reconcile's first complete read) the worker, which
 	// refuses a request with no base, is asked nothing, so no token is minted for it.
@@ -666,7 +684,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
-	carried := e.carry(workerCtx, m.repo, fetch, &s, &m.cost)
+	// carry is handed its end as a moment rather than reading it from its context, whose
+	// Deadline on a clocktest.Fake reports the parent's, not the fake's own.
+	carryEnd := started.Add(carryTimeout)
+	carryCtx, cancelCarry := e.clock().WithDeadline(workerCtx, carryEnd)
+	carried := e.carry(carryCtx, carryEnd, m.repo, fetch, &s, &m.cost)
+	cancelCarry()
 	w := newWindow(s)
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
@@ -826,11 +849,19 @@ func baseHeads(s Snapshot) map[string]string {
 
 // carry obtains immutable Git proofs from the worker memo, but reads current account links for
 // every new input. It clones the loader's approval slices before applying derived Proof fields.
-// It asks each pull request's pairs at the head of its own base branch (baseHeads), one request
-// for each base, and asks nothing for a pull request whose base head s does not know
+// It asks each pull request's pairs at the head of its own base branch (baseHeads), one call for
+// each base, and asks nothing for a pull request whose base head s does not know
 // (proveBaseUnknown). An older worker that omits conflict merges supplies no proof. With no base
 // the worker is asked nothing and the pass is complete, as before the first repository read.
-func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, cost *passCost) bool {
+//
+// ctx ends at end, the carry's half of the pass's worker budget (judge). The forward-merge calls
+// end accountReadReserve before end, so the account links, which no memo keeps and each pass that
+// judges reads from GitHub again, are read under ctx in that reserve even where the worker holds a
+// request to its end. carry keeps every answer that passes its checks, whatever error its call
+// answers beside it: a request that did not complete leaves only its own pairs unread, each
+// approval that needs one of them unread (carryUnread) and never ready, and the next pass asks the
+// worker only those pairs.
+func (e *Evaluator) carry(ctx context.Context, end time.Time, repo, token string, s *Snapshot, cost *passCost) bool {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	// review is whether s's repository is in review mode: in check mode approval is the approval
 	// check alone, so no pull request needs approval proof and the worker is asked for none.
@@ -880,10 +911,11 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 		pending[key.Base] = append(pending[key.Base], key.Pair)
 	}
 	cost.carries = len(keys) - answered
-	if e.Worker != nil && token != "" && s.BaseSHA != "" {
+	if e.Worker != nil && token != "" && s.BaseSHA != "" && len(asked) > 0 {
+		forwardCtx, cancelForward := e.clock().WithDeadline(ctx, end.Add(-accountReadReserve))
 		for _, base := range asked {
 			pairs := pending[base]
-			response, err := e.Worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
+			response, err := e.Worker.ForwardMerges(forwardCtx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
 			if err != nil {
 				e.log().Warn("dispatch: merge window: ask the conflict worker about forward merges", "repository", repo, "base", base, "error", err)
 			}
@@ -905,6 +937,7 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 				keep(base, a)
 			}
 		}
+		cancelForward()
 	}
 	// An answer never changes at the base it was asked at, so a pull request that asked nothing
 	// this pass, a draft say, or one whose history is unread for now, keeps its answers for as
