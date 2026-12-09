@@ -5,6 +5,8 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -13,6 +15,9 @@ import (
 	"strings"
 	"testing"
 	"text/tabwriter"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -255,8 +260,9 @@ const cutReadsBound = 1.5
 // weighted statement over the same keyword legs with the arguments the present search sent (a
 // search of the present reads search_items by BM25 and runs no keyword legs). Each runs as
 // EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and once to count
-// them, and each keyword leg (phraseLegBlocks) is read for the shared buffers its subtree hit and
-// read.
+// them, in a transaction that holds the locks of every TOAST table and its index from before the
+// first run (phraseExplain), and each keyword leg (phraseLegBlocks) is read for the shared buffers
+// its subtree hit and read.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -405,7 +411,7 @@ const (
 var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
 
 // phraseLegBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) under the
-// keyword scan's settings, twice (explainSearch), and answers the shared buffers each keyword leg
+// keyword scan's settings, twice (phraseExplain), and answers the shared buffers each keyword leg
 // of the second run's plan hit and read, by the leg's name (phraseLegNames), and the plan. A leg
 // is a child of the first Append under the plan named `CTE legs`, with its whole subtree, as
 // kindsArms takes a meaning statement's arms: the select of one arm, the visibility test Postgres
@@ -413,7 +419,7 @@ var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLe
 // runs as the scan pulls its rows (explaintest's Node).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
-	plan := explainSearch(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", 2)
+	plan := phraseExplain(t, database, statement)
 	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
@@ -456,6 +462,107 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		legs[name] = tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
 	}
 	return legs, tree
+}
+
+// phraseExplain runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) twice in one
+// transaction of its own, under the keyword scan's settings with jit off, as explainSearch does,
+// and answers the second run's plan: the first run warms the buffers and the second counts them.
+// Before the first run the transaction takes the locks of every TOAST table and its index
+// (phraseHoldToastLocks), which it holds until it ends, so the counted run takes no reset of the
+// backend's caches.
+func phraseExplain(t *testing.T, database *store.Store, statement explaintest.Statement) json.RawMessage {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction the keyword statement is explained in: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, setting := range append(searchScanSettings(searchKeywordScan, time.Minute), "set local jit = off") {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	phraseHoldToastLocks(t, tx)
+	var raw []byte
+	for range 2 {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, verbose, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
+			t.Fatalf("explain the keyword statement: %v", err)
+		}
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
+// phraseHoldToastLocks takes AccessShareLock on every TOAST table of the database's own tables and
+// on its index, in tx, until tx ends, and fails t unless pg_locks shows the backend holds each.
+//
+// A count of the keyword legs must not take a reset of the backend's caches. Each value a leg
+// detoasts opens its TOAST table and that table's index, and closes both with AccessShareLock,
+// which gives the locks back (toast_fetch_datum, detoast.c; heap_fetch_toast_slice, heaptoast.c),
+// so the next value takes both locks again. Each lock that the transaction does not already hold
+// calls AcceptInvalidationMessages (LockRelationOid, lmgr.c), and every other lock the counted run
+// takes the warm-up run took in the same transaction. The catalog changes of every database on
+// the server go through one queue of 4,096 messages, and a backend that falls too far behind it
+// takes a reset (SICleanupQueue, sinvaladt.c; ReceiveSharedInvalidMessages, sinval.c). The reset
+// builds again, at once, every relcache entry the statement holds open (RelationCacheInvalidate,
+// relcache.c), and EXPLAIN counts those catalog reads in the node that was detoasting. While the
+// tests of other databases change their catalogs, one reset in the counted run adds hundreds of
+// blocks to the leg it lands in: at the cut, text_matched's join filter, whose detoasts come first;
+// at the present, the comment leg. A reset costs only the run it lands in (outbox/order_test.go,
+// claimReads), and the fewest of several counted runs takes a run it missed
+// (search_as_of_reads_test.go, cutReadsArmBlocks); with both locks held from before the warm-up
+// run, the counted run calls AcceptInvalidationMessages for no detoast, so no reset lands in it.
+//
+// It locks the TOAST table of every table, not of the tables the legs read alone, so a leg that
+// reads another table needs no change here. A read of a table takes the table's lock, and its plan
+// opens each index of the table with the same lock whatever path it takes (get_relation_info,
+// plancat.c); both stay held until tx ends, and pg_locks then confirms both.
+func phraseHoldToastLocks(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	ctx := t.Context()
+	rows, err := tx.Query(ctx, `
+		select c.reltoastrelid::regclass::text, c.reltoastrelid, i.indexrelid
+		  from pg_class c
+		  join pg_index i on i.indrelid = c.reltoastrelid
+		 where c.reltoastrelid <> 0
+		   and c.relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+		 order by c.reltoastrelid, i.indexrelid`)
+	if err != nil {
+		t.Fatalf("list the TOAST tables to lock: %v", err)
+	}
+	var reads []string
+	var locked []uint32
+	for rows.Next() {
+		var name string
+		var toast, index uint32
+		if err := rows.Scan(&name, &toast, &index); err != nil {
+			t.Fatalf("read a TOAST table to lock: %v", err)
+		}
+		reads = append(reads, "select from "+name+" where chunk_id = 0 and chunk_seq = 0")
+		locked = append(locked, toast, index)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list the TOAST tables to lock: %v", err)
+	}
+	if len(reads) == 0 {
+		t.Fatalf("the database holds no TOAST table of its own tables: there is nothing to lock, and no vector the legs detoast is stored out of line")
+	}
+	if _, err := tx.Exec(ctx, "select count(*) from ("+strings.Join(reads, " union all ")+") toast"); err != nil {
+		t.Fatalf("lock the TOAST tables and their indexes: %v", err)
+	}
+	var missing string
+	if err := tx.QueryRow(ctx, `
+		select coalesce(string_agg(r.oid::regclass::text, ', ' order by r.oid), '')
+		  from unnest($1::oid[]) r (oid)
+		 where not exists (
+		   select from pg_locks l
+		    where l.locktype = 'relation' and l.relation = r.oid and l.pid = pg_backend_pid()
+		      and l.mode = 'AccessShareLock' and l.granted)`, locked).Scan(&missing); err != nil {
+		t.Fatalf("read the locks the transaction holds: %v", err)
+	}
+	if missing != "" {
+		t.Fatalf("the transaction the keyword statement is explained in holds no AccessShareLock on %s, so a detoast in its counted run can take a reset of the backend's caches and count the catalog reads that follow", missing)
+	}
 }
 
 // phrasePlanSubtree is the subtree of tree's node at root, a node to a line, each indented under
