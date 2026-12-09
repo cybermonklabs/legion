@@ -375,7 +375,13 @@ func packedPlugin(t *testing.T, base, name, entry string) string {
 	if packErr != nil {
 		t.Fatalf("bun pm pack in %s: %v\n%s", pkg, packErr, output)
 	}
-	tarballs, err := filepath.Glob(filepath.Join(out, "*.tgz"))
+	entries, err := os.ReadDir(out)
+	var tarballs []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".tgz") {
+			tarballs = append(tarballs, filepath.Join(out, entry.Name()))
+		}
+	}
 	if err != nil || len(tarballs) != 1 {
 		t.Fatalf("bun pm pack wrote %v (%v), want one tarball", tarballs, err)
 	}
