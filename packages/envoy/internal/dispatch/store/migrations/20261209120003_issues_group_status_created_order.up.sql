@@ -1,16 +1,16 @@
 -- pgmigrate:non-transactional
 -- The index for a page of GET /api/v2/issues grouped by status, newest first (group=status
--- sort=-created): the lifecycle status, then creation time and key, both newest first, the order
--- issueListOrdering.sql writes for it (internal/dispatch/api/issue_queries.go). The page reads it
--- into its limit rather than sorting every issue the filters match, where the request names no
--- project (groupedIssueListsV2).
+-- sort=-created): the lifecycle status, then creation time and key, both newest first, the key in
+-- byte order, the order issueListOrdering.sql writes for it
+-- (internal/dispatch/api/issue_queries.go). The page reads it into its limit rather than sorting
+-- every issue the filters match, where the request names no project (groupedIssueListsV2).
 --
 -- Its first column is the lifecycle's case over status exactly as issueStatusOrderSQL writes it,
 -- model.IssueStatuses in order from 1, with the column unqualified: the planner reads an index in
 -- an order only where the index's expression is the order's own. So a change to the lifecycle
 -- needs a new index of the new expression, and until one exists the page sorts and
 -- TestIssueListV2WalksAnIndexForGroupedOrders fails. created_at and key are in the order's own
--- collations and directions.
+-- collations and directions, key collate "C" as in issues_created_order.
 --
 -- Every insert into issues adds an entry to it, and so does every update Postgres does not write
 -- as heap-only: an update of any indexed column, a status or board move among them. It reads
@@ -36,4 +36,4 @@ create index concurrently if not exists issues_group_status_created_order
 		when 'needs_review' then 7
 		when 'retro' then 8
 		when 'done' then 9
-		end), created_at desc, key desc);
+		end), created_at desc, key collate "C" desc);

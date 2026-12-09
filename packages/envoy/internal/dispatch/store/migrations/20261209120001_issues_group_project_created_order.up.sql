@@ -1,12 +1,13 @@
 -- pgmigrate:non-transactional
 -- The index for a page of GET /api/v2/issues grouped by project, newest first (group=project
 -- sort=-created): the project key in byte order, then creation time and key, both newest first,
--- the order issueListOrdering.sql writes for it (internal/dispatch/api/issue_queries.go). The page
--- reads it into its limit rather than sorting every issue the filters match, where the request
--- names no project (groupedIssueListsV2). Its
+-- the key in byte order too, the order issueListOrdering.sql writes for it
+-- (internal/dispatch/api/issue_queries.go). The page reads it into its limit rather than sorting
+-- every issue the filters match, where the request names no project (groupedIssueListsV2). Its
 -- first column is project_key collate "C" because the groups are in byte order and ascending
 -- whatever the sort's direction, which neither issues_project_rank_order nor issues_created_order
--- holds; created_at and key are in the order's own collations and directions.
+-- holds; created_at and key are in the order's own collations and directions, key collate "C" as
+-- in issues_created_order.
 --
 -- Every insert into issues adds an entry to it, and so does every update Postgres does not write
 -- as heap-only: an update of any indexed column, a status or board move among them. Each of its
@@ -20,4 +21,4 @@
 -- this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
 -- attempt or boot. No constraint depends on this index.
 create index concurrently if not exists issues_group_project_created_order
-    on issues (project_key collate "C", created_at desc, key desc);
+    on issues (project_key collate "C", created_at desc, key collate "C" desc);

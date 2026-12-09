@@ -8296,7 +8296,7 @@ Each item below names a path with its method and identity, then its purpose.
   `sort` is `status` (the default), `rank`, `priority`, `updated` or `created`; prefix any value with `-` for its exact reverse, including all tie breakers.
   Status uses lifecycle order, then rank, creation time and key; rank uses byte order, then creation time and key.
   Priority uses resolved P0 through P3, then no priority, then rank, creation time and key; its reverse puts no priority first.
-  Updated and created use their timestamp, then key.
+  Updated and created use their timestamp, then key in byte order (`collate "C"`) whatever the database's collation; status, rank and priority break their last tie by key in the database's collation.
   `group` is `none` (the default), `project`, `status` or `priority`, ordered first by project key in byte order, lifecycle status, or resolved P0 through P3 and none last.
   Groups stay ascending even when the selected sort descends.
   Both lists keep `limit` and `offset`, and an exact `total` under the same filters and visibility as the page.
@@ -8310,8 +8310,8 @@ Each item below names a path with its method and identity, then its purpose.
   Each row's `parent` is null where the caller may not read it.
   Every row, on every page, in every order and group and under any hierarchy filter or none, also carries `ancestors`, nearest first, from `issue_resolved.ancestors`, ending before the first issue the caller may not read (`issueListAncestorsCutV2`, read by key in the page's own statement, with no walk).
   So a root and an issue whose parent the caller may not read carry `[]`; `ancestors` is absent only where the stored chain is unknown, and `/api/v1/issues` answers none.
-  Ungrouped creation pages use `issues_created_order` on `(created_at desc, key desc)`.
-  On `/api/v2/issues` with no `project`, `sort=rank` and `sort=-created` pages grouped by project or status read `issues_group_project_rank_order`, `issues_group_project_created_order`, `issues_group_status_rank_order` or `issues_group_status_created_order` into the page limit (`groupedIssueListsV2`); a request naming projects, and the project route, sort the filtered rows for those orders.
+  Ungrouped creation pages use `issues_created_order` on `(created_at desc, key collate "C" desc)`.
+  On `/api/v2/issues` with no `project`, `sort=rank` and `sort=-created` pages grouped by project or status read `issues_group_project_rank_order`, `issues_group_project_created_order`, `issues_group_status_rank_order` or `issues_group_status_created_order` into the page limit (`groupedIssueListsV2`); the two creation indexes end on `created_at desc, key collate "C" desc` as `issues_created_order` does; a request naming projects, and the project route, sort the filtered rows for those orders.
   Priority and last update sort the filtered rows, with no index on `issues.updated_at`.
   `/api/v2/issues` alone also takes `after=<position>`, the page after a row of its own order, which a deep page reads in place of `offset`: the row's value of each field of the order's position, comma-joined with no escaping, the group's field first, then the sort's, a field again where the order sorts by it twice, then the key (`issueListPositions`, which the route's row declares).
   The sorts' positions are `status,rank,created_at,key` (`sort=status`, the default), `rank,created_at,key`, `priority,rank,created_at,key`, `updated_at,key` and `created_at,key`; `group=project`, `group=status` or `group=priority` puts `project`, `status` or `priority` before them, so `group=status&sort=status` is `status,status,rank,created_at,key`, and a descending sort reads its ascending one's fields.

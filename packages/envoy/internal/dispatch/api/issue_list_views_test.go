@@ -758,10 +758,25 @@ func TestIssueListV2SeeksItsIndexFromAPosition(t *testing.T) {
 	}
 }
 
+// seekFromPositionBuffers is the most shared buffers, hit and read together, that one scan of the
+// order's index in the page term may read (requireSeekFromPosition): the index's descent and a
+// heap page for each of the at most 2*limit rows the row bound lets the scan read, with room to
+// spare. A seek from the position read 4 to 6 of them over seedIndexWalkCorpus, and 4 to 11 at
+// 221,230 issues, on a scratch PostgreSQL 18 under both plan modes. It catches the scan the row
+// bound cannot see: one that starts at a boundary of its range, the first or the last entry of the
+// project its equality holds, and walks to the position inside its Index Cond, which rejects the
+// entries before the position without counting them as rows or as rows its filter removed. A
+// one-project rank page that held its project in its row comparison beside the equality was such
+// a scan: 7 rows over 57 buffers at 30,000 issues, and over 406 at 221,230.
+const seekFromPositionBuffers = 24
+
 // requireSeekFromPosition holds the plan of a page read after a position deep in its order to a
-// seek of index: the `page` term reads index, and each scan of index there runs once and reads at
-// most bound rows, the rows its filter threw away among them, so the page read the index from the
-// position rather than walking the rows before it and filtering them by the position.
+// seek of index: the `page` term reads index, and each scan of index there runs once, reads at
+// most bound rows, the rows its filter threw away among them, and reads at most
+// seekFromPositionBuffers shared buffers, so the page read the index from the position rather than
+// walking the entries before it, whether it filtered them by the position or its index condition
+// rejected them. The plan is one run with BUFFERS (explainCrossRankPage); a scan that reports no
+// buffer read at all is no plan of that kind, and fails.
 func requireSeekFromPosition(t *testing.T, plan analyzedNode, index string, bound float64) {
 	t.Helper()
 	var page *analyzedNode
@@ -783,6 +798,13 @@ func requireSeekFromPosition(t *testing.T, plan analyzedNode, index string, boun
 		if node.Loops > 1 || node.Rows+node.RemovedByFilter > bound {
 			t.Errorf("%s in the page term ran %.0f times, reading %.0f rows and throwing %.0f away, want one run of at most %.0f rows: it reads the rows before the position",
 				node.name(), node.Loops, node.Rows, node.RemovedByFilter, bound)
+		}
+		switch buffers := node.SharedHitBlocks + node.SharedReadBlocks; {
+		case buffers == 0:
+			t.Errorf("%s in the page term reports no shared buffer: the plan was not explained with BUFFERS", node.name())
+		case buffers > seekFromPositionBuffers:
+			t.Errorf("%s in the page term read %.0f shared buffers for %.0f rows, want at most %d: it walks its index from a boundary to the position",
+				node.name(), buffers, node.Rows, seekFromPositionBuffers)
 		}
 	}
 	if !read {

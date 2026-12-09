@@ -582,7 +582,7 @@ func explainCrossRankPage(t *testing.T, database *store.Store, listing storetest
 		}
 	}()
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), "explain (analyze, format json) execute rank_page"+speedLiterals(t, listing.Args)).Scan(&raw); err != nil {
+	if err := tx.QueryRow(t.Context(), "explain (analyze, buffers, format json) execute rank_page"+speedLiterals(t, listing.Args)).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var plans []struct {

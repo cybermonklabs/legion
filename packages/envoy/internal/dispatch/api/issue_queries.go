@@ -210,8 +210,11 @@ type issueOrderField struct {
 // (issueListPositions), so a page read after a position compares the very expressions it sorts
 // by (positionSeeks). The board rank's three fields are issueRankOrder's, or issueRankOrderDesc's
 // for a descending sort (rankOrderFields), the declarations the board order's inventory reads
-// (rankorder's TestEveryBoardOrderIsTheOneOrder). fields runs as the texts are built, never per
-// read.
+// (rankorder's TestEveryBoardOrderIsTheOneOrder), so every order that breaks a tie by rank breaks
+// its last by the key in the database's collation; a creation or update order breaks it by the
+// key in byte order (issueKeyByteOrder), as the project group orders project keys, and as
+// issues_created_order and the two grouped creation indexes hold it. fields runs as the texts are
+// built, never per read.
 func (order issueListOrdering) fields(priority string) []issueOrderField {
 	descending := order.sort.Descending
 	field := func(name, expression string) issueOrderField {
@@ -241,12 +244,16 @@ func (order issueListOrdering) fields(priority string) []issueOrderField {
 		}
 		return append(append(fields, sorted), rank...)
 	case "updated":
-		return append(fields, field("updated_at", "i.updated_at"), field("key", "i.key"))
+		return append(fields, field("updated_at", "i.updated_at"), field("key", issueKeyByteOrder))
 	case "created":
-		return append(fields, field("created_at", "i.created_at"), field("key", "i.key"))
+		return append(fields, field("created_at", "i.created_at"), field("key", issueKeyByteOrder))
 	}
 	return append(append(fields, field("status", issueStatusCase)), rank...)
 }
+
+// issueKeyByteOrder is the key of the issue aliased i in byte order, the last field of a /api/v2
+// creation or update order (issueListOrdering.fields), whatever the database's collation.
+const issueKeyByteOrder = `i.key collate "C"`
 
 // rankOrderFields are the fields of clause, an order of the issue aliased i the package declares
 // (issueRankOrder, issueRankOrderDesc): each term `i.<column> asc` or `i.<column> desc`, named by
