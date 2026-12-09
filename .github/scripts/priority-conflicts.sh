@@ -105,7 +105,6 @@
 # number, so no title can start a line of the log.
 #
 # Run from anywhere: .github/scripts/priority-conflicts.sh
-# Its tests are in priority-conflicts.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
 # sort compares the NUL-separated path lists byte for byte.

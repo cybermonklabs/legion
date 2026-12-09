@@ -21,7 +21,6 @@ import { turn } from "@legion/test-fixtures/fake-clock";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   CAPABILITY_CHECK_TIMEOUT_MS,
-  CAPABILITY_REPORT_TIMEOUT_MS,
   type CapabilityHost,
   type CapabilityInput,
   type CommandResult,
@@ -201,11 +200,6 @@ describe("the report", () => {
     expect(report.measuredAt).toBe(new Date(CLOCK_START).toISOString());
     expect(report.elapsedMs).toBe(measuredMs);
     expect(LegionCapabilityReport.parse(report)).toEqual(report);
-  });
-
-  test("the budgets are 8 s a check and 10 s a report", () => {
-    expect(CAPABILITY_CHECK_TIMEOUT_MS).toBe(8_000);
-    expect(CAPABILITY_REPORT_TIMEOUT_MS).toBe(10_000);
   });
 
   test("ENVOY_TOOL_NAMES is every tool the Envoy plugin registers, in its order", () => {

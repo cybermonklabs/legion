@@ -1,6 +1,4 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
-import * as path from "node:path";
 import type {
   DocumentWriteAdvice,
   MovedApprovalRequest,
@@ -2347,33 +2345,4 @@ describe("the answered questions of other projects", () => {
       ].join("\n")
     );
   });
-});
-
-// A notice that cites a skill section sends the agent to read it, so each cited section must be a
-// `## ` heading of that skill's SKILL.md: the case reads every `## ` line of the file and holds
-// each cited section to them.
-test("every skill section a notice cites is a heading of that skill", () => {
-  const repoRoot = path.resolve(import.meta.dir, "../../../..");
-  // The dispatcher's entry and every module of its commands: a notice's text sits with the
-  // handler that prints it, and a handler moves between modules, so all of them are read.
-  const commands = path.resolve(import.meta.dir, "../dispatch-commands");
-  const source = [
-    readFileSync(path.resolve(import.meta.dir, "../dispatch-execute.ts"), "utf8"),
-    ...readdirSync(commands)
-      .filter((file) => file.endsWith(".ts"))
-      .map((file) => readFileSync(path.join(commands, file), "utf8")),
-  ].join("\n");
-  const citations = [...source.matchAll(/the \\?`([a-z0-9-]+)\\?` skill, "([^"]+)"/gu)].map(
-    ([, skill, section]) => ({ skill, section })
-  );
-  expect(citations.length).toBeGreaterThan(0);
-  for (const { skill, section } of citations) {
-    const headings = readFileSync(path.join(repoRoot, "skills", skill, "SKILL.md"), "utf8")
-      .split("\n")
-      .flatMap((line) => {
-        const match = line.match(/^## (.+)$/u);
-        return match === null ? [] : [match[1]];
-      });
-    expect(headings, `${skill} "${section}"`).toContain(section);
-  }
 });

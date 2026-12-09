@@ -32,7 +32,6 @@
 # a refusal as an ::error line, and git's own output.
 #
 # Run inside the checkout: .github/scripts/dispatch-modules-mode.sh
-# Its tests are in dispatch-modules-mode.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -66,9 +66,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenfd",
         "//packages/envoy/testparallel",
     ] + select({
         "@rules_go//go/platform:aix": [

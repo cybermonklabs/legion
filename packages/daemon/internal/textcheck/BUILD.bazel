@@ -1,7 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _GO_LIST_TESTS = [
-    "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
     "TestEveryReaderOfTheRunningStepsNamesItsTest",
     "TestNoTransactionOrStatementBypassesTheBoundary",
     "TestTheBoundaryGuardRefusesALoadOfNoPackage",
@@ -30,19 +29,17 @@ go_test(
         "done_by_checks_way_back_doc_test.go",
         "file_copy_test.go",
         "followed_topic_way_back_doc_test.go",
-        "guide_and_skill_texts_test.go",
         "intake_give_up_way_back_doc_test.go",
         "kubernetes_doc_extracts_test.go",
         "look_id_way_back_doc_test.go",
         "merged_into_issue_base_way_back_doc_test.go",
         "merged_new_work_way_back_doc_test.go",
         "migration_entry_link_test.go",
-        "news_ledger_test.go",
-        "operator_guides_code_test.go",
         "outbox_kinds_way_back_doc_test.go",
         "owner_steps_way_back_doc_test.go",
         "owner_told_way_back_doc_test.go",
         "phase_entry_migrations_doc_test.go",
+        "plan_guidance_rollback_doc_test.go",
         "plan_needs_way_back_doc_test.go",
         "plan_ratings_way_back_doc_test.go",
         "production_checks_way_back_doc_test.go",

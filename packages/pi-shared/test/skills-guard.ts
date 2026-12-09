@@ -98,7 +98,7 @@ const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
  * oddities included: the group must match one character, so `## ###` is the heading `#`, and the
  * trailing hashes are dropped only where they end the line, so `## a  ##  ` is the heading `a  ##`.
  */
-export function headingText(line: string): string | undefined {
+function headingText(line: string): string | undefined {
   // The hashes `#{1,6}` matches are the line's whole leading run: after a shorter run stands a `#`,
   // which is no whitespace, so a line opening with seven leaves `\s+` nothing to match.
   const opener = /^(#{1,6})(\s+)/.exec(line);
@@ -131,7 +131,7 @@ export function headingText(line: string): string | undefined {
 }
 
 /** GitHub's heading anchor: lower-cased, punctuation dropped, each space a hyphen. */
-export function anchors(markdown: string): Set<string> {
+function anchors(markdown: string): Set<string> {
   return new Set(
     outsideFences(markdown).flatMap((line) => {
       const heading = headingText(line);

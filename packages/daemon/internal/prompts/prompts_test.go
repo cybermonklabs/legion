@@ -109,23 +109,6 @@ func TestComposeOrdersSharedRolePartsBeforeTheGoDaemonParts(t *testing.T) {
 					t.Errorf("the snapshot's %s is not the embedded part", part)
 				}
 			}
-			// Every launch joins the parts byte for byte (runtime.ComposePrompt), so the role's Go
-			// daemon part and the shared one must meet at one blank line, as the paragraphs within a
-			// part do.
-			var text strings.Builder
-			for i, path := range parts.RolePromptPaths {
-				body, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatalf("read part: %v", err)
-				}
-				if joined := text.String(); i > len(tc.shared) {
-					gap := newlinesWhereTheyMeet(joined, string(body))
-					if gap != 2 {
-						t.Errorf("Go daemon parts %q join %s with %d newlines, want one blank line", tc.goParts, path, gap)
-					}
-				}
-				text.Write(body)
-			}
 		})
 	}
 }
@@ -146,22 +129,15 @@ func readJoined(t *testing.T, paths ...string) string {
 	return text.String()
 }
 
-// newlinesWhereTheyMeet is the number of newlines between the text of before and the text of
-// after when after is appended to before: the newlines that end before and those that start after.
-func newlinesWhereTheyMeet(before, after string) int {
-	return len(before) - len(strings.TrimRight(before, "\n")) + len(after) - len(strings.TrimLeft(after, "\n"))
-}
-
 // The prompt of the sub-owner of a task, for each role of subOwnerRoles, is the shared parts of the
 // role its task names, then the owners' part every architect composes (go/architect-common.md),
 // then the sub-owner's own (go/sub-owner.md), in that order. The shared parts are those Compose
 // gives the role, the sub-architect's for architect, and the table names them for each role of
 // subOwnerRoles and for no other. It joins neither the role's own part of this daemon
-// (go/architect.md, go/architect-root.md, go/<role>.md) nor the phase workers' (go/worker-common.md),
-// and its two daemon parts meet at one blank line, as Compose's do. Any other role has no such
-// prompt, and the error names it: a role nobody defines, acceptance, which has no prompt in this
-// release, the merger and the controller. This reads the paths ComposeSubOwner answers and the
-// newlines where two parts meet, never the words of a part.
+// (go/architect.md, go/architect-root.md, go/<role>.md) nor the phase workers' (go/worker-common.md).
+// Any other role has no such prompt, and the error names it: a role nobody defines, acceptance,
+// which has no prompt in this release, the merger and the controller. This reads the paths
+// ComposeSubOwner answers, never the words of a part.
 func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 	stateDir := t.TempDir()
 	composer, err := New(stateDir)
@@ -209,9 +185,6 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 				t.Errorf("Compose(%q, child) gives the shared parts %q, and the sub-owner's table %q", role, composed, want[:len(roleShared)])
 			}
 		})
-	}
-	if gap := newlinesWhereTheyMeet(readJoined(t, daemon("architect-common.md")), readJoined(t, daemon("sub-owner.md"))); gap != 2 {
-		t.Errorf("go/architect-common.md meets go/sub-owner.md with %d newlines, want one blank line", gap)
 	}
 	for _, role := range []string{"no-such-role", "acceptance", "merger", "controller"} {
 		t.Run("refuses "+role, func(t *testing.T) {

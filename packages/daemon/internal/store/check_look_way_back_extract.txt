@@ -2,9 +2,7 @@
 # that clears the kept look of each claim of a running issue of <PROJECT>.
 #
 # The release runs no migration, so no header carries the block. This package's
-# check_look_way_back_test.go runs this copy over a store, and packages/daemon/internal/textcheck's
-# TestTheCheckLookWayBackExtractIsTheGuidesWayBackBlock holds it to the procedure's block,
-# so the procedure page stays out of this package's CI filter.
+# check_look_way_back_test.go runs this copy over a store.
 UPDATE claims AS c
 SET serving_check_look = 0, serving_check_opened_at = NULL
 FROM issues AS i

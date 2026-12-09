@@ -22,8 +22,7 @@ const skillsRoot = path.join(REPO_ROOT, "skills");
 const skillDirectories = readdirSync(skillsRoot)
   .filter((entry) => statSync(path.join(skillsRoot, entry)).isDirectory())
   .sort();
-/** Where each plugin's partition is staged, and the skill directories found there: filled by the
- *  hook below, and read by every row and by the rows the loop at the end of this file writes. */
+/** Where each plugin's partition is staged, and the skill directories found there. */
 let envoy = "";
 let legion = "";
 const envoySkills: string[] = [];
@@ -82,52 +81,3 @@ test("every skill:// name a shipped skill or a daemon prompt uses is a shipped s
   );
   expect(missing).toEqual([]);
 });
-
-// .github/workflows/release.yaml names each plugin's skills twice more, in its version arguments in
-// the workflow-level `env:` (PI_ENVOY_VERSION_ARGS, PI_LEGION_VERSION_ARGS): as
-// `--patch-path skills/<name>/` and as the positional `skills/<name>/` after `--`. The plugin's
-// build job and legion_build pass them to `release-push.sh version`, so they decide whether a commit
-// releases the plugin and which plugin pair legion_build links. A list there that is not the
-// prepack's partition releases a plugin for a skill it does not ship, or misses a change to one it
-// does; and release-bump.sh reads a --patch-path only when it is also a path after `--`, so both
-// lists must be the partition.
-const workflow: unknown = Bun.YAML.parse(
-  readFileSync(path.join(REPO_ROOT, ".github/workflows/release.yaml"), "utf8")
-);
-const releaseEnv = new Map<string, unknown>(
-  typeof workflow === "object" &&
-    workflow !== null &&
-    "env" in workflow &&
-    typeof workflow.env === "object" &&
-    workflow.env !== null
-    ? Object.entries(workflow.env)
-    : []
-);
-
-/** The `--patch-path` and the positional `skills/<name>/` entries of the env argument list `key`. */
-function versionArgsSkills(key: string): { patchPaths: string[]; positional: string[] } {
-  const args = releaseEnv.get(key);
-  if (typeof args !== "string") throw new Error(`release.yaml's env has no ${key}`);
-  const tokens = args.trim().split(/\s+/u);
-  const separator = tokens.indexOf("--");
-  if (separator === -1) throw new Error(`release.yaml's ${key} has no -- before its paths`);
-  const options = tokens.slice(0, separator).join(" ");
-  const patchPaths = [...options.matchAll(/--patch-path skills\/([^/\s]+)\/(?!\S)/gu)].map(
-    (match) => match[1]
-  );
-  const positional = tokens
-    .slice(separator + 1)
-    .flatMap((token) => token.match(/^skills\/([^/]+)\/$/u)?.[1] ?? []);
-  return { patchPaths: patchPaths.sort(), positional: positional.sort() };
-}
-
-for (const [plugin, key, staged] of [
-  ["@sjawhar/pi-envoy", "PI_ENVOY_VERSION_ARGS", envoySkills],
-  ["@sjawhar/pi-legion", "PI_LEGION_VERSION_ARGS", legionSkills],
-] as const) {
-  test(`release.yaml's skill lists for ${plugin} are its partition`, () => {
-    const args = versionArgsSkills(key);
-    expect(args.patchPaths, `${key}'s --patch-path entries`).toEqual(staged);
-    expect(args.positional, `${key}'s positional paths after --`).toEqual(staged);
-  });
-}

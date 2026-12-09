@@ -91,12 +91,6 @@ func (c *Container) remove() error {
 type startOptions struct {
 	// config is the server's whole configuration, copied to configPath. Empty is no file.
 	config string
-	// labels go on the container beside the fixture's own.
-	labels map[string]string
-	// ready is the log line the start waits for, within. Empty is readyLine within
-	// startupTimeout. A test of a failed start gives a line that the server never logs.
-	ready  string
-	within time.Duration
 }
 
 // start runs a NATS container of image with JetStream, its debug and protocol trace (-DV), and its
@@ -153,9 +147,6 @@ func startAt(image string, o startOptions, label, dial, clientPublish, monitorPu
 	ctx := context.Background()
 	args := []string{"create", "--label", label, "--cpus", "1", "--memory", "512m",
 		"--publish", clientPublish, "--publish", monitorPublish}
-	for name, value := range o.labels {
-		args = append(args, "--label", name+"="+value)
-	}
 	args = append(args, image, "-DV", "-js")
 	if o.config != "" {
 		args = append(args, "-config", configPath)
@@ -192,11 +183,7 @@ func (c *Container) run(ctx context.Context, o startOptions, dial string) error 
 	if _, err := docker(ctx, nil, "start", c.id); err != nil {
 		return err
 	}
-	ready, within := o.ready, o.within
-	if ready == "" {
-		ready, within = readyLine, startupTimeout
-	}
-	if err := c.awaitLog(ready, within); err != nil {
+	if err := c.awaitLog(readyLine, startupTimeout); err != nil {
 		return err
 	}
 	client, err := c.port(ctx, clientPort)

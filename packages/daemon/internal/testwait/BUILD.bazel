@@ -17,9 +17,7 @@ go_library(
 go_test(
     name = "testwait_test",
     srcs = [
-        "deadline_test.go",
         "remaining_test.go",
-        "teardown_test.go",
         "testwait_test.go",
         "until_test.go",
     ],

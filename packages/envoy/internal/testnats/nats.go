@@ -1587,8 +1587,7 @@ func Context(t testing.TB) context.Context {
 }
 
 // waitForJetStream retries a real JetStream operation until the end of a wait on a server's own
-// fact (until, testDeadline), rather than trusting a successful core-NATS connect. Kept separate
-// so its transient boundary has a direct unit test.
+// fact (until, testDeadline), rather than trusting a successful core-NATS connect.
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
 	until(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {

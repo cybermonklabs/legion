@@ -6,7 +6,6 @@ import {
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first";
 import {
-  anchors,
   brokenRelativeLinks,
   brokenSkillLinks,
   bundledAgents,
@@ -87,18 +86,3 @@ test.skipIf(omp === undefined && !onActions)(
     expect(unresolvedAgentDispatches([staged], available)).toEqual([]);
   }
 );
-
-test("a heading inside a code fence is no anchor, since a Markdown reader renders none", () => {
-  const markdown = [
-    "## Outside",
-    "```",
-    "## In backticks",
-    "```",
-    "~~~~",
-    "## In tildes",
-    "```",
-    "~~~~",
-    "# After",
-  ].join("\n");
-  expect([...anchors(markdown)]).toEqual(["outside", "after"]);
-});

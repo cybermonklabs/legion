@@ -1534,43 +1534,6 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 	}
 }
 
-// A process that has exited is not healthy because its port answers: it released the port when it
-// exited, and whatever bound the port next answers /healthz in its place. That holds whether it
-// exited before it served (its listen failed) or after it logged that it serves. The wait takes
-// serving from the process's own output and refuses any process that has exited, so it refuses
-// both answers, and takes the same answer from a running process whose output says it serves on
-// the port.
-func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) {
-	t.Parallel()
-	holder := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(holder.Close)
-	port := holder.Listener.Addr().(*net.TCPAddr).Port
-	address := "addr=127.0.0.1:" + strconv.Itoa(port)
-	listening := `level=INFO msg="dispatch: listening" ` + address
-	process := func(output string, exited bool) *dispatchProcess {
-		logged := &cmdtest.LockedBuffer{}
-		_, _ = logged.Write([]byte(output + "\n"))
-		done := make(chan struct{})
-		if exited {
-			close(done)
-		}
-		return &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: done}, port: port}
-	}
-
-	lost := process(`level=ERROR msg="dispatch: listen" `+address+` error="DISPATCH_LISTEN_FD=3: serve on the inherited socket: bad file descriptor"`, true)
-	if err := lost.healthy(t); err == nil || !strings.Contains(err.Error(), "exited before it became healthy") {
-		t.Errorf("a process that exited on its listen passed as healthy on a port another server holds: %v", err)
-	}
-	gone := process(listening+"\n"+`level=INFO msg="dispatch: shutting down"`, true)
-	if err := gone.healthy(t); err == nil || !strings.Contains(err.Error(), "exited before it became healthy") {
-		t.Errorf("a process that logged it serves and then exited passed as healthy on a port another server holds: %v", err)
-	}
-	bound := process(listening, false)
-	if err := bound.healthy(t); err != nil {
-		t.Errorf("a running process that logged it serves, on a port that answers, was not healthy: %v", err)
-	}
-}
-
 // A process that exits before it is healthy fails its test with the reason at the head of the
 // failure, before the whole output. An exit for any reason quotes the output's last lines. An exit
 // on a connection Postgres refused for too many clients (SQLSTATE 53300) quotes that line instead

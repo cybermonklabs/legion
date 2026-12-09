@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "loopback.go",
         "reserve.go",
+        "retry.go",
         "testport.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testport",

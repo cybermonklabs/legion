@@ -32,8 +32,5 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    deps = [
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )

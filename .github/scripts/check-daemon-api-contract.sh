@@ -70,8 +70,6 @@
 #
 # What it does not check: whether a change owes an entry (the shape gate and the review say so),
 # and whether a row of a frozen table names an entry (`TestNoFrozenRowNamesAnEntry` refuses that).
-# .github/scripts/check-fragment-contracts.sh holds each fragment's own number to the numbers the
-# commit that added it gave its entries.
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
 # pull request, or with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set.
@@ -125,7 +123,6 @@ CORRECTION = re.compile(r"^//\s+Correction:")
 # fragments use, `contract is <n>`, `contract stays <n>` and `contract moves to <n>`, and with up to
 # three words before the verb that say which number it is (`contract fixture is <n>`, `contract
 # this plugin declares is <n>`): a fragment that says its number so names it as surely.
-# check-fragment-contracts.sh reads fragments with the same pattern.
 NAMED = re.compile(
     r"\bcontract(?:(?:\s+[a-z]+){0,3}?\s+(?:is|stays|moves\s+to))?\s+(\d+)"
     r"|\bcontracts\s+(\d+(?:(?:\s*,\s*|\s*[-\u2013]\s*|\s+(?:and|or|to|through)\s+)\d+)*)",

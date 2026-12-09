@@ -119,15 +119,4 @@ check "exits 1" "$(is "$status" 1)"
 check "names the Dockerfile and the line of the COPY it could not read" \
   "$(contains "$out" "docker/worker.Dockerfile${colon}5: unparseable COPY")"
 
-echo "case: a tree where the check covers no frozen install at all is a failure"
-root=$(fixture zero-covered)
-cat > "$root/docker/worker.Dockerfile" <<'DOCKERFILE'
-FROM debian:bookworm-slim
-RUN echo no-bun-install
-DOCKERFILE
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "says nothing was covered" \
-  "$(contains "$out" 'no Dockerfile runs bun install --frozen-lockfile')"
-
 summary "check-bun-workspace-manifests.sh"

@@ -15,8 +15,6 @@ import (
 
 // checkLookWayBackExtract is the committed copy of the way back
 // docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md gives.
-// internal/textcheck's TestTheCheckLookWayBackExtractIsTheGuidesWayBackBlock holds it to that
-// page's block, so this file reads the copy and not the page.
 const checkLookWayBackExtract = "check_look_way_back_extract.txt"
 
 // This exercises the operator's SQL and its scope, not the previous daemon's route. That

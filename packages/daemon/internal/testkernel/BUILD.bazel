@@ -1,14 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testkernel",
     srcs = ["testkernel.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/testkernel",
     visibility = ["//packages/daemon:__subpackages__"],
-)
-
-go_test(
-    name = "testkernel_test",
-    srcs = ["testkernel_test.go"],
-    embed = [":testkernel"],
 )

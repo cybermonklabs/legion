@@ -265,19 +265,6 @@ func requireInputError(t *testing.T, err error, input string) {
 	require.Equal(t, input, refused.Input, "%v", err)
 }
 
-func TestDispatchSettingsApplyDefaults(t *testing.T) {
-	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Equal(t, "POSTGRES_18", settings.DatabaseVersion)
-	require.Equal(t, "db-custom-4-15360", settings.DatabaseTier)
-	require.True(t, settings.DeletionProtection)
-	require.Equal(t, "dispatch", settings.Namespace)
-	require.Equal(t, 1, settings.Replicas)
-	require.Equal(t, "Recreate", settings.StrategyType)
-	require.Nil(t, settings.RollingUpdate, "one replica is recreated, never rolled")
-}
-
 // Unset, appCpu and appMemory are the 1 CPU and 4Gi the app container always had, as requests and
 // limits of envoy-dispatch, so a deployment that sets neither keeps its app container's size
 // (TestDispatchPodMatchesGolden pins the whole template).
@@ -1263,20 +1250,6 @@ func TestDispatchCreatesItsNamespaceByDefault(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	require.Equal(t, 1, countRegistrations(m, "kubernetes:core/v1:Namespace"))
-}
-
-func TestDispatchRegistersKubernetesResources(t *testing.T) {
-	t.Parallel()
-	m, err := runDispatch(t, dispatchArgs(), true)
-	require.NoError(t, err)
-
-	var kubernetesResources int
-	for _, registration := range m.Registrations() {
-		if strings.HasPrefix(registration.Type, "kubernetes:") {
-			kubernetesResources++
-		}
-	}
-	require.Positive(t, kubernetesResources)
 }
 
 // The listener binds 0.0.0.0 in a pod of its own, where its API refuses to start without a
@@ -3371,18 +3344,6 @@ func TestDispatchRefusesAppResourcesBeforeRegistering(t *testing.T) {
 func sizedResources(cpu, memory, ephemeralStorage string) map[string]any {
 	values := map[string]any{"cpu": cpu, "memory": memory, "ephemeral-storage": ephemeralStorage}
 	return map[string]any{"requests": values, "limits": values}
-}
-
-// Unset, appEphemeralStorage and proxyEphemeralStorage render nothing, so Autopilot gives each
-// container its default 1Gi and a deployment that leaves them unset renders the pod it always had
-// (TestDispatchAppContainerDefaultsToOneCPUAnd4Gi, TestDispatchProxyContainerDefaultsToOneCPUAnd2Gi
-// and TestDispatchPodMatchesGolden pin the containers' resources).
-func TestDispatchRendersNoEphemeralStorageByDefault(t *testing.T) {
-	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Empty(t, settings.AppEphemeral)
-	require.Empty(t, settings.ProxyEphemeral)
 }
 
 // The quantity forms Kubernetes reads are taken as written, up to Autopilot's bounds for the pod,

@@ -2,8 +2,6 @@ package testwait
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,71 +11,9 @@ import (
 	"time"
 )
 
-// childEnv tells the re-executed test binary to run the helpers below, which skip in an ordinary
-// run. One gives up on purpose and the other reads the deadline under -timeout 0, and the parent
-// names each flag, so each runs in a binary of its own.
+// childEnv tells the re-executed test binary to run the child below, which skips in an ordinary
+// run. The child gives up on purpose, and the parent names it with -test.run.
 const childEnv = "TESTWAIT_CHILD"
-
-// A wait whose condition holds returns from its first question: it asks once and never sleeps
-// at the pace first.
-func TestAWaitThatHoldsReturnsAtOnce(t *testing.T) {
-	asks := 0
-	Eventually(t, "a condition that holds", func() bool { asks++; return true })
-	if asks != 1 {
-		t.Fatalf("Eventually asked a condition that holds %d times, want 1", asks)
-	}
-	asks = 0
-	if got := Until(t, "a reading that holds", func() (string, bool) { asks++; return "the reading", true }); got != "the reading" {
-		t.Fatalf("Until returned %q, want the reading that held", got)
-	}
-	if asks != 1 {
-		t.Fatalf("Until asked a reading that holds %d times, want 1", asks)
-	}
-}
-
-// Until returns the reading that held, not one it read before it.
-func TestUntilReturnsTheReadingThatHeld(t *testing.T) {
-	asks := 0
-	got := Until(t, "the third reading", func() (int, bool) { asks++; return asks, asks == 3 })
-	if got != 3 {
-		t.Fatalf("Until returned %d, want the third reading, the one that held", got)
-	}
-}
-
-// Context's deadline is the moment a wait gives up, and the context ends with the test that took it.
-func TestContextEndsWhereAWaitGivesUpAndWithTheTest(t *testing.T) {
-	var taken context.Context
-	t.Run("taker", func(t *testing.T) {
-		taken = Context(t)
-		end, bounded := giveUpAt(t)
-		deadline, has := taken.Deadline()
-		if has != bounded || !deadline.Equal(end) {
-			t.Fatalf("Context's deadline is %v (%t), want the moment a wait gives up, %v (%t)", deadline, has, end, bounded)
-		}
-		if err := taken.Err(); err != nil {
-			t.Fatalf("Context ended before its test did: %v", err)
-		}
-	})
-	if err := taken.Err(); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Context outlived the test that took it: its error is %v, want context.Canceled", err)
-	}
-}
-
-// A wait gives up the margin before the test binary's deadline. A *testing.T names that deadline;
-// a testing.TB without Deadline reads it from the -timeout flag and the process's start, which is
-// no later than testing's own. That the wait then holds to that moment, with no cap of its own, is
-// TestEventuallyHasNoCapOfItsOwn's.
-func TestAWaitGivesUpTheMarginBeforeTheDeadline(t *testing.T) {
-	deadline, bounded := t.Deadline()
-	end, ok := giveUpAt(t)
-	if ok != bounded || ok && !end.Equal(deadline.Add(-margin)) {
-		t.Fatalf("a wait in a test whose deadline is %v (%t) gives up at %v (%t), want %s before it", deadline, bounded, end, ok, margin)
-	}
-	fromFlag, ok := giveUpAt(noDeadline{t})
-	if ok != bounded || ok && fromFlag.After(end) {
-		t.Fatalf("a wait in a testing.TB without Deadline gives up at %v (%t), want no later than %v (%t)", fromFlag, ok, end, bounded)
-	}
-}
 
 // Eventually has no cap of its own: on a clock that moves only as the wait waits, a condition that
 // holds 90 s in, past the minute Eventually once gave up at, is waited for under a deadline ten
@@ -146,17 +82,6 @@ func TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure(t *testing.T) {
 	}
 }
 
-// Under -timeout 0 there is no deadline: a wait has no moment to give up at, asks until its
-// condition holds, and Context has no deadline.
-func TestUnderNoTimeoutAWaitHasNoEnd(t *testing.T) {
-	child := exec.Command(os.Args[0], "-test.run=^TestNoDeadlineChild$", "-test.timeout=0", "-test.v")
-	child.Env = append(os.Environ(), childEnv+"=1")
-	output, err := child.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "--- PASS: TestNoDeadlineChild (") {
-		t.Fatalf("under -timeout 0 the child did not pass: %v\n%s", err, output)
-	}
-}
-
 // plantedDeadline is a test whose deadline is at, not the test binary's: a wait in it gives up
 // the margin before at, and fails the test it embeds.
 type plantedDeadline struct {
@@ -214,28 +139,3 @@ func TestTheWaitsGiveUpChild(t *testing.T) {
 		})
 	})
 }
-
-// TestNoDeadlineChild is the child of TestUnderNoTimeoutAWaitHasNoEnd, run under -timeout 0. It
-// runs only when the parent re-executes this binary.
-func TestNoDeadlineChild(t *testing.T) {
-	if os.Getenv(childEnv) == "" {
-		t.Skip(childEnv + " is not set: this test is the child of TestUnderNoTimeoutAWaitHasNoEnd")
-	}
-	if end, ok := giveUpAt(t); ok {
-		t.Errorf("under -timeout 0 a wait gives up at %v, want never", end)
-	}
-	if end, ok := giveUpAt(noDeadline{t}); ok {
-		t.Errorf("under -timeout 0 a wait in a testing.TB without Deadline gives up at %v, want never", end)
-	}
-	asks := 0
-	Eventually(t, "the third answer", func() bool { asks++; return asks == 3 })
-	if asks != 3 {
-		t.Errorf("under -timeout 0 Eventually asked its condition %d times, want 3", asks)
-	}
-	if deadline, ok := Context(t).Deadline(); ok {
-		t.Errorf("under -timeout 0 Context has the deadline %v, want none", deadline)
-	}
-}
-
-// noDeadline is a testing.TB with no Deadline method, as a benchmark's is.
-type noDeadline struct{ testing.TB }

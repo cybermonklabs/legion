@@ -46,14 +46,12 @@ export type TemporaryDirectoryOptions = {
 /** What {@link memoryRoot} takes. */
 export type MemoryRootOptions = {
   need?: number;
-  mountinfo?: string;
-  at?: string;
 };
 
 /**
- * `/dev/shm` where `mountinfo` shows a tmpfs mounted there read-write and without `noexec`, this
+ * `/dev/shm` where `/proc/self/mountinfo` shows a tmpfs mounted there read-write and without `noexec`, this
  * process may write in and search it, and it has `need` bytes free; else `tmpdir()`, and `tmpdir()`
- * when it cannot read `mountinfo`. The last mount at `/dev/shm` in the file is the one a process
+ * when it cannot read that file. The last mount at `/dev/shm` in the file is the one a process
  * sees. A suite that makes or removes many directory entries inside one row's or hook's time passes
  * it as `root`: on a disk other programs share, one creation can take milliseconds, and the suite's
  * time then follows what those programs do. `noexec` is refused because a suite may write programs
@@ -64,11 +62,11 @@ export type MemoryRootOptions = {
  * kept at once sets that most, not their size.
  */
 export function memoryRoot(options: MemoryRootOptions = {}): string {
-  const at = options.at ?? "/dev/shm";
+  const at = "/dev/shm";
   const need = options.need ?? 0;
   let text: string;
   try {
-    text = readFileSync(options.mountinfo ?? "/proc/self/mountinfo", "utf8");
+    text = readFileSync("/proc/self/mountinfo", "utf8");
   } catch {
     return tmpdir();
   }

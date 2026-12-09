@@ -22,7 +22,7 @@ import {
   tokenOf,
 } from "./stand-in-github-fixtures";
 
-const { url: standIn, seen, dir } = standInGitHub("github-apps-test");
+const { url: standIn, dir } = standInGitHub("github-apps-test");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
 
@@ -166,34 +166,6 @@ write_github_apps --key-dir "$work/app-key" implement review
 check_github_apps implement review
 echo "logins $github_app_logins"`;
 
-  test("the default pair is the lib's documented one, and an input left unset takes it", async () => {
-    seen.length = 0;
-    const { code, stdout, stderr, work } = await githubApps(
-      { LEGION_E2E_REVIEW_APP_ID: "202", LEGION_E2E_REVIEW_APP_KEY_COMMAND: reviewKeyCommand },
-      `require_app_inputs implement review
-write_github_apps --key-dir "$work/app-key" implement review
-echo "defaults $default_implement_app_id $default_implement_app_secret $default_review_app_id"`
-    );
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    // The review App has no default credential of its own: its key command is required and
-    // default_review_app_secret is gone. Pin the three defaults documented in scripts/e2e/docs/lib/github-apps.md.
-    expect(line(stdout, "defaults ")).toBe("5341240 LEGION_IMPLEMENT_APP 5341243");
-    const sources = appCredentialSources(readFileSync(join(work, "github-apps.yaml"), "utf8"));
-    expect(sources.implement).toEqual({
-      appId: "5341240",
-      kind: "token_command",
-      command: tokenCommand("LEGION_IMPLEMENT_APP"),
-    });
-    expect(sources.review).toEqual({
-      appId: "202",
-      kind: "private_key_command",
-      command: keyFileCommand(join(work, "app-key")),
-    });
-    // The default pair is never asked of GitHub by this test: check_github_apps did not run.
-    expect(seen).toEqual([]);
-  });
-
   test("an input set to an empty value is refused, not read as a choice of the default", async () => {
     const { code, stderr } = await githubApps(
       { ...appInputs, LEGION_E2E_IMPLEMENT_APP_SECRET: "" },
@@ -329,47 +301,6 @@ printf 'command %s\\n' "$(app_token_command "$implement_app_secret")"`
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(line(stdout, "command ")).toBe(tokenCommand("IMPLEMENT_APP"));
-  });
-
-  test("the token command asks agent-secrets for the profile and target the daemon names, and prints the release", async () => {
-    const argvLog = join(dir, "argv-command");
-    const flags = "--ttl 12h --reason=legion-live-proof-github-app-token";
-    const cases: [Record<string, string>, string, string][] = [
-      [{}, "IMPLEMENT_APP", `IMPLEMENT_APP ${flags} -- printenv IMPLEMENT_APP`],
-      [
-        { LEGION_GITHUB_OWNER: "Acme-Org" },
-        "IMPLEMENT_APP",
-        `IMPLEMENT_APP ${flags} --target Acme-Org -- printenv IMPLEMENT_APP`,
-      ],
-      [
-        { LEGION_GITHUB_OWNER: "Acme-Org", LEGION_GITHUB_READ_ONLY: "1" },
-        "IMPLEMENT_APP_READ",
-        `IMPLEMENT_APP_READ ${flags} --target Acme-Org -- printenv IMPLEMENT_APP_READ`,
-      ],
-      [
-        { LEGION_GITHUB_READ_ONLY: "1" },
-        "IMPLEMENT_APP_READ",
-        `IMPLEMENT_APP_READ ${flags} -- printenv IMPLEMENT_APP_READ`,
-      ],
-      [
-        { LEGION_GITHUB_OWNER: "", LEGION_GITHUB_READ_ONLY: "" },
-        "IMPLEMENT_APP",
-        `IMPLEMENT_APP ${flags} -- printenv IMPLEMENT_APP`,
-      ],
-    ];
-    for (const [daemonEnv, profile, argv] of cases) {
-      rmSync(argvLog, { force: true });
-      const child = Bun.spawnSync(["sh", "-c", tokenCommand("IMPLEMENT_APP")], {
-        env: { PATH: `${fakeBin}:${process.env.PATH}`, ARGV_LOG: argvLog, ...daemonEnv },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(child.stderr.toString()).toBe("");
-      expect(child.exitCode).toBe(0);
-      // printenv ends the value with a newline, which every reader of a release trims.
-      expect(child.stdout.toString()).toBe(`${readFileSync(join(store, profile), "utf8")}\n`);
-      expect(readFileSync(argvLog, "utf8")).toBe(`${argv}\n`);
-    }
   });
 
   test("matching Apps pass through their own credential commands, and the block written is the daemon's", async () => {

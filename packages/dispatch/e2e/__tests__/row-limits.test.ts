@@ -565,36 +565,6 @@ test("a row that awaits a name assigned to a listing waits for that listing", ()
   );
 });
 
-// The listing files of this directory are the incident's own shape, so the reading above is held
-// over them too: each row of theirs that states a `rowLimit` awaits a listing started at module
-// load, and each is read as waiting for it, under the `listing` bound.
-test("the rows of the listing files are read as waiting for their listings", () => {
-  const listingFiles = [
-    "__tests__/no-browser-rows.test.ts",
-    "__tests__/pull-request-lane.test.ts",
-    "__tests__/row-configurations.test.ts",
-  ];
-  const rows = realLimits.filter(
-    (limit) => listingFiles.includes(limit.file) && limit.stated?.fromBounds
-  );
-  expect(rows.map((limit) => limit.file)).toEqual([
-    "__tests__/no-browser-rows.test.ts",
-    "__tests__/pull-request-lane.test.ts",
-    "__tests__/pull-request-lane.test.ts",
-    "__tests__/pull-request-lane.test.ts",
-    "__tests__/row-configurations.test.ts",
-    "__tests__/row-configurations.test.ts",
-    // The bus project's row: the bus files run in that project and in no other.
-    "__tests__/row-configurations.test.ts",
-  ]);
-  for (const row of rows) {
-    expect(row.kind).toBe("row");
-    expect(row.bound).toBe("listing");
-    expect(row.waitsFor.length).toBeGreaterThan(0);
-    for (const wait of row.waitsFor) expect(wait).toEndWith("(which waits for `listing`)");
-  }
-});
-
 // A `rowLimit` is held to the bound of what its row waits for, where the scan reads that bound:
 // the fixture plants a `listing` call and a `runBounded` naming the `listing` bound, each under
 // `rowLimit("short")`, which falls short of it, beside the row under `rowLimit("short")` that

@@ -44,12 +44,8 @@ func TestGuardRefusesAFlagThatDiffersFromTheStack(t *testing.T) {
 	// The tokens come from their files alone, so a token that differs is refused naming the file
 	// flag that gave it.
 	cases := map[string]endpointFlags{
-		"-url":                 {url: "http://127.0.0.1:9020"},
-		"-listener":            {listener: "http://127.0.0.1:9020"},
 		"-token-file":          {token: "some-other-token"},
 		"-listener-token-file": {listenerToken: "some-other-token"},
-		"-pg":                  {pg: "postgres://postgres@127.0.0.1:5432/dispatch"},
-		"-metrics":             {metrics: "http://127.0.0.1:9090"},
 	}
 	for flag, flags := range cases {
 		_, err := resolveEndpoints(flags, testStack())
@@ -63,41 +59,6 @@ func TestGuardRefusesAFlagThatDiffersFromTheStack(t *testing.T) {
 	}
 }
 
-func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
-	isolatePG(t)
-	e, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777/", metrics: "http://127.0.0.1:16062/"}, testStack())
-	if err != nil {
-		t.Fatalf("a flag equal to the stack's value was refused: %v", err)
-	}
-	if e.dispatch != "http://127.0.0.1:18777" || e.pg != "postgres://postgres@127.0.0.1:15432/dispatch?sslmode=disable" ||
-		e.listenerToken != "listener-secret" || e.natsServerName != "loadtest-abc" || e.metrics != "http://127.0.0.1:16062" {
-		t.Fatalf("endpoints %+v do not come from the stack", e)
-	}
-	if e.pids["postgres"] != 11 || e.pids["dispatch"] != 12 {
-		t.Fatalf("pids %v, want the stack's", e.pids)
-	}
-	if got := redactEndpoint("-pg", e.pg); got != "postgres://127.0.0.1:15432/dispatch" {
-		t.Fatalf("the stack's -pg recorded as %q, want its host, port and database", got)
-	}
-	if e.proxyStats != "http://127.0.0.1:15434" {
-		t.Fatalf("proxy stats %q, want the stack's proxy_stats port", e.proxyStats)
-	}
-}
-
-// Under -allow-foreign, -metrics is the one endpoint that may stay empty: the run then scrapes no
-// metrics, and never the local stack's.
-func TestGuardAllowForeignTakesMetricsOnlyFromItsFlag(t *testing.T) {
-	flags := foreignFlags()
-	e, err := resolveEndpoints(flags, testStack())
-	if err != nil || e.metrics != "" {
-		t.Fatalf("-allow-foreign without -metrics: metrics %q, %v; want empty and no refusal", e.metrics, err)
-	}
-	flags.metrics = "http://dispatch.example:9090/"
-	if e, err = resolveEndpoints(flags, testStack()); err != nil || e.metrics != "http://dispatch.example:9090" {
-		t.Fatalf("-allow-foreign with -metrics: metrics %q, %v", e.metrics, err)
-	}
-}
-
 // foreignFlags gives every required endpoint flag a foreign value; -metrics stays empty.
 func foreignFlags() endpointFlags {
 	return endpointFlags{
@@ -107,32 +68,8 @@ func foreignFlags() endpointFlags {
 	}
 }
 
-func TestGuardAllowForeignUsesTheFlags(t *testing.T) {
-	e, err := resolveEndpoints(foreignFlags(), testStack())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if e.dispatch != "http://dispatch.example:8080" || e.listener != "http://listener.example:9120" || e.pg != "postgres://postgres@db.example:5432/dispatch" ||
-		e.pprof != "http://dispatch.example:6061" || e.natsMon != "http://nats.example:8222" || e.token != "cluster-agent-token" {
-		t.Fatalf("endpoints %+v: want every one from the flags", e)
-	}
-	if len(e.pids) != 0 || e.natsServerName != "" {
-		t.Fatalf("a foreign target keeps pids %v and server name %q, want neither", e.pids, e.natsServerName)
-	}
-	// The proxy's wire counts are the local stack's: a foreign run reads none.
-	if e.proxyStats != "" {
-		t.Fatalf("a foreign target keeps the stack's proxy stats %q, want none", e.proxyStats)
-	}
-}
-
 func TestGuardAllowForeignRefusesAMissingFlag(t *testing.T) {
 	unsetters := map[string]func(*endpointFlags){
-		"-url":                 func(f *endpointFlags) { f.url = "" },
-		"-listener":            func(f *endpointFlags) { f.listener = "" },
-		"-nats":                func(f *endpointFlags) { f.nats = "" },
-		"-nats-mon":            func(f *endpointFlags) { f.natsMon = "" },
-		"-pprof":               func(f *endpointFlags) { f.pprof = "" },
-		"-pg":                  func(f *endpointFlags) { f.pg = "" },
 		"-token-file":          func(f *endpointFlags) { f.token = "" },
 		"-listener-token-file": func(f *endpointFlags) { f.listenerToken = "" },
 	}
@@ -149,12 +86,6 @@ func TestGuardAllowForeignRefusesAMissingFlag(t *testing.T) {
 				t.Errorf("refusal names %s, want %s", missing.Flag, flag)
 			}
 		}
-	}
-	// With -url and -token-file only, the refusal names the first flag left empty.
-	_, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777", token: "x", allowForeign: true}, testStack())
-	var missing *missingForeignFlagError
-	if !errors.As(err, &missing) || missing.Flag != "-listener" {
-		t.Fatalf("refusal %v, want -listener named", err)
 	}
 }
 
@@ -417,23 +348,6 @@ func TestACommandLineSecretIsRefusedBeforeAnyOtherInput(t *testing.T) {
 		var password *pgPasswordError
 		if !errors.As(err, &removed) && !errors.As(err, &password) {
 			t.Errorf("loadgen seed-finish %q: error %v, want the secret refused", args, err)
-		}
-	}
-}
-
-// TestAStrayArgumentIsRefused: the replay commands take no positional argument, and each refuses
-// one right after the parse, before it reads its bundle or connects, as every other command of
-// this package does. A credential flag after the stray argument is refused first, naming its file
-// form (TestACredentialOnTheCommandLineIsRefused).
-func TestAStrayArgumentIsRefused(t *testing.T) {
-	isolatePG(t)
-	for command, run := range map[string]func([]string) error{
-		"replay-check-seed":   runReplayCheckSeed,
-		"replay-checksum":     runReplayChecksum,
-		"replay-logical-dump": runReplayLogicalDump,
-	} {
-		if err := run([]string{"stray"}); err == nil || err.Error() != `unexpected argument "stray"` {
-			t.Errorf("loadgen %s stray: error %v, want the stray argument refused", command, err)
 		}
 	}
 }

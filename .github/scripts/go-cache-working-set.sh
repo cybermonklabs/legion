@@ -151,7 +151,7 @@ end)
   if [[ -s $state/before && $reused -eq 0 ]]; then
     echo "::warning::go-cache-working-set: the build marked none of the $(wc -l <"$state/before") entries the restore" \
       "held, so the saved entry holds only what it compiled. A restore of another Go version does this; so would a Go" \
-      "that no longer marks the cache entries it reads (cmd/go/internal/cache's markUsed), which go-cache-working-set.test.sh checks."
+      "that no longer marks the cache entries it reads (cmd/go/internal/cache's markUsed)."
   fi
   zips
   ;;

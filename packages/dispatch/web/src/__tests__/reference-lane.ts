@@ -23,13 +23,6 @@ export function laneValue(arm: string, name: string): string | undefined {
   return new RegExp(`^${name}="([^"]*)"`, "mu").exec(arm)?.[1]?.replace(/\\([$`\\])/gu, "$1");
 }
 
-/** The `--project=` names of an arm's `projects` assignment. */
-export function laneProjects(arm: string): string[] {
-  return [...(laneValue(arm, "projects") ?? "").matchAll(/--project=(\S+)/gu)].map(
-    (match) => match[1]
-  );
-}
-
 /** The files in the `references)` arm's `lane_files` assignment, relative to packages/dispatch. */
 export function referencesLaneFiles(): string[] {
   return (laneValue(laneArm("references"), "lane_files") ?? "")

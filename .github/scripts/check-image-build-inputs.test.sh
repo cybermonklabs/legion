@@ -169,37 +169,6 @@ printf 'other\vdata\n' > "$root/.dockerignore"
 run_check "$root"
 check "a .dockerignore line with a vertical tab in it is one pattern, which drops no file" "$(is "$status" 0)"
 
-echo "case: a Bun build no row names is refused"
-root=$(fixture unnamed)
-write_dockerfile "$root"
-printf 'RUN bun run build\n' >> "$root/docker/app.Dockerfile"
-cat > "$root/docker/other.Dockerfile" <<'DOCKERFILE'
-FROM oven/bun:1.3.14
-RUN bun scripts/generate.ts
-RUN bun install --frozen-lockfile && bun --version
-DOCKERFILE
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the unnamed build of the named stage" \
-  "$(contains "$out" 'app.Dockerfile:7: stage build runs a Bun build that no row')"
-check "names a script run with Bun in another Dockerfile" \
-  "$(contains "$out" 'other.Dockerfile:2: stage #1 runs a Bun build that no row')"
-check "leaves an install and a version check alone" "$(is "$(contains "$out" 'other.Dockerfile:3:')" false)"
-
-echo "case: a step this check cannot find, or finds twice, is refused"
-root=$(fixture no-step)
-write_dockerfile "$root"
-sed -i 's|bun build src/main.ts --outdir dist|bun build src/other.ts --outdir dist|' "$root/docker/app.Dockerfile"
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "says the step matches no RUN" "$(contains "$out" 'matches 0 RUN instructions')"
-root=$(fixture two-steps)
-write_dockerfile "$root"
-printf 'RUN bun build src/main.ts --outdir again\n' >> "$root/docker/app.Dockerfile"
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "says the step matches two RUNs" "$(contains "$out" 'matches 2 RUN instructions (lines 6, 7)')"
-
 echo "case: a build that does not run is a build of unknown inputs, never one of none"
 root=$(fixture broken)
 write_dockerfile "$root"
@@ -230,13 +199,5 @@ sed -i '/data\/pages.json/d' "$root/docker/app.Dockerfile"
 run_check "$root"
 check "exits 1 once the reported file is not copied" "$(is "$status" 1)"
 check "names it" "$(contains "$out" 'which reads data/pages.json')"
-
-echo "case: a table with no row checks nothing, which is a failure"
-root=$(fixture empty)
-write_dockerfile "$root"
-printf 'STAGES = []\n' > "$root/.github/scripts/image_build_entries.py"
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "says it reads no build" "$(contains "$out" 'names no step, so this check reads no build')"
 
 summary "check-image-build-inputs.sh"

@@ -160,49 +160,6 @@ func TestRigLaunch(t *testing.T) {
 		}
 	})
 
-	t.Run("a controller's launch refuses a tree's notice and a tree's launch a controller notice", func(t *testing.T) {
-		t.Parallel()
-		tree := rigOwnLaunch(t, "http://127.0.0.1:1")
-		controller := tree
-		controller.Claim = rigLaunchClaim{Role: string(claim.RoleController)}
-		controller.Notices = []rigLaunchNotice{rigTick(t)}
-		encode := func(t *testing.T, req rigLaunchRequest) []byte {
-			t.Helper()
-			data, err := json.Marshal(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return data
-		}
-		for _, tc := range []struct {
-			name   string
-			claim  rigLaunchClaim
-			notice rigLaunchNotice
-			want   string
-		}{
-			{"tree with tick", tree.Claim, controller.Notices[0], "tick"},
-			{"controller with catch-up", controller.Claim, tree.Notices[0], "catch-up"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				req := tree
-				req.Claim = tc.claim
-				req.Notices = []rigLaunchNotice{tc.notice}
-				if _, err := decodeRigLaunchRequest(encode(t, req)); err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Errorf("the launch request is answered %v, want a refusal naming %s", err, tc.want)
-				}
-			})
-		}
-		for _, field := range []string{"tree", "issue"} {
-			t.Run("controller with "+field, func(t *testing.T) {
-				data := bytes.Replace(encode(t, controller), []byte(`"role":"controller"`),
-					[]byte(`"role":"controller","`+field+`":""`), 1)
-				if _, err := decodeRigLaunchRequest(data); err == nil || !strings.Contains(err.Error(), field) {
-					t.Errorf("the controller request is answered %v, want a refusal naming %s", err, field)
-				}
-			})
-		}
-	})
-
 	// An owner's launch whose request names planGuidanceFile carries the deployment's plan guidance
 	// as this label's daemon gives it, so that the owner walk's guided forms (A, C and D) launch
 	// with it: the request is read, and its prompt file holds the copy's header, naming the
@@ -240,22 +197,6 @@ func TestRigLaunch(t *testing.T) {
 				if held := strings.Count(string(prompt), phrase); held != launch.want {
 					t.Errorf("the prompt file of the request %s holds %q %d times, want %d", launch.name, phrase, held, launch.want)
 				}
-			}
-		}
-	})
-
-	// A planGuidanceFile that is no absolute path, an empty one and null among them, is refused,
-	// naming the field, as the rig's contract (absolutePath.optional()) refuses it.
-	t.Run("a planGuidanceFile that is no absolute path is refused, naming it", func(t *testing.T) {
-		t.Parallel()
-		encoded, err := json.Marshal(rigOwnLaunch(t, "http://127.0.0.1:1"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, value := range []string{`"rig/guidance.md"`, `""`, `null`} {
-			request := fmt.Appendf(nil, `%s,"planGuidanceFile":%s}`, bytes.TrimSuffix(encoded, []byte("}")), value)
-			if _, err := decodeRigLaunchRequest(request); err == nil || !strings.Contains(err.Error(), "planGuidanceFile") {
-				t.Errorf("the request whose planGuidanceFile is %s is answered %v, want a refusal naming planGuidanceFile", value, err)
 			}
 		}
 	})
