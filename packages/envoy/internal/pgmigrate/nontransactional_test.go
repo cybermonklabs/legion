@@ -244,11 +244,12 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 
 // ExecNonTransactional builds the index with lock_timeout at IndexBuildLockTimeout, five minutes,
 // the build's bound and not LockTimeout's five seconds, each text setting at its value
-// (textSettings), and session_authorization, role and search_path at the values that RESET gives
-// them (resetSettings), whatever the session set, and gives the session each setting back after,
-// its own lock_timeout of 123ms among them. The event trigger fails the build where one of them
-// differs: it compares search_path, role, current_user and session_user with what the connection
-// read when it was new, before the session set all seven to other values. The session sets
+// (textSettings), session_authorization, role and search_path at the values that RESET gives them
+// (resetSettings), and client_min_messages at error (indexBuildSettings), whatever the session
+// set, and gives the session each setting back after, its own lock_timeout of 123ms among them.
+// The event trigger fails the build where one of them differs: it compares search_path, role,
+// current_user and session_user with what the connection read when it was new, before the session
+// set all eight to other values. The session sets
 // session_authorization to the role other and role to group, a role that other is a member of.
 // Each role takes the name of the test's own database, which is random, since a role spans the
 // cluster that every test shares.
@@ -280,15 +281,17 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 			begin
 				if current_setting('lock_timeout') <> '5min' or current_setting('standard_conforming_strings') <> 'on'
 					or current_setting('backslash_quote') <> 'safe_encoding' or current_setting('client_encoding') <> 'UTF8'
+					or current_setting('client_min_messages') <> 'error'
 					or current_setting('search_path') <> %L or current_setting('role') <> %L
 					or current_user <> %L or session_user <> %L then
-					raise exception 'build ran without its session settings: search_path %%, role %%, current_user %%, session_user %%',
-						current_setting('search_path'), current_setting('role'), current_user, session_user;
+					raise exception 'build ran without its session settings: search_path %%, role %%, current_user %%, session_user %%, client_min_messages %%',
+						current_setting('search_path'), current_setting('role'), current_user, session_user, current_setting('client_min_messages');
 				end if;
 			end $fn$$f$, current_setting('search_path'), current_setting('role'), current_user, session_user);
 		end $do$;
 		create event trigger check_build_settings on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_settings();
 		set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
+		set client_min_messages = warning;
 		set session authorization `+other+`; set role `+group+`; set search_path = x`); err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +312,7 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 		{"standard_conforming_strings", "off"},
 		{"backslash_quote", "off"},
 		{"client_encoding", "SJIS"},
+		{"client_min_messages", "warning"},
 		{"session_authorization", other},
 		{"role", group},
 		{"search_path", "x"},

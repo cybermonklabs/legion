@@ -27,22 +27,26 @@ import (
 // the build, the runner's first parse of a marked migration among it, takes as long as it takes.
 func waitForInvalidIndex(t *testing.T, store *Store, name string) uint32 {
 	t.Helper()
-	ctx := context.Background()
 	return testwait.Until(t, fmt.Sprintf("an INVALID %s while the concurrent build waits", name), func() (uint32, bool) {
-		var oid uint32
-		var valid bool
-		err := store.Pool.QueryRow(ctx, `select i.indexrelid, i.indisvalid from pg_index i
-			join pg_class c on c.oid = i.indexrelid where c.relname = $1`, name).Scan(&oid, &valid)
-		switch {
-		case err == nil && !valid:
-			return oid, true
-		case err == nil || errors.Is(err, pgx.ErrNoRows):
-			// Not built yet, or already valid on a database this test cannot have reached.
-		default:
-			t.Fatalf("read %s from pg_index: %v", name, err)
-		}
-		return oid, false
+		// Not built yet, or already valid on a database this test cannot have reached, is no answer.
+		oid, valid, found := indexValidity(t, store, name)
+		return oid, found && !valid
 	})
+}
+
+// indexValidity reads the index of the given name from pg_index: its oid, whether it is valid,
+// and whether there is one.
+func indexValidity(t *testing.T, store *Store, name string) (oid uint32, valid, found bool) {
+	t.Helper()
+	err := store.Pool.QueryRow(context.Background(), `select i.indexrelid, i.indisvalid from pg_index i
+		join pg_class c on c.oid = i.indexrelid where c.relname = $1`, name).Scan(&oid, &valid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, false
+	}
+	if err != nil {
+		t.Fatalf("read %s from pg_index: %v", name, err)
+	}
+	return oid, valid, true
 }
 
 // migrationKeyRows selects the rows of pg_locks that are advisory locks on migrationLockKey in
