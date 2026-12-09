@@ -1025,7 +1025,8 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
 // that read's answer. The reader makes one and drops it with its request, so no answer reaches
 // another request (ReadCommitPulls). Nil holds nothing and reads every time, which every other
-// caller of the attribution passes: the record-time read-through, the reconcile and the intakes.
+// caller of the attribution passes: the record-time read-through, the reconcile, the intakes and
+// the results read's merge-time refresh (api/results_merge.go, refreshMerge).
 type CommitMessageReads struct {
 	mu    sync.Mutex
 	reads map[pullRequestKey]*commitMessageRead

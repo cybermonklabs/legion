@@ -8,6 +8,8 @@
 //
 //   bun results-many-heads.ts cells
 //       prints each cell's id and the server it runs on (base or head), one per line, in order
+//   bun results-many-heads.ts released
+//       prints the label of each released client cell 4 runs, one per line
 //   RESULTS_MANY_HEADS_AGENT_TOKEN=<token> RESULTS_MANY_HEADS_DATABASE_URL=<dsn> \
 //     RESULTS_MANY_HEADS_WORK=<dir> RESULTS_MANY_HEADS_EVIDENCE=<dir> \
 //     bun results-many-heads.ts seed <stack.json>
@@ -25,7 +27,9 @@
 // server's commit and binary SHA-256, each client's package directory, version and integrity, and
 // the runner's CPU count. The agent token and the database URL come through the environment and
 // are never printed or written: the proxy redacts every credential header, and a command line is
-// kept with its arguments alone. A step outside a cell's judgement that fails exits 2, naming it.
+// kept with its arguments alone. A seed or a cell whose run fails exits 2, naming the step; a
+// stack.json the driver cannot read, and a report that cannot read what the run kept, throw, and
+// bun exits 1.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,6 +40,8 @@ import {
   devSignIn,
   dispatchCall,
   issuePath,
+  type Json,
+  note,
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
@@ -70,6 +76,7 @@ import {
 import {
   envelopeOf,
   githubSeedOf,
+  type IssueRole,
   installations,
   type Manifest,
   manifestOf,
@@ -90,7 +97,8 @@ const controlDelayMs = 130;
 /** The client's own bound on one call, DISPATCH_TOOL_DEADLINE_MS's default, which no cell sets. */
 const clientBoundMs = 60_000;
 /** The released clients cell 4 runs: the registry's `latest`, the client most reads of the route
- *  came from, and the oldest client that read it. */
+ *  came from, and the oldest client that read it. results-many-heads.sh downloads each label the
+ *  `released` mode prints. */
 const releasedClients = ["latest", "21.93.0", "21.56.0"] as const;
 
 const [mode, ...args] = process.argv.slice(2);
@@ -101,7 +109,7 @@ const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
 
 function usage(): never {
   process.stderr.write(
-    "usage: bun results-many-heads.ts cells | seed <stack.json> | cell <id> <stack.json> | report\n" +
+    "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
       "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
       "  RESULTS_MANY_HEADS_WORK and RESULTS_MANY_HEADS_EVIDENCE\n"
   );
@@ -113,10 +121,6 @@ function stopped(step: string, error: unknown): never {
     `${step} failed: ${error instanceof Error ? error.message : String(error)}\n`
   );
   process.exit(2);
-}
-
-function note(line: string): void {
-  console.log(`   ${line}`);
 }
 
 /** A file this run wrote (the manifest, provenance.json, a stack, a cell's record), read back as
@@ -133,7 +137,6 @@ function writeJson(path: string, value: unknown): void {
 
 type ServerLabel = "base" | "head";
 type Form = "full" | "brief" | "json" | "at-open" | "at-none" | "v2";
-type IssueRole = "main" | "merged_only";
 type FaultName = "5a" | "5b" | "5b2" | "5c" | "5d" | "5e" | "5f" | "5g";
 
 /** One read of a cell: the client that makes it (a label of provenance.json's clients), its form
@@ -148,7 +151,7 @@ interface ReadSpec {
  *  to, which must answer for the run to judge anything; `equal` holds a head read to another
  *  cell's; `timeout` is a negative control that must fail at the client's bound; `recorded` is a
  *  base read kept beside its head cell; `fault`, `concurrent` and `credentials` are the head
- *  cells of the plan's cells 5, 6 and 7. */
+ *  cells of cells 5, 6 and 7 (docs/results-many-heads.md). */
 type Judge =
   | { readonly kind: "oracle" }
   | { readonly kind: "client-oracle" }
@@ -161,7 +164,7 @@ type Judge =
 
 interface Cell {
   readonly id: string;
-  /** The plan's cell: 1 to 7, or 5a to 5g. */
+  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5g, or 5b2. */
   readonly plan: string;
   readonly server: ServerLabel;
   readonly delayMs: number;
@@ -387,7 +390,7 @@ async function callJson(
   method: string,
   path: string,
   headers: Record<string, string>,
-  body?: Record<string, unknown>
+  body?: Json
 ): Promise<JsonObject> {
   const answer: unknown = await dispatchCall(base, method, path, headers, body);
   return objectOf(answer === undefined ? null : parsedJson(JSON.stringify(answer)));
@@ -403,9 +406,9 @@ async function seed(stack: Stack): Promise<void> {
   const origin = new URL(base).origin;
   const nats = await connect({ name: "results-many-heads-seed", servers: stack.nats_url });
   const cookie = await devSignIn(base, person);
-  const asPerson = (method: string, path: string, body?: Record<string, unknown>) =>
+  const asPerson = (method: string, path: string, body?: Json) =>
     callJson(base, method, path, { Cookie: cookie, Origin: origin }, body);
-  const asSession = (method: string, path: string, body?: Record<string, unknown>) =>
+  const asSession = (method: string, path: string, body?: Json) =>
     callJson(
       base,
       method,
@@ -930,7 +933,7 @@ async function credentialRows(stack: Stack, manifest: Manifest): Promise<Credent
   const base = stack.dispatch_url;
   const origin = new URL(base).origin;
   const cookie = await devSignIn(base, person);
-  const asPerson = (method: string, path: string, body?: Record<string, unknown>) =>
+  const asPerson = (method: string, path: string, body?: Json) =>
     callJson(base, method, path, { Cookie: cookie, Origin: origin }, body);
   const mint = async (name: string, scopes: string[]) => {
     const minted = await asPerson("POST", "/api/v1/me/agent-tokens", { name, scopes });
@@ -1067,6 +1070,12 @@ function contentProblems(read: ReadSpec, answer: JsonValue, manifest: Manifest):
   return defaultAnswerProblems(answer, manifest);
 }
 
+/** The differences of two answers once both are normalized (normalizeAnswer), `limit` of them at
+ *  most. */
+function answerDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
+  return jsonDiff(normalizeAnswer(got).value, normalizeAnswer(want).value, limit);
+}
+
 /** The problems of a read held to `want`: its answer, normalized, equal to want's as JSON, and for
  *  a command its printed text equal to want's after the same normalization. Every path and line
  *  that differs goes to `file`. */
@@ -1082,7 +1091,7 @@ function equalityProblems(
   const oracle = answerOf(want);
   if (oracle === undefined) problems.push(`${wantId} holds no complete answer to compare with`);
   else if (got !== undefined) {
-    const diff = jsonDiff(normalizeAnswer(got).value, normalizeAnswer(oracle).value);
+    const diff = answerDiff(got, oracle);
     if (diff.length > 0)
       problems.push(`the answer differs from ${wantId}'s: ${diff.slice(0, 3).join("; ")}`);
     lines.push(...diff.map((line) => `answer ${line}`));
@@ -1123,7 +1132,7 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
 const commitOf = (key: string) => key.slice(key.indexOf("@") + 1);
 
 /** The commits of 5(b2)'s answer whose discovery failed: the one the gate answered, and each of
- *  the own repository whose results the oracle places at no basis (or at the unannounced head)
+ *  the own repository whose results the manifest places at no basis (or at the unannounced head)
  *  and whose commit-pulls the fake was never asked for, since the hold refused it unsent. */
 function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest): Set<string> {
   const asked = objectOf(routes.commit_pulls);
@@ -1159,7 +1168,7 @@ function faultProblems(
     const problems = unreadAttributionProblems(answer);
     const first = answerOf(firstRead);
     if (read !== firstRead && first !== undefined) {
-      const diff = jsonDiff(normalizeAnswer(answer).value, normalizeAnswer(first).value);
+      const diff = answerDiff(answer, first);
       if (diff.length > 0)
         problems.push(`the second read differs from the first: ${diff.slice(0, 3).join("; ")}`);
     }
@@ -1169,7 +1178,7 @@ function faultProblems(
     const problems: string[] = [];
     if (base === undefined) problems.push("the base cell holds no complete answer to compare with");
     else {
-      const diff = jsonDiff(normalizeAnswer(answer).value, normalizeAnswer(base).value);
+      const diff = answerDiff(answer, base);
       if (diff.length > 0)
         problems.push(`the head's answer differs from the base's: ${diff.slice(0, 3).join("; ")}`);
     }
@@ -1332,7 +1341,7 @@ function judge(
       problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
       const answer = answerOf(read);
       if (answer !== undefined && base !== undefined) {
-        const diff = jsonDiff(normalizeAnswer(answer).value, normalizeAnswer(base).value, 60);
+        const diff = answerDiff(answer, base, 60);
         writeFileSync(join(dir, `base-difference-${index + 1}.txt`), `${diff.join("\n")}\n`);
         notes.push(
           `beside ${baseId}: ${diff.length === 0 ? "the same answer" : `${diff.length}${diff.length === 60 ? "+" : ""} differences, the first ${diff.slice(0, 2).join("; ")}`}`
@@ -1361,7 +1370,7 @@ function judge(
     for (const [index, answer] of (first?.answers ?? []).entries()) {
       if (answer === undefined) problems.push(`answer ${index + 1} is no complete 200`);
       else if (wantAnswer !== undefined) {
-        const diff = jsonDiff(normalizeAnswer(answer).value, normalizeAnswer(wantAnswer).value);
+        const diff = answerDiff(answer, wantAnswer);
         if (diff.length > 0)
           problems.push(
             `answer ${index + 1} differs from ${j.to}'s: ${diff.slice(0, 3).join("; ")}`
@@ -1453,7 +1462,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   const shown = stored.problems.slice(0, 6).join("; ");
   const more = stored.problems.length > 6 ? ` (and ${stored.problems.length - 6} more)` : "";
   if (stored.ok) console.log(`ok ${id}${cell.judge.kind === "recorded" ? " (recorded)" : ""}`);
-  else console.log(`${cell.judge.kind === "recorded" ? "NOTE" : "FAIL"} ${id}: ${shown}${more}`);
+  else console.log(`FAIL ${id}: ${shown}${more}`);
 }
 
 // --- report ------------------------------------------------------------------------------------
@@ -1491,11 +1500,10 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     });
   };
   const oracle = answerOfCell("c1-json");
-  const copy = (value: JsonValue) => parsedJson(JSON.stringify(value));
   const removed = manifest.open_heads.at(-1);
   let withoutHead: JsonValue | undefined;
   if (oracle !== undefined && removed !== undefined) {
-    withoutHead = copy(oracle);
+    withoutHead = structuredClone(oracle);
     const kept = (basis: JsonValue | undefined) => {
       const b = objectOf(basis);
       return !(
@@ -1518,7 +1526,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   );
   let stalePass: JsonValue | undefined;
   if (oracle !== undefined) {
-    stalePass = copy(oracle);
+    stalePass = structuredClone(oracle);
     for (const check of checksOfAnswer(stalePass).filter(
       (each) => each.block_id === "c-left-behind"
     )) {
@@ -1590,8 +1598,7 @@ function report(): number {
     let verdict = stored.ok ? "pass" : "FAIL";
     if (kind === "recorded") verdict = "recorded";
     if (kind === "timeout") verdict = stored.ok ? "failed, as the control must" : "DID NOT FAIL";
-    if (!stored.ok && kind !== "recorded")
-      failures.push(`${cell.id}: ${stored.problems.slice(0, 3).join("; ")}`);
+    if (!stored.ok) failures.push(`${cell.id}: ${stored.problems.slice(0, 3).join("; ")}`);
     const github = stored.reads.map(
       (read) => `${read.github.requests} / ${read.github.fetches} / ${read.github.peak_in_flight}`
     );
@@ -1668,6 +1675,10 @@ function report(): number {
 
 if (mode === "cells") {
   for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);
+  process.exit(0);
+}
+if (mode === "released") {
+  for (const label of releasedClients) console.log(label);
   process.exit(0);
 }
 if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();

@@ -6,7 +6,8 @@ body: |-
   of the heads Dispatch stores at the commit, and a pull request stored without every source of its
   attribution now leave each result at a commit no basis names `unknown` for `read_failed`, and
   each `before_merge` check whose heads that discovery could add to answers `pass_stands`
-  `unknown` for `read_failed`, a yes and a no alike, while each open head keeps its own answer.
+  `unknown` for `read_failed`, a yes and a no alike, while each open head keeps its own answer; a
+  check whose subject holds a pass and a fail at one commit stays `unknown` for `pass_and_fail`.
   Before, such a failure could drop an open head from the comparison in silence and turn the
   check's `no` into `yes`. A commit's claim now tells a read in flight from a finished and a failed
   one: a read refused by one in flight answers that commit from its own read, a failed ask holds

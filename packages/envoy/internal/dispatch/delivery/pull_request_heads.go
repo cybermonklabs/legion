@@ -1444,9 +1444,9 @@ var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery
 // from there repairs nothing about a commit such a row already heads
 // (api/results_comparison.go, comparisonReader.readThroughHead).
 //
-// Beside it, it reports whether such a row is unread discovery for issueKey (unread): a row
-// whose attribution an incomplete write left (attribution_complete false, UpsertPullRequestHead)
-// and that is not attributed to issueKey. Such a row may be issueKey's pull request, since the
+// Beside it, it reports whether such a row is unattributed for issueKey (unattributed): a row
+// whose attribution an incomplete write left (attribution_complete false, UpsertPullRequestHead),
+// crediting another issue or none. Such a row may be issueKey's pull request, since the
 // source its write could not read may name issueKey, so the results read reads the commit through
 // past it, and where it still stands after that read, answers the discovery failed. A row
 // attributed to issueKey is a basis of issueKey's checks whatever its completeness, so it is no
@@ -1481,12 +1481,12 @@ var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery
 // call still unnests, sorts and aggregates every answer of the request to pick those
 // (answered_heads and answer_places in answeredHeadsRelation), so one learn of N commits costs N
 // times the request's answers.
-func HeadStoredAt(ctx context.Context, q refs.Queryer, repoFull, sha, issueKey string, answers HeadAnswers) (stored, unread bool, err error) {
+func HeadStoredAt(ctx context.Context, q refs.Queryer, repoFull, sha, issueKey string, answers HeadAnswers) (stored, unattributed bool, err error) {
 	query, args := headStoredAtRead.query(answers, repoFull, sha, issueKey)
-	if err = q.QueryRow(ctx, query, args...).Scan(&stored, &unread); err != nil {
+	if err = q.QueryRow(ctx, query, args...).Scan(&stored, &unattributed); err != nil {
 		return false, false, fmt.Errorf("read the stored pull request heads of %s at %s: %w", repoFull, sha, err)
 	}
-	return stored, unread, nil
+	return stored, unattributed, nil
 }
 
 // headStoredAtQuery is HeadStoredAt's statement after its WITH list, $3 the asking issue.

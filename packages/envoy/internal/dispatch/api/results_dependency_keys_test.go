@@ -26,20 +26,36 @@ import (
 // at one commit, two checks at one head, two repositories of one installation, share one fetch. A
 // fetch is the first request for its key with its pages and the retries a fault caused, and its
 // requests stay inside the page and retry bounds of its route. A key a stored fact answers is not
-// fetched at all. Two reads at once share nothing, and their fetches are logged together, since
+// fetched at all. Two reads at once are logged together, and no bound is asserted on them, since
 // the stand-in cannot tell which read made a request.
 
-// dependencyRow is one row of the key table: a GitHub route the results read calls, the place in
-// the code that keys the read, the key it keys it by (key, for a request the stand-in served, as
-// the code keys it), and the bounds of one fetch of it: the most pages one fetch reads, and the
-// most tries of one page, where a read retries a page GitHub timed out (githubPageAttempts in
-// delivery/github_pages.go). applies picks, of two rows of one route, the one a request is of.
+// dependencyRow is one row of the key table: a GitHub route the results read calls, the key the
+// code keys the read by (key, for a request the stand-in served, as the code keys it), and the
+// bounds of one fetch of it: the most pages one fetch reads, and the most tries of one page, where
+// a read retries a page GitHub timed out (githubPageAttempts in delivery/github_pages.go). applies
+// picks, of two rows of one route, the one a request is of. The comment above each row names the
+// place in the code that keys the read.
 type dependencyRow struct {
-	name, route, keyedAt string
-	pages, attempts      int
-	applies              func(r *http.Request) bool
-	key                  func(r *http.Request) string
+	name, route     string
+	pages, attempts int
+	applies         func(r *http.Request) bool
+	key             func(r *http.Request) string
 }
+
+// The names of the key table's rows (dependencyRow.name), which a test looks a row up by, so a
+// renamed row fails to compile rather than leaving a lookup of it empty.
+const (
+	commitPullsRow   = "a commit's pull requests"
+	pullRow          = "a pull request"
+	pullCommitsRow   = "a pull request's commits"
+	onBranchRow      = "a commit on a branch"
+	holdsRow         = "a merge a commit holds"
+	defaultBranchRow = "the repository's default branch"
+	checkRunsRow     = "a head's check runs"
+	installationRow  = "the installation lookup"
+	grantRow         = "the installation's grant"
+	tokenRow         = "the installation's token"
+)
 
 // pageAttempts is delivery's githubPageAttempts: how many times readGitHubPage asks for one page
 // that GitHub answered with a timeout, a 502 or a 504.
@@ -50,75 +66,83 @@ const pageAttempts = 3
 // TestEveryGitHubRouteOfTheResultsReadHasAKeyRow, and its row is added here, with the place that
 // keys it.
 var dependencyKeys = []dependencyRow{
+	// Keyed by the canonical repository and the commit: delivery.commitPullKey, and the reader's
+	// askedPulls and readThroughs.
 	{
-		name: "a commit's pull requests", route: "GET /repos/{owner}/{repo}/commits/{sha}/pulls",
-		keyedAt: "the canonical repository and the commit: delivery.commitPullKey, and the reader's askedPulls and readThroughs",
-		pages:   1, attempts: pageAttempts,
+		name: commitPullsRow, route: parityPulls,
+		pages: 1, attempts: pageAttempts,
 		key: func(r *http.Request) string { return pullsKey(standInRepo(r), r.PathValue("sha")) },
 	},
+	// Keyed by the repository and the number: delivery.fetchPullRequestPayload, and the read's
+	// mergeTimeFills (refreshMerge).
 	{
-		name: "a pull request", route: "GET /repos/{owner}/{repo}/pulls/{number}",
-		keyedAt: "the repository and the number: delivery.fetchPullRequestPayload, and the read's mergeTimeFills (refreshMerge)",
-		pages:   1, attempts: pageAttempts,
+		name: pullRow, route: parityPull,
+		pages: 1, attempts: pageAttempts,
 		key: func(r *http.Request) string { return pullKey(standInRepo(r), r.PathValue("number")) },
 	},
+	// Keyed by the repository and the number: delivery.fetchCommitMessagesWithToken, up to
+	// maxCommitPages pages.
 	{
-		name: "a pull request's commits", route: "GET /repos/{owner}/{repo}/pulls/{number}/commits",
-		keyedAt: "the repository and the number: delivery.fetchCommitMessagesWithToken, up to maxCommitPages pages",
-		pages:   5, attempts: pageAttempts,
+		name: pullCommitsRow, route: parityPullCommits,
+		pages: 5, attempts: pageAttempts,
 		key: func(r *http.Request) string {
 			number, _ := strconv.Atoi(r.PathValue("number"))
 			return messagesKey(standInRepo(r), number)
 		},
 	},
+	// Keyed by the repository, the branch and the commit: the reader's commits memo (onBranch) and
+	// branch_commits.
 	{
-		name: "a commit on a branch", route: "GET /repos/{owner}/{repo}/compare/{basehead}",
-		keyedAt: "the repository, the branch and the commit: the reader's commits memo (onBranch) and branch_commits",
-		pages:   1, attempts: 1,
+		name: onBranchRow, route: parityCompare,
+		pages: 1, attempts: 1,
 		applies: func(r *http.Request) bool { base, _ := compareSides(r); return !isCommitSHA(base) },
 		key: func(r *http.Request) string {
 			base, head := compareSides(r)
 			return onBranchKey(standInRepo(r), base, head)
 		},
 	},
+	// Keyed by the repository, the commit and the merge: the reader's holdAnswers (holds) and
+	// commit_holds.
 	{
-		name: "a merge a commit holds", route: "GET /repos/{owner}/{repo}/compare/{basehead}",
-		keyedAt: "the repository, the commit and the merge: the reader's holdAnswers (holds) and commit_holds",
-		pages:   1, attempts: 1,
+		name: holdsRow, route: parityCompare,
+		pages: 1, attempts: 1,
 		applies: func(r *http.Request) bool { base, _ := compareSides(r); return isCommitSHA(base) },
 		key: func(r *http.Request) string {
 			commit, merge := compareSides(r)
 			return holdsKey(standInRepo(r), commit, merge)
 		},
 	},
+	// Keyed by the repository: the reader's defaults memo (defaultBranchIn) and delivery.Branches'
+	// cache.
 	{
-		name: "the repository's default branch", route: "GET /repos/{owner}/{repo}",
-		keyedAt: "the repository: the reader's defaults memo (defaultBranchIn) and delivery.Branches' cache",
-		pages:   1, attempts: 1,
+		name: defaultBranchRow, route: parityRepository,
+		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return repositoryKey(standInRepo(r)) },
 	},
+	// Keyed by the repository and the head commit: deriveCIResults' readAt (ciHeadKey), up to
+	// ciCheckRunPages pages.
 	{
-		name: "a head's check runs", route: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
-		keyedAt: "the repository and the head commit: deriveCIResults' readAt (ciHeadKey), up to ciCheckRunPages pages",
-		pages:   ciCheckRunPages, attempts: 1,
+		name: checkRunsRow, route: parityCheckRuns,
+		pages: ciCheckRunPages, attempts: 1,
 		key: func(r *http.Request) string { return checkRunsKey(standInRepo(r), r.PathValue("sha")) },
 	},
+	// Keyed by owner/repo: the key of githubapp.Client's repository cache (installationID).
 	{
-		name: "the installation lookup", route: "GET /repos/{owner}/{repo}/installation",
-		keyedAt: "owner/repo: the key of githubapp.Client's repository cache (installationID)",
-		pages:   1, attempts: 1,
+		name: installationRow, route: parityInstallation,
+		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return installationKey(standInRepo(r)) },
 	},
+	// Keyed by the installation id: githubapp.Client's grants cache (installationGrant).
 	{
-		name: "the installation's grant", route: "GET /app/installations/{id}",
-		keyedAt: "the installation id: githubapp.Client's grants cache (installationGrant)",
-		pages:   1, attempts: 1,
+		name: grantRow, route: "GET /app/installations/{id}",
+		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return grantKey(r.PathValue("id")) },
 	},
+	// Keyed by the installation id: githubapp.Client's tokens, while the cached token is unexpired
+	// (token).
 	{
-		name: "the installation's token", route: "POST /app/installations/{id}/access_tokens",
-		keyedAt: "the installation id: githubapp.Client's tokens, while the cached token is unexpired (token)",
-		pages:   1, attempts: 1,
+		name: tokenRow, route: parityToken,
+		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return tokenKey(r.PathValue("id")) },
 	},
 }
@@ -198,7 +222,8 @@ func rowOf(route string, r *http.Request) (string, string) {
 // cache is cold while the repository's installation is still cached and its token has lapsed:
 // the stand-in mints tokens that lapse at once, and the test lets the grant go cold by a mint
 // GitHub refuses for another repository, which forgets that repository and the grant alone
-// (githubapp.Client.token), before the read.
+// (githubapp.Client.token), before the read. That read asks the grant once, however many tokens
+// it mints.
 //
 // The control is a row taken out of dependencyKeys: the read's requests of its route then fail the
 // test.
@@ -224,6 +249,15 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 			t.Errorf("the read asked GitHub nothing of the row %q (%s), so the fixture does not reach every route of the table", row.name, row.route)
 		}
 	}
+	ledger := ledgerOf(requests)
+	grant := ledger[keyedKey{row: grantRow, key: grantKey("77")}]
+	tokens := ledger[keyedKey{row: tokenRow, key: tokenKey("77")}]
+	if grant == nil || grant.fetches != 1 || grant.requests != 1 {
+		t.Errorf("the read asked GitHub for %s in %v, want once", grantKey("77"), grant)
+	}
+	if tokens == nil || tokens.requests < 2 {
+		t.Errorf("the read minted %v tokens of installation 77, want two or more, each needing the grant, since every token lapses at once", tokens)
+	}
 }
 
 // TestOneResultsReadAsksGitHubEachKeyOnce reads the fixture newKeyedFixture builds, in which each
@@ -236,9 +270,7 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 //
 // A process that reads after a writer's read stored what it learned fetches no key a stored fact
 // answers. Two reads at once log the fetches of both together and assert no bound on them, since
-// the stand-in cannot tell which read made a request. A read whose installation grant went cold
-// while the repository's installation was cached asks the grant once, however many tokens it
-// mints.
+// the stand-in cannot tell which read made a request.
 //
 // The controls are the reader's memos: without the commits memo (onBranch), a read-only read
 // fetches whether main carries keyedOnMain twice, where a writer's second ask reads the
@@ -259,7 +291,7 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 					wantOneFetchEach(t, ledger, row, keyedTwice[row.name])
 				})
 			}
-			if counted := ledger[keyedKey{row: dependencyKeys[0].name, key: pullsKey(parityRepo, keyedUnheaded)}]; counted == nil || counted.requests != 2 {
+			if counted := ledger[keyedKey{row: commitPullsRow, key: pullsKey(parityRepo, keyedUnheaded)}]; counted == nil || counted.requests != 2 {
 				t.Errorf("the read asked GitHub for %s in %v, want one fetch of two requests: a 502 and its retry",
 					pullsKey(parityRepo, keyedUnheaded), counted)
 			}
@@ -297,21 +329,6 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 		ledger := ledgerOf(fixture.github.since(mark))
 		for _, counted := range slices.SortedFunc(maps.Keys(ledger), keyedKey.compare) {
 			t.Logf("the two reads together: %s: %s", counted.key, ledger[counted])
-		}
-	})
-	t.Run("the installation's grant", func(t *testing.T) {
-		t.Parallel()
-		fixture := newKeyedFixture(t, true)
-		fixture.coldGrant(t)
-		_, requests := fixture.origin.read(t, fixture, discoveryWriter, "the read")
-		ledger := ledgerOf(requests)
-		grant := ledger[keyedKey{row: "the installation's grant", key: grantKey("77")}]
-		tokens := ledger[keyedKey{row: "the installation's token", key: tokenKey("77")}]
-		if grant == nil || grant.fetches != 1 || grant.requests != 1 {
-			t.Errorf("the read asked GitHub for %s in %v, want once", grantKey("77"), grant)
-		}
-		if tokens == nil || tokens.requests < 2 {
-			t.Errorf("the read minted %v tokens of installation 77, want two or more, each needing the grant, since every token lapses at once", tokens)
 		}
 	})
 }
@@ -415,7 +432,8 @@ func dependencyRowNamed(name string) *dependencyRow {
 
 // keyedGitHub is the stand-in GitHub of the fixture: parityRepo and parityLinkedRepo, each holding
 // every commit, of installation 77, whose default branch is main, answering every route of the key
-// table from its script, and every other request with a 404 under no route. It keeps every request
+// table from its script, GET /repos/{owner}/{repo}/commits/{sha} with the commit itself under a
+// route no row names, and every other request with a 404 under no route. It keeps every request
 // it served, in order (standInRequest), keyed by the row of the key table it is of (rowOf).
 type keyedGitHub struct {
 	url string
@@ -455,13 +473,13 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		runs: map[string][]map[string]any{}, faults: map[string][]int{}, lapsing: lapsing,
 	}
 	mux := http.NewServeMux()
-	g.route(mux, "GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+	g.route(mux, parityInstallation, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
 	g.route(mux, "GET /app/installations/{id}", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read","pull_requests":"read"}}`)
 	})
-	g.route(mux, "POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+	g.route(mux, parityToken, func(w http.ResponseWriter, _ *http.Request) {
 		g.mu.Lock()
 		refused, expires := g.refusals > 0, time.Now().Add(pastTheRun)
 		if refused {
@@ -479,13 +497,13 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_keyed_77","expires_at":%q}`, expires.Format(time.RFC3339))
 	})
-	g.route(mux, "GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+	g.route(mux, parityRepository, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, standInRepo(r))
 	})
-	g.route(mux, "GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+	g.route(mux, parityCommit, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
 	})
-	g.route(mux, "GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+	g.route(mux, parityPulls, func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		named, held := g.pulls[pullsKey(standInRepo(r), r.PathValue("sha"))]
 		g.mu.Unlock()
@@ -494,7 +512,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		}
 		fmt.Fprint(w, named)
 	})
-	g.route(mux, "GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+	g.route(mux, parityPull, func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		merge, held := g.merged[pullKey(standInRepo(r), r.PathValue("number"))]
 		g.mu.Unlock()
@@ -505,11 +523,11 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		}
 		merge.serve(w, standInRepo(r), r.PathValue("number"))
 	})
-	g.route(mux, "GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+	g.route(mux, parityPullCommits, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})
-	g.route(mux, "GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
-		_, key := rowOf("GET /repos/{owner}/{repo}/compare/{basehead}", r)
+	g.route(mux, parityCompare, func(w http.ResponseWriter, r *http.Request) {
+		_, key := rowOf(parityCompare, r)
 		g.mu.Lock()
 		behind := g.carries[key]
 		g.mu.Unlock()
@@ -519,7 +537,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		}
 		fmt.Fprintf(w, `{"status":%q}`, status)
 	})
-	g.route(mux, "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+	g.route(mux, parityCheckRuns, func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		runs := g.runs[checkRunsKey(standInRepo(r), r.PathValue("sha"))]
 		g.mu.Unlock()
@@ -659,15 +677,15 @@ var keyedVerification = siblingChecks + "\n" + ciCheckBlock("c1", ciCheckKept) +
 // parityRepo from each of its reads; and installation 77's token from parityRepo and
 // parityLinkedRepo. Its grant is in no read's key: the installation lookup answers it.
 var keyedTwice = map[string][]string{
-	"a commit's pull requests":        {pullsKey(parityRepo, keyedUnheaded), pullsKey(parityRepo, keyedBehind)},
-	"a pull request":                  {pullKey(parityRepo, "51")},
-	"a pull request's commits":        {messagesKey(parityRepo, 62)},
-	"a commit on a branch":            {onBranchKey(parityRepo, "main", keyedOnMain), onBranchKey(parityRepo, "main", keyedOffMain)},
-	"a merge a commit holds":          {holdsKey(parityRepo, keyedOnMain, keyedMerge)},
-	"the repository's default branch": {repositoryKey(parityRepo)},
-	"a head's check runs":             {checkRunsKey(parityRepo, keyedHead), checkRunsKey(parityLinkedRepo, keyedLinkedHead)},
-	"the installation lookup":         {installationKey(parityRepo), installationKey(parityLinkedRepo)},
-	"the installation's token":        {tokenKey("77")},
+	commitPullsRow:   {pullsKey(parityRepo, keyedUnheaded), pullsKey(parityRepo, keyedBehind)},
+	pullRow:          {pullKey(parityRepo, "51")},
+	pullCommitsRow:   {messagesKey(parityRepo, 62)},
+	onBranchRow:      {onBranchKey(parityRepo, "main", keyedOnMain), onBranchKey(parityRepo, "main", keyedOffMain)},
+	holdsRow:         {holdsKey(parityRepo, keyedOnMain, keyedMerge)},
+	defaultBranchRow: {repositoryKey(parityRepo)},
+	checkRunsRow:     {checkRunsKey(parityRepo, keyedHead), checkRunsKey(parityLinkedRepo, keyedLinkedHead)},
+	installationRow:  {installationKey(parityRepo), installationKey(parityLinkedRepo)},
+	tokenRow:         {tokenKey("77")},
 }
 
 // keyedStored is the keys a writer's read of the fixture leaves a stored fact for: pull request

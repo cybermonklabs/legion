@@ -50,6 +50,8 @@ import {
   devSignIn,
   dispatchCall,
   issuePath,
+  type Json,
+  note,
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
@@ -176,8 +178,6 @@ const commits = {
   hidden: "8".repeat(40),
   unheld: "a".repeat(40),
 };
-
-type Json = Record<string, unknown>;
 
 const nats = await connect({ name: "verification-results", servers: natsUrl });
 
@@ -491,10 +491,6 @@ async function awaitAttributionMoves(key: string, want: number): Promise<string[
     seen = await attributionMoves(key);
   }
   return seen;
-}
-
-function note(line: string): void {
-  console.log(`   ${line}`);
 }
 
 const results: { name: string; ok: boolean }[] = [];

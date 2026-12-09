@@ -2,9 +2,9 @@
 // database, which verification-results.ts and results-many-heads.ts share
 // (scripts/e2e/docs/lib/dispatch-results-rig.md): one request with the status checked, the dev
 // sign-in's cookie, the role holders a project's Legion daemon publishes, a pull-request envelope
-// on the bus, the wait for the delivery intake's bind, one psql statement, and one run of a
-// `dispatch` command. Each takes what it acts on as arguments and holds no state of its own, so a
-// module that imports it starts nothing.
+// on the bus, the wait for the delivery intake's bind, one psql statement, one run of a
+// `dispatch` command, and one indented line of the driver's report. Each takes what it acts on as
+// arguments and holds no state of its own, so a module that imports it starts nothing.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,11 @@ import { type NatsConnection, StringCodec } from "nats";
 
 /** A JSON object as a request body takes it. */
 export type Json = Record<string, unknown>;
+
+/** Prints `line` indented under the step of the driver's report it belongs to. */
+export function note(line: string): void {
+  console.log(`   ${line}`);
+}
 
 /** One request to the server at `base`, with `body` as JSON where there is one, answering the
  *  parsed answer, or undefined for an empty one. A status other than 2xx throws, naming the

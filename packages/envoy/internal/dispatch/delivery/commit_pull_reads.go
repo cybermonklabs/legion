@@ -9,7 +9,8 @@ import (
 // read refused that bound what holds the commit. Its caller is the results read
 // (api/results_comparison.go, comparisonReader.readThroughHead). A writer claims the commit before
 // applying an answer and ends its claim with one terminal call. A read-only caller takes no claim
-// and only reads the writers' holds (Held, Refuses), since it stores nothing after its request.
+// and only reads the writers' holds (Held, Refuses, CompletedSince), since it stores nothing after
+// its request.
 // Speculative fetches can run before a claim, so this cache does not bound their total cost.
 
 // CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
@@ -93,23 +94,30 @@ func (h CommitPullHold) String() string {
 // makes its terminal call, a process that stopped mid-read among them, lapses at its span as any
 // other entry does.
 //
+// Each completion is counted (Completions), Complete's and Settle's alike, and the entry it
+// completes carries its count, so a results read that took the count before it read any bases
+// tells a store that finished after it began, which those bases may lack, from one they hold
+// already (CompletedSince).
+//
 // What bounds the map is that one span. A granted claim drops every entry whose span has passed
 // once the map has passed commitPullReadSweepAt, so nothing is kept for ever and a process that
 // reads the results of many issues for weeks holds one entry per commit its last hour asked
 // about. That sweep walks the whole map under the lock, and it runs only on a claim that is
 // granting a GitHub call, so what waits for it is already waiting for a round trip.
 type CommitPullReads struct {
-	mu    sync.Mutex
-	holds map[commitPullKey]commitPullEntry
+	mu          sync.Mutex
+	holds       map[commitPullKey]commitPullEntry
+	completions uint64
 }
 
 // commitPullEntry is what holds one pair (hold), the moment the claim that holds it was granted
-// (claimed), which names the holder whose terminal call may end it, and the moment it stops
-// refusing claims (until).
+// (claimed), which names the holder whose terminal call may end it, the moment it stops refusing
+// claims (until), and, for a completed hold, the count of the completion that made it (ended).
 type commitPullEntry struct {
 	hold    CommitPullHold
 	claimed time.Time
 	until   time.Time
+	ended   uint64
 }
 
 // commitPullReadSweepAt is the size the map is swept from. An entry whose span has passed
@@ -173,14 +181,35 @@ func (c *CommitPullReads) Refuses(repoFull, sha string, now time.Time) bool {
 	return c.Held(repoFull, sha, now) != CommitPullUnheld
 }
 
-// heldLocked is what holds key at now, the one test Claim, Held and Refuses read the hold by: the
-// entry's hold while its span has not passed, and CommitPullUnheld after.
+// heldLocked is what holds key at now, the one test Claim, Held, Refuses and CompletedSince read
+// the hold by: the entry's hold while its span has not passed, and CommitPullUnheld after.
 func (c *CommitPullReads) heldLocked(key commitPullKey, now time.Time) CommitPullHold {
 	entry, found := c.holds[key]
 	if !found || !now.Before(entry.until) {
 		return CommitPullUnheld
 	}
 	return entry.hold
+}
+
+// Completions is how many entries have become completed so far, by Complete or Settle. A results
+// read takes it before it reads any bases (api/results_comparison.go, newComparisonReader), as the
+// mark CompletedSince tells a later completion by.
+func (c *CommitPullReads) Completions() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.completions
+}
+
+// CompletedSince reports whether sha's pull requests in repoFull are held completed at now by a
+// completion counted after mark (Completions): another read stored GitHub's answer for the pair,
+// or settled it, after the read that took mark began, so that read's bases and its first read of
+// the stored heads may lack what it stored. A completion counted at or before mark came after its
+// store, and before that read took any bases, so both hold the store already.
+func (c *CommitPullReads) CompletedSince(repoFull, sha string, now time.Time, mark uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := commitPullKey{repo: repoFull, sha: sha}
+	return c.heldLocked(key, now) == CommitPullCompleted && c.holds[key].ended > mark
 }
 
 // Complete ends the claim on sha's pull requests in repoFull granted at claimed: its holder stored
@@ -207,9 +236,9 @@ func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
 }
 
 // end makes hold what holds the pair where the claim granted at claimed still holds it in flight,
-// and drops the entry where hold is CommitPullUnheld. A claim that lapsed and was granted again is
-// another holder's, whose entry another moment names, so a late terminal call of the first holder
-// leaves it as it is.
+// counting the completion where hold is CommitPullCompleted, and drops the entry where hold is
+// CommitPullUnheld. A claim that lapsed and was granted again is another holder's, whose entry
+// another moment names, so a late terminal call of the first holder leaves it as it is.
 func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -222,6 +251,10 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 		delete(c.holds, key)
 		return
 	}
+	if hold == CommitPullCompleted {
+		c.completions++
+		entry.ended = c.completions
+	}
 	entry.hold = hold
 	c.holds[key] = entry
 }
@@ -233,7 +266,10 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 // comparisonReader.readThroughHead). Without it the pair would be claimed again every
 // CommitPullReadStaleAfter for as long as the result is read, since nothing is stored at a commit
 // no pull request heads. The holder of a claim settles it in place of Complete, with the moment
-// its claim was granted.
+// its claim was granted. Settle records over whatever holds the pair but a claim in flight granted
+// at another moment: that claim is another holder's, granted once the caller's own lapsed, so a
+// late Settle leaves it as it is, as a late Complete, Fail or Release does (end). Where nothing
+// holds the pair, Settle records all the same.
 //
 // It carries a moment because the answer does go stale: GitHub has answered about this commit
 // for now, and a pull request opened later can have its head at it, so the answer is believed
@@ -244,8 +280,13 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	key := commitPullKey{repo: repoFull, sha: sha}
+	if entry, found := c.holds[key]; found && entry.hold == CommitPullInFlight && !entry.claimed.Equal(now) {
+		return
+	}
 	if c.holds == nil {
 		c.holds = map[commitPullKey]commitPullEntry{}
 	}
-	c.holds[commitPullKey{repo: repoFull, sha: sha}] = commitPullEntry{hold: CommitPullCompleted, claimed: now, until: now.Add(CommitPullSettledFor)}
+	c.completions++
+	c.holds[key] = commitPullEntry{hold: CommitPullCompleted, claimed: now, until: now.Add(CommitPullSettledFor), ended: c.completions}
 }

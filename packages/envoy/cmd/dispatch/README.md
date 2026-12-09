@@ -9757,8 +9757,8 @@ Each item below names a path with its method and identity, then its purpose.
 
   - A writer claims each repository and commit for `delivery.CommitPullReadStaleAfter` (five minutes) before applying its answer (`delivery.CommitPullReads`).
     The claim is in flight until its holder ends it: completed once GitHub's answer is stored, settled (below), failed where its ask of GitHub failed, or released where nothing was stored for a reason that says nothing about GitHub (the store failed, or the request ended), which lets the next read ask at once.
-    A read refused by a claim in flight answers that commit for its own request alone, from its own speculative fetch or one ask of its own, and stores nothing, so it never answers without the head the other read is finding; a read refused by a completed claim reads the stored rows again; a read refused by a failed one asks GitHub nothing and reads the discovery as failed.
-    A read-only caller takes no claim and answers each commit for its own request alone in the same way.
+    A read refused by a claim in flight answers that commit for its own request alone, from its own speculative fetch or one ask of its own, and stores nothing, so it never answers without the head the other read is finding; a read refused by a claim completed after the read began reads the stored rows and its bases again, while one completed before it is in those bases already; a read refused by a failed one asks GitHub nothing and reads the discovery as failed.
+    A read-only caller takes no claim: it reads what holds the pair as a refused writer's read does, and where nothing holds it, answers the commit for its own request alone.
     Reads that plan before any claim can each fetch the pair from GitHub (`api/results_comparison.go`, `prefetchCommitPulls`).
     Only the writer whose claim succeeds stores that answer.
 
@@ -9769,10 +9769,11 @@ Each item below names a path with its method and identity, then its purpose.
 
   - A discovery that does not answer leaves the check not known, never a commit no pull request heads: GitHub's error after its retries, a rate limit or the App's refusal of that read, a failed read of the stored heads at the commit, a failed claim, or a row at the commit whose attribution is still incomplete after the read.
     Each result at a commit no basis names then reads `unknown` for `read_failed`, naming its linked repository where it is of one, and each `before_merge` check whose heads that discovery could add to (a check that names no `ci_repo`, or one that names the repository the discovery read) reads `pass_stands` `unknown` for `read_failed`, a yes and a no alike, while each subject keeps the state its own results give it.
+    The exception is a check whose subject holds a pass and a fail at one commit, which stays `unknown` for `pass_and_fail`.
     A cancelled request is no failed discovery.
 
   - One read asks GitHub each of its dependencies once: a commit's pull requests, a pull request and its commit messages (two commits that name one pull request page its commits once), a commit on a branch, a merge a commit holds, a repository's default branch, a head's check runs, and an installation and its token.
-    Nothing a read fetched is shared with another request.
+    What a read keeps for itself, its answers and its memo of the commit messages it read, is dropped with the request and never shared with another; what a writer's read stores, the claims, and the process's caches of default branches, check runs and App tokens are shared.
 
   A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run`, a `negative_control`, and no result recorded against it (`validCICheck`, `docs.CICheckRuleIn`).
   No role records its result (POST below refuses one), and nothing is stored for it: Each read checks every open head.

@@ -20,8 +20,8 @@
 /** The project both issues are in, which resolves to the own repository. */
 export const project = "RMH";
 export const own = "acme/many-heads-own";
-export const linkA = "acme/many-heads-linked-a";
-export const linkB = "acme/many-heads-linked-b";
+const linkA = "acme/many-heads-linked-a";
+const linkB = "acme/many-heads-linked-b";
 export const repos = [own, linkA, linkB] as const;
 
 /** The installation the fake answers for each repository; a token names it (`ghs_fake_<id>`). */
@@ -32,12 +32,12 @@ export const installations: Readonly<Record<string, number>> = {
 };
 
 /** The check run the CI-proved check names (`ci_check`), which passes at every open head. */
-export const ciRun = "proof";
+const ciRun = "proof";
 
 export type IssueRole = "main" | "merged_only";
 
 /** A deterministic 40-hex commit for a label. */
-export function sha(label: string): string {
+function sha(label: string): string {
   return new Bun.CryptoHasher("sha1").update(`results-many-heads:${label}`).digest("hex");
 }
 
@@ -210,7 +210,7 @@ export interface CheckPlan {
   readonly pass: "yes" | "no" | null;
 }
 
-export const historyChecks = [
+const historyChecks = [
   "h-selectors",
   "h-root",
   "h-deletes",
@@ -220,7 +220,7 @@ export const historyChecks = [
 ] as const;
 
 /** Every check of both issues, each issue's in its document's order. */
-export function checksOf(): CheckPlan[] {
+function checksOf(): CheckPlan[] {
   const main = (id: string, pass: "yes" | "no" | null, extra: Partial<CheckPlan> = {}) => ({
     id,
     issue: "main" as const,
@@ -263,16 +263,18 @@ export interface PlannedResult {
   readonly retract?: boolean;
 }
 
+/** The pull request repo#number of pulls; one the case does not hold throws. */
+function pullOf(pulls: readonly Pull[], repo: string, number: number): Pull {
+  const found = pulls.find((each) => each.repo === repo && each.number === number);
+  if (found === undefined) throw new Error(`no pull request ${repo}#${number}`);
+  return found;
+}
+
 /** The results in the order the seed records them; the newest at a commit decides there. */
 export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
   const ofIssue = pulls.filter((each) => each.issue === "main");
   const open = ofIssue.filter((each) => each.state === "open");
   const merged = ofIssue.filter((each) => each.state === "merged");
-  const pull = (repo: string, number: number): Pull => {
-    const found = pulls.find((each) => each.repo === repo && each.number === number);
-    if (found === undefined) throw new Error(`no pull request ${repo}#${number}`);
-    return found;
-  };
   // Every earlier head of the issue's open and merged pull requests, 486 of them; the closed ones'
   // earlier heads are only c-closed's.
   const history = ofIssue
@@ -307,32 +309,32 @@ export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
 
   // h-deletes: 38 results at 37 earlier heads, #402's and seven of linked-a #501's.
   const deletes = [
-    ...pull(own, 402).history.map((commit) => ({ commit, repo: own })),
-    ...pull(linkA, 501).history.map((commit) => ({ commit, repo: linkA })),
+    ...pullOf(pulls, own, 402).history.map((commit) => ({ commit, repo: own })),
+    ...pullOf(pulls, linkA, 501).history.map((commit) => ({ commit, repo: linkA })),
   ];
   for (const commit of deletes) add("h-deletes", commit, "other_commit");
   add("h-deletes", deletes[0] ?? { commit: "", repo: own }, "other_commit");
 
   // h-app-edit: 7 results at 4 commits: three earlier heads, each failed then passed, and a pass
   // at #401's head.
-  const appEdit = pull(own, 403)
+  const appEdit = pullOf(pulls, own, 403)
     .history.slice(0, 3)
     .map((commit) => ({ commit, repo: own }));
   for (const commit of appEdit) add("h-app-edit", commit, "other_commit", "fail");
   for (const commit of appEdit) add("h-app-edit", commit, "other_commit");
-  add("h-app-edit", head(pull(own, 401)), "at_basis");
+  add("h-app-edit", head(pullOf(pulls, own, 401)), "at_basis");
 
   // h-grants: 4 results at 4 earlier heads of linked-b #601.
-  for (const commit of pull(linkB, 601).history.slice(0, 4)) {
+  for (const commit of pullOf(pulls, linkB, 601).history.slice(0, 4)) {
     add("h-grants", { commit, repo: linkB }, "other_commit");
   }
 
   // h-view-scope: a pass at #401's head beside a fail at #402's.
-  add("h-view-scope", head(pull(own, 401)), "at_basis");
-  add("h-view-scope", head(pull(own, 402)), "at_basis", "fail");
+  add("h-view-scope", head(pullOf(pulls, own, 401)), "at_basis");
+  add("h-view-scope", head(pullOf(pulls, own, 402)), "at_basis", "fail");
 
   // c-left-behind: a pass at the head #401 had before its last push.
-  const leftBehind = pull(own, 401).history.at(-1) ?? "";
+  const leftBehind = pullOf(pulls, own, 401).history.at(-1) ?? "";
   add("c-left-behind", { commit: leftBehind, repo: own }, "other_commit");
 
   // c-retracted: a pass at every open head, and the one at #402's retracted after.
@@ -354,13 +356,13 @@ export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
   }
 
   // c-after and c-default: a pass at a merge commit the default branch holds.
-  add("c-after", { commit: pull(own, 1196).merge_commit ?? "", repo: own }, null);
-  add("c-default", { commit: pull(own, 1100).merge_commit ?? "", repo: own }, null);
+  add("c-after", { commit: pullOf(pulls, own, 1196).merge_commit ?? "", repo: own }, null);
+  add("c-default", { commit: pullOf(pulls, own, 1100).merge_commit ?? "", repo: own }, null);
 
   // m-final, of the second issue: a pass at the final head of its last merge, and a pass at the
   // earlier head of the open pull request no envelope announced.
-  const finalHead = pull(own, 2003).head;
-  const revealing = pull(own, 2010).history[0] ?? "";
+  const finalHead = pullOf(pulls, own, 2003).head;
+  const revealing = pullOf(pulls, own, 2010).history[0] ?? "";
   out.push(
     {
       check: "m-final",
@@ -393,7 +395,7 @@ export interface Cardinality {
   readonly rows: number;
 }
 
-export function cardinalityOf(results: readonly PlannedResult[]): Cardinality {
+function cardinalityOf(results: readonly PlannedResult[]): Cardinality {
   const perCheck: Record<string, { rows: number; distinct: number }> = {};
   const ofSix = results.filter((result) =>
     (historyChecks as readonly string[]).includes(result.check)
@@ -583,16 +585,11 @@ export interface Manifest {
 export function manifestOf(key: string, mergedOnlyKey: string, ids: readonly string[]): Manifest {
   const pulls = pullsOf(key, mergedOnlyKey);
   const planned = resultsOf(pulls);
-  const find = (repo: string, number: number): Pull => {
-    const found = pulls.find((each) => each.repo === repo && each.number === number);
-    if (found === undefined) throw new Error(`no pull request ${repo}#${number}`);
-    return found;
-  };
   const open = pulls.filter((each) => each.issue === "main" && each.state === "open");
   const mergedOnly = pulls.filter((each) => each.issue === "merged_only");
   return {
-    at_none: find(own, 1001).history[0] ?? "",
-    at_open: find(own, 401).head,
+    at_none: pullOf(pulls, own, 1001).history[0] ?? "",
+    at_open: pullOf(pulls, own, 401).head,
     cardinality: cardinalityOf(planned),
     checks: checksOf(),
     github_seed: githubSeedOf(pulls, "read"),
@@ -602,12 +599,12 @@ export function manifestOf(key: string, mergedOnlyKey: string, ids: readonly str
     merged: pulls.filter((each) => each.issue === "main" && each.state === "merged").length,
     merged_only: {
       check: "m-final",
-      final_head: find(own, 2003).head,
+      final_head: pullOf(pulls, own, 2003).head,
       merged: mergedOnly
         .filter((each) => each.state === "merged")
         .map((each) => ({ head: each.head, number: each.number })),
-      open: { head: find(own, 2010).head, number: 2010 },
-      revealing_commit: find(own, 2010).history[0] ?? "",
+      open: { head: pullOf(pulls, own, 2010).head, number: 2010 },
+      revealing_commit: pullOf(pulls, own, 2010).history[0] ?? "",
     },
     merged_only_issue: mergedOnlyKey,
     open_heads: open.map((each) => ({
@@ -619,13 +616,13 @@ export function manifestOf(key: string, mergedOnlyKey: string, ids: readonly str
     own,
     recorded: planned.map((result, index) => ({ ...result, id: ids[index] ?? "" })),
     targets: {
-      ci_head: `${own}@${find(own, 401).head}`,
+      ci_head: `${own}@${pullOf(pulls, own, 401).head}`,
       closed_history: pulls
         .filter((each) => each.state === "closed" && each.history.length > 0)
         .map((each) => `${own}@${each.history[0]}`),
-      merged_only_revealing: `${own}@${find(own, 2010).history[0]}`,
+      merged_only_revealing: `${own}@${pullOf(pulls, own, 2010).history[0]}`,
       unannounced_commits: `${own}#404`,
-      unannounced_head: `${own}@${find(own, 404).head}`,
+      unannounced_head: `${own}@${pullOf(pulls, own, 404).head}`,
     },
   };
 }

@@ -16,8 +16,7 @@ import { harnessPorts } from "./harness-ports";
 // check-runs counts, with the peak of requests in flight. A fixture can hold each request of a
 // route for a delay (/__fixture/delays), answer a key a fault of its choosing a number of times
 // (/__fixture/faults), and gate an installation's requests behind the first answer of a route
-// (/__fixture/gate). None of them is set until a fixture sets it, so every other user of the fake
-// gets the answers it always got.
+// (/__fixture/gate). None of them is set until a fixture sets it.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
@@ -40,8 +39,8 @@ interface FakePull {
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
   /** The messages of the pull request's commits, oldest first: what
-   *  `GET /repos/{o}/{r}/pulls/{n}/commits` answers, a hundred a page. Unset, that read answers
-   *  404, as it did before the fake served it. */
+   *  `GET /repos/{o}/{r}/pulls/{n}/commits` answers, a page of `per_page` at a time (`pageOf`).
+   *  Unset, that read answers 404. */
   readonly commit_messages?: readonly string[];
 }
 
@@ -156,7 +155,8 @@ let repos = new Map<string, FakeRepo>();
 
 // "owner/repo" → commit sha → how many check-runs reads (one a page) the fake has answered for
 // that commit since the last seed, faulted ones included. GET /__fixture/requests answers it as
-// `{check_runs: {"owner/repo": {"<sha>": <count>}}}`, and every PUT /__fixture/repos empties it.
+// `{check_runs: {"owner/repo": {"<sha>": <count>}}}`, and every PUT /__fixture/repos and
+// PUT /__fixture/requests empties it.
 let checkRunReads = new Map<string, Map<string, number>>();
 
 function countCheckRunRead(repo: string, sha: string): void {
@@ -176,7 +176,8 @@ interface RequestKey {
   readonly page: number;
 }
 
-/** The route family, key and page of one request, matched in the order the routes below match. */
+/** The route family, key and page of one request, by the first rule below whose pattern matches
+ *  the path after the repository. */
 function requestKeyOf(method: string, url: URL): RequestKey {
   const path = url.pathname;
   const page = Math.max(1, Number(url.searchParams.get("page") ?? 1) || 1);
@@ -286,9 +287,11 @@ interface FakeFault {
 /** A gate a fixture sets (`PUT /__fixture/gate`) on the requests carrying the token of
  *  `installation`: the first of them to `route` is answered `status` with `body` and `headers`,
  *  and every one of them that arrives after that waits until `POST /__fixture/gate/release`, then
- *  is answered as it would have been. A request that arrives after the release is answered at
- *  once and counted as such (`after_release`), so a fixture that releases once its caller has
- *  recorded the first answer reads how many requests its caller sent after it. */
+ *  is answered as it would have been. A fault (`FakeFault`) that matches a request the gate would
+ *  hold answers it at once instead, and it waits for nothing. A request that arrives after the
+ *  release is answered at once and counted as such (`after_release`), so a fixture that
+ *  releases once its caller has recorded the first answer reads how many requests its caller
+ *  sent after it. */
 interface FakeGate {
   readonly installation: number;
   readonly route: string;
@@ -367,8 +370,9 @@ function bump(counts: Map<string, number>, name: string, by: number): number {
 }
 
 /** Answers one request of GitHub's API through `answer`, the fake's own answer, and counts it:
- *  the delay a fixture set for its route first, then the gate, then a fault, and the fake's answer
- *  where neither answered it. */
+ *  the delay a fixture set for its route first; then the gate's answer for the request that fires
+ *  it, or a fault that matches the request; and else, for a request the gate holds, the wait for
+ *  the release, then the fake's answer. */
 async function answerCounted(
   request: Request,
   server: { timeout(request: Request, seconds: number): void },
@@ -662,8 +666,7 @@ const fake = {
 
     // A seeded pull request's commits, a page of `per_page` at a time, for a pull request whose
     // fixture names their messages: what Dispatch's attribution reads where the title, the body,
-    // the branch and the links name no issue. Any other falls through to the 404 at the end, as
-    // every pull request's commits did before this route.
+    // the branch and the links name no issue. Any other falls through to the 404 at the end.
     const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
     const messages =
       pullCommits === null

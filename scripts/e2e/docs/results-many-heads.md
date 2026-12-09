@@ -23,14 +23,14 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 The run's `headSha` is the head a result is recorded at.
-It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar` and `jq`, reaches the checkout's origin for the baseline and the npm registry for the released clients, and starts no container.
+It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`, reaches the checkout's origin for the baseline and the npm registry for the released clients, and starts no container.
 It builds two servers and makes about seventy cold reads, so it runs on a hosted runner and never in an issue pod; its row of `.github/e2e-scripts.json` gives it 60 minutes.
 The wall times are the runner's, and the evidence records its CPU count.
 
 ## What it proves
 
 It proves `comparisonReader` (`packages/envoy/internal/dispatch/api/results_comparison.go`) on the wire, through the packaged client a reader runs:
-the head's answer to an issue with ten open pull requests in three repositories and 630 results at 516 commits equals the baseline's undelayed answer, every check names each of the ten heads as a subject, and nothing is cut.
+the head's answer to an issue with ten open pull requests in three repositories, whose six history checks hold 630 results at 516 commits, equals the baseline's undelayed answer, every `before_merge` check names each of the ten heads as a subject, and nothing is cut.
 It also proves what the head answers where GitHub fails it:
 a failed discovery of a result's pull requests leaves the check not known, and a failure the baseline already answers as not known stays that way.
 The once-per-key gate proves that one read asks GitHub for each dependency key once, by the fake GitHub's own counts.
@@ -47,14 +47,14 @@ Each item below names an input and its default, then what it means.
 - `DATABASE_URL` — required
 
   a PostgreSQL server on `127.0.0.1`, `localhost` or `::1` ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer), whose role may create databases.
-  The run creates two databases of its own there, `results_many_heads_<tag>_seed` and `results_many_heads_<tag>_cell`, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, and drops both when it passes; a failed run keeps them and names them.
-  The CI job's service, whose role is `postgres`, serves
+  The run creates two databases of its own there, `results_many_heads_<tag>_seed` and `results_many_heads_<tag>_cell`, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, and drops both when it passes; a failed run keeps those it created and names them.
+  The CI job's service, whose role is `postgres`, serves it: `.github/workflows/e2e.yaml` sets `DATABASE_URL` to `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`.
 
 - `RESULTS_MANY_HEADS_BASELINE` — `f6e969538d9747d457ad3cf40e39593b7e7e07c6`
 
   the commit the baseline server is built from, fetched by name from the checkout's origin into a repository under the work directory, so the checkout's own clone takes no object of it.
   The default is the last `main` before the results read fetched the pull requests of its historical commits eight at a time:
-  it fetches them one at a time, which is the read whose timeout the head repairs, and its undelayed answer is the oracle
+  it fetches them one at a time, which is the read whose timeout the head repairs, and its undelayed answer is the oracle every head answer is held to.
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 
@@ -80,13 +80,13 @@ The capturing proxy, `results-many-heads-proxy.ts`, sits between the client and 
 It records each exchange's status, its bytes and whether the answer ended, because the server logs `status=200` for an answer whose client gave up after part of it.
 It writes every credential header as `<redacted>`.
 
-The fake GitHub (`packages/dispatch/e2e/fake-github.ts`) answers every route the results read calls, and counts each request by its route, its key, its page and its attempt, which `GET /__fixture/requests` answers beside the check-runs counts it always answered.
+The fake GitHub (`packages/dispatch/e2e/fake-github.ts`) answers every route the results read calls, and counts each request by its route, its key, its page and its attempt, which `GET /__fixture/requests` answers beside the check-runs counts.
 A key is what the results read keys a dependency by: a repository and a commit for a commit's pull requests and a head's check runs, a repository and a number for a pull request and its commits, a repository and the two sides of a comparison, a repository for its installation and repository reads, and an installation id for its grant and token.
 A request is the next attempt of the one before it at that key and page only where that one was answered 502 or 504, or its caller went away first, the answers Dispatch's GitHub reads retry;
 a fetch is the first page of a key at a first attempt, so a key fetched again later in the read is a second fetch.
 The driver sets each cell's delay (`PUT /__fixture/delays`), faults (`PUT /__fixture/faults`, a status and a count for each key) and gate (`PUT /__fixture/gate`, `POST /__fixture/gate/release`), and empties the counts before each read (`PUT /__fixture/requests`).
-None of them is set until a fixture sets it, so every other user of the fake gets the answers it always got.
-It also answers a pull request's commits for a pull request whose fixture names their messages, and 404 for any other, as before.
+None of them is set until a fixture sets it.
+It also answers a pull request's commits for a pull request whose fixture names their messages, and 404 for any other.
 
 The run keeps `verification-results.sh`'s isolation.
 It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything.
@@ -132,7 +132,7 @@ and object keys are sorted.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.
 The printed text is compared the same way, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
-A difference is written to the cell's `diff.txt`, path by path.
+A cell held to another cell's read (cells 2, 3 and 4) writes each difference to its `diff.txt`, path by path; cells 5d, 5e, 5f and 6 name theirs in the cell's problems alone.
 
 Beside the oracle, each healthy default read is held to the manifest itself (`defaultAnswerProblems`):
 every check in the document's order, each `before_merge` check comparing with the ten open heads and the 196 merged ones and naming exactly the ten as subjects by repository, number and commit, each stated pass, each result standing where the manifest says, and the retraction.
@@ -145,7 +145,7 @@ The driver's `cells` list is the order they run in.
 - 1, the oracle (`c1-*`) — the baseline with no delay and the head's packed client:
   default full, `--brief`, `--json`, `--at` an open head, `--at` a commit that heads nothing, `GET /api/v2/issues/{key}/checks`, and `--json` of the second issue
 
-  each exits 0 with a complete answer that the manifest's checks accept; a failed oracle fails the run, since nothing can be judged against it
+  each exits 0 with a complete answer that the manifest's checks accept, but for the v2 checks route's, which is held to its completeness alone here and to cell 1's answer in cell 2; a failed oracle fails the run, since nothing can be judged against it
 
 - 2, the head with no delay (`c2-*`) — the same reads
 
@@ -167,7 +167,7 @@ The driver's `cells` list is the order they run in.
 
   (a) the commit-pulls of the commit whose discovery names the unannounced #404 answers 502 until the retries are spent: the base reads `other_commit` and leaves the checks as they were, `h-selectors` among them reading a pass over nine heads; the head reads as above, after three requests.
   (b) the same commit answers 500: the same, after one request.
-  (b2) the first commit-pulls request under the own repository's installation answers 403 with GitHub's rate-limit body and headers, and the fake gate holds every later request under that installation until the server has recorded the installation's hold (`github_rate_limits`), then releases them: no request under that installation may arrive after the release, every discovery the hold refused reads as above at the head, and the requests the gate held are kept apart, never read as duplicates.
+  (b2) the first commit-pulls request under the own repository's installation answers 403 with GitHub's rate-limit body and headers, and the fake gate holds every later request under that installation until the server has recorded the installation's hold (`github_rate_limits`), or 45 s have passed, then releases them: no request under that installation may arrive after the release, every discovery the hold refused reads as above at the head, and the requests the gate held are kept apart, never read as duplicates.
   (c) the commit-pulls of five earlier heads of closed pull requests answer 500: the base reads `other_commit`, the head as above.
   (d) every comparison of the own repository answers 500 once, and (e) the check runs of #401's head answer 500: base and head give the same answer; in (d) a branch check's result the failed compare decides is `unknown` and none reads `other_commit`, while a result a stored fact places (the merge commit itself) keeps its basis, and in (e) `c-ci`'s pass does not stand.
   (f) #404's commits answer 500 every time: the base compares without that head and with no error, while the head reads every `before_merge` check's pass `unknown` for `read_failed`, and a second read on the same server and database, after the first stored the incomplete row, reads the same.
@@ -191,7 +191,7 @@ The driver's `cells` list is the order they run in.
   each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), and a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference)
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
-Cell 6 is recorded and not gated.
+Cell 6's GitHub counts are recorded and not gated.
 
 ## What it keeps
 
@@ -207,7 +207,7 @@ Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
 - `logs/`: the server's, natsd's, the fakes' and the proxy's logs
 
-- `answer.normalized.json` for an oracle, `diff.txt` where a read differs from what it is held to, and `base-difference-<n>.txt` for a fault cell
+- `answer.normalized.json` for an oracle, `diff.txt` where a read of cells 2 to 4 differs from the read it is held to, and `base-difference-<n>.txt` for a fault cell
 
 The evidence directory also holds `manifest.json`, `provenance.json`, the seed's `seed/` directory, and `summary.json` and `summary.md`, which lay every cell side by side with the negative controls and every failure.
 The run prints `results many heads e2e: PASS` and exits 0 only when every head cell and oracle passed, both negative controls of cell 3 failed and every planted input of cell 8 was rejected.

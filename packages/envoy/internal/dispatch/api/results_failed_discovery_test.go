@@ -109,7 +109,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
 			read, asked := rig.read(t, caller, "the read whose discovery GitHub answers 502")
 			// One fetch: the first try and the two more githubPageAttempts allows a 502.
-			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 3)
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
 			wantAsked(t, asked, pullsKey(parityRepo, secondUnheadedCommit), 1)
 			notKnown(t, rig, read, head)
 		})
@@ -124,7 +124,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig.recordLinked(t)
 			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
 			read, asked := rig.read(t, caller, "the read whose discovery of the linked commit GitHub answers 502")
-			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 3)
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
 			rig.wantStands(t, read, "k1", passAtLinked, notKnownResult+" of "+parityLinkedRepo)
 			notKnown(t, rig, read, head)
 		})
@@ -210,7 +210,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		rig.recordUnheaded(t)
 		rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
 		read, asked := rig.read(t, discoveryWriter, "the writer's read whose discovery GitHub answers 502")
-		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 3)
+		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
 		notKnown(t, rig, read, head)
 		rig.clock.advance(time.Minute)
 		for _, caller := range discoveryCallers {
@@ -227,7 +227,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
 		stored := parityStored(t, rig.stack.rig.database)
 		read, asked := rig.read(t, discoveryReadOnly, "the read-only read whose discovery GitHub answers 502")
-		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 3)
+		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
 		notKnown(t, rig, read, head)
 		if got := parityStored(t, rig.stack.rig.database); got != stored {
 			t.Errorf("the read-only read changed the stored rows; it found\n%s\nand left\n%s", stored, got)
@@ -237,7 +237,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		}
 		rig.clock.advance(time.Minute)
 		read, asked = rig.read(t, discoveryWriter, "the writer's read after it")
-		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 3)
+		wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), pageAttempts)
 		notKnown(t, rig, read, head)
 	})
 
@@ -276,10 +276,14 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 				notKnown(t, rig, read, head)
 			}
 			rig.clock.advance(delivery.CommitPullReadStaleAfter)
-			for _, caller := range discoveryCallers {
-				read, _ := rig.read(t, caller, "a read past the claim's span")
-				notKnown(t, rig, read, head)
-			}
+			// Past the span nothing holds the pair, so the read-only read, first, answers the
+			// commit for its own request alone from one ask of GitHub; the writer's read after it
+			// claims the pair.
+			read, asked = rig.read(t, discoveryReadOnly, "the read-only read past the claim's span")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			notKnown(t, rig, read, head)
+			read, _ = rig.read(t, discoveryWriter, "the writer's read past the claim's span")
+			notKnown(t, rig, read, head)
 		})
 		t.Run("a read-only read alone reads it from its own answer", func(t *testing.T) {
 			t.Parallel()
@@ -608,9 +612,7 @@ func TestCancelledClaimedDiscoveryReleasesTheClaimImmediately(t *testing.T) {
 	}
 	cancel()
 	testwait.Receive(t, "the cancelled read to return", response)
-	if made := rig.github.since(before); made[key] != 1 {
-		t.Errorf("the cancelled read asked GitHub for %s %d times, want once", key, made[key])
-	}
+	wantAsked(t, rig.github.since(before), key, 1)
 	if rig.served.commitPulls.Refuses(parityRepo, unheadedCommit, rig.clock.now()) {
 		t.Errorf("the cancelled read left a claim, a failed mark or a settle on %s, want none, so the next read asks GitHub at once", unheadedCommit)
 	}
@@ -705,7 +707,7 @@ func messagesKey(repo string, number int) string {
 // and commit, as the results read keys its discoveries, a pull request's commit messages by
 // repository and number, and every other request by its route and repository.
 func discoveryKey(r *http.Request, route string) string {
-	repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+	repo := standInRepo(r)
 	switch route {
 	case parityPulls:
 		return pullsKey(repo, r.PathValue("sha"))

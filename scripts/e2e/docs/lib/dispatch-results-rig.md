@@ -5,9 +5,12 @@ The pieces of a driver that drives a real `envoy-dispatch` over HTTP, its own NA
 ```ts
 import {
   awaitDeliveryIntake,
+  type DispatchRun,
   devSignIn,
   dispatchCall,
   issuePath,
+  type Json,
+  note,
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
@@ -15,7 +18,11 @@ import {
 } from "./lib/dispatch-results-rig";
 ```
 
-Each takes what it acts on as arguments and holds no state of its own, so a driver that imports the module starts nothing until it calls one, and `verification-results.ts` still answers a call with no arguments with its usage and exit 2 (`lib/verification-results-driver.test.ts`).
+Each takes what it acts on as arguments and holds no state of its own, so a driver that imports the module starts nothing until it calls one, and `verification-results.ts` answers a call with no arguments with its usage and exit 2 (`lib/verification-results-driver.test.ts`).
+
+- `Json`
+
+  a JSON object as a request body takes it, `Record<string, unknown>`
 
 - `dispatchCall(base, method, path, headers, body?)`
 
@@ -47,4 +54,12 @@ Each takes what it acts on as arguments and holds no state of its own, so a driv
 
 - `runDispatchCommand(command, argv, {url, token, session, stdin?, cwd?, killAfterMs?})`
 
-  one run of a `dispatch` command (`[bun, <bin/dispatch.ts>]`, or a package's own `bin/dispatch`) against the server at `url`, with a home of its own and the variables that name its host, its session and the server, so nothing of the caller's is read; it answers the exit code, both outputs and the wall time, whatever the code, and kills a run still going after `killAfterMs`
+  one run of a `dispatch` command (`[bun, <bin/dispatch.ts>]`, or a package's own `bin/dispatch`) against the server at `url`, with a home of its own and the variables that name its host, its session and the server, so nothing of the caller's is read; it answers a `DispatchRun`, the exit code, both outputs and the wall time, whatever the code, and kills a run still going after `killAfterMs`
+
+- `DispatchRun`
+
+  what one run of the `dispatch` command answered: its exit code, what it printed, and how long it ran in milliseconds
+
+- `note(line)`
+
+  `line` printed indented under the step of the driver's report it belongs to

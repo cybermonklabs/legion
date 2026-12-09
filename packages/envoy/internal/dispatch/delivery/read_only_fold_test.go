@@ -86,13 +86,14 @@ var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 
 // processHolds is each type of the package that the server holds for the process and that a
 // results read reads (api's server.branches and server.commitPulls), with the fields it holds:
-// what a writer's read writes there, the default branches and the compare holds, and the claims
-// and the settles. A read-only read reads them and writes none of them (plan D32). Any other field
-// keeps something across requests whatever type it is, such as a memory of the branch answers
-// read-only reads learned, so the inventory fails on it until this list names it.
+// what a writer's read writes there, the default branches and the compare holds, and the claims,
+// the settles and the count of their completions. A read-only read reads them and writes none of
+// them (plan D32). Any other field keeps something across requests whatever type it is, such as a
+// memory of the branch answers read-only reads learned, so the inventory fails on it until this
+// list names it.
 var processHolds = map[string][]string{
 	"Branches":        {"mu", "known", "compares"},
-	"CommitPullReads": {"mu", "holds"},
+	"CommitPullReads": {"mu", "holds", "completions"},
 }
 
 // TestEachHeadsReadOnTheResultsPathIsOneStatement is plan D30's inventory of the reads of
@@ -993,7 +994,7 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 
 // foldQuestions is every question the fold test asks of each read of resultsHeadsReads in a
 // history: the heads of each issue, whether each commit of each repository a step names heads a
-// stored pull request and whether one there is unread discovery for each issue, the merged branch
+// stored pull request and whether one there is unattributed for each issue, the merged branch
 // of each issue and of foldLinkingIssue in deliveryRepo, the newest head of each issue, and each
 // row a refresh would stamp, its completeness among its columns. A read it has no question for
 // fails the test.
@@ -1144,8 +1145,8 @@ func foldRead(ctx context.Context, q refs.Queryer, attributor *Attributor, answe
 		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
-		stored, unread, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
-		return fmt.Sprintf("stored %t, unread discovery for %s %t", stored, args[2], unread), err
+		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
+		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], unattributed), err
 	case "mergeOfIssueQuery":
 		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
 		return fmt.Sprintf("%+v", merged), err

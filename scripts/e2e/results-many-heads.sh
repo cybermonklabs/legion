@@ -78,7 +78,6 @@ proxy_port=${RESULTS_MANY_HEADS_PROXY_PORT:-19072}
 envoy_port=${RESULTS_MANY_HEADS_ENVOY_PORT:-19073}
 github_port=${RESULTS_MANY_HEADS_GITHUB_PORT:-19075}
 registry=https://registry.npmjs.org
-released=(latest 21.93.0 21.56.0)
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
@@ -94,6 +93,9 @@ done
 work=''
 seed_db=''
 cell_db=''
+# Set once the run has created that database, so a failure names only the databases it made.
+seed_created=''
+cell_created=''
 stack_dir=''
 nats_pid=''
 fake_envoy_pid=''
@@ -119,10 +121,12 @@ stop_stack() {
 admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
 # cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh. A
-# pass drops the run's two databases and its work directory; a failure keeps the databases and the
-# work directory's logs, and names them.
+# pass drops the run's two databases and its work directory. A failure keeps the databases the run
+# created, and names them, and keeps provenance.json, manifest.json and github-seed.json in the
+# work directory; the logs are the evidence directory's.
 cleanup() {
   local rc=$1
+  local kept=()
   trap - EXIT INT TERM
   set +e
   stop_stack
@@ -133,7 +137,11 @@ cleanup() {
   elif [ -n "$work" ]; then
     rm -rf "${work:?}/bin" "${work:?}/baseline-git" "${work:?}/baseline-src" "${work:?}/clients" \
       "${work:?}/pack" "${work:?}/downloads"
-    [ -z "$seed_db" ] || echo "the databases $seed_db and $cell_db are kept on the DATABASE_URL server" >&2
+  fi
+  if ! run_passed "$rc"; then
+    [ -z "$seed_created" ] || kept+=("$seed_db")
+    [ -z "$cell_created" ] || kept+=("$cell_db")
+    [ "${#kept[@]}" -eq 0 ] || echo "the run's databases kept on the DATABASE_URL server: ${kept[*]}" >&2
   fi
   run_verdict "$rc" \
     "results many heads e2e: PASS in $((SECONDS - started))s (evidence: $evidence_root)" \
@@ -208,6 +216,8 @@ note "base envoy-dispatch $baseline sha256 $base_sha256"
 pass
 
 begin clients
+mapfile -t released < <(bun "$root/scripts/e2e/results-many-heads.ts" released)
+[ "${#released[@]}" -gt 0 ] || fail "the driver listed no released clients"
 # unpack_client LABEL TARBALL unpacks one client package and checks it carries its command.
 unpack_client() {
   mkdir -p "$work/clients/$1"
@@ -338,6 +348,7 @@ begin seed
 # forward as it boots, as a release that rolls over the baseline's database does.
 admin_sql "drop database if exists $seed_db with (force)" || fail "could not drop a database of an earlier run"
 admin_sql "create database $seed_db" || fail "could not create the seed database $seed_db"
+seed_created=1
 start_stack "$evidence_root/seed" "$base_bin" "$seed_url"
 driver_db=$seed_url
 status=0
@@ -358,7 +369,9 @@ for line in "${cells[@]}"; do
     *) fail "the driver names the server '$server' for cell $id" ;;
   esac
   admin_sql "drop database if exists $cell_db with (force)" || fail "could not drop the last cell's database"
+  cell_created=''
   admin_sql "create database $cell_db template $seed_db" || fail "could not copy the seeded database"
+  cell_created=1
   start_stack "$evidence_root/cells/$id" "$bin" "$cell_url"
   status=0
   driver cell "$id" "$evidence_root/cells/$id/stack.json" || status=$?

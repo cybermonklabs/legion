@@ -744,8 +744,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				if route != parityPullCommits || r.PathValue("number") != "62" {
 					return false
 				}
-				w.WriteHeader(http.StatusInternalServerError)
-				fmt.Fprint(w, `{"message":"Internal Server Error"}`)
+				discoveryServerError.write(w)
 				return true
 			})
 		})

@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -98,4 +100,43 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	// #181's first write is incomplete: the insert stores false, not the column's default.
 	write("the incomplete insert", incomplete(181, first))
 	expect("the incomplete insert", 181, row{complete: false, source: string(sourceNone)})
+}
+
+// TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps: where GitHub answers 404 for a pull
+// request, a read-only caller's read of it (ReadPullRequestHead) answers the stored row stamped
+// read at its moment, as the writer's stamp (MarkPullRequestHeadChecked) leaves the row, and the
+// stamp carries the row's completeness. A row a complete write stored stamps complete, so the
+// read-only caller's results read does not read it as one an incomplete write left
+// (HeadStoredAt), which the zero value of the field would say.
+func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 82)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/182", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	eventAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	head := attributedHeadRow(182, &issue, sourceTitleBody)
+	head.EventAt = &eventAt
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatalf("store #182 complete: %v", err)
+	}
+
+	now := eventAt.Add(time.Hour)
+	pulls, err := unrenamed().ReadPullRequestHead(ctx, pool, fake.newTestClient(), "acme/widgets", 182, now, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("read #182, which GitHub answers 404 for: %v", err)
+	}
+	if len(pulls.Heads) != 1 {
+		t.Fatalf("the read of #182 answered %d heads, want the stored row's stamp", len(pulls.Heads))
+	}
+	stamp := pulls.Heads[0]
+	if stamp.Number != 182 || stamp.CheckedAt == nil || !stamp.CheckedAt.Equal(now) {
+		t.Fatalf("the stamp of #182 = %+v, want #182 read at %v", stamp, now)
+	}
+	if !stamp.AttributionComplete {
+		t.Fatalf("the stamp of #182 = %+v, want it complete: a complete write stored the row, and a stamp keeps its completeness", stamp)
+	}
 }

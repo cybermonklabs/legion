@@ -38,9 +38,9 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 		run  func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string)
 	}{
 		{
-			// Ordering one: B has passed the stored-heads check and waits at its claim while A
-			// takes the claim and waits before its store; B goes on, is refused, and answers, and
-			// only then does A store.
+			// B has passed the stored-heads check and waits at its claim while A takes the claim
+			// and waits before its store; B goes on, is refused, and answers, and only then does A
+			// store.
 			name: "B is refused the claim while A holds it, and A stores after B answers",
 			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
 				bClaiming := gates.hold(raceClaiming, raceB)
@@ -57,8 +57,8 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			},
 		},
 		{
-			// Ordering one, second row: as above, but A stores and answers before B, still
-			// waiting at its claim, goes on and is refused.
+			// As above, but A stores and answers before B, still waiting at its claim, goes on and
+			// is refused.
 			name: "B is refused the claim after A has stored",
 			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
 				bClaiming := gates.hold(raceClaiming, raceB)
@@ -75,9 +75,8 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			},
 		},
 		{
-			// Ordering two: B has read its bases and waits before the stored-heads check while A
-			// claims, stores and answers; B's check then finds A's head and returns before any
-			// claim.
+			// B has read its bases and waits before the stored-heads check while A claims, stores
+			// and answers; B's check then finds A's head and returns before any claim.
 			name: "B's stored-heads check finds the head A stored after B read its bases",
 			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
 				bReading := gates.hold(raceReadingThrough, raceB)
