@@ -366,22 +366,28 @@ func TestGitHubPublishedLineNamesKeyTargetAndResult(t *testing.T) {
 
 // A merge group's github published line names the group as well, after the fields every line has:
 // its head and base SHA and ref and the reason GitHub gives for a destroyed group, each quoted
-// (%q), so a reader of the listener's log can tie each stored acknowledgement to one group. A group
-// whose checks are requested has no reason, and its line writes reason="" rather than dropping the
-// key. A push's line names none of the five (a real NATS server).
+// (%q), so a reader of the listener's log can tie each stored acknowledgement to one group, and a
+// base ref holding a `"` and a key-like `=`, which git allows in a ref, is read as one base_ref=
+// holding it whole beside the line's one reason=. A group whose checks are requested has no reason,
+// and its line writes reason="" rather than dropping the key. A push's line names none of the five
+// (a real NATS server).
 func TestAMergeGroupsPublishedLineNamesItsHeadBaseAndReason(t *testing.T) {
 	logged := captureLog(t)
 	handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
-	group := mergeGroupBody()["merge_group"].(map[string]any)
 	destroyed := mergeGroupBody()
 	destroyed["action"] = "destroyed"
 	destroyed["reason"] = "dequeued"
+	keyLikeBase := mergeGroupBody()
+	keyLikeBase["action"] = "destroyed"
+	keyLikeBase["reason"] = "dequeued"
+	keyLikeBase["merge_group"].(map[string]any)["base_ref"] = `refs/heads/x"reason="y`
 	for _, row := range []struct {
 		delivery, action, reason string
 		body                     map[string]any
 	}{
 		{"d-checks-requested", "checks_requested", "", mergeGroupBody()},
 		{"d-destroyed", "destroyed", "dequeued", destroyed},
+		{"d-key-like-base-ref", "destroyed", "dequeued", keyLikeBase},
 	} {
 		logged.Reset()
 		body := withInstallation(t, row.body, 1001)
@@ -392,14 +398,15 @@ func TestAMergeGroupsPublishedLineNamesItsHeadBaseAndReason(t *testing.T) {
 			t.Fatalf("the %s merge group logged %d github published lines for the %d topics %v, want one for each:\n%s",
 				row.action, len(lines), len(topics), topics, logged.String())
 		}
+		group := row.body["merge_group"].(map[string]any)
 		for i, line := range lines {
 			fields := logFields(line)
 			// The fields every line has, then the group's five, in the order the line writes them.
 			want := []string{
 				"delivery=" + strconv.Quote(row.delivery), "event=merge_group", "action=" + row.action, "topic=" + topics[i],
 				"key=" + strconv.Quote("github."+row.delivery), "target_id=" + strconv.Quote("5341240"), "result=stored", "resent=false",
-				fmt.Sprintf("head_sha=%q", group["head_sha"]), fmt.Sprintf("head_ref=%q", group["head_ref"]),
-				fmt.Sprintf("base_sha=%q", group["base_sha"]), fmt.Sprintf("base_ref=%q", group["base_ref"]),
+				"head_sha=" + strconv.Quote(group["head_sha"].(string)), "head_ref=" + strconv.Quote(group["head_ref"].(string)),
+				"base_sha=" + strconv.Quote(group["base_sha"].(string)), "base_ref=" + strconv.Quote(group["base_ref"].(string)),
 				"reason=" + strconv.Quote(row.reason),
 			}
 			last := -1

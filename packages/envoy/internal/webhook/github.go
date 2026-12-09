@@ -214,8 +214,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			// which key, and whether the stream stored it or already held that key, read from the
 			// stream's acknowledgement with whether it answers a resend, so the copies two Apps
 			// deliver of one event can be told apart and counted. A topic published before a later
-			// one failed is logged too. A merge group's line names the group as well, after those
-			// fields (mergeGroupFields).
+			// one failed is logged too.
 			group := ""
 			if event == "merge_group" {
 				group = mergeGroupFields(item.Payload)
