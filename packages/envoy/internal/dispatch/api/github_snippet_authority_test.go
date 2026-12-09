@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,9 +298,20 @@ func TestGitHubSnippetTwoAndFourCallBudgetAcrossProcesses(t *testing.T) {
 	}
 }
 
+// One process wins the claim on an expired repository's recheck and the other process waits for
+// its answer. GitHub is held until the other process has met that recheck: it lost the claim, or,
+// where the claim does not hold it, it reached GitHub too and the count below fails.
 func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	var lost atomic.Bool
+	for _, served := range rig.servers {
+		served.githubSnippets.lost = func(key string) {
+			if strings.HasPrefix(key, "visibility ") {
+				lost.Store(true)
+			}
+		}
+	}
 	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
 	requireLines(t, answer, snippetCommit, 10, 12)
 	seedExec(t, rig.database, "expired visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
@@ -317,6 +329,9 @@ func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 		}()
 	}
 	testwait.Receive(t, "one visibility recheck", arrived)
+	testwait.Eventually(t, "the other process to lose the recheck's claim or reach GitHub", func() bool {
+		return lost.Load() || rig.github.count()-before > 1
+	})
 	release()
 	for range 20 {
 		answer, _ := snippetAnswer(t, testwait.Receive(t, "shared answer", responses))

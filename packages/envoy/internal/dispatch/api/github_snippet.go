@@ -374,6 +374,9 @@ type gitHubSnippetFiles struct {
 	// joined, which only a test sets before its first request, is called with a read's key each
 	// time a request waits on a read another request started, after the request has joined it.
 	joined func(key string)
+	// lost, which only a test sets before its first request, is called with a read's key each time
+	// a request finds another claimant holding that read's claim, before the request waits for it.
+	lost func(key string)
 	// compared, set only by a test before the loop starts, reports a finished eviction pass.
 	compared func()
 }
@@ -520,7 +523,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 				return gitHubSnippetFile{}, err
 			}
 			if !won {
-				if err := gitHubSnippetWait(ctx); err != nil {
+				if err := c.waitForClaim(ctx, readKey); err != nil {
 					return gitHubSnippetFile{}, err
 				}
 				continue

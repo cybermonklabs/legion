@@ -83,7 +83,11 @@ func (s *server) currentSnippetReader(ctx context.Context, reader githubauthorit
 	return reader, nil
 }
 
-func gitHubSnippetWait(ctx context.Context) error {
+// waitForClaim waits before a request that lost the claim on the read named key reads again.
+func (c *gitHubSnippetFiles) waitForClaim(ctx context.Context, key string) error {
+	if c.lost != nil {
+		c.lost(key)
+	}
 	timer := time.NewTimer(25 * time.Millisecond)
 	defer timer.Stop()
 	select {
@@ -136,7 +140,7 @@ func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					return gitHubSnippetFile{}, err
 				}
 				if !won {
-					if err := gitHubSnippetWait(ctx); err != nil {
+					if err := s.githubSnippets.waitForClaim(ctx, key); err != nil {
 						return gitHubSnippetFile{}, err
 					}
 					continue
