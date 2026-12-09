@@ -1,0 +1,60 @@
+{
+  "properties": {
+    "applied": {
+      "type": "integer"
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "lost_ops": {
+      "items": {
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "token": {
+      "type": "string"
+    },
+    "unchanged_ops": {
+      "items": {
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unguarded_blocks": {
+      "items": {
+        "$ref": "#/components/schemas/EditBlockPrecondition"
+      },
+      "type": "array"
+    },
+    "version": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Version"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "written": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "applied",
+    "changed",
+    "lost_ops",
+    "token",
+    "unchanged_ops",
+    "version",
+    "written"
+  ],
+  "type": "object"
+}
