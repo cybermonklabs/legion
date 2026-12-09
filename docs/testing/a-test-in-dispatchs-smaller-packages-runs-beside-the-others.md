@@ -41,7 +41,7 @@ A test there that starts Dispatch processes holds one process slot for each (`di
 This check does not apply Go's subtest matching rules.
 Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts neither build early.
 The two builds run one after the other, the overlay build first, under `nice -n 19`, while the serial tests run.
-`cmdtest`'s early builds (`StartBuild`, `PrepareBuild`) log each build's start and end.
+`cmdtest.StartBuild` logs each early build's start and end.
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:

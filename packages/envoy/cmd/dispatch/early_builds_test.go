@@ -34,18 +34,16 @@ func startDispatchEarlyBuilds() func() {
 		return waitNewer
 	}
 	stamped := cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit)
-	// The stamped build runs once the overlay build ends, which can be while a serial test has
-	// set a variable of the process's environment, PATH among them. So it is prepared here, before
-	// any test: the build runs the tools PATH names now, and the environment read here is the one
-	// the parallel NATS test reads again once the serial tests have restored it, so both name the
-	// same build.
+	// The stamped build starts once the overlay build ends, which can be while a serial test has
+	// set a variable of the process's environment; the environment read here, before any test, is
+	// the one the parallel NATS test reads again once the serial tests have restored it, so both
+	// name the same build.
 	stamped.Env = os.Environ()
-	buildStamped := cmdtest.PrepareBuild(stamped)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		waitNewer()
-		buildStamped()
+		cmdtest.StartBuild(stamped)()
 	}()
 	return func() { <-done }
 }
