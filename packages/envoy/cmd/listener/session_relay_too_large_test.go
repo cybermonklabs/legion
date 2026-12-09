@@ -1,66 +1,42 @@
 package main
 
 import (
-	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayTooLargeLine is the WARN a relay writes when it acknowledges a stored message too large to
-// relay (sessionRelays.passTooLarge). The relay writes that message as a literal in its one log
-// call, so the row holds its own copy.
-const relayTooLargeLine = "session relay acknowledged a message too large to relay; the session does not receive it"
+// relayTooLargeLine is the WARN written for each replacement notice.
+const relayTooLargeLine = "session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message"
 
-// relayPausedPrefix begins the INFO line a relay writes when it pauses a session that answered no
-// frame within the receipt wait.
+// relayPausedPrefix begins the INFO line for a session that answered no frame.
 const relayPausedPrefix = "session relay paused: the session answered no frame"
 
-// storeEnvelopeOfSize stores on subject, raw and with no headers, an envelope whose serialized size
-// is size bytes, its payload padded to that, and returns it with its stream sequence.
-func storeEnvelopeOfSize(t *testing.T, rig *relayRig, subject string, size int) (contracts.Envelope, uint64) {
-	t.Helper()
-	item := listenerTestEnvelope(subject, "relay-size-"+id.New())
-	item.Payload = `{"pad":""}`
-	pad := size - len(marshalListenerEnvelope(t, item))
-	if pad < 0 {
-		t.Fatalf("an envelope with an empty pad is %d bytes, past the %d asked for", size-pad, size)
-	}
-	item.Payload = `{"pad":"` + strings.Repeat("p", pad) + `"}`
-	data := marshalListenerEnvelope(t, item)
-	if len(data) != size {
-		t.Fatalf("the envelope serializes to %d bytes, want %d", len(data), size)
-	}
-	ack, err := rig.harness.client.JS().Publish(subject, data)
-	if err != nil {
-		t.Fatalf("store the %d-byte envelope on %s: %v", size, subject, err)
-	}
-	return item, ack.Sequence
-}
-
-// A stored message can fit the server's max payload while its relay frame, the same bytes with
-// the relay's headers, does not, and NATS refuses that frame however often it is sent. The relay
-// acknowledges such a message, writes one WARN naming the session, the event and the stream
-// sequence, and goes on, so the session's next message arrives. A relay that restarted at the ack
-// floor at each refusal would deliver the session nothing after that message until the stream's
-// retention took it (dispatch://INFRA-3918). The refused frame never went out, so no frame
-// awaits a receipt once the marker is acknowledged. A message half the limit is relayed with no
-// WARN. A session that answers no frame is paused once its receipt wait ends, with one INFO line.
+// An oversized relay frame becomes a notice, and only the session's answer settles it. The fake
+// clock holds every receipt, pause and retry deadline until the row advances it.
 func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRelayRigOnFakeClock(t)
 	limit := int(rig.harness.client.Conn.MaxPayload())
 
-	t.Run("a message 64 bytes under the limit is acknowledged with one WARN", func(t *testing.T) {
+	t.Run("a message 64 bytes under the limit is sent as a notice the session's done settles, with one WARN", func(t *testing.T) {
 		const sessionID = "ses_near_limit"
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-		large, largeSeq := storeEnvelopeOfSize(t, rig, agent, limit-64)
+		large, largeSeq := storeSized(t, rig, agent, limit-64)
+		first := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{first}, noticeEventOf(t, rig, largeSeq))
+		if first.seq != largeSeq {
+			t.Errorf("the notice goes under a frame of stream sequence %d, want the message's own %d: the session answers it as it would the frame", first.seq, largeSeq)
+		}
+		for _, reply := range answerDone(first) {
+			standIn.reply(first, reply)
+		}
 		marker := rig.noneThroughMarker(t, standIn, sessionID)
-		// The marker's reply token identifies the run that sent it. Take that run before
-		// answering, while the relay still holds the marker in its reply map.
+		// Keep main's check that an acknowledged marker leaves no unanswered frame in its run.
 		var run *relayRun
 		withHeldRelayFrame(t, rig, marker, func(held *relayFrame) { run = held.run })
 		for _, reply := range answerDone(marker) {
@@ -78,11 +54,13 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		}()
 		warnings := edgeSessionLogLines(rig.harness.logs.String(), "WARN", relayTooLargeLine, sessionID)
 		if len(warnings) != 1 || warnings[0]["event_id"] != large.EventID || warnings[0]["stream_seq"] != float64(largeSeq) {
-			t.Fatalf("the relay wrote %+v, want one WARN %q naming event %s at stream sequence %d", warnings, relayTooLargeLine, large.EventID, largeSeq)
+			t.Errorf("the relay wrote %+v, want one WARN %q naming event %s at stream sequence %d", warnings, relayTooLargeLine, large.EventID, largeSeq)
 		}
 		if n := len(edgeSessionLogLines(rig.harness.logs.String(), "INFO", relayPausedPrefix, sessionID)); n != 0 {
-			t.Fatalf("the relay paused the session %d times; want no receipt wait for a frame that never went out:\n%s", n, rig.harness.logs.String())
+			t.Errorf("the relay paused the session %d times; want none, the session having answered the notice as any frame:\n%s", n, rig.harness.logs.String())
 		}
+		awaitAcked(t, rig.consumers, sessionID, largeSeq)
+		requireTooLargePayload(t, first, large, agent, largeSeq, limit-64, int64(limit))
 	})
 
 	t.Run("a message half the limit is relayed with no WARN", func(t *testing.T) {
@@ -90,9 +68,8 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-		half, _ := storeEnvelopeOfSize(t, rig, agent, limit/2)
+		half, _ := storeSized(t, rig, agent, limit/2)
 		marker, markerSeq := rig.storeEvent(t, agent)
-
 		requireFrames(t, standIn.receive(t, 2), half, marker)
 		awaitAcked(t, rig.consumers, sessionID, markerSeq)
 		if warnings := edgeSessionLogLines(rig.harness.logs.String(), "WARN", relayTooLargeLine, sessionID); len(warnings) != 0 {
@@ -103,14 +80,38 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 	t.Run("control: a session that answers no frame is paused, with one line", func(t *testing.T) {
 		const sessionID = "ses_near_limit_silent"
 		agent := contracts.LegacyAgentSubject(sessionID)
-		// A nil answer leaves the stand-in silent, so the frame it is sent stays unanswered.
 		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		marker, _ := rig.storeEvent(t, agent)
-
 		requireFrames(t, standIn.receive(t, 1), marker)
 		expireReceiptWait(t, fake)
 		fake.AwaitArmedAt(t, "the silent session's pause backoff", fake.Now().Add(relayPauseFirst))
 		requireOnePause(t, rig, sessionID)
+	})
+
+	t.Run("control: a session that answers no notice leaves the message unacknowledged", func(t *testing.T) {
+		const sessionID = "ses_near_limit_unanswered"
+		agent := contracts.LegacyAgentSubject(sessionID)
+		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		large, largeSeq := storeSized(t, rig, agent, limit-64)
+		requireFrames(t, standIn.receive(t, 1), noticeEventOf(t, rig, largeSeq))
+		expireReceiptWait(t, fake)
+		fake.AwaitArmedAt(t, "the unanswered notice's pause backoff", fake.Now().Add(relayPauseFirst))
+		requireOnePause(t, rig, sessionID)
+		// The pause has been armed, but not expired: read before it restarts at the ack floor.
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		floor := bus.AckFloor(bus.ConsumerPosition{
+			AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
+			OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,
+			NumAckPending: info.NumAckPending,
+		})
+		if floor >= largeSeq {
+			t.Errorf("past the receipt wait of a notice the session never answered, the consumer has everything through %d acknowledged, %d awaiting an ack; want event %s at %d still awaiting the session's answer: the relay acknowledged it itself",
+				floor, info.NumAckPending, large.EventID, largeSeq)
+		}
 	})
 }

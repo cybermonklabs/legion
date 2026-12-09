@@ -360,6 +360,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, nats.MsgId(KeptExpiryMsgID(notice.Role, notice.Sequence)))
+	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
+	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, nats.MsgId(msgID), msgIDHeader(msgID))
 	return err
 }

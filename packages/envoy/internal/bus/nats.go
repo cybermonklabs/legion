@@ -819,7 +819,7 @@ type Client struct {
 	// packets leaves hanging for the connect timeout, and nats.Conn.Status waits for that lock.
 	//
 	// The connection's own events are its only source: nothing asks a connection whether it is
-	// connected, since that read waits on the lock above. Every connect, reconnect, disconnect and
+	// connected, since that read waits for the lock above. Every connect, reconnect, disconnect and
 	// close callback records what it reports for its connection (noteConnection, the state callback
 	// of options), installed or not, and moves this field only for the connection the client has
 	// installed. An install (markConnected) sets the field from what its connection's events have
@@ -829,8 +829,8 @@ type Client struct {
 	// callback of a connection the client has replaced records only into the record, which the next
 	// install prunes. Readers take no lock: Connected and ConnectedConn load this field alone.
 	connectedConn atomic.Pointer[nats.Conn]
-	// maxPayload is the last observed server limit for diagnostics only. nats.go still decides
-	// whether a publish exceeds its limit. Reading the diagnostic must not wait for a write.
+	// maxPayload is the last limit answered by the installed connection. Size checks use it only
+	// when a fresh bounded read cannot answer; refusal formatting reads it without waiting.
 	maxPayload atomic.Int64
 	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
 	// connection the client last made c.Conn; connReports keeps each connection's last state and
@@ -3499,23 +3499,6 @@ func validSubject(subject string) bool {
 		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
 }
 
-// refused names nats.go's refusal of a message past the server's max payload as the ErrTooLarge it
-// is, naming its envelope of size bytes, and its refusal of a send while it reconnects the
-// connection as the ErrReconnecting it is (Reconnecting): a send can still meet that refusal after
-// its wait for the connection, when the connection drops again before the send. checkSubject has
-// already refused every subject nats.go would.
-func (c *Client) refused(err error, size int) error {
-	if errors.Is(err, nats.ErrMaxPayload) {
-		maxPayload := c.maxPayload.Load()
-		if maxPayload == 0 {
-			return fmt.Errorf("%w: an envelope of %d bytes exceeds the server's max payload", ErrTooLarge, size)
-		}
-		return fmt.Errorf("%w: an envelope of %d bytes against the server's max payload of %d bytes",
-			ErrTooLarge, size, maxPayload)
-	}
-	return Reconnecting(err)
-}
-
 // publishBound bounds each publish that goes through publishStoredEnvelope, publishStoredRaw or
 // PublishCoreContext: its wait for a reconnect and its flush or JetStream acknowledgement
 // together. Each of the three takes the earlier of its ctx's own deadline and publishBound, since
@@ -3670,27 +3653,19 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
 }
 
-// publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
-// checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
-// the connect and the send (sendStored). It reads no verdict of its own (publishPathOf): its two
-// callers decide the path before it: publishStoredAck by its own refusal of a subject the deployed
-// stream does not capture (undeployedOnFreshRead), and publishJetStream through its caller,
-// publishAckOn (PublishAckOn and PublishAckWithinKeptFor).
+// publishStoredEnvelope encodes an envelope after its subject and path have been checked.
+// It counts the effective message id and keep headers before waiting for a connection or ctx.
+// The caller's header map is not changed.
 func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
-	defer cancel()
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
-	options := []nats.PubOpt{nats.Context(ctx)}
-	if msgID != "" {
-		options = append(options, nats.MsgId(msgID))
-	}
-	return c.sendStored(ctx, &nats.Msg{Subject: subject, Data: data, Header: header}, options...)
+	return c.sendStoredWithin(ctx, msg)
 }
 
 // PublishStoredAs is PublishStoredAck for a caller that needs no acknowledgement: the listener's
@@ -3705,18 +3680,10 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
-// stream's acknowledgement (StoredAck). Its one caller, publishAckOn (reached from PublishAckOn
-// and PublishAckWithinKeptFor), has taken item's path from
-// its own caller's judgement (PublishTakesJetStream) and refused a topic this build stores that
-// the deployed stream does not capture (undeployedOnFreshRead), so this reads no verdict again: it
-// checks the topic (checkSubject) and publishes through publishStoredEnvelope, the body
-// PublishStoredAck runs after its own refusal. The MsgId,
-// where the envelope earns one, is the dedupe key and the topic together, because one upstream
-// event can be published on several topics under one key - a GitHub comment that mentions the
-// trigger is published on its mention topic beside its comment topic - and each of those must be
-// retained. The bound publishStoredEnvelope sets is the earlier of the caller's own deadline and
-// publishBound, since WithTimeout keeps the parent's deadline when that is the earlier one;
-// publishBound is what bounds a caller that passed none.
+// stream's acknowledgement (StoredAck). Its caller, publishAckOn, has decided the transport and
+// refused a topic this build stores that the deployed stream does not capture. The message id
+// (storedMsgID) keeps one copy per upstream event and topic. The publish is bounded by the earlier
+// of ctx and publishBound.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
 // to expire that bound without spending it. The bound also covers the caller's wait when
 // js.Publish is held by nats.go's connection lock (sendStored).
@@ -3744,15 +3711,23 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
+//
+// ownTopicTooLarge holds the physical publish, including keep and message-id headers, and its
+// largest relay frame to the server's limit. Other stored writes keep only the physical bound
+// (RelayFrameHeaderBytes).
 func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
-	msgID := ""
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
+	data, err := json.Marshal(item)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, storedMsgID(item))}
+	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+		return StoredAck{}, err
 	}
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, header)
+	return c.sendStoredWithin(ctx, msg)
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -3797,11 +3772,10 @@ func unacknowledged(err error, mayHold bool) error {
 	return fmt.Errorf("%w: %w", ErrUnacknowledged, err)
 }
 
-// sendStored publishes data to subject on the notification stream under options, once more if the
-// connection had closed under it, and names a refusal as the ErrPublishDenied, ErrTooLarge,
-// ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored path: its callers
-// (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx)
-// among the options, so the acknowledgement wait ends with that bound.
+// sendStored publishes msg to the notification stream under options, once more if the connection
+// had closed under it, and names a refusal as ErrPublishDenied, ErrTooLarge, ErrStreamFull or
+// ErrDuplicateInProcess. Its callers bound ctx, checked the effective headers and connected first.
+// The options retain nats.go's context, message-id and expected-sequence semantics.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
@@ -3842,7 +3816,8 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		answered := make(chan answer, 1)
 		go func() {
 			ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
-				return js.PublishMsg(out, options...)
+				ack, err := js.PublishMsg(out, options...)
+				return ack, c.refused(err, out)
 			})
 			answered <- answer{ack: ack, err: err}
 		}()
@@ -3881,7 +3856,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
 		}
-		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, len(msg.Data))), mayHold)
+		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent}, nil
 }
@@ -3911,35 +3886,21 @@ var ErrCursorMoved = errors.New("the cursor moved under this write")
 // sequence wraps ErrUnacknowledged too, not ErrCursorMoved: the first send may have stored it and
 // moved the cursor itself, so the caller reads the cursor back to tell (cursorMoved).
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
-	ack, err := c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(expected))
+	ack, err := c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(expected), expectLastSubjectSequence(expected))
 	if err != nil {
 		return 0, cursorMoved(err)
 	}
 	return ack.Sequence, nil
 }
 
-// PublishRetained publishes data, bytes of the caller's own rather than an envelope, to subject on
-// the notification stream within ctx's bound as PublishCursorAt's, and returns the stream's
-// acknowledgement, as PublishStoredAck does for an envelope. subject must be one this build stores
-// (StreamCaptures), and any other is refused here before anything is sent, whatever the deployed
-// stream captures: this check reads only the subjects this build compiles, and JetStream answers a
-// publish to a subject no stream captures only with "no responders", or not at all. A subject this
-// build stores that the deployed stream does not capture, as a read of its subjects that started
-// after this call confirms, is refused before anything is sent with an error wrapping
-// ErrSubjectNotDeployed, from the judgement PublishAckWithin refuses an envelope's topic by
-// (undeployedOnFreshRead): a hub move's quiesce narrows the stream so, and the same publish made
-// again is stored once the stream captures the subject again. A read that cannot be made refuses
-// nothing, and the publish goes through JetStream. A msgID that is not empty is the publish's
-// Nats-Msg-Id, so the stream keeps one copy of every publish under it within its duplicate window,
-// and a publish under one it already holds comes back Duplicate, with the sequence of that copy,
-// and Resent where it answers a resend. The listener hands a stopped Legion agent's message to its
-// daemon this way
-// (cmd/listener/legion_handoff.go), under a MsgId every listener derives alike, so the copies two
-// listeners publish for one bus message collapse. Its other refusals are checkSubject's
-// (ErrTooLarge, ErrInvalidSubject) and sendStored's: ErrPublishDenied, ErrTooLarge, ErrStreamFull,
-// ErrDuplicateInProcess while a clustered stream is still storing an earlier publish under the
-// same id, and ctx's error when ctx ends first; a failure after a send nothing answered wraps
-// ErrUnacknowledged, since the stream may hold the copy.
+// expectLastSubjectSequence is the effective header nats.ExpectLastSequencePerSubject writes.
+// Raw publishes count it before sending while retaining the option's own semantics.
+func expectLastSubjectSequence(expected uint64) nats.Header {
+	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
+}
+
+// PublishRetained publishes raw bytes on a subject this build and the deployed stream capture,
+// under msgID when nonempty. Its bound and acknowledgement are PublishStoredAck's.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -3954,27 +3915,19 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if msgID != "" {
 		id = nats.MsgId(msgID)
 	}
-	return c.publishStoredRaw(ctx, subject, data, id)
+	return c.publishStoredRaw(ctx, subject, data, id, msgIDHeader(msgID))
 }
 
 // publishStoredRaw publishes the raw bytes data to the notification stream on subject - bytes of
-// the caller's own rather than an envelope - under extra, one publish option beyond the context
-// the send already carries, or none when extra is nil, and returns the server's acknowledgement.
-// It is the body of every raw write of the stored path: the subject check, the acknowledgement
-// bound, the connect and the send (sendStored). Its callers name their own failures, since what
-// a refusal means is theirs: PublishCursorAt and Client.WriteTakeoverRecordAt, which write under a
-// precondition and read a lost one by preconditionLost; Client.WriteTakeoverRecord, which writes
-// only while its subject holds nothing and reads the subject back after a resend's refusal, to
-// tell its own claim's record from another's; Client.WriteHandoverRecord, which writes only while
-// its subject holds nothing and reads any refusal of that as the record being there already; and
-// SessionConsumers.recordResumeFloorAt, which writes a record whose one writer keeps no sequence
-// to write against, so the newest write stands.
-//
-// extra is one option rather than a variadic list because each caller has exactly one or none:
-// a list would have the caller build a slice and this method append to it, where the two sends
-// below build sendStored's own variadic slice once, exactly as each caller built it before.
-func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra nats.PubOpt) (StoredAck, error) {
+// the caller's own rather than an envelope - under extra, the caller's publish option, or none.
+// header is the effective header that option writes, so the physical check counts it once.
+// Keeping the option preserves nats.go's expected-sequence and message-id semantics.
+func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, extra nats.PubOpt, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
+	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
@@ -3982,15 +3935,24 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return StoredAck{}, err
 	}
-	// The caller can reuse data when this call returns, even if nats.go has not returned yet.
-	if ctx.Done() != nil {
-		data = bytes.Clone(data)
-	}
-	msg := &nats.Msg{Subject: subject, Data: data}
+	// A bounded send may outlive its caller, which can reuse data after this call returns.
+	msg.Data = bytes.Clone(data)
 	if extra == nil {
 		return c.sendStored(ctx, msg, nats.Context(ctx))
 	}
 	return c.sendStored(ctx, msg, nats.Context(ctx), extra)
+}
+
+// sendStoredWithin sends msg, every check of it already made, to the stream within the earlier of
+// ctx's deadline and publishBound once a connection is up, and returns the stream's answer
+// (sendStored). Its callers have already checked the message's effective physical headers.
+func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	defer cancel()
+	if err := c.ensureConnWithContext(ctx); err != nil {
+		return StoredAck{}, err
+	}
+	return c.sendStored(ctx, msg, nats.Context(ctx))
 }
 
 // cursorMoved names a cursor write's lost precondition (preconditionLost) as the ErrCursorMoved it
@@ -4035,11 +3997,12 @@ func preconditionLost(err error) bool {
 // keeps the parent's deadline when that is the earlier one; publishBound is what bounds a caller
 // that passed none.
 //
-// A ctx that has ended puts nothing on the wire: ensureConnWithContext returns its error rather
-// than wait for a reconnect or dial one, and publishConfirmed refuses it immediately before the
-// publish, which also catches a cancel that lands as a reconnect completes. A deadline arrives
-// spent through publishHandler (cmd/listener/api.go), whose reads before the publish (the sender
-// stamp's) share the route's deadline with it.
+// A message past the server's max payload is ErrTooLarge before anything below reads ctx
+// (checkSend). A ctx that has ended puts nothing on the wire: ensureConnWithContext returns its
+// error rather than wait for a reconnect or dial one, and publishConfirmed refuses it immediately
+// before the publish, which also catches a cancel that lands as a reconnect completes. A deadline
+// arrives spent through publishHandler (cmd/listener/api.go), whose reads before the publish (the
+// sender stamp's) share the route's deadline with it.
 func (c *Client) PublishCoreContext(ctx context.Context, subject string, item contracts.Envelope) error {
 	if err := checkSubject(subject); err != nil {
 		return err
@@ -4048,13 +4011,17 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err != nil {
 		return err
 	}
+	msg := &nats.Msg{Subject: subject, Data: data}
+	if err := c.checkSend(msg); err != nil {
+		return err
+	}
 	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, publishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return err
 	}
 	conn := c.Connection()
-	return c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: data}, conn.PublishMsg)
+	return c.publishConfirmed(ctx, conn, msg, conn.PublishMsg)
 }
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey
@@ -4078,6 +4045,17 @@ func ForwardMsgID(dedupeKey, subject string) string {
 // the next holder of the role is handed.
 func KeptMsgID(dedupeKey, role string) string {
 	return ForwardMsgID(dedupeKey, KeptRoleSubject(role))
+}
+
+// storedMsgID is the message id an envelope is stored under on its own topic: the dedupe key and
+// the topic together where the dedupe key names the upstream event
+// (contracts.DedupeKeyNamesTheUpstreamEvent), because one upstream event can be published on
+// several topics under one key and each copy must be retained, and none otherwise.
+func storedMsgID(item contracts.Envelope) string {
+	if !contracts.DedupeKeyNamesTheUpstreamEvent(item) {
+		return ""
+	}
+	return ForwardMsgID(item.DedupeKey, item.Topic)
 }
 
 // ErrNoForwardMsgID is the ErrRefused of a forward sent with no Nats-Msg-Id. A forward's one
@@ -4106,12 +4084,12 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // ErrNoForwardMsgID before anything is sent. A sender that forwards one
 // envelope again under one MsgId until it is stored leaves the stream one copy per message and
 // recipient, however many attempts it makes, and the stream acknowledges each repeat as a
-// duplicate, which counts as stored. An error here is the publish's own, before any reply could
-// arrive (a refused, denied or invalid forward, a connection that never came back within
-// timeout); every returned forward must be waited for, which releases its reply subscription.
+// duplicate, which counts as stored. A forward is held to the physical limit alone: the kept
+// lane and role lane also forward messages whose sender is not waiting. A waiting sender asks
+// RelayFrameTooLarge of the forward first.
 //
-// This form, with its window as a duration on the machine's clock, stays for the tests of this
-// package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
+// This duration form stays for package tests; production callers retain their own ctx through
+// StartRequestStoredWithin and Wait.
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep Keep) (*PendingForward, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -4123,13 +4101,8 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 	return forward, nil
 }
 
-// StartRequestStoredWithin is StartRequestStoredTo with the forward's window given as ctx, the
-// caller's own bound, rather than as a duration: the publish and its confirmation end when ctx
-// does, and so does Wait's read of the stream's acknowledgement (NextMsgWithContext), on whichever
-// clock made ctx. ctx must report a deadline: the publish's confirmation reads ctx.Deadline() and
-// takes a context that reports none as a window already spent (publishConfirmed, windowSpent),
-// so a context a fake made, which keeps its deadline to itself, is passed shown one
-// (clock.WithShownDeadline). ctx must stay live until Wait returns.
+// StartRequestStoredWithin uses the caller's ctx for publication, confirmation and Wait.
+// ctx must report a deadline and stay live until Wait returns.
 func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
 	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
 	if err != nil {
@@ -4139,8 +4112,7 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 	return forward, nil
 }
 
-// startStoredForward is the publish both forms make, within ctx: the forward to subject under
-// msgID, with its reply inbox subscribed first.
+// startStoredForward publishes both forms' forward, with its reply inbox subscribed first.
 func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
@@ -4152,26 +4124,25 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err != nil {
 		return nil, err
 	}
+	header := keep.header()
+	if header == nil {
+		header = msgIDHeader(msgID)
+	} else {
+		header.Set(nats.MsgIdHdr, msgID)
+	}
+	forward := &nats.Msg{Subject: subject, Data: data, Header: header}
+	if err := c.checkSend(forward); err != nil {
+		return nil, err
+	}
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err
 	}
 	conn := c.Connection()
 	life := lifeOf(conn).current()
-	inbox := conn.NewInbox()
-	replies, err := conn.SubscribeSync(inbox)
+	forward.Reply = conn.NewInbox()
+	replies, err := conn.SubscribeSync(forward.Reply)
 	if err != nil {
 		return nil, err
-	}
-	headers := keep.header()
-	if headers == nil {
-		headers = make(nats.Header, 1)
-	}
-	headers.Set(nats.MsgIdHdr, msgID)
-	forward := &nats.Msg{
-		Subject: subject,
-		Reply:   inbox,
-		Data:    data,
-		Header:  headers,
 	}
 	err = c.publishConfirmed(ctx, conn, forward, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
