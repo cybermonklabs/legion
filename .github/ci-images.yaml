@@ -63,7 +63,7 @@
 # pin, and refuses no row beside it.
 #
 # Bun moves the same way: the new `oven/bun` rows go first and alone, and the second commit
-# moves .bun-version, every FROM and the three bun rows of
+# moves .bun-version, every FROM and all bun-* rows of
 # .github/ci-tools.yaml together. Any other tool of .github/ci-tools.yaml moves in one commit,
 # its rows and its pin together, as that file's header says.
 #

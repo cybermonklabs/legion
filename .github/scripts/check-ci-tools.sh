@@ -90,7 +90,7 @@
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one
 #      release of one tool. Such a row with no row of its base name is refused too, since it then
 #      answers to no pin at all. The bun rows are left to the .bun-version clause above, which
-#      holds all three of them, aarch64 one included, to one pin.
+#      holds all bun-* rows to one pin.
 #      Each refusal names both values and both files, and the uv, pulumi-docker and helm ones
 #      name which of the two to move.
 #
@@ -919,14 +919,21 @@ for name, (number, fields) in line_rows(CI_TOOLS.read_text()).items():
 bun_pin = ""
 if BUN_PIN.is_file():
     bun_pin = BUN_PIN.read_text().strip()
+    # Bun rows under pins: are not in readable, which contains only tools: rows.
+    for row in pins:
+        if (
+            isinstance(row, dict)
+            and str(row.get("name", "")).startswith("bun-")
+            and row.get("version") != bun_pin
+        ):
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'version')}: {row.get('name')} must carry .bun-version's {bun_pin}"
+            )
 else:
     problems.append(
         f"{BUN_PIN}:1: this file is missing, and every bun row of {CI_TOOLS} carries the version "
         f"it pins"
     )
-for row in pins:
-    if isinstance(row, dict) and str(row.get("name", "")).startswith("bun-") and row.get("version") != bun_pin:
-        problems.append(f"{CI_TOOLS}:{key_line(row, 'version')}: {row.get('name')} must carry .bun-version's {bun_pin}")
 pulumitest_text = read_text(PULUMITEST)
 if pulumitest_text is None:
     problems.append(
@@ -1031,7 +1038,7 @@ for row in readable:
             f"{BUN_PIN} pins {bun_pin}. Every job installs the version that file pins, so this "
             f"row pins the digest of a Bun no job runs. Raising Bun takes two commits, unlike "
             f"raising any other tool here: the new oven/bun row of {CI_IMAGES} first, then "
-            f"{BUN_PIN} and every FROM on the row it leaves, and the three bun-* rows of this "
+            f"{BUN_PIN} and every FROM on the row it leaves, and all bun-* rows of this "
             f"file move in that second commit, with {BUN_PIN}. No call site moves, because a call "
             f"site names a row rather than a version; that is also why a second row of this tool "
             f"would have no name one could use."

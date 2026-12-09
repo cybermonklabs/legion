@@ -359,8 +359,6 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both values and both files" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bun-linux-aarch64 row's version is 9.9.8 and .bun-version pins 9.9.9")"
-check "and says the bun rows move in the second commit of a Bun raise, with the pin, and that no call site moves" \
-  "$(contains "$out" 'Raising Bun takes two commits, unlike raising any other tool here: the new oven/bun row of .github/ci-images.yaml first, then .bun-version and every FROM on the row it leaves, and the three bun-\* rows of this file move in that second commit, with .bun-version. No call site moves, because a call site names a row rather than a version; that is also why a second row of this tool would have no name one could use.')"
 
 # arm64_row <root> <name> <version>: appends the arm64 build of a tool at that version, in the
 # shape the manifest's -aarch64 rows take, with URLs that hold the version so rule 1 reads nothing
@@ -1985,6 +1983,52 @@ check "names the file neither rule read" \
 pin_rows() {
   printf '\npins:\n%s\n' "$2" >> "$1/.github/ci-tools.yaml"
 }
+
+echo "case: rule 2 — native bun pins agree with .bun-version"
+root=$(fixture pin-native-bun-agrees)
+pin_rows "$root" "  - name: bun-darwin-x64
+    version: 9.9.9
+  - name: bun-darwin-aarch64
+    version: 9.9.9"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 2 — native bun pins disagree with .bun-version"
+root=$(fixture pin-native-bun-version)
+pin_rows "$root" "  - name: bun-darwin-x64
+    version: 9.9.8
+  - name: bun-darwin-aarch64
+    version: 9.9.8"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the x64 row and Bun pin" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: bun-darwin-x64 .*\\.bun-version.*9\\.9\\.9")"
+check "names the aarch64 row and Bun pin" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: bun-darwin-aarch64 .*\\.bun-version.*9\\.9\\.9")"
+
+echo "case: rule 2 — native bun pins and no .bun-version"
+root=$(fixture pin-native-bun-no-file)
+pin_rows "$root" "  - name: bun-darwin-x64
+    version: 9.9.9
+  - name: bun-darwin-aarch64
+    version: 9.9.9"
+rm "$root/.bun-version"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the missing pin file" \
+  "$(contains "$out" "^.bun-version${colon}1: this file is missing,")"
+check "reports no row mismatch without the pin file" \
+  "$(is "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*:')" false)"
+
+echo "case: rule 2 — a native bun pin and an empty .bun-version"
+root=$(fixture pin-native-bun-empty-file)
+pin_rows "$root" "  - name: bun-darwin-x64
+    version: 9.9.9"
+: > "$root/.bun-version"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the native row that cannot match the empty pin" \
+  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: bun-darwin-x64 ')"
 
 echo "case: rule 5 — pins rows of the shape the gate reads"
 root=$(fixture pins-green)

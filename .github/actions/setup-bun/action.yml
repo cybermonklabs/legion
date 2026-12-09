@@ -9,7 +9,7 @@ description: >-
   latest: an unpinned runner moved to 1.4.2 and segfaulted `bun test` intermittently (8 crashes
   in 60 runs against 2 in 60 on the pinned version, same tree, four cores). Raising Bun is two
   commits: the new version's row in .github/ci-images.yaml first, then .bun-version and every
-  `FROM`, with the three bun-* rows of .github/ci-tools.yaml moving in that second commit beside
+  `FROM`, with all bun-* rows of .github/ci-tools.yaml moving in that second commit beside
   .bun-version. packages/daemon/docker/worker.Dockerfile declares `ARG BUN_VERSION` with no
   default, and its builds pass the version bazel-pins build-args reads from .bun-version.
 
