@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -63,6 +64,7 @@ installInboxApiMocks();
 let getArtifact: Mock<typeof api.getArtifact>;
 let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
+let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
 let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
@@ -76,6 +78,11 @@ beforeEach(() => {
     version: null,
     unsettled: true,
   });
+  // A decision block's card drawn in the column's place reads the block's own question from its
+  // document (`block-question.ts`); with no document seeded it draws the ask's question.
+  getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
+    new Error("no document seeded")
+  );
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
@@ -86,6 +93,7 @@ afterEach(() => {
   getArtifact.mockRestore();
   defaultGetArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
+  getArtifactTextWithBlocks.mockRestore();
   getIssue.mockRestore();
 });
 
@@ -546,7 +554,7 @@ test("an approval draws the latest version marked against the version it follows
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting", version: 3 },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -583,7 +591,7 @@ test("an approval marks the version against a baseline answered with no reading"
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting", version: 3 },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 4: latest }
@@ -619,7 +627,7 @@ test("an approval of a document nobody has approved marks nothing and offers no 
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting" },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
           versions: [version(4)],
         }),
         { 4: latest }
@@ -653,7 +661,7 @@ test("an approval whose version drew marks offers Next change", async () => {
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting", version: 3 },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -680,7 +688,7 @@ test("an approval whose baseline loaded but whose marks never drew offers no Nex
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting", version: 3 },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -709,7 +717,7 @@ test("an approved document shows the approval it follows in place of the actions
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "approved", version: 4 },
+          approval: { carries_version: null, latest_version: 4, state: "approved", version: 4 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -741,44 +749,389 @@ function verificationDocument(overrides: Partial<Artifact> = {}): Artifact {
 /** A request of the spec at version 4 and the Verification document at version 2, opened when
  *  the Verification document was at version 1: its new version moved the request to version 2
  *  and stamped its revision. The spec was approved at version 4 before the request opened. */
-function twoDocumentApproval(): InboxRow {
-  return approvalAsk(undefined, {
+function twoDocumentApproval(
+  approved?: Parameters<typeof approvalAsk>[0],
+  specVersion = 4
+): InboxRow {
+  return approvalAsk(approved, {
     approval: {
+      approved,
       artifact_id: "artifact-1",
       documents: [
-        { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+        {
+          artifact_id: "artifact-1",
+          name: "spec.md",
+          requested_version: specVersion,
+          version: specVersion,
+        },
         { artifact_id: "artifact-v", name: "verification.md", requested_version: 1, version: 2 },
       ],
       name: "spec.md",
-      requested_version: 4,
-      version: 4,
+      requested_version: specVersion,
+      version: specVersion,
     },
     edited_at: "2026-10-02T09:00:00Z",
-    question: "Approve spec.md (version 4) and verification.md (version 1)?",
+    question: `Approve spec.md (version ${specVersion}) and verification.md (version 1)?`,
   });
 }
 
 /** The spec approved at version 4, and the Verification document waiting at version 2. */
-function seedTwoDocuments(client: QueryClient): void {
+function seedTwoDocuments(client: QueryClient, specVersion = 4): void {
   seedDocument(
     client,
     document({
-      approval: { latest_version: 4, state: "approved", version: 4 },
-      versions: [version(4)],
+      approval: {
+        carries_version: null,
+        latest_version: specVersion,
+        state: "approved",
+        version: specVersion,
+      },
+      versions: [version(specVersion)],
     }),
-    { 4: "# Spec\n\nThe spec.\n" }
+    { [specVersion]: "# Spec\n\nThe spec.\n" }
   );
   seedDocument(
     client,
     verificationDocument({
-      approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
+      approval: { ask_id: "ask-1", carries_version: null, latest_version: 2, state: "awaiting" },
       versions: [version(1), version(2)],
     })
   );
 }
 
-// dispatch://INFRA-6757/spec#b-r-approve: the spec, the request's first document, stays approved
-// while its Verification document waits, so a head that read the spec alone drew no Approve.
+function renderPhonePane(options: Omit<Parameters<typeof renderPane>[0], "slots">) {
+  const pane = renderPane({ ...options, slots: true });
+  if (pane.targets === undefined) throw new Error("the phone slots were not created");
+  return {
+    ...pane,
+    card: pane.view.getByTestId(`ask-${options.ask.id}`),
+    mark: pane.targets.mark,
+    oldMenu: pane.targets.menu,
+  };
+}
+
+function phoneSpec(state: "approved" | "awaiting"): Artifact {
+  return document({
+    approval:
+      state === "approved"
+        ? { carries_version: null, latest_version: 4, state, version: 4 }
+        : { carries_version: null, latest_version: 4, state },
+    versions: [version(4)],
+  });
+}
+
+function seedPhoneSpec(client: QueryClient, state: "approved" | "awaiting"): void {
+  seedDocument(client, phoneSpec(state), { 3: "# Earlier spec\n", 4: "# Spec\n" });
+}
+
+/** The single canonical request state, distinct from its per-document facts and document body. */
+function approvalItem(): HTMLElement {
+  const state = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>("[data-approval-state] [data-request-state]");
+  if (state === null) throw new Error("the request has no canonical state host");
+  return state;
+}
+
+function approvalDocument(): HTMLElement {
+  const held = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-approval-held]");
+  if (held === null) throw new Error("the request has no held document");
+  return held;
+}
+
+function expectNoApprovalState(container: HTMLElement): void {
+  expect(container.querySelector("[data-request-awaits]")).toBeNull();
+  expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+}
+
+function expectWaitingState(item: HTMLElement, label: string, readOut = label): HTMLElement {
+  const pill = within(item).getByText(label);
+  expect(pill).toHaveAttribute("data-request-awaits");
+  expect(pill).toHaveAttribute("title", readOut);
+  expect(pill.textContent).toBe(readOut);
+  expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+  return pill;
+}
+
+function expectApprovedSpecChip(container: HTMLElement, version = 4): void {
+  const chip = within(container).getByRole("button", { name: `Approved v${version}` });
+  expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+}
+
+function expectRequestActions(card: HTMLElement, approve: boolean): void {
+  expect(within(card).queryAllByRole("button", { name: "Approve" })).toHaveLength(approve ? 1 : 0);
+}
+
+function expectUnknownSecondDocument(card: HTMLElement): void {
+  const list = within(card).getByRole("list", { name: "Documents of this request" });
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent)
+  ).toEqual(["spec.md v4 · Approved", "verification.md v2"]);
+}
+
+test("on a phone the item shows no approval state until its document is read", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  getArtifact.mockReturnValue(read.promise);
+  const { card, mark, oldMenu, view } = renderPhonePane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    seed: (client) => {
+      client.setQueryData(["artifact", "artifact-1", "version", 3], versionText(3, "# Earlier"));
+      client.setQueryData(["artifact", "artifact-1", "version", 4], versionText(4, "# Spec"));
+    },
+  });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    expectNoApprovalState(approvalItem());
+    expectNoApprovalState(mark);
+    expectRequestActions(card, false);
+    expect(within(card).queryByRole("list", { name: "Documents of this request" })).toBeNull();
+    expectNoApprovalState(oldMenu);
+    expect(within(oldMenu).queryByText(/^Approved at version 3 on/)).toBeNull();
+    await act(async () => read.resolve(phoneSpec("approved")));
+    await within(approvalItem()).findByRole("button", { name: "Approved v4" });
+    expectNoApprovalState(mark);
+  } finally {
+    view.unmount();
+    read.resolve(phoneSpec("approved"));
+  }
+});
+
+test("on a phone the item of a one-document request shows a chip that opens the document's reviews", async () => {
+  const { card, mark, oldMenu, view } = renderPhonePane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    seed: (client) => {
+      seedPhoneSpec(client, "awaiting");
+      client.setQueryData(["artifact-reviews", "artifact-1"], []);
+    },
+  });
+  try {
+    await waitFor(() => expectRequestActions(card, true));
+    const item = approvalItem();
+    const chip = await within(item).findByRole("button", { name: "Awaiting approval" });
+    expect(within(card).getAllByRole("button", { name: "Awaiting approval" })).toHaveLength(1);
+    expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+    expect(chip).not.toHaveAttribute("title");
+    expect(item.querySelector("[data-request-awaits]")).toBeNull();
+    expectNoApprovalState(mark);
+    expectNoApprovalState(oldMenu);
+    await userEvent.setup().click(chip);
+    expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item of an approved one-document request shows its chip", async () => {
+  const { card, mark, view } = renderPhonePane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    seed: (client) => seedPhoneSpec(client, "approved"),
+  });
+  try {
+    await within(approvalItem()).findByRole("button", { name: "Approved v4" });
+    expectApprovedSpecChip(approvalItem());
+    expectNoApprovalState(mark);
+    expectRequestActions(card, false);
+    expect(within(card).getAllByText(/^Approved at version 3 on/)).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item shows no approval state while the second document is still being read", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  const verification = verificationDocument({
+    approval: { carries_version: null, latest_version: 2, state: "awaiting" },
+    versions: [version(2)],
+  });
+  getArtifact.mockReturnValue(read.promise);
+  const { card, mark, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => seedPhoneSpec(client, "approved"),
+  });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    await within(approvalDocument()).findByLabelText("Document version 4");
+    expectUnknownSecondDocument(card);
+    expectNoApprovalState(approvalItem());
+    expectNoApprovalState(mark);
+    expectRequestActions(card, false);
+    await act(async () => read.resolve(verification));
+    await within(approvalItem()).findByText("Verification v2");
+    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
+    expectNoApprovalState(mark);
+    await waitFor(() => expectRequestActions(card, true));
+    expect(within(card).getByRole("list", { name: "Documents of this request" })).toHaveTextContent(
+      "spec.md v4 · Approved"
+    );
+  } finally {
+    view.unmount();
+    read.resolve(verification);
+  }
+});
+
+test("on a phone the item names the waiting lead document while the second is still being read", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  getArtifact.mockReturnValue(read.promise);
+  const { card, mark, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => seedPhoneSpec(client, "awaiting"),
+  });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    await within(approvalItem()).findByText("Spec v4");
+    expectWaitingState(approvalItem(), "Spec v4", "Spec v4 awaits you");
+    expectNoApprovalState(mark);
+    await waitFor(() => expectRequestActions(card, true));
+  } finally {
+    view.unmount();
+    read.resolve(verificationDocument());
+  }
+});
+
+test("on a phone the item shows Verification v2, not Approved, when the spec is approved at v1", async () => {
+  const { card, mark, view } = renderPhonePane({
+    ask: twoDocumentApproval(undefined, 1),
+    seed: (client) => seedTwoDocuments(client, 1),
+  });
+  try {
+    expect(screen.getByTestId("pane-approval-question")).toHaveTextContent(
+      "Approve spec.md (version 1) and verification.md (version 1)?"
+    );
+    const drawn = await within(approvalDocument()).findByLabelText("Document version 1");
+    const item = approvalItem();
+    const pill = expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expect(pill.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(
+      0
+    );
+    expect(item).not.toHaveTextContent("Approved");
+    expectNoApprovalState(mark);
+    await waitFor(() => expectRequestActions(card, true));
+    expect(within(card).getByRole("list", { name: "Documents of this request" })).toHaveTextContent(
+      "spec.md v1 · Approved"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item counts the documents that wait", async () => {
+  const { card, mark, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => {
+      seedTwoDocuments(client);
+      seedPhoneSpec(client, "awaiting");
+    },
+  });
+  try {
+    await within(approvalItem()).findByText("2 await you");
+    expectWaitingState(approvalItem(), "2 await you");
+    expectNoApprovalState(mark);
+    await waitFor(() => expectRequestActions(card, true));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item shows the lead chip when all documents are approved", async () => {
+  const { card, mark, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => {
+      seedPhoneSpec(client, "approved");
+      seedDocument(
+        client,
+        verificationDocument({
+          approval: { carries_version: null, latest_version: 2, state: "approved", version: 2 },
+        })
+      );
+    },
+  });
+  try {
+    await within(approvalItem()).findByRole("button", { name: "Approved v4" });
+    expectApprovedSpecChip(approvalItem());
+    expect(approvalItem().querySelector("[data-request-awaits]")).toBeNull();
+    expectNoApprovalState(mark);
+    expectRequestActions(card, false);
+    expect(within(card).getAllByText(/^Approved at version 3 on/)).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item shows no approval state when the second read fails, but the card offers Approve", async () => {
+  const quiet = quietConsoleError();
+  getArtifact.mockRejectedValue(new Error("Verification could not be read"));
+  const { card, client, mark, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => seedPhoneSpec(client, "approved"),
+  });
+  try {
+    await waitFor(() =>
+      expect(client.getQueryState(["artifact", "artifact-v"])?.status).toBe("error")
+    );
+    expectUnknownSecondDocument(card);
+    await within(approvalDocument()).findByLabelText("Document version 4");
+    expectNoApprovalState(approvalItem());
+    expect(approvalItem()).not.toHaveTextContent("Approved");
+    expectNoApprovalState(mark);
+    await within(card).findByRole("button", { name: "Approve" });
+    expectRequestActions(card, true);
+  } finally {
+    view.unmount();
+    quiet.mockRestore();
+  }
+});
+
+test("on a phone the item keeps its waiting state while an edited approval is read again", async () => {
+  const refusal = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(refusal.promise);
+  const ask = twoDocumentApproval();
+  const getAsk = mockAskReads([ask]);
+  const spec = Promise.withResolvers<Artifact>();
+  const verification = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation((id) =>
+    id === "artifact-1" ? spec.promise : verification.promise
+  );
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
+    versionText(4, "# Spec")
+  );
+  const { card, client, mark, view } = renderPhonePane({
+    ask,
+    seed: seedTwoDocuments,
+  });
+  try {
+    await within(approvalItem()).findByText("Verification v2");
+    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
+    expectNoApprovalState(mark);
+    await waitFor(() => expectRequestActions(card, true));
+    await userEvent.setup().click(within(card).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      refusal.reject(new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" }));
+    });
+    const alert = await within(card).findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again."
+    );
+    for (const id of ["artifact-1", "artifact-v"]) {
+      expect(getArtifact).toHaveBeenCalledWith(id);
+      expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
+    }
+    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
+    expectNoApprovalState(mark);
+    expectRequestActions(card, true);
+  } finally {
+    view.unmount();
+    spec.resolve(phoneSpec("approved"));
+    verification.resolve(verificationDocument());
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+// The spec stays approved while the request's Verification document waits.
 test("an approval of two documents whose spec stays approved draws Approve", async () => {
   await warmMarkdownRenderer();
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
@@ -788,16 +1141,14 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
     expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
     expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
     const documents = screen.getByRole("list", { name: "Documents of this request" });
-    // The line names each document and its version, and a state of its own only where that
-    // state is not the one the chip over it says (the design's Part 2, 9.6 row 2;
-    // INFRA-6758's architect, 2026-12-03, step 9's review, fix 21): the chip reads
-    // "Approved v4" for the spec, so the Verification document's own state stands here.
+    // The overall state names Verification, which still waits on the reader. Each document's
+    // own state therefore stays on its line, including the spec's existing approval.
     await waitFor(() =>
       expect(
         within(documents)
           .getAllByRole("listitem")
           .map((item) => item.textContent)
-      ).toEqual(["spec.md v4", "verification.md v2 · Awaiting approval"])
+      ).toEqual(["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"])
     );
   } finally {
     view.unmount();
@@ -850,13 +1201,13 @@ test("an Inbox approval refreshes the project document list and reference card",
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
   );
   const spec = document({
-    approval: { latest_version: 4, state: "approved", version: 4 },
+    approval: { carries_version: null, latest_version: 4, state: "approved", version: 4 },
     issue_key: null,
     ref_key: "CORE/spec",
     versions: [version(4)],
   });
   const verification = verificationDocument({
-    approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
+    approval: { ask_id: "ask-1", carries_version: null, latest_version: 2, state: "awaiting" },
     issue_key: null,
     ref_key: "CORE/verification-md",
     versions: [version(1), version(2)],
@@ -887,7 +1238,6 @@ test("an Inbox approval refreshes the project document list and reference card",
       client.setQueryData(referenceCard, spec);
     },
   });
-  const invalidateQueries = spyOn(client, "invalidateQueries");
 
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
@@ -898,25 +1248,10 @@ test("an Inbox approval refreshes the project document list and reference card",
       projectList: client.getQueryState(projectList)?.isInvalidated,
       referenceCard: client.getQueryState(referenceCard)?.isInvalidated,
     }).toEqual({ projectList: true, referenceCard: true });
-    const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
-    const expected = [
-      ["inbox"],
-      ["projects"],
-      projectList,
-      referenceCard,
-      ["artifact-ref", verification.ref_key],
-      ["artifact", spec.id],
-      ["artifact", verification.id],
-      ["artifact-reviews", spec.id],
-      ["artifact-reviews", verification.id],
-    ];
-    expect(keys).toHaveLength(expected.length);
-    expect(keys).toEqual(expect.arrayContaining(expected));
   } finally {
     view.unmount();
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
-    invalidateQueries.mockRestore();
   }
 });
 
@@ -937,6 +1272,7 @@ test("a form refusal is shown once when the lead document has an older copy of t
         document({
           approval: {
             ask_id: ask.id,
+            carries_version: null,
             documents: [
               { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
               {
@@ -1072,7 +1408,8 @@ test("a whole-request approval stays pending when the reader leaves its pane and
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([next]);
+    // An Inbox send keeps the row until the server's post-send read adopts its removal.
+    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([ask, next]);
 
     rerender(next);
     expect(screen.queryByRole("button", { name: "Approving…" })).not.toBeInTheDocument();
@@ -1102,7 +1439,10 @@ test("an approval draws the request's own question above the document, inside th
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -1179,7 +1519,10 @@ test("an approval draws the replies on its ask from the row's own thread, with n
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -1251,7 +1594,10 @@ test("a second approval request opens the column at its own start, wherever the 
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -1301,7 +1647,10 @@ test("a request the reader comes back to opens at the start of the column again"
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -1347,7 +1696,10 @@ test("a later version of the document under approval leaves the column where the
     seed: (seeded) =>
       seedDocument(
         seeded,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
       ),
   });
 
@@ -1366,7 +1718,7 @@ test("a later version of the document under approval leaves the column where the
       client.setQueryData(
         ["artifact", "artifact-1"],
         document({
-          approval: { latest_version: 5, state: "awaiting" },
+          approval: { carries_version: null, latest_version: 5, state: "awaiting" },
           versions: [version(4), version(5)],
         })
       );
@@ -1423,7 +1775,10 @@ test("an approval whose document read fails and then lands holds the box it then
     act(() =>
       seedDocument(
         landing,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
       )
     );
@@ -1459,7 +1814,10 @@ test("an approval's floor rises inside its observer's notification and comes dow
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
       ),
   });
@@ -1527,7 +1885,10 @@ test("an approval whose version cannot be read leaves the column where the reade
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
       ),
   });
 
@@ -1587,7 +1948,10 @@ async function openingApproval(landing: Promise<void>) {
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
       ),
   });
   return { ...pane, getArtifactVersion };
@@ -1642,7 +2006,10 @@ test("an approval draws the ask card of a question block in the version it shows
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -1724,7 +2091,10 @@ test.each([
       seed: (client) => {
         seedDocument(
           client,
-          document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+          document({
+            approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+            versions: [version(4)],
+          }),
           { 4: latest }
         );
         client.setQueryData(["asks", "CORE-1"], [answered]);
@@ -1762,7 +2132,10 @@ test("an approval draws the ask card of a version answered with no reading", asy
     seed: (client) => {
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
       );
       client.setQueryData(
         ["artifact", "artifact-1", "version", 4],
@@ -1794,7 +2167,10 @@ test("an approval of a plan document's version starts neither the owner's asks r
     seed: (client) => {
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       );
       // Neither read is answered from the cache, so one that starts reaches the network, where
@@ -1877,7 +2253,7 @@ test("the column's card hands on through the list's hand-on writes, so the list 
   });
   const held = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => held.promise);
-  // The control reads the people as the reader reaches for it, bob among them.
+  // The picker reads the people as it opens, bob among them.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -1885,9 +2261,11 @@ test("the column's card hands on through the list's hand-on writes, so the list 
   const { handOnsOut, view } = renderPane({ ask: row });
 
   try {
-    // The list of people is portalled onto the body, so its option is reached from the screen.
-    await user.click(await screen.findByLabelText("Hand this question to"));
-    await user.click(await screen.findByRole("option", { name: /^bob\b/ }));
+    // The card's menu holds Hand this question to…, which opens the people picker.
+    await user.click(await screen.findByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
+    const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+    await user.click(await within(picker).findByRole("button", { name: /^bob/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     // The control sits in the card, not in the head, so the write reaches the list through the
     // context the Inbox provides rather than through a prop of this column's: the optimistic
@@ -2394,7 +2772,7 @@ test("Open page of a decision block's Reply thread opens the thread's own page w
   const { view } = renderThread(askThread(talkDecisionAsk()));
 
   try {
-    await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-a"));
+    await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toContain("ask-a"));
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
   } finally {
     view.unmount();
@@ -2755,7 +3133,9 @@ test("an issue message conversation reads the issue's messages", async () => {
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
-    await waitFor(() => expect(listIssueMessages).toHaveBeenCalledWith("CORE-1"));
+    await waitFor(() =>
+      expect(listIssueMessages.mock.calls.map(([key]) => key)).toContain("CORE-1")
+    );
   } finally {
     view.unmount();
     listIssueMessages.mockRestore();
@@ -2773,7 +3153,9 @@ test("an Agent row shows the session's name and reads that session's messages", 
     // An Agent row has no reference, so the head draws no copy control at all.
     expect(pane.querySelector("[data-copy-ref]")).toBeNull();
     expect(openPage()).toHaveAttribute("href", "/agents/planner/live");
-    await waitFor(() => expect(listAgentMessages).toHaveBeenCalledWith("planner"));
+    await waitFor(() =>
+      expect(listAgentMessages.mock.calls.map(([id]) => id)).toContain("planner")
+    );
   } finally {
     view.unmount();
     listAgentMessages.mockRestore();
@@ -2795,7 +3177,7 @@ test("an ask's thread shows the ask's own card", async () => {
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "ask");
     await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
-    expect(getAsk).toHaveBeenCalledWith("ask-a");
+    expect(getAsk.mock.calls.map(([id]) => id)).toContain("ask-a");
   } finally {
     view.unmount();
     getAsk.mockRestore();

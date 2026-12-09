@@ -36,6 +36,9 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
+import { usePressCapture } from "../../lib/usePressCapture";
 import {
   dangerHoverBorder,
   hoverToDangerText,
@@ -60,6 +63,8 @@ import {
   DraftUploadStatus,
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
+import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
+import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
@@ -67,6 +72,12 @@ import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
+import {
+  useFieldTextarea,
+  useQuoteIntake,
+  useQuotePlacement,
+  withQuote,
+} from "../threads/quote-reply";
 import {
   retriesUnderItsKey,
   SendExpiredError,
@@ -618,6 +629,25 @@ export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
   }
 }
 
+function isIssueComment(
+  owner: ComposerOwner,
+  kind: ComposerKind,
+  edit: unknown,
+  replyTo: SentRequest["replyTo"]
+): owner is Extract<ComposerOwner, { kind: "issue" }> {
+  return (
+    owner.kind === "issue" &&
+    kind === "comment" &&
+    edit === undefined &&
+    replyTo?.parentKind !== "message"
+  );
+}
+
+const ISSUE_COMMENT_ACTION = {
+  "data-dd-action-name": TIMING_ACTION.issueComment,
+  "data-timing-submit": "",
+};
+
 /** A refusal on the line of the issue page's box, of a send or of a file uploading into the
  *  draft, in the page's colour, as `QueryError` draws one on every other surface, and its Retry,
  *  which `retryLabel` names (`OutlineLook.retry`), a 24 px target (R2), while a retry can get past
@@ -901,6 +931,7 @@ export function MentionComposer({
     landed: (sent, answer) => landed(sent, answer),
     refused: (held) => replaceDraft(held.draft.draft),
   });
+  const inInbox = outgoing.inboxThreadId !== undefined;
   const registerComposer = useComposerRegistry();
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
@@ -936,7 +967,7 @@ export function MentionComposer({
    *  handle it hands back: the text as the reader left it, and the focus. */
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
-  const formRef = useRef<HTMLFormElement>(null);
+  const [formRef, trackForm] = useSendFormRef();
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -978,6 +1009,25 @@ export function MentionComposer({
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
     setReplacement(draft.replacement ?? "");
   }, []);
+  /** A Quote reply's words (`threads/quote-reply.ts`), at the end of the draft, with the cursor on
+   *  the empty line under them once the field holds them (`useQuotePlacement`). */
+  const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
+  const insertQuote = useCallback(
+    (blocks: readonly string[]) => {
+      const quoted = withQuote(previousBody.current, blocks);
+      if (quoted === null) return;
+      previousBody.current = quoted.text;
+      followedBlocks.current = followEdit(
+        followedBlocks.current,
+        quoted.text,
+        undefined,
+        undefined
+      );
+      setBody(quoted.text);
+      placeQuote(quoted);
+    },
+    [placeQuote]
+  );
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
   const [multiple, setMultiple] = useState(initial.ask?.multiple === true);
   const [urgency, setUrgency] = useState<AskUrgency>(initial.ask?.urgency ?? "med");
@@ -1077,6 +1127,7 @@ export function MentionComposer({
   /** Whether a send of this composer's holds its draft: out, or refused. */
   const holdsSend = outgoing.held !== undefined;
   useReplyPrefill({
+    composerName,
     field,
     holdsSend,
     mountedHeldRef: mountedHeld,
@@ -1089,10 +1140,28 @@ export function MentionComposer({
     replyTo,
     standing,
   });
+  // After the reply prefill above, which a Quote reply that names a new reply runs in the same
+  // commit: the quote goes at the end of what the prefill wrote.
+  useQuoteIntake(composerName, insertQuote);
 
-  const { refusal, sending } = outgoing;
-  // Release the focus hand-off when the send becomes late, without releasing the draft.
-  useHeldThroughAnswer(heldThroughAnswer(heldSend, sending, outgoing.held));
+  const { refusal } = outgoing;
+  const inboxReadHeld = inInbox && outgoing.readHeld;
+  const sending = outgoing.sending || inboxReadHeld;
+  // An Inbox reply's press, which the Inbox keeps from its answer until its list draws the read
+  // that answer brought (`useInboxComposerHold`); undefined anywhere else.
+  const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
+  // Inbox replies keep the captured press through their read, and on until the Inbox's list draws
+  // it. Compose's focus hold ends when its send becomes late, without releasing its draft or
+  // adding an Inbox read.
+  useHeldThroughAnswer(
+    (inInbox && (sending || inboxListHold !== undefined)) ||
+      heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
+    inInbox
+      ? outgoing.held === undefined
+        ? (inboxListHold ?? null)
+        : (outgoing.held.focus ?? null)
+      : undefined
+  );
   const refusedKind = isRefusedKind(closed, kind);
   const { cancels, cancelReply, endTarget, closeOrAsk } = useComposerMoves({
     askOptions,
@@ -1301,14 +1370,19 @@ export function MentionComposer({
     onSent,
     outgoing,
     outlined,
+    sending,
   });
+  const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing, replyTo)
+    ? ISSUE_COMMENT_ACTION
+    : undefined;
+  const submitPress = usePressCapture(commentAction !== undefined);
   /** Sends the draft as it stands, its whole request frozen here (`sentRequestOf`), so nothing
    *  done after this call can change where it goes. Until the server answers, one fieldset holds
    *  every control that could change or discard the draft; the held send covers that hold in this
    *  task before React draws the fieldset held. From here on the held send keeps the draft, so the
    *  unsent copy under the send name goes. A comment its host prepares goes as prepared, and not
    *  at all while the host refuses it; the field's own text is what a refusal gives back. */
-  const send = () => {
+  const send = (press: Event | undefined) => {
     const visible = readBody();
     const prepared = visible === body ? preparedComment : prepareComment(visible);
     if (prepared !== undefined && prepared.refusal !== null) return;
@@ -1318,18 +1392,29 @@ export function MentionComposer({
         dismissDiscardPrompt();
         closePicker();
         forgetUnsent();
-        return sentRequestOf(
+        const request = sentRequestOf(
           hosted,
           refused,
           composedRequest(prepared?.body ?? visible, readReplacement())
         );
+        if (
+          isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
+          request.sendKey !== refused?.request.sendKey
+        ) {
+          registerNamedWrite(
+            request.sendKey,
+            beginNamedPress(TIMING_MARK.issueComment, press, request.owner.issueKey)
+          );
+        }
+        return request;
       },
       prepared === undefined ? undefined : { body: visible, replacement }
     );
   };
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
+    const press = submitPress.take(event);
     event.preventDefault();
-    if (canSubmit && !sendHeld) send();
+    if (canSubmit && !sendHeld) send(press);
     // Enter on the issue page's line is a press of its Send (`sendOnEnter`).
     else refusedPress();
   };
@@ -1397,6 +1482,20 @@ export function MentionComposer({
       words={deliveryWords}
     />
   );
+  // An Inbox reply holds Send through the read after its send lands: the line says the message is
+  // sent, and a read that does not settle says the Inbox was not refreshed.
+  const inboxReadBack = inInbox ? (
+    <>
+      {inboxReadHeld && !outgoing.sending ? (
+        <p className={`text-sm ${quietTone}`} role="status">
+          Your message is sent.
+        </p>
+      ) : null}
+      {outgoing.unsettled === undefined ? null : (
+        <QueryError message={`${INBOX_NOT_REFRESHED} ${outgoing.unsettled}.`} />
+      )}
+    </>
+  ) : null;
   const sendState = (
     <ComposerSendStateSection
       anchor={anchor}
@@ -1415,9 +1514,10 @@ export function MentionComposer({
       outline={outline}
       outlineReason={outlineReason}
       quietTone={quietTone}
+      readBack={inboxReadBack}
       refusal={refusal}
       refusedKind={refusedKind}
-      send={send}
+      send={() => send(undefined)}
       sending={sending}
     />
   );
@@ -1433,12 +1533,12 @@ export function MentionComposer({
       setKindRefusal={setKindRefusal}
     />
   );
-  // Send's busy word: the page's own in the issue page's look (`OutlineLook`), the card's in the
-  // card's reply look (`cardReply`), the composer's everywhere else.
+  // Send's busy word is for the send alone: an Inbox reply's read after it holds Send without it.
+  // Threads' card reply keeps its own busy word, and the other looks keep the shared one.
   const sendBusy =
-    sending && outline === undefined && cardReply !== undefined
+    outgoing.sending && outline === undefined && cardReply !== undefined
       ? cardReply.sending
-      : composerSendBusy(sending, upload.pending, outline);
+      : composerSendBusy(outgoing.sending, upload.pending, outline);
   const controls: SharedControls = {
     body,
     bodyLabel,
@@ -1457,6 +1557,7 @@ export function MentionComposer({
     pickerIssue,
     pickerProject,
     sendBusy,
+    sendMark: commentAction,
     sending,
     sendState,
     setPickerOpen,
@@ -1497,11 +1598,14 @@ export function MentionComposer({
   return (
     <ComposerForm
       {...formPresentation}
-      formRef={formRef}
+      formRef={trackForm}
       frame={frame}
       frameRef={frameRef}
-      heldSend={heldSend}
+      // An Inbox reply keeps the captured press through the Inbox's read after its send, so it
+      // arms the form's hand-off on a press as a held send does.
+      heldSend={heldSend || inInbox}
       outlined={outlined}
+      pressCapture={submitPress}
       submit={submit}
     >
       {outlined ? (
@@ -1626,13 +1730,14 @@ function ComposerSendStateSection({
   outline,
   outlineReason,
   quietTone,
+  readBack,
   refusal,
   refusedKind,
   send,
   sending,
 }: Pick<
   ComponentProps<typeof ComposerSendState>,
-  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone"
+  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone" | "readBack"
 > & {
   readonly anchor: ComposerAnchor | undefined;
   readonly anchorRefusal: AnchorRefusal | undefined;
@@ -1694,6 +1799,7 @@ function ComposerSendStateSection({
         )
       }
       quietTone={quietTone}
+      readBack={readBack}
       sendRefusal={
         refusalText === undefined ? null : outline === undefined ? (
           <QueryError
@@ -1740,6 +1846,8 @@ interface SharedControls {
   readonly pickerIssue: string | undefined;
   readonly pickerProject: string | undefined;
   readonly sendBusy: string | undefined;
+  /** The marks a timed issue comment's Send carries (`ISSUE_COMMENT_ACTION`), else none. */
+  readonly sendMark: typeof ISSUE_COMMENT_ACTION | undefined;
   readonly sending: boolean;
   readonly sendState: ReactNode;
   readonly setPickerOpen: (open: boolean) => void;
@@ -1875,6 +1983,7 @@ function OutlineControls({
                 : pressedReasonId
             }
             type="submit"
+            wordsMark={controls.sendMark}
           >
             {outline.send}
           </RefusableButton>
@@ -2217,6 +2326,7 @@ function ComposerControls({
         compact={compact}
         footId={controls.footId}
         footTone={tones.foot}
+        held={controls.sending}
         hint={
           <ComposerSendHint
             footId={controls.footId}
@@ -2241,6 +2351,7 @@ function ComposerControls({
           )
         }
         sendBusy={controls.sendBusy}
+        sendMark={controls.sendMark}
         submitReason={submitReason}
         title={title}
       >

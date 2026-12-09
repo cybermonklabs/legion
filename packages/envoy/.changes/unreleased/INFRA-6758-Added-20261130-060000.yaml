@@ -12,6 +12,9 @@ body: |-
 
   In the issue sidebar's issue lists, a short status word moves below a crowded issue key instead
   of splitting, and a long custom status wraps inside its entry.
+
+  The Inbox draws each reply preview from the server's display tree, without an extra database
+  read. Requests without `Dispatch-Trees: 1` retain their reply shape.
 time: 2026-11-30T06:00:00Z
 custom:
     Issue: INFRA-6758

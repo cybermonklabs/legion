@@ -276,15 +276,13 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
       const card = await askCard(page, ask.id);
       await holdsCard(card, `the Inbox card, ${state}`);
     }
-    // In Done the answered ask opens as its card, whose record's Change answer opens its change
-    // form (the panels design, 6.5).
-    await page.goto("/?show=done");
-    await selectRow(page, answered.id);
-    const card = page.locator(`[data-answer-card="${answered.id}"]`);
-    await card
-      .locator(`[data-answer-row="${answered.id}"][data-done-entry="answer"]`)
+    // Change answer remains on the existing Answered by you page.
+    await page.goto("/answers");
+    await page
+      .locator(`[data-answer-row="${answered.id}"]`)
       .getByRole("button", { name: "Change answer" })
       .click();
+    const card = page.locator(`[data-answer-card="${answered.id}"]`);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
     await holdsCard(card, "the Inbox card, answered, while the answer changes");
   } finally {
@@ -669,9 +667,9 @@ test("the margin card's byline, as the reader narrows its column to 280 px and w
       { byline: agentByline, who: "an agent" },
     ] as const;
 
-    // The width each byline's whole line takes with its asker's name whole, read at the default
-    // column, where the byline is one line. The checks of how it draws are soft, so a layout
-    // that fails one still reports how it draws the narrower columns.
+    // Measure each full line independently of the unused room after its last drawn whole word.
+    // Clipped words retain their layout boxes; only the decorative ellipsis is removed.
+    // The existing checks still read the original byline at every column.
     const measured: ((typeof bylines)[number] & { needs: number })[] = [];
     for (const entry of bylines) {
       const { byline, who } = entry;
@@ -680,13 +678,32 @@ test("the margin card's byline, as the reader narrows its column to 280 px and w
       const what = `the margin card asked by ${who}, at its default ${DEFAULT_MARGIN_WIDTH} px column`;
       expect.soft(reading.failures, what).toEqual([]);
       expect.soft(reading.lines, `${what}: the lines it draws`).toBe(1);
-      const name = drawnField(reading, "asker");
+      drawnField(reading, "asker");
       if (reading.row === null) throw new Error(`${what}: the byline draws no row`);
-      measured.push({
-        ...entry,
-        needs:
-          drawnField(reading, "time").span.right - reading.row.left + (name.whole - name.drawn),
+      drawnField(reading, "time");
+      const needs = await byline.evaluate((line) => {
+        const intrinsic = line.cloneNode(true) as HTMLElement;
+        intrinsic.setAttribute("aria-hidden", "true");
+        Object.assign(intrinsic.style, {
+          position: "fixed",
+          left: "0",
+          top: "0",
+          visibility: "hidden",
+          width: "max-content",
+          minWidth: "0",
+          maxWidth: "none",
+          flex: "none",
+        });
+        const ellipsis = intrinsic.querySelector("[data-name-cut] > [aria-hidden]");
+        if (ellipsis !== null) ellipsis.textContent = "";
+        try {
+          line.after(intrinsic);
+          return intrinsic.getBoundingClientRect().width;
+        } finally {
+          intrinsic.remove();
+        }
       });
+      measured.push({ ...entry, needs });
     }
 
     // Down to the narrowest column one step at a time, then up past the widest the row reads.

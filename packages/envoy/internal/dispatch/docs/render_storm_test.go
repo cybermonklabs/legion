@@ -238,12 +238,9 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 					return nil
 				}
 				block := tree.Children[headings[rng.IntN(len(headings))]]
-				attrs := pmdoc.Attrs{}
-				for key, value := range block.Attrs {
-					attrs[key] = value
-				}
-				attrs["level"] = float64(1 + rng.IntN(5))
-				block.Attrs = attrs
+				attrs, _ := block.Attrs.Core.(pmdoc.HeadingAttrs)
+				attrs.Level = pmdoc.Some(float64(1 + rng.IntN(5)))
+				block.Attrs.Core = attrs
 				return tree
 			})
 			kinds["heading"]++
@@ -282,9 +279,9 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	paths := m.since()
-	t.Logf("seed %d: edits %v, recovers %d; paths incremental %d, whole %d, untouched %d, reused %d, marginOnly %d, catchUpFromLoad %d, catchUpRendered %d",
+	t.Logf("seed %d: edits %v, recovers %d; paths incremental %d, whole %d, untouched %d, reused %d, marginOnly %d, catchUpFromLoad %d, catchUpFromRead %d, catchUpRendered %d",
 		seed, kinds, recovered, paths.observerIncremental, paths.observerRendered, paths.observerUntouched,
-		paths.observerReused, paths.observerMarginOnly, paths.catchUpFromLoad, paths.catchUpRendered)
+		paths.observerReused, paths.observerMarginOnly, paths.catchUpFromLoad, paths.catchUpFromRead, paths.catchUpRendered)
 	if paths.observerIncremental == 0 {
 		t.Errorf("seed %d spliced no update: the storm proved nothing about the incremental path", seed)
 	}

@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type JSHandle, type Locator, type Page, test } from "@playwright/test";
 
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
@@ -11,6 +11,7 @@ import {
   patchIssue,
 } from "./api";
 import { listTrigger } from "./filters";
+import { functionInPage } from "./function-in-page";
 import { filterRow, issueSidebar } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
@@ -830,6 +831,74 @@ export async function makeThePageScroll(page: Page): Promise<void> {
     document.body.append(room);
     window.scrollTo(0, 0);
   });
+}
+
+/** The actual capped label host: complete chips, clipped chips and the exact remaining count. */
+export interface LabelsAgainstTheCount {
+  readonly cut: readonly string[];
+  readonly left: number;
+  readonly whole: number;
+}
+
+function readLabelsAgainstTheCount(box: Element): LabelsAgainstTheCount {
+  const group = box.querySelector('[data-layout-group="labels"]');
+  if (group === null) throw new Error("the sidebar draws no label group");
+  const outer = box.getBoundingClientRect();
+  const pageWidth = document.documentElement.clientWidth;
+  const pageTop = -window.scrollY;
+  const pageBottom = document.documentElement.scrollHeight + pageTop;
+  const edges = (rect: DOMRect) =>
+    `${rect.left.toFixed(1)}-${rect.right.toFixed(1)} x ${rect.top.toFixed(1)}-${rect.bottom.toFixed(1)}`;
+  const cut: string[] = [];
+  let whole = 0;
+  for (const chip of group.children) {
+    if (chip.hasAttribute("data-layout-more")) continue;
+    const rect = chip.getBoundingClientRect();
+    const inPage =
+      rect.left >= -0.5 &&
+      rect.right <= pageWidth + 0.5 &&
+      rect.top >= pageTop - 0.5 &&
+      rect.bottom <= pageBottom + 0.5;
+    const inside =
+      rect.left >= outer.left - 0.5 &&
+      rect.right <= outer.right + 0.5 &&
+      rect.top >= outer.top - 0.5 &&
+      rect.bottom <= outer.bottom + 0.5;
+    const outside =
+      rect.right <= outer.left + 0.5 ||
+      rect.left >= outer.right - 0.5 ||
+      rect.bottom <= outer.top + 0.5 ||
+      rect.top >= outer.bottom - 0.5;
+    if (inside && inPage) whole += 1;
+    else if (!outside || !inPage) {
+      cut.push(
+        `${(chip.textContent ?? "").trim()}: ${edges(rect)} in host ${edges(outer)}; page 0-${pageWidth} x ${pageTop}-${pageBottom}`
+      );
+    }
+  }
+  const count = group.querySelector("[data-layout-more]");
+  return {
+    cut,
+    left:
+      count?.getAttribute("aria-expanded") === "true"
+        ? 0
+        : Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"),
+    whole,
+  };
+}
+
+/** A page-local reading function, with no closed-over module state. */
+export function labelsReading(
+  page: Page
+): Promise<JSHandle<(box: Element) => LabelsAgainstTheCount>> {
+  return functionInPage(page, readLabelsAgainstTheCount);
+}
+
+export async function labelsAgainstTheCount(page: Page): Promise<LabelsAgainstTheCount> {
+  const read = await labelsReading(page);
+  return issueSidebar(page)
+    .getByTestId("issue-labels")
+    .evaluate((box, read) => read(box), read);
 }
 
 /** Scrolls the window to `y` and holds it there.

@@ -81,7 +81,7 @@ export function DismissControl({
   const dismiss = useContext(RowDismissContext);
   if (dismiss === undefined) return null;
   const named = dismissThreadRow(thread);
-  const restoring = dismiss.show === "done";
+  const restoring = dismiss.show !== "inbox";
   const label = restoring ? "Move to Inbox" : "Dismiss";
   const live = dismiss.pending.has(named.id);
   const press = heldPress(live, () => dismiss.dismiss(named));

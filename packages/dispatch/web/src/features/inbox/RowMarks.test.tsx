@@ -8,14 +8,26 @@ const STATES: readonly {
   readonly approval: ArtifactApproval | null;
   readonly words: string;
 }[] = [
-  { approval: { latest_version: 3, state: "approved", version: 2 }, words: "Approved v2" },
   {
-    approval: { latest_version: 3, state: "stale", version: 2 },
+    approval: { carries_version: 2, latest_version: 3, state: "approved", version: 2 },
+    words: "Approved v2",
+  },
+  {
+    approval: { carries_version: null, latest_version: 3, state: "stale", version: 2 },
     words: "Approved v2 · changed since",
   },
-  { approval: { latest_version: 3, state: "awaiting" }, words: "Awaiting approval" },
-  { approval: { latest_version: 3, state: "changes_requested" }, words: "Changes requested" },
-  { approval: { latest_version: 3, state: "draft" }, words: "Not requested" },
+  {
+    approval: { carries_version: null, latest_version: 3, state: "awaiting" },
+    words: "Awaiting approval",
+  },
+  {
+    approval: { carries_version: null, latest_version: 3, state: "changes_requested" },
+    words: "Changes requested",
+  },
+  {
+    approval: { carries_version: null, latest_version: 3, state: "draft" },
+    words: "Not requested",
+  },
   { approval: null, words: "Not requested" },
 ];
 
@@ -39,13 +51,13 @@ test("a gate with several steps names its first step that is not approved", () =
     <RowApprovalMark
       gate={[
         {
-          approval: { latest_version: 2, state: "approved", version: 2 },
+          approval: { carries_version: 2, latest_version: 2, state: "approved", version: 2 },
           artifact_id: "spec",
           step: "spec",
         },
         { approval: null, artifact_id: null, step: "criteria" },
         {
-          approval: { latest_version: 1, state: "awaiting" },
+          approval: { carries_version: null, latest_version: 1, state: "awaiting" },
           artifact_id: "decisions",
           step: "decisions",
         },
@@ -64,12 +76,12 @@ test("a gate whose steps are all approved names its last step", () => {
     <RowApprovalMark
       gate={[
         {
-          approval: { latest_version: 2, state: "approved", version: 2 },
+          approval: { carries_version: 2, latest_version: 2, state: "approved", version: 2 },
           artifact_id: "spec",
           step: "spec",
         },
         {
-          approval: { latest_version: 1, state: "approved", version: 1 },
+          approval: { carries_version: 1, latest_version: 1, state: "approved", version: 1 },
           artifact_id: "verification",
           step: "criteria",
         },

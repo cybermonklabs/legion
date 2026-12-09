@@ -54,7 +54,7 @@ import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 
 /**
- * The colours of Decline to answer and of its dialog by the palette the ask body's host hands
+ * The colours of Decline to answer's dialog by the palette the ask body's host hands
  * (`AskPalette`), as `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes
  * every surface of today's pages draws, and the new issue page's take the role `main`'s colour
  * has. The control itself is the ink in both, a quiet control of the card and no link (CR-6).
@@ -261,29 +261,33 @@ interface DeclinePress extends AskPress {
 
 /**
  * The person's **Decline to answer**: they close an open question with no answer, and Dispatch
- * tells the agent that asked to decide without one. It is drawn on an open question alone -
+ * tells the agent that asked to decide without one. It is offered on an open question alone -
  * an approval request is answered with Approve or Request changes, and the server refuses a
- * decline of one - and, since every surface that shows an ask shows `AskCard`, which draws this,
- * writing it here reaches all of them: the Inbox row, the reading pane, the Conversation, a
- * document's decision block, the margin and the Answers page.
+ * decline of one - and, since every surface that shows an ask draws the ask body, whose actions
+ * menu opens this, writing it here reaches all of them: the Inbox row, the reading pane, the
+ * Conversation, a document's decision block, the margin, Dashboard and the Answers page. The body
+ * owns whether the dialog is open (`open`, `onOpenChange`): the menu item, or the card's `n`.
  *
  * The write takes the row out of the Inbox the moment it goes, as the answer write does
  * (`useOutstandingAnswerWrite`). Inside an Inbox the Inbox holds the write, by ask, as it holds
  * each row's snooze (`useAskSnoozeWrites`), and keeps the row where the reader saw it while the
  * write is out, though the reading column's card goes whenever the reader moves the selection.
  * The write and its refusal outlive the card: the card drawn for the ask again says the refusal
- * under Decline to answer, which opens the dialog on the refused decline's note, and the ask's
- * short row says it too. It reaches the Inbox through the context the Inbox provides, since this
- * card is drawn on surfaces that take no prop of the Inbox's, a document's own decision block
- * among them (`useInboxAnswerWrite`). Outside an Inbox the control makes its own write
- * (`OwnDeclineControl`), and the dialog is the one surface a refusal is shown on. `marks` is the
- * ask body's (`AskBodyProps.marks`), which it draws Decline to answer and its dialog's words in.
+ * where it draws this control, and Decline to answer then opens the dialog on the refused
+ * decline's note, and the ask's short row says it too. It reaches the Inbox through the context
+ * the Inbox provides, since this card is drawn on surfaces that take no prop of the Inbox's, a
+ * document's own decision block among them (`useInboxAnswerWrite`). Outside an Inbox the control
+ * makes its own write (`OwnDeclineControl`), and the dialog is the one surface a refusal is shown
+ * on. `marks` is the ask body's (`AskBodyProps.marks`), which it draws its dialog's words and a
+ * refusal in.
  */
 export function DeclineControl({
   ask,
   decline,
   marks,
   onDeclined,
+  onOpenChange,
+  open,
   palette = "main",
 }: {
   ask: Ask;
@@ -291,13 +295,17 @@ export function DeclineControl({
   marks?: TextMarks;
   /** Called once the server has recorded the decline, as an answer from this card calls it. */
   onDeclined?: (id: string) => void;
-  /** The palette the control and its dialog draw in (`TONES`): `main`'s, unless the ask body's
-   *  host hands the page's. */
+  onOpenChange?: (open: boolean) => void;
+  open?: boolean;
+  /** The palette the dialog draws in (`TONES`): `main`'s, unless the ask body's host hands the
+   *  page's. */
   palette?: AskPalette;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const setOpen = onOpenChange ?? setOwnOpen;
+  const shownOpen = open ?? ownOpen;
   // The dialog shows a refused decline itself, over the note it keeps, so the write is inline:
   // the shell's indicator carries it only while it is out. Each press carries the ask it
   // declines (`AskPress`), so its landing reads again the ask it was made on, whichever ask the
@@ -325,15 +333,15 @@ export function DeclineControl({
     },
   };
   const inbox = useInboxAnswerWrite(useContext(AskDeclineWritesContext), ask.id, options);
-  const drawn = { ask, marks, open, palette, setOpen, submitGuard };
+  const drawn = { ask, marks, open: shownOpen, palette, setOpen, submitGuard };
   return inbox === undefined ? (
     <OwnDeclineControl {...drawn} options={options} />
   ) : (
-    <DeclineButton {...drawn} write={inbox} />
+    <DeclineView {...drawn} write={inbox} />
   );
 }
 
-/** What `DeclineButton` draws from beside the write: the ask, the ask body's marks and palette,
+/** What `DeclineView` draws from beside the write: the ask, the ask body's marks and palette,
  *  whether the dialog is open, and the guard that lets one press through at a time. */
 interface DeclineDrawn {
   readonly ask: Ask;
@@ -350,13 +358,13 @@ function OwnDeclineControl({
   options,
   ...drawn
 }: DeclineDrawn & { options: OutstandingAnswerWriteOptions<Ask, DeclinePress> }): ReactNode {
-  return <DeclineButton {...drawn} write={useOwnAnswerWrite(options)} />;
+  return <DeclineView {...drawn} write={useOwnAnswerWrite(options)} />;
 }
 
-/** **Decline to answer**, the refusal under it and the dialog it opens, drawn from `write`: the
- *  Inbox's decline of the ask, or the control's own. The button is held while the decline is out
- *  (`heldPress`), never disabled, so the dialog that closes hands the focus back to it. */
-function DeclineButton({
+/** The refusal of a decline the card did not draw the dialog for, and the dialog that Decline to
+ *  answer opens, drawn from `write`: the Inbox's decline of the ask, or the control's own. While
+ *  the decline is out the dialog's controls are held (`heldPress`), never disabled. */
+function DeclineView({
   ask,
   marks,
   open,

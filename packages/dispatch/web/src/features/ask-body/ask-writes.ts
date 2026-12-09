@@ -1,5 +1,15 @@
 import { api, type DeclineAskInput, type ReplyPageQuery, type WriteBounds } from "../../api/client";
-import type { AnswerAskInput, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskRead,
+  AskRewriteAnswer,
+  Comment,
+  CreateCommentInput,
+} from "../../api/types";
+
+/** An answer recorded by Dispatch. */
+export type AskAnswered = (askId: string) => void;
 
 /** The writes and the read an ask's form makes, which every host of the ask body hands it
  *  (`inbox/AskCard.tsx`, Dashboard's items): each calls the client when it runs, so the client a
@@ -13,6 +23,8 @@ export const declineAsk = (id: string, input: DeclineAskInput, bounds: WriteBoun
  *  always did, with the id alone. */
 export const getAskThread = (id: string, page?: ReplyPageQuery): Promise<AskRead> =>
   page === undefined ? api.getAsk(id) : api.getAsk(id, page);
+export const rewriteAsk = (id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> =>
+  api.rewriteAsk(id, bounds);
 export const createReply = (
   issueKey: string,
   input: CreateCommentInput,

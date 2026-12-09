@@ -303,6 +303,11 @@ func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 	return r.write(reading.Key, status), nil
 }
 
+// SetStatusMarked is this fake's own SetStatusAt too: the marked write is a status write.
+func (r *statusRecorder) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return r.SetStatusAt(ctx, reading, status)
+}
+
 // changedSince is Dispatch's refusal of a write fenced on reading's sequence where the issue the
 // fake keeps stands at another one (409 ISSUE_CHANGED), and r.err, Dispatch's trouble, before it.
 func (r *statusRecorder) changedSince(reading dispatch.Issue) error {
@@ -556,6 +561,9 @@ func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff
 
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
+}
+func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
 }
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil

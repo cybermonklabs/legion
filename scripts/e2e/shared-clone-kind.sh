@@ -30,10 +30,11 @@
 # unless LEGION_E2E_KIND names a kind binary, which then makes it on that kind's own default. Its
 # busybox is the copy that file makes too. The pods run the worker image of the checkout's own
 # commit: LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
-# `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which
-# `.github/workflows/worker-image.yaml` publishes for a pull request's head, and fails naming the
-# tag when the registry has none. The image's own `legion` runs the pods' workspace-init, so the
-# image must be built from the commit under proof. That is why
+# `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
+# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
+# makes it before the proof starts), and fails naming the tag when the registry has none. The
+# image's own `legion` runs the pods' workspace-init, so the image must be built from the commit
+# under proof. That is why
 # .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
 # `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
 # branch's head, and never on a label's merge commit, for which no image is built, or the

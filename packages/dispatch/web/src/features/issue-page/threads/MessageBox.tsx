@@ -1,4 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -13,9 +14,11 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
+import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
 import { emptyDraftRefusal } from "../../inbox/draft-store";
+import { useQuoteIntake, useQuotePlacement, withQuote } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { stoppedNote, useKeyedWrite } from "../../writes/useKeyedWrite";
 import { pageChrome } from "../page-structure";
@@ -81,6 +84,10 @@ export function MessageBox({
   const field = useRef<HTMLTextAreaElement>(null);
   const reasonId = useId();
   const [pressed, setPressed] = useState(false);
+  useEffect(() => {
+    const node = field.current;
+    return () => cancelListTabExit(node);
+  }, []);
   const { sending } = useSending(sendKey);
   const { agents, current } = useAgents(false);
   const target = address?.thread?.target;
@@ -105,6 +112,17 @@ export function MessageBox({
   useEffect(() => {
     if (autoFocus) field.current?.focus();
   }, [autoFocus]);
+  // Quote reply (`threads/quote-reply.ts`): the quote goes at the end of the
+  // words, and the cursor waits on the empty line under it once the field holds it
+  // (`useQuotePlacement`). One handed over while the box is mounted wakes it, and one handed
+  // before it mounted is taken as it mounts.
+  const placeQuote = useQuotePlacement(field, body);
+  useQuoteIntake(name, (blocks) => {
+    const quoted = withQuote(unsent.read(name)?.body ?? "", blocks);
+    if (quoted === null) return;
+    unsent.write(name, { body: quoted.text, replacement: "" });
+    placeQuote(quoted);
+  });
   const words = body.trim();
   const refusal = emptyDraftRefusal(body);
   const failed = write.isError && !sending;
@@ -157,6 +175,7 @@ export function MessageBox({
               unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
             }}
             onKeyDown={(event) => {
+              if (textareaListKey(event, event.currentTarget)) return;
               if (submitOnModifiedEnter(event)) return;
               if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
                 event.preventDefault();
@@ -208,7 +227,7 @@ export function MessageBox({
         ) : (
           <button
             className={`${PAGE_LOOKS.card} ml-auto ${POINTER_HEIGHT}`}
-            disabled={sending || held || words === "" || address === undefined}
+            disabled={sending || held || refusal !== null || address === undefined}
             type="submit"
             {...pageChrome}
           >

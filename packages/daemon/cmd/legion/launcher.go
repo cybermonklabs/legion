@@ -181,7 +181,7 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] [--all-heads] [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] [--all-heads] [--merged-head <id>]... [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 // The read runs in a namespace of its own where the roles directory, with every role's launcher
 // token, and the volume's reviews directory beside the workspace are each an empty filesystem of
@@ -204,8 +204,9 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
 	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
 	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
+	mergedHeads := cmd.Flags().StringArray(launcher.MergedHeadFlag, nil, "the final head of one of the issue's merged pull requests, a commit id, which the read leaves out with its ancestors; repeated for each")
 	cmd.RunE = runs(func(context.Context, []string) int {
-		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, stdout); err != nil {
+		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, *mergedHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

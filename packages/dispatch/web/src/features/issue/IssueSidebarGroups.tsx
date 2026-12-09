@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } fr
 import { Link, useLocation } from "react-router-dom";
 
 import { apiErrorMessage } from "../../api/client";
-import { issueCollaboratorsQuery, projectsQuery } from "../../api/queries";
+import { issueCollaboratorsQuery } from "../../api/queries";
 import type { Artifact, ExternalLink, IssueDetails } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { dsGhostControlStart } from "../../components/design-controls";
@@ -47,7 +47,7 @@ import { BlockedByControl, IssueKeyList } from "./BlockedByControl";
 import { ClaimChip } from "./ClaimChip";
 import { DueDateControl, type DueDateControlFailure } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
-import { gatedStepEntries, isProjectRoot } from "./gated-steps";
+import { gatedStepEntries } from "./gated-steps";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
@@ -654,19 +654,7 @@ export function IssueSidebarGroups({
     );
   const sayRepoFailure = sayFieldFailure("repository", repoRetry);
   const sayDueDateFailure = sayFieldFailure("due date", dueDateRetry);
-  // The one shared read of the projects, under the key the shell's sidebar and the search
-  // palette already hold, so the daemon's `project.updated` publish refreshes these steps with
-  // no reload and the sidebar makes no second, per-issue read. While that read is pending or
-  // failed there is no row, so the steps are empty and the group draws its one chip rather than
-  // claiming a gate it has not read. Only a root of the issue's project has steps at all
-  // (`isProjectRoot`), so a child issue does not ask for the list.
-  const projects = useQuery({
-    ...projectsQuery(),
-    ...EVENT_FRESH,
-    enabled: isProjectRoot(issue),
-  });
-  const projectRow = projects.data?.find((candidate) => candidate.key === issue.project);
-  const entries = gatedStepEntries(projectRow, issue);
+  const entries = gatedStepEntries(issue);
   // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
   // entries rather than the gate's words: a gate that names no step for the primary document
   // leaves that document's own state and its two controls to the chip.

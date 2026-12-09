@@ -20,6 +20,7 @@ import {
   putProjectDefaultAssignee,
   replyToCommentDelivery,
 } from "./api";
+import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -34,7 +35,15 @@ import {
   openFilterFields,
   pickAssignee,
 } from "./inbox-filter";
-import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
+import {
+  askCard,
+  askControls,
+  backToList,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  readingView,
+} from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { setCreatedAt } from "./seed";
@@ -91,9 +100,11 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     // The card's accent is the urgency as one word, 12 px weight 600 (`UrgencyWord`'s `card`
     // place; the design's Part 2, 9.2), where the card's old head shouted it.
     await expect(blockingAccent).toContainText("Blocking");
+    await expect(blockingAccent).not.toContainText("BLOCKING");
     const highAccent = await askCard(page, high.id);
     await expect(highAccent).toHaveAccessibleName("Urgency: High");
     await expect(highAccent).toContainText("High");
+    await expect(highAccent).not.toContainText("HIGH");
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
     // The card names a medium question's urgency in the same word, in the quiet grey rather
@@ -111,7 +122,8 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(0);
     await blockingCard.locator("[data-ask-more]").first().click();
-    const copyButtons = blockingCard.getByRole("button", { name: /^Copy / });
+    const handles = blockingCard.locator("[data-ask-more-menu]");
+    const copyButtons = handles.getByRole("button", { name: /^Copy / });
     await expect(copyButtons).toHaveCount(4);
     expect(
       await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
@@ -121,12 +133,13 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
     ]);
-    await blockingCard.getByRole("button", { name: "Copy session ID e2e-session" }).click();
-    await expect(blockingCard.getByText("Copied", { exact: true })).toBeVisible();
-    await blockingCard
-      .getByRole("button", { name: "Copy session title e2e-session-title" })
-      .click();
-    await blockingCard.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await handles.getByRole("button", { name: "Copy session ID e2e-session" }).click();
+    await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
+    await handles.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
+    await handles.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await page.keyboard.press("Escape");
+    await expect(handles).toBeHidden();
+    await blockingCard.locator("[data-ask-more]").first().click();
     await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
@@ -189,8 +202,7 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await showFewer.click();
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
-    await card.getByLabel("Your answer").fill("Fresh reply");
-    await card.getByRole("button", { name: "Ask back" }).click();
+    await askBack(card, "Fresh reply");
     await expect.poll(replyBodies).toEqual(["Newest reply", "Fresh reply"]);
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
     await page.screenshot({ path: after, fullPage: true });
@@ -604,8 +616,7 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     // for the row she is on.
     const card = await askCard(page, clarifying.id);
     const thread = card.getByTestId(`thread-${clarifying.id}`);
-    await card.getByLabel("Your answer").fill("Ship what, exactly?");
-    await card.getByRole("button", { name: "Ask back" }).click();
+    await askBack(card, "Ship what, exactly?");
     await expect(thread.getByText("Ship what, exactly?")).toBeVisible();
     await expect(card).toBeVisible();
 
@@ -659,7 +670,8 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     await expect(rows.nth(1)).toHaveAttribute("data-inbox-row", untouched.id);
     const handedBack = await askCard(page, clarifying.id);
     await expect(handedBack.getByText("The release candidate.")).toBeVisible();
-    await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveText("Waiting on you");
+    // Her own question again: a card names whose turn it is only where it is not the reader's.
+    await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveCount(0);
 
     const questionShaped = await createAsk(
       issue.key,
@@ -1051,9 +1063,10 @@ test.describe("credential record path", () => {
     }
   });
 
-  // The record's own Dispatch page is gone, and `/credentials/*` renders the Inbox instead
-  // (web/src/app.tsx), so an address a person kept from before that deletion - a bookmark, or the
-  // link an older Dispatch put on the row above - opens the Inbox rather than the not-found page.
+  // The record's own Dispatch page is gone, and `/credentials/*` renders the Inbox instead (the
+  // `inbox` entry of ROUTES, web/src/route-data.ts), so an address a person kept from before that
+  // deletion - a bookmark, or the link an older Dispatch put on the row above - opens the Inbox
+  // rather than the not-found page.
   test("opens the Inbox", async ({ browser }) => {
     const alice = await asUser(browser, "alice");
     try {
@@ -1957,12 +1970,18 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
+    // The open card owns its controls; there is no empty strip More above it.
+    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
+      0
+    );
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
-    const reaches = card
-      .getByRole("region", { name: "Recipients" })
-      .getByRole("button", { name: /^Reaches/ });
-    await reaches.click();
+    const recipients = await openAskRecipients(card);
+    await expect(recipients).toContainText("Reaches");
+    const reaches = recipients.getByRole("button", { name: /^Reaches/ });
     await expect(reaches).toHaveAttribute("aria-expanded", "true");
+    await reaches.click();
+    await expect(reaches).toHaveAttribute("aria-expanded", "false");
+    await expect(recipients.getByRole("list", { name: "Followers" })).toHaveCount(0);
 
     await card.getByRole("radio", { name: "Ship" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -1987,7 +2006,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
   await createProject({ key: "CORE", name: "Core" });
   const options = [{ label: "Ship" }, { label: "Hold" }];
   const asked = await createIssue({ project: "CORE", title: "Ask back" });
-  const askBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
+  const askedBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
   const deferred = await createIssue({ project: "CORE", title: "Snooze" });
   const snoozed = await createAsk(deferred.key, { options, question: "Ship the mirror?" }, session);
   const declinedIssue = await createIssue({ project: "CORE", title: "Decline" });
@@ -2003,10 +2022,9 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
-    const backCard = await askCard(page, askBack.id);
-    await backCard.getByLabel("Your answer").fill("Ship what, exactly?");
-    await backCard.getByRole("button", { name: "Ask back" }).click();
-    await expect.poll(() => getAsk(askBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
+    const backCard = await askCard(page, askedBack.id);
+    await askBack(backCard, "Ship what, exactly?");
+    await expect.poll(() => getAsk(askedBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
     await assertPageFits(page);
 
     const put = page.waitForRequest(
@@ -2021,7 +2039,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     const declineCard = await askCard(page, declined.id);
-    await declineCard.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+    await pressMenuItem(declineCard, "decline");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
     await expect(dialog).toHaveCount(0);

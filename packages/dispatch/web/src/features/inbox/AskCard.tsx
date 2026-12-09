@@ -1,3 +1,4 @@
+import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 
 import type { DeclineAskInput, ReplyPageQuery, WriteBounds } from "../../api/client";
@@ -10,18 +11,28 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
+import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame } from "../../theme/classes";
-import { AskBody } from "../ask-body/AskBody";
+import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
-import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
+import {
+  type AskAnswered,
+  answerAsk,
+  createReply,
+  declineAsk,
+  getAskThread,
+  rewriteAsk,
+} from "../ask-body/ask-writes";
 import type { PictureRuns } from "../refs/DispatchPicture";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { type ReferenceStyle, ReferenceStyleContext } from "../refs/reference-style";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
+import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useEarlierReplyPages } from "../threads/reply-pages";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -31,6 +42,7 @@ import { AskThread, type AskThreadEarlier, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
+import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -83,10 +95,8 @@ export interface AskCardProps {
    *  already on that document, so the link would point at the page under it. */
   documentLink?: boolean;
   /** Called once the server has recorded the reader's answer from this card. */
-  onAnswered?: (id: string) => void;
-  /** Called each time a change form this card opened closes (`useAskAnswerForm`'s
-   *  `onChangeClosed`), saved, cancelled or refused: Done's card, whose record draws Change
-   *  answer, passes it. Every other host draws its Change answer in the card and passes none. */
+  onAnswered?: AskAnswered;
+  /** Called when this card's change form closes, saved, cancelled or refused. */
   onChangeClosed?: () => void;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
   mode?: "answer" | "change";
@@ -273,6 +283,7 @@ function AskCardContent({
   // as Dashboard's other parts do, and with none on every other surface. The card reads them
   // from the surface, as it reads the palette: no host hands them.
   const marks = usePageWords() ?? undefined;
+  const [article, setArticle] = useState<HTMLElement | null>(null);
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -337,10 +348,7 @@ function AskCardContent({
         ) : null}
       </div>
     );
-  // What the answer or the reply reaches, which stands at the left of the box's one line of
-  // controls: the body places it for an open question (`AskBody`'s `recipients`) and the
-  // thread for a settled one, beside its reply box's send (CR-8). It reads the thread's own
-  // sessions, which only the card holds.
+  // The existing Reaches control stays at the left of the box's control line.
   const recipients = (
     <AskRecipients
       askId={displayedAsk.id}
@@ -352,9 +360,36 @@ function AskCardContent({
       routeStatus={threadQuery.data?.route_status ?? null}
     />
   );
-  // The card's thread, holding the box the reader answers in next to its newest reply and the
-  // controls that send it under the whole thread: the body draws the question and its options,
-  // hands the box and those controls here, and this places them (c-fixes row 12).
+  // Quote reply (`threads/quote-reply.ts`). An open ask's thread quotes into the body's answer box
+  // while the box takes a quote (`answerTakesQuote`); an answered or resolved ask quotes into the
+  // reply box of its thread (`AskReplyComposer`), from its record and its replies, while a reply
+  // is not out. Each box is named for this card alone, since the margin can draw another card of
+  // the same ask beside it, and a decision block's card offers no Quote reply.
+  const cardInstance = useId();
+  const answerQuoteKey = useMemo<MutationKey>(
+    () => ["ask-answer-quote", displayedAsk.id, cardInstance],
+    [cardInstance, displayedAsk.id]
+  );
+  const replyQuoteKey = useMemo<MutationKey>(
+    () => ["ask-reply-quote", displayedAsk.id, cardInstance],
+    [cardInstance, displayedAsk.id]
+  );
+  const { sending: replySending } = useSending(["ask-reply", displayedAsk.id]);
+  const openThreadQuoteRef = useQuoteTargetRef(
+    answerTakesQuote(form, frame) ? { quote: (blocks) => quoteInto(answerQuoteKey, blocks) } : null
+  );
+  const answeredQuoteRef = useQuoteTargetRef(
+    completed !== null && !inBlock && !replySending
+      ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) }
+      : null
+  );
+  const threadQuote = {
+    key: replyQuoteKey,
+    ref: completed === null ? openThreadQuoteRef : answeredQuoteRef,
+  };
+  // The two mounts share no spread, because the composer census reads each mount's address
+  // props as they are written here (`__tests__/composer-census`).
+  // jscpd:ignore-start: the composer census reads each mount's props as they are written
   const threadWithBox = (box: ReactNode, controls: ReactNode): ReactNode =>
     thread === "collapsed" ? (
       // The collapsed thread keeps the space the card's body gave it, which the inline thread
@@ -370,6 +405,7 @@ function AskCardContent({
           onOrderChange={setThreadOrder}
           order={threadOrder}
           owner={askOwner}
+          quote={threadQuote}
           thread={threadQuery}
           unread={unreadReplies}
           uploadOwner={uploadOwner}
@@ -393,14 +429,14 @@ function AskCardContent({
         // 4, 9.6 row 4): with no reply the box and the controls, with replies the jump to them.
         pinAnswer={documentPanel !== undefined}
         recipients={recipients}
+        quote={threadQuote}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />
     );
-  // A settled ask's thread, which the record stands over: the thread draws its own reply
-  // composer there, so it is handed no answer box and no controls.
+  // jscpd:ignore-end
   const threadNode = threadWithBox(undefined, undefined);
   const body = (
     <AskBody
@@ -415,6 +451,7 @@ function AskCardContent({
       form={form}
       frame={frame}
       framed
+      kindWords={false}
       markRecord={answerIsNewest ? markNewest : undefined}
       marks={marks}
       onAnswered={onAnswered}
@@ -424,10 +461,16 @@ function AskCardContent({
       questionTestId={questionTestId}
       recipients={recipients}
       record={record}
+      quote={{ answer: answerQuoteKey, record: answeredQuoteRef }}
       renderText={markdownText}
+      rewrite={rewriteAsk}
       threadWithBox={completed === null ? threadWithBox : undefined}
     />
   );
+  const readNotice =
+    form.unsettled === undefined ? null : (
+      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
+    );
 
   // The card draws its thread in one place in both thread orders: the body hands the box to the
   // thread (`threadWithBox`), and a pick of order moves the box and the fold between the
@@ -440,6 +483,7 @@ function AskCardContent({
       <>
         {questionReads}
         {body}
+        {readNotice}
         {threadNode}
         {referencedByNode}
       </>
@@ -447,7 +491,10 @@ function AskCardContent({
       <>
         {questionReads}
         {body}
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+        {readNotice}
+        {displayedAsk.rewrite?.state === "rewritten" ? null : (
+          <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+        )}
         {referencedByNode}
       </>
     );
@@ -466,6 +513,7 @@ function AskCardContent({
         data-testid={`ask-${displayedAsk.id}`}
       >
         {content}
+        {readNotice}
       </article>
     );
   }
@@ -484,8 +532,9 @@ function AskCardContent({
       // answer keys find the selected question's own card by its value (`answerHand` in
       // `Inbox.tsx`). Neither asks for a test id.
       data-ask-card={displayedAsk.id}
-      // A settled ask's record carries the ask's test id itself (`AskCompletionCard`).
       data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
+      ref={setArticle}
+      tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
     >
       {/* The head stands over the question at every width, the phone's reading view included:
           there it is one 36 px line of controls, with the issue in the strip over the card and

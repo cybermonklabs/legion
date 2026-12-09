@@ -6,9 +6,11 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { renderRecipients, subscriber } from "./ask-recipients-fixture";
+import { answeredAsk, thread } from "./ask-card-fixture";
+import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -20,10 +22,18 @@ beforeAll(async () => {
 // `404`: what the recipients say of each, and what a stopped one's Retry is of once the card
 // moves to another ask.
 
+/** Opens the card's routing list where it is folded, as a reader does: by its one control, which
+ *  reads `Reaches N`, or `Recipients` while no count can be given. */
+async function openRecipients(section: HTMLElement, user: UserEvent) {
+  const toggle = within(section).getByRole("button", { name: /^(?:Reaches \d|Recipients$)/ });
+  if (toggle.getAttribute("aria-expanded") === "false") await user.click(toggle);
+}
+
 /** Presses the first follower's Unfollow and the dialog's Confirm, the Confirm on the held clock
  *  when `held`. */
 async function unfollowFirst(user: UserEvent, held: boolean) {
   const section = screen.getByRole("region", { name: "Recipients" });
+  await openRecipients(section, user);
   await user.click(within(section).getAllByRole("button", { name: "Unfollow" })[0] as HTMLElement);
   const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
   if (held) jest.useFakeTimers();
@@ -34,6 +44,7 @@ async function unfollowFirst(user: UserEvent, held: boolean) {
  *  when `held`. */
 async function unsubscribePlatformPo(user: UserEvent, held: boolean) {
   const section = screen.getByRole("region", { name: "Recipients" });
+  await openRecipients(section, user);
   const viaIssue = await within(section).findByRole("list", { name: "Via issue subscription" });
   await user.click(within(viaIssue).getByRole("button", { name: "Unsubscribe" }));
   const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
@@ -99,15 +110,15 @@ test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollo
     removeFollower: () =>
       Promise.reject(new ApiError(404, { code: "FOLLOWER_NOT_FOUND", error: "not a follower" })),
   });
-  const invalidated: unknown[] = [];
-  const original = page.queryClient.invalidateQueries.bind(page.queryClient);
-  page.queryClient.invalidateQueries = (filters, ...rest) => {
-    invalidated.push(filters?.queryKey);
-    return original(filters, ...rest);
-  };
+  // The ask's thread read, which lists its followers, as a page that read it holds it: nothing
+  // on this card observes it, so the Unfollow's landing marks it to be read again.
+  const threadKey = askThreadQuery("ask-1").queryKey;
+  page.queryClient.setQueryData(threadKey, { ...thread(answeredAsk()), followers });
   try {
     await unfollowFirst(page.user, false);
-    await waitFor(() => expect(invalidated).toContainEqual(["ask-thread", "ask-1"]));
+    await waitFor(() =>
+      expect(page.queryClient.getQueryState(threadKey)?.isInvalidated).toBe(true)
+    );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     page.unmount();
@@ -121,15 +132,21 @@ test("AskRecipients takes an unsubscribe answered SUBSCRIBER_NOT_FOUND as the un
   const page = await renderRecipients({
     subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
   });
-  const invalidated: unknown[] = [];
-  const original = page.queryClient.invalidateQueries.bind(page.queryClient);
-  page.queryClient.invalidateQueries = (filters, ...rest) => {
-    invalidated.push(filters?.queryKey);
-    return original(filters, ...rest);
-  };
   try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    // The subscribers' read the landing starts answers without Platform PO.
+    page.getIssueSubscribers.mockResolvedValue([]);
     await unsubscribePlatformPo(page.user, false);
-    await waitFor(() => expect(invalidated).toContainEqual(["subscribers", "CORE-1"]));
+    await waitFor(() =>
+      expect(section.querySelector('[data-agent-name="b0b0b0b0b0b0b0b0"]')).toBeNull()
+    );
+    expect(
+      within(section).queryByRole("list", { name: "Via issue subscription" })
+    ).not.toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: /^Reaches/ }).textContent).toBe("Reaches 2");
+    expect(
+      within(within(section).getByRole("list", { name: "Followers" })).getAllByRole("listitem")
+    ).toHaveLength(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     page.unmount();

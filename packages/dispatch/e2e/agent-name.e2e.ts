@@ -67,28 +67,19 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
       running: false,
     });
 
-    // Inbox ask cards: the asker's copy-handles button stays, and the live link sits beside it,
-    // never inside it. The card is the pane's, beside the list from 1280 px (INFRA-575) and in
-    // place of it below (INFRA-5200), so each question is read on the card its row opens.
+    // The framed asker's name is its live link, beside the list from 1024 px and in place below.
     await page.goto("/");
     for (const [askId, id, name, running] of [
       [seeded.runAsk, runId, runCurrent, true],
       [seeded.stopAsk, stopId, stopStamped, false],
     ] as const) {
-      const card = await askCard(page, askId);
-      await expectAgent(card, id, { name, running });
-      const live = card.getByRole("link", {
-        exact: true,
-        name: `Open live conversation with ${name}`,
-      });
+      const byline = (await askCard(page, askId)).locator("[data-ask-byline]");
+      const asker = byline.locator(`[data-agent-name="${id}"]`);
+      await expect(asker).toHaveCount(1);
+      await expectAgent(byline, id, { name, running });
+      const live = asker.getByRole("link", { exact: true, name });
       await expect(live).toHaveAttribute("href", livePath(id));
       expect(await live.evaluate((link) => link.closest("button") === null)).toBe(true);
-      await expect(
-        card.getByRole("button", {
-          expanded: false,
-          name: new RegExp(name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")),
-        })
-      ).toBeVisible();
     }
 
     // Margin comments, each in its opened thread.
@@ -184,16 +175,14 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
   }
 });
 
-// The ask card's source line holds the asker's name as the link to its live view, then "asked"
-// and the time, and its turn line "Waiting on you" (the design's Part 2, 9.2 rows 4 and 9). On a
-// phone the asker's name is never cut: a long one wraps at its own spaces.
+// The byline draws the live asker name and time. A question waiting on the reader names no turn.
 //
 // It stayed on the real stack after a measurement, not by the exclusion rules: moved to the
 // stubbed layer it read `scrollWidth` 144 against `clientWidth` 116 and failed, because the
 // claim is a text measurement and a stubbed page paints before its web fonts have loaded, where
 // the real stack's server round trips give them the time. A row whose claim is a width needs a
 // settled font, and this layer is faster than that.
-test("on a phone the ask card's asker reads its whole name beside Waiting on you and the live link @phone", async ({
+test("on a phone the ask card's live asker link reads its whole name and names no turn of the reader's own @phone", async ({
   browser,
 }) => {
   const seeded = await seed();
@@ -201,9 +190,9 @@ test("on a phone the ask card's asker reads its whole name beside Waiting on you
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // The card of the row the reader opens: below 1280 px it is read in place of the list.
+    // Below the split width the card is read in place of its list.
     const card = await askCard(page, seeded.runAsk);
-    await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveText("Waiting on you");
+    await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveCount(0);
     const name = card.getByRole("link", { exact: true, name: runCurrent }).first();
     await expect(name).toHaveAttribute("href", /\/agents\/.+\/live$/);
     await expect(name).toHaveText(runCurrent);

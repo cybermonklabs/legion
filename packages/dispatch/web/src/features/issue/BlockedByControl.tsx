@@ -23,6 +23,7 @@ import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "../issue-page
 import { firstUsable } from "../issue-page/usable-control";
 import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
 import { closesOnEscape } from "./closes-on-escape";
 import { EmptyValue } from "./IssueSidebar";
@@ -48,7 +49,8 @@ function issueKeysIn(value: string): readonly string[] {
  * issues the row shows and for no other: a row that shows 10 of 43 reads 10, and the reader's
  * press on "+N" reads the rest, as the Code group reads the links it shows (11.1 row 5). An issue
  * whose read has not answered is drawn by its key alone, so the list is drawn at once and fills
- * as the reads land.
+ * as the reads land. Events keep successful reads fresh (`EVENT_FRESH`); a window focus retries
+ * a read only while it is in error.
  */
 export function IssueKeyList({
   issueKeys,
@@ -67,7 +69,7 @@ export function IssueKeyList({
   const [open, setOpen] = useState(false);
   const shown = open ? issueKeys : issueKeys.slice(0, max);
   const reads = useQueries({
-    queries: shown.map((key) => issueQuery(key)),
+    queries: shown.map((key) => ({ ...issueQuery(key), ...EVENT_FRESH })),
   });
   const drawn = new Map<string, IssueDetails>();
   shown.forEach((key, at) => {

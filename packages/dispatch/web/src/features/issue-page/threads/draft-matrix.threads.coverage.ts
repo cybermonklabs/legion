@@ -101,10 +101,7 @@ export const coverage: readonly CoverageEntry[] = [
     apart,
     another("foot")
   ),
-  ...answers(
-    'OpenedRecord | CommentBox | address prop | sendKey={["threads-reply", record.id, "foot"]}',
-    another("foot")
-  ),
+  ...answers("OpenedRecord | CommentBox | address prop | sendKey={footKey}", another("foot")),
   ...answers(
     "EarlierReplies | CommentBox | conditional | (open && repliesBeforeControl) ? …",
     folded

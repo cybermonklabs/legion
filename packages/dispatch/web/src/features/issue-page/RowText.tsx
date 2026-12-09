@@ -664,6 +664,7 @@ function DrawnText({
             A link whose words its author wrote keeps those words alone, with no status mark. */}
         <WordedLinksMarked.Provider value={false}>
           <MarkdownBody
+            elementTiming="issue-page-row"
             markdown={markdown}
             onRendered={link}
             pictureRuns={pictureRuns}

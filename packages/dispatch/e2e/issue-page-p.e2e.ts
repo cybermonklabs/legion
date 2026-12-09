@@ -46,6 +46,8 @@ import {
   IPHONE_13,
   identityBand,
   issueHeader,
+  labelsAgainstTheCount,
+  labelsReading,
   lineOrder,
   MEASURED_TITLE,
   makeThePageScroll,
@@ -1970,15 +1972,169 @@ function framesDrawn(page: Page, frames: number): Promise<void> {
   }, frames);
 }
 
-// Two rows stood here: "the labels' count names every label the line leaves out, at every width
-// of the line" and "the labels' count names every label the line does not draw whole after the
-// typeface loads". Both read the header's labels line, which the design takes away: 11.7 rewrites
-// R13 with "R13 holds the labels in the header's one properties line. Here they are in the
-// sidebar", and 11.2 draws them there as a capped group - "Up to 10, then '+N'", three on a phone
-// - which fits no labels to a line and ends on no count of the rest. With nothing to fit there is
-// no width at which the fit can be wrong, and no reading of the labels for the typeface to arrive
-// after. The sidebar's group is read by "the header holds its list and its limits at every
-// width".
+/** Measures the real font's label text widths without changing the page's layout. */
+async function labelTextWidths(page: Page): Promise<number[]> {
+  return issueSidebar(page)
+    .getByTestId("issue-labels")
+    .evaluate((host) => {
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+      if (context === null) throw new Error("the browser supplied no text measurement context");
+      return [...host.querySelectorAll('[data-layout-group="labels"] > span')].map((label) => {
+        context.font = getComputedStyle(label).font;
+        return context.measureText(label.textContent ?? "").width;
+      });
+    });
+}
+
+async function expectEveryLabelReachable(page: Page): Promise<void> {
+  const host = issueSidebar(page).getByTestId("issue-labels");
+  const group = host.locator('[data-layout-group="labels"]');
+  const more = group.locator("[data-layout-more]");
+  await more.click();
+  for (const label of TWENTY_LABELS) {
+    await expect(group.getByText(label, { exact: true })).toBeVisible();
+  }
+  expect(await labelsAgainstTheCount(page)).toEqual({
+    cut: [],
+    left: 0,
+    whole: TWENTY_LABELS.length,
+  });
+  await more.click();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+}
+
+test("the sidebar labels' count names every remaining label at every viewport width", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
+    await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
+    for (const start of [DESKTOP.width, 1024]) {
+      await page.setViewportSize(viewportAt(start));
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      const read = await labelsReading(page);
+      const hosts: Record<string, number>[] = [];
+      const wrong: string[] = [];
+      for (let by = 0; by <= 260; by += 1) {
+        const width = start - by;
+        await page.setViewportSize(viewportAt(width));
+        await openDetails(page);
+        await framesDrawn(page, 4);
+        const measured = await issueSidebar(page)
+          .getByTestId("issue-labels")
+          .evaluate((host, read) => {
+            const box = host.getBoundingClientRect();
+            const group = host.querySelector('[data-layout-group="labels"]');
+            return {
+              drawn:
+                box.width > 0 &&
+                box.height > 0 &&
+                group !== null &&
+                group.closest('[data-testid="issue-labels"]') === host,
+              host: {
+                bottom: box.bottom,
+                height: box.height,
+                left: box.left,
+                right: box.right,
+                top: box.top,
+                viewport: window.innerWidth,
+                width: box.width,
+              },
+              reading: read(host),
+            };
+          }, read);
+        expect(measured.drawn, `at ${width} px the label group is not drawn in its host`).toBe(
+          true
+        );
+        hosts.push(measured.host);
+        const { cut, left, whole } = measured.reading;
+        const cap = width < 768 ? 3 : 10;
+        if (whole !== cap || whole + left !== TWENTY_LABELS.length || cut.length > 0) {
+          wrong.push(
+            `${width} px viewport, ${JSON.stringify(measured.host)} host: ${whole} whole, ${left} remaining, ${cut.join("; ")}`
+          );
+        }
+      }
+      await testInfo.attach(`label-hosts-${start}`, {
+        body: JSON.stringify(hosts),
+        contentType: "application/json",
+      });
+      expect
+        .soft(wrong, `the capped labels do not account for every label from ${start} px`)
+        .toEqual([]);
+      await expectEveryLabelReachable(page);
+    }
+  });
+});
+
+test("the sidebar labels' count names every label without clipping after the typeface loads", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    const address = await typefaceAddress(page);
+    const held = await asUser(browser, "alice");
+    const file = Promise.withResolvers<void>();
+    try {
+      await withIssuePage(held, "alice");
+      await held.route(address, async (route) => {
+        await file.promise;
+        await route.fallback();
+      });
+      const swapping = await held.newPage();
+      await swapping.setViewportSize(DESKTOP);
+      await gotoIssue(swapping, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(swapping);
+      await openDetails(swapping);
+      const host = issueSidebar(swapping).getByTestId("issue-labels");
+      await expect(host.locator("[data-layout-more]")).toBeVisible();
+      await expect
+        .poll(() => typefaceStatuses(swapping), {
+          message: `the ${TYPEFACE} face is not waiting for its file`,
+        })
+        .toEqual(["loading"]);
+      await framesDrawn(swapping, 4);
+      const fallbackHost = await host.boundingBox();
+      const fallbackWidths = await labelTextWidths(swapping);
+      const inTheFallback = await labelsAgainstTheCount(swapping);
+      expect(inTheFallback.whole, "the fallback draws the capped labels").toBe(10);
+      expect(inTheFallback.cut, "a fallback label is partly clipped").toEqual([]);
+      expect(inTheFallback.whole + inTheFallback.left).toBe(TWENTY_LABELS.length);
+      await expectEveryLabelReachable(swapping);
+      file.resolve();
+      await expect
+        .poll(() => typefaceStatuses(swapping), {
+          message: `the ${TYPEFACE} face did not load once its file was let go`,
+        })
+        .toEqual(["loaded"]);
+      await framesDrawn(swapping, 4);
+      expect(
+        await labelTextWidths(swapping),
+        "the loaded face changed no label text width"
+      ).not.toEqual(fallbackWidths);
+      const inTheFace = await labelsAgainstTheCount(swapping);
+      expect(inTheFace.whole).toBe(10);
+      expect(inTheFace.cut, `a label is partly clipped once ${TYPEFACE} has loaded`).toEqual([]);
+      expect(inTheFace.whole + inTheFace.left).toBe(TWENTY_LABELS.length);
+      // The count follows the cap, not the removed one-line fit algorithm.
+      expect(inTheFace.left).toBe(inTheFallback.left);
+      await testInfo.attach("label-hosts-font", {
+        body: JSON.stringify({ fallback: fallbackHost, loaded: await host.boundingBox() }),
+        contentType: "application/json",
+      });
+      await expectEveryLabelReachable(swapping);
+    } finally {
+      file.resolve();
+      await held.close();
+    }
+  });
+});
 
 // A focus alone opens no title editor, so a key typed after the page or the browser gives Edit
 // title the focus back is no part of the title. Row (8) reads that through Details, whose drawer
@@ -2553,6 +2709,12 @@ test("the palette closed after a write removed the parent link leaves the focus 
     await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
+    // With its parent link gone, the dialog cannot restore focus. The header's keeper waits
+    // one task after the palette closes before handing focus to Issue actions.
+    await expect(
+      issueHeader(page).getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
+      "the palette, closed after its parent link went, gave Issue actions no focus"
+    ).toBeFocused();
     expect(
       await focusNow(page),
       "the palette, closed after its parent link went, left the focus off Issue actions"
@@ -2577,6 +2739,10 @@ test("a write that removed the parent link under the focus leaves the focus in t
     await expect(parent, "the header's parent link took no focus").toBeFocused();
     await patchIssue(seeded.key, { parent: null });
     await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
+    await expect(
+      issueHeader(page).getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
+      "the parent link, taken away under the focus, gave Issue actions no focus"
+    ).toBeFocused();
     expect(
       await focusNow(page),
       "the parent link, taken away under the focus, left the focus off Issue actions"

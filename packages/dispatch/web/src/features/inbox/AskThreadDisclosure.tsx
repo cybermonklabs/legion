@@ -1,52 +1,36 @@
-import { type ReactNode, useId, useState } from "react";
+import { hashKey } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useId, useState } from "react";
 
-import type { ArtifactOwner } from "../../api/client";
-import type { Ask } from "../../api/types";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
-import type { DocumentOwner } from "../refs/routes";
-import type { DwellRef } from "../shell/useDwell";
+import { onQuote } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
-import type { ThreadOrder } from "../threads/thread-order";
 import {
   AskReplyComposer,
   AskThread,
-  type AskThreadQuery,
-  type CreateReply,
+  type AskThreadProps,
   takesReply,
   UnsentReply,
   useUnsentReply,
 } from "./AskThread";
 
-interface AskThreadDisclosureProps {
-  ask: Ask;
-  thread: AskThreadQuery;
-  /** The box an open question is answered in, which the card hands down so that it stands next
-   *  to the newest reply (`AskThread`, c-fixes row 12). With no reply to stand next to it stands
-   *  where the thread would. */
-  answerBox?: ReactNode;
-  /** The controls that send what the box holds, which stand under the whole thread (`AskThread`,
-   *  c-fixes row 12). */
-  answerControls?: ReactNode;
-  createReply?: CreateReply;
-  /** Where a file pasted or dropped into the reply goes (`AskReplyComposer`). */
-  uploadOwner?: ArtifactOwner;
-  /** The shared thread read mark for the ask (`useMarkThreadRead`), placed on its newest reply
-   *  (`AskThread`). */
-  markNewest?: DwellRef;
-  /** The reply a deep link named (`AskThread`); only the Conversation passes one. */
-  currentReplyId?: string;
-  /** The project document that owns a document ask, so each reply names its own reference
-   *  (`AskThread`). */
-  owner?: DocumentOwner;
-  /** The order the thread reads in (`AskThread`), which also places this control and the
-   *  composer it reveals: under the question in Newest first, at the foot in Oldest first. */
-  order: ThreadOrder;
-  /** Changes the reader's thread order (`AskThread`), which the thread's head draws where it
-   *  has replies: a collapsed thread reads in the same order as every other. */
-  onOrderChange?: (next: ThreadOrder) => void;
-  /** The ids of the replies the reader has not read (`AskThread`). */
-  unread?: ReadonlySet<string>;
-}
+/** The collapsed thread takes the thread's inputs, but owns when its composer is shown.
+ *  The host's order places its disclosure and composer (`composerFirst`). */
+type AskThreadDisclosureProps = Pick<
+  AskThreadProps,
+  | "ask"
+  | "thread"
+  | "createReply"
+  | "answerBox"
+  | "answerControls"
+  | "onOrderChange"
+  | "uploadOwner"
+  | "markNewest"
+  | "currentReplyId"
+  | "owner"
+  | "order"
+  | "quote"
+  | "unread"
+>;
 
 export function AskThreadDisclosure({
   ask,
@@ -60,10 +44,17 @@ export function AskThreadDisclosure({
   owner,
   order,
   onOrderChange,
+  quote,
   unread,
 }: AskThreadDisclosureProps): ReactNode {
   const [composerOpen, setComposerOpen] = useState(false);
   const composerId = useId();
+  // A Quote reply opens Write a reply; the box takes the words as it mounts (`AskReplyComposer`).
+  const quoteName = quote === undefined ? undefined : hashKey(quote.key);
+  useEffect(
+    () => (quoteName === undefined ? undefined : onQuote(quoteName, () => setComposerOpen(true))),
+    [quoteName]
+  );
   const unsentReply = useUnsentReply(ask);
   if (thread.isError) {
     const message =
@@ -111,6 +102,7 @@ export function AskThreadDisclosure({
         markNewest={markNewest}
         order={order}
         owner={owner}
+        quote={quote}
         showComposer={false}
         thread={thread}
         unread={unread}
@@ -140,7 +132,12 @@ export function AskThreadDisclosure({
       </button>
       {composerOpen ? (
         <div className="mt-2" id={composerId}>
-          <AskReplyComposer ask={ask} createReply={createReply} uploadOwner={uploadOwner} />
+          <AskReplyComposer
+            ask={ask}
+            createReply={createReply}
+            quoteKey={quote?.key}
+            uploadOwner={uploadOwner}
+          />
         </div>
       ) : null}
     </>

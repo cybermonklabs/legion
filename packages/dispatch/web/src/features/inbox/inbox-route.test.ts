@@ -187,18 +187,16 @@ test.each([
   }
 });
 
-// The Dismissed view's address before Done held it: an old link or bookmark opens Done, a section
-// beside it is dropped as it is beside Done, and the address is written back in Done's own word
-// (the panels design, 6.2).
-test("an older ?show=dismissed opens Done and is written back as ?show=done", async () => {
-  expect(parseInboxSearch("?q=ship&show=dismissed")).toEqual({ q: "ship", show: "done" });
+// Dismissed stays distinct from the existing local Done address.
+test("?show=dismissed keeps Dismissed and drops the Inbox-only section", async () => {
+  expect(parseInboxSearch("?q=ship&show=dismissed")).toEqual({ q: "ship", show: "dismissed" });
   const hook = renderAddress(useInboxRoute, [
     "/agents",
     "/?q=ship&show=dismissed&section=needs-you",
   ]);
   try {
-    expect(hook.result.current.value[0]).toEqual({ q: "ship", show: "done" });
-    await waitFor(() => expect(hook.result.current.location.search).toBe("?q=ship&show=done"));
+    expect(hook.result.current.value[0]).toEqual({ q: "ship", show: "dismissed" });
+    await waitFor(() => expect(hook.result.current.location.search).toBe("?q=ship&show=dismissed"));
     act(() => hook.result.current.back(-1));
     expect(hook.result.current.location.pathname).toBe("/agents");
   } finally {

@@ -1,17 +1,10 @@
-import { beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
-import type { Artifact, GatedStep, IssueDetails, Project } from "../../api/types";
+import type { ApprovalGateLine, ArtifactWithTrees, IssueDetails } from "../../api/types";
 import { issue as fixture, specArtifact } from "../margin/margin-fixture";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { gatedStepEntries } from "./gated-steps";
+import { gatedStepEntries, type StepEntry } from "./gated-steps";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
-beforeAll(async () => {
-  await warmMarkdownRenderer();
-});
-
-const verificationDoc: Artifact = {
+const verificationDoc: ArtifactWithTrees = {
   ...specArtifact,
   id: "artifact-3",
   name: "verification.md",
@@ -20,113 +13,127 @@ const verificationDoc: Artifact = {
   role: "verification",
 };
 
-/** A root issue on a Dispatch older than document roles: it answers no Verification document id
- *  at all, the way an older server leaves the field off the wire. */
-const { verification_artifact_id: _unroled, ...unroledFixture } = fixture;
-const olderRoot = {
-  ...unroledFixture,
+const root: IssueDetails = {
+  ...fixture,
   artifacts: [specArtifact, verificationDoc],
-} as IssueDetails;
-
-const root: IssueDetails = { ...olderRoot, verification_artifact_id: "artifact-3" };
-
-const ungated: Project = {
-  key: "CORE",
-  name: "Core",
-  created_at: "2026-09-09T00:00:00Z",
-  open_asks: 0,
-  gated_steps: [],
-  proven_sessions: false,
 };
 
-function gating(...gated_steps: GatedStep[]): Project {
-  return { ...ungated, gated_steps };
-}
+const primary: ApprovalGateLine = { approval: null, artifact_id: specArtifact.id };
+const spec: ApprovalGateLine = { ...primary, step: "spec" };
+const criteria: ApprovalGateLine = {
+  approval: null,
+  artifact_id: verificationDoc.id,
+  step: "criteria",
+};
+const specEntry: StepEntry = {
+  document: specArtifact,
+  holds: false,
+  label: "Spec",
+  step: "spec",
+};
+const criteriaEntry: StepEntry = {
+  document: verificationDoc,
+  holds: false,
+  label: "Verification",
+  step: "criteria",
+};
 
-test("a project whose deployment published no gated steps draws none", () => {
-  expect(gatedStepEntries(ungated, root)).toEqual([]);
+test("a gate with only the unnamed primary document draws no steps", () => {
+  expect(gatedStepEntries({ ...root, approval_gate: [primary] })).toEqual([]);
 });
 
-test("a project that gates nothing draws none", () => {
-  expect(gatedStepEntries(gating(), root)).toEqual([]);
+test("an empty gate draws no steps", () => {
+  expect(gatedStepEntries({ ...root, approval_gate: [] })).toEqual([]);
 });
 
-test("an issue that is not its tree's root draws none, whatever its project gates", () => {
-  const child: IssueDetails = { ...root, parent: "CORE-9" };
-
-  expect(gatedStepEntries(gating("criteria", "spec"), child)).toEqual([]);
+test("a child with only an unnamed primary gate draws no steps", () => {
+  const child: IssueDetails = { ...root, approval_gate: [primary], parent: "CORE-9" };
+  expect(gatedStepEntries(child)).toEqual([]);
 });
 
-test("an issue whose parent is in another project is a root of its own project and draws its steps", () => {
-  // A parent of another project passes nothing on, so the issue stands in its own project's
-  // gate as a root does; only a parent of the issue's own project makes it a child.
-  const rootUnderAnotherProject: IssueDetails = { ...root, parent: "OTHR-6" };
-
-  // The spec's step comes first, then the rest in the order the deployment published them
-  // (`specFirst`, the design's 11.2, Review).
-  expect(
-    gatedStepEntries(gating("criteria", "spec"), rootUnderAnotherProject).map((entry) => entry.step)
-  ).toEqual(["spec", "criteria"]);
-  expect(gatedStepEntries(gating("criteria", "spec"), { ...root, parent: "CORE-9" })).toEqual([]);
+test("an issue whose parent is in another project draws its server's steps with Spec first", () => {
+  const rootUnderAnotherProject: IssueDetails = {
+    ...root,
+    approval_gate: [criteria, spec],
+    parent: "OTHR-6",
+  };
+  expect(gatedStepEntries(rootUnderAnotherProject).map((entry) => entry.step)).toEqual([
+    "spec",
+    "criteria",
+  ]);
 });
 
-test("neither the unread project nor the unread issue draws a step", () => {
-  expect(gatedStepEntries(undefined, root)).toEqual([]);
-  expect(gatedStepEntries(gating("spec"), undefined)).toEqual([]);
+test("an older issue read with no gate and an unread issue draw no steps", () => {
+  expect(gatedStepEntries(root)).toEqual([]);
+  expect(gatedStepEntries(undefined)).toEqual([]);
 });
 
-// The project's published steps say which steps the deployment gates, never whether the daemon's
-// gate holds a tree on one: a list built from them holds nothing (`holds`), and the issue read's
-// own gates are what say it (the rows below).
-test("the steps are drawn in the order the deployment published them, not the enumeration's", () => {
-  expect(gatedStepEntries(gating("spec", "criteria"), root)).toEqual([
-    { step: "spec", label: "Spec", document: specArtifact, holds: false },
-    { step: "criteria", label: "Verification", document: verificationDoc, holds: false },
+test("Spec leads the steps and the remaining steps keep their published order", () => {
+  expect(gatedStepEntries({ ...root, approval_gate: [spec, criteria] })).toEqual([
+    specEntry,
+    criteriaEntry,
   ]);
 });
 
 test("each step names its own document, the Verification document among them", () => {
-  // The spec's step leads, whatever place the deployment published it in, and the rest keep
-  // the published order (`specFirst`).
-  expect(gatedStepEntries(gating("criteria", "spec"), root)).toEqual([
-    { step: "spec", label: "Spec", document: specArtifact, holds: false },
-    { step: "criteria", label: "Verification", document: verificationDoc, holds: false },
-  ]);
+  const entries = gatedStepEntries({ ...root, approval_gate: [criteria, spec] });
+  expect(entries).toEqual([specEntry, criteriaEntry]);
+  expect(entries[1]?.document).toBe(verificationDoc);
 });
 
 test("a step the issue holds no document for is drawn with no document", () => {
-  const none: IssueDetails = { ...root, verification_artifact_id: "" };
-
-  expect(gatedStepEntries(gating("criteria"), none)).toEqual([
-    { step: "criteria", label: "Verification", document: undefined, holds: false },
-  ]);
+  const none = { ...root, approval_gate: [{ ...criteria, artifact_id: null }] };
+  expect(gatedStepEntries(none)).toEqual([{ ...criteriaEntry, document: undefined }]);
 });
 
-test("a step an older server answers no id for at all is drawn with no document", () => {
-  expect(gatedStepEntries(gating("criteria"), olderRoot)).toEqual([
-    { step: "criteria", label: "Verification", document: undefined, holds: false },
-  ]);
+test("a step naming a document absent from the issue read is drawn with no document", () => {
+  const missing = { ...root, approval_gate: [{ ...criteria, artifact_id: "not-listed" }] };
+  expect(gatedStepEntries(missing)).toEqual([{ ...criteriaEntry, document: undefined }]);
 });
 
 test("a step word this build has no name for is left out and the rest keep their order", () => {
-  // A Dispatch newer than this build may gate another step; the header draws what it knows.
-  const newer: Project = {
-    ...ungated,
-    gated_steps: ["spec", "thresholds", "criteria"] as unknown as GatedStep[],
+  const newer: IssueDetails = {
+    ...root,
+    approval_gate: [spec, { ...primary, step: "thresholds" }, criteria],
   };
-
-  expect(gatedStepEntries(newer, root)).toEqual([
-    { step: "spec", label: "Spec", document: specArtifact, holds: false },
-    { step: "criteria", label: "Verification", document: verificationDoc, holds: false },
-  ]);
+  expect(gatedStepEntries(newer)).toEqual([specEntry, criteriaEntry]);
 });
 
-// A Dispatch of the release before may still answer the retired `decisions` step in a project's
-// list; the header draws no step for it and asks for no document by that role. The spec's step
-// leads the steps it draws (`specFirst`).
-test("the retired decisions step is left out and the rest keep their order", () => {
-  expect(gatedStepEntries(gating("decisions", "criteria", "spec"), root)).toEqual([
-    { step: "spec", label: "Spec", document: specArtifact, holds: false },
-    { step: "criteria", label: "Verification", document: verificationDoc, holds: false },
-  ]);
+test("the retired decisions step is left out and Spec leads the rest", () => {
+  expect(
+    gatedStepEntries({
+      ...root,
+      approval_gate: [{ ...primary, step: "decisions" }, criteria, spec],
+    })
+  ).toEqual([specEntry, criteriaEntry]);
+});
+
+test("only matching issue gates hold a supplied approval step", () => {
+  expect(
+    gatedStepEntries({
+      ...root,
+      approval_gate: [criteria, spec],
+      design_gates: [{ step: "spec", artifact_id: specArtifact.id, holds: true }],
+    })
+  ).toEqual([{ ...specEntry, holds: true }, criteriaEntry]);
+});
+
+test("a held child keeps its supplied named approval step", () => {
+  expect(
+    gatedStepEntries({
+      ...root,
+      parent: "CORE-9",
+      approval_gate: [spec],
+      design_gates: [{ step: "spec", artifact_id: specArtifact.id, holds: true }],
+    })
+  ).toEqual([{ ...specEntry, holds: true }]);
+});
+
+test("design gates alone never manufacture approval steps", () => {
+  expect(
+    gatedStepEntries({
+      ...root,
+      design_gates: [{ step: "spec", artifact_id: specArtifact.id, holds: true }],
+    })
+  ).toEqual([]);
 });

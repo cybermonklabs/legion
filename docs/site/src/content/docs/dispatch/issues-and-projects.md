@@ -213,6 +213,7 @@ These writes can make work P0:
 - Create a child with no priority of its own under a P0 parent.
 
 The controller can make all four writes in its own project with a broker credential that proves its registered session.
+Its Legion daemon registers that session in Dispatch only where the deployment's `legion.yaml` sets `controller_p0: true`.
 A shared token does not prove the session.
 The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
 If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.
@@ -449,16 +450,21 @@ An issue with no Verification document, or no plan document, shows on that tab t
 
 The box at the foot of the Conversation posts a comment on the issue, on a closed issue too: its
 composers, **Reply** on a message and a delivery's **Retry** all work there, and you can still
-comment on a quote of its documents: select the text and choose **Comment**, the one action the
-selection bar offers on a closed issue's document, and the comment opens in the margin. Type `@`
-to mention an agent role or a live agent session; the comment is then delivered to it. The picker
-also offers, under **Not running**, this issue's Legion roles that no running agent holds; a
+comment on a quote of its documents: select the text and choose **Comment**, which with
+**Define** is all the selection bar offers on a closed issue's document, and the comment opens in
+the margin.
+Type `@` to mention an agent role or a live agent session; the comment is then delivered to it.
+The picker also offers, under **Not running**, this issue's Legion roles that no running agent holds; a
 mention picked there is addressed to the role, and the comment is posted on the issue, but its
 delivery fails while nobody holds that role, since there is no session to take it. The thread
 shows that failed attempt with **Retry** beside it, which sends to whoever holds the role at the
 time; that Retry is offered for three days, after which a fresh comment is the way to reach the
 role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agent receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
+
+Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
+The words go into the box that answers them as a quote, with the cursor on the line under it.
+For a message, the box at the foot of the tab then replies to that message.
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
 
@@ -470,4 +476,6 @@ Pins keep things you return to within reach.
   **Pinned** in the sidebar, with their open-ask counts.
 - **A Conversation entry.** Every entry has a pin at its top right. Pinned entries appear in the
   margin's **Pinned** tab beside the document, each with **Unpin**.
+- **A history entry.** Pinned history entries show who did what under **Your pins** in the issue sidebar.
+  Their text appears even before you choose **Show the history**.
 - **An agent.** On the Agents page, a pinned agent stays at the top of the list.

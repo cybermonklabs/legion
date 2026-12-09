@@ -1,6 +1,8 @@
 /** @stack real opens the margin ask composer on the live document */
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { openAskRecipients } from "./ask-card";
+import { askCard } from "./inbox-pane";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -70,19 +72,26 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
     await expect(page.getByRole("heading", { level: 2, name: label })).toBeVisible();
 
     await page.goto("/");
-    const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
-    await expect(recipients).toContainText("Reaches 1");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
-    // The card's source line names the untitled session "An agent", never by its id, with the
-    // whole id as the name's tooltip (the design's Part 2, 9.2 row 4); the follower chip under
-    // Reaches keeps the label the Agents page reads.
-    await expect(card.getByText(label, { exact: true })).toHaveCount(1);
+    const card = await askCard(page, ask.id);
     await expect(
-      card.locator(`[data-agent-name="${sessionId}"][title="${sessionId}"]`, {
-        hasText: "An agent",
-      })
+      card.locator("[data-ask-byline]").getByText("An agent", { exact: true })
     ).toHaveCount(1);
+    const recipients = await openAskRecipients(card);
+    await expect(recipients).toContainText("Reaches 1");
+    // The card's byline and follower chip both name an untitled session "An agent", with its
+    // full id as the tooltip and its own live destination. The Agents page keeps its short-id
+    // label.
+    for (const [where, host] of [
+      ["the card's source line", card.locator("[data-ask-byline]")],
+      ["the follower chip", recipients.getByRole("list", { exact: true, name: "Followers" })],
+    ] as const) {
+      const agent = host.locator(`[data-agent-name="${sessionId}"][title="${sessionId}"]`, {
+        hasText: "An agent",
+      });
+      await expect(agent, where).toHaveCount(1);
+      const live = agent.getByRole("link", { exact: true, name: "An agent" });
+      await expect(live, where).toHaveAttribute("href", `/agents/${sessionId}/live`);
+    }
 
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.getByRole("region", { name: "Conversation" });

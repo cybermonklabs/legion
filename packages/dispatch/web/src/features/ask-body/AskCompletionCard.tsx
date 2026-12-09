@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { Fragment, type ReactNode, useId, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -26,6 +26,7 @@ import { issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
+import type { QuoteRef } from "../threads/quote-reply";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
@@ -375,6 +376,7 @@ function AnsweredAsk(props: {
   onChangeAnswer?: () => void;
   palette: AskPalette;
   pictureRuns: PictureRuns | undefined;
+  quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
@@ -391,11 +393,23 @@ function AnsweredAsk(props: {
     marks,
     onChangeAnswer,
     palette,
+    quoteRef,
     renderText,
   } = props;
   // A read that carries no `answer` key at all - an approval answered at a revision, whose
   // record the card draws from the ask alone - is the same as one that answers with none.
   const answer = ask.answer ?? null;
+  const recordRef = useCallback(
+    (element: HTMLElement | null) => {
+      const unmark = markRef?.(element);
+      const unquote = quoteRef?.(element);
+      return () => {
+        unmark?.();
+        unquote?.();
+      };
+    },
+    [markRef, quoteRef]
+  );
   const tones = TONES[palette];
   // The free text of an answer to a question with options stands under the label "Other",
   // whether or not a real option was picked beside it: the record reads it as a chosen option,
@@ -415,8 +429,9 @@ function AnsweredAsk(props: {
     // question keeps its place at the content edge and its own colour (CR-2).
     <article
       className={`text-sm ${frame === "block" ? "mt-3" : ""}`}
+      data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
-      ref={markRef}
+      ref={recordRef}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
@@ -502,7 +517,15 @@ function AnsweredAsk(props: {
           {answer === null ? null : (
             <>
               <span className="whitespace-nowrap">{` · ${ASK_RECORD_WORDS.answered_by} `}</span>
-              <span className="font-semibold">{actorActText(answer.user, answer.act)}</span>{" "}
+              <span
+                className="font-semibold"
+                data-ask-answer-at={answer.at}
+                data-ask-answer-result={ask.id}
+                {...{ elementtiming: "issue-answer-result" }}
+                key={`${ask.id}:${answer.at}`}
+              >
+                {actorActText(answer.user, answer.act)}
+              </span>{" "}
               <Timestamp at={answer.at} className="whitespace-nowrap" />
             </>
           )}
@@ -541,18 +564,21 @@ function ResolvedAsk(props: {
   marks: TextMarks | undefined;
   palette: AskPalette;
   pictureRuns: PictureRuns | undefined;
+  quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
-  const { agentNames, ask, documentLink, edits, frame, marks, palette, renderText } = props;
+  const { agentNames, ask, documentLink, edits, frame, marks, palette, quoteRef, renderText } = props;
   const { resolution } = ask;
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
   return (
-    // No panel and no badge: the state stands once, in the card's head
-    // (`inbox/AskFrameHead.tsx`'s `askStateWord`), and how it closed is the sentence under the
-    // question (CR-1, CR-2 and CR-3).
-    <article className={`text-sm ${frame === "block" ? "mt-3" : ""}`} data-testid={`ask-${ask.id}`}>
+    <article
+      className={`text-sm ${frame === "block" ? "mt-3" : ""}`}
+      data-ask-record={ask.id}
+      data-testid={`ask-${ask.id}`}
+      ref={quoteRef}
+    >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
         <RecordQuestion {...props} surface="resolved-ask" />
@@ -662,6 +688,10 @@ interface AskCompletionCardProps {
    *  `pictureRuns`): each under the last, as every surface draws it, unless the ask body it
    *  stands in hands `side-by-side` (`AskBodyProps.pictureRuns`, dispatch://INFRA-6935, O2). */
   pictureRuns?: PictureRuns;
+  /** The record as a text of Quote reply (`useQuoteTargetRef` in `threads/quote-reply.ts`): the
+   *  card that draws the ask says what a quote of its words does, which for an answered or a
+   *  resolved ask is a quote into its thread's reply box. */
+  quoteRef?: QuoteRef;
   /** The renderer of every text of the record (`AskBodyProps.renderText`): `MarkdownBody`, as
    *  every surface of today's pages draws them, unless the ask body it stands in hands another. */
   renderText?: AskTextRenderer;
@@ -684,6 +714,7 @@ export function AskCompletionCard({
   onChangeAnswer,
   palette = "main",
   pictureRuns,
+  quoteRef,
   renderText = markdownText,
   sourceLine,
 }: AskCompletionCardProps): ReactNode {
@@ -701,6 +732,7 @@ export function AskCompletionCard({
         marks={marks}
         palette={palette}
         pictureRuns={pictureRuns}
+        quoteRef={quoteRef}
         renderText={renderText}
         sourceLine={sourceLine}
       />
@@ -721,6 +753,7 @@ export function AskCompletionCard({
       onChangeAnswer={onChangeAnswer}
       palette={palette}
       pictureRuns={pictureRuns}
+      quoteRef={quoteRef}
       renderText={renderText}
       sourceLine={sourceLine}
     />

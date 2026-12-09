@@ -17,6 +17,7 @@ import { postDeletion } from "../../refs/post-marks";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
+import { QuotableText } from "../../threads/SelectedWordsBar";
 import { DeletedLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -59,6 +60,7 @@ export function RecordEntry({
   kind,
   markRef,
   onEdit,
+  onQuote,
   onReply,
   parent,
   post,
@@ -73,6 +75,8 @@ export function RecordEntry({
   readonly kind: "comment" | "message";
   readonly markRef?: DwellRef;
   readonly onEdit?: () => void;
+  /** Quote reply on the entry's words; none while the box a quote goes to takes none. */
+  readonly onQuote?: (blocks: readonly string[]) => void;
   readonly onReply: () => void;
   readonly parent?: Actor;
   readonly post: CommentWithTrees | MessageWithTrees;
@@ -201,14 +205,16 @@ export function RecordEntry({
           // The editor stands in the words' place while the reader edits them.
           edit
         ) : (
-          <RowText
-            markdown={post.body}
-            pictureRuns="side-by-side"
-            referenceStyle="full"
-            source={textSourceOf(kind, post.id, post.issue_key)}
-            tabStops
-            tree={post.body_tree}
-          />
+          <QuotableText onQuote={onQuote}>
+            <RowText
+              markdown={post.body}
+              pictureRuns="side-by-side"
+              referenceStyle="full"
+              source={textSourceOf(kind, post.id, post.issue_key)}
+              tabStops
+              tree={post.body_tree}
+            />
+          </QuotableText>
         )}
       </div>
     </li>

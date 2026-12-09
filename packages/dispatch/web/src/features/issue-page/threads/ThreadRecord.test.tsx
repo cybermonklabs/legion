@@ -38,6 +38,7 @@ import {
   borderDefault,
   inputClasses,
   pageInkText,
+  pageLineBorder,
   pageMutedText,
 } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
@@ -911,9 +912,11 @@ describe("the new page's palette (R9, root R42)", () => {
     }
   });
 
-  test("an open question opened in its record draws Decline to answer in the new page's palette", async () => {
+  // The explicit Decline control and its dialog both use the page's palette.
+  test("an open question opened in its record draws Decline to answer's dialog in the new page's palette", async () => {
     const window = stubWindow(1440);
     answerThreads();
+    const user = userEvent.setup();
     const drawn = drawThreads(threadsAt(OPEN_ASK?.id));
     try {
       const decline = await waitFor(() =>
@@ -921,10 +924,17 @@ describe("the new page's palette (R9, root R42)", () => {
           name: ASK_DECLINE_WORDS.decline,
         })
       );
-      // Decline to answer is a quiet ghost control in the page's ink (CR-6; the design's Part
-      // 5, 21.2 rule 3), where `main`'s palette draws the surface's border.
       expect(decline, "Decline to answer is not the new page's").toHaveClass(pageInkText);
       expect(decline, "Decline to answer draws main's border").not.toHaveClass(borderDefault);
+      await user.click(decline);
+      const dialog = await within(document.body).findByRole("dialog", {
+        name: ASK_DECLINE_WORDS.decline,
+      });
+      const cancel = within(dialog).getByRole("button", { name: ASK_DECLINE_WORDS.cancel });
+      // Cancel is the page's line rule and its muted words, where `main`'s palette draws its
+      // secondary button (`DeclineControl`'s `TONES`).
+      expect(cancel, "Cancel is not the new page's").toHaveClass(pageLineBorder, pageMutedText);
+      expect(cancel, "Cancel draws main's border").not.toHaveClass(borderDefault);
     } finally {
       drawn.done();
       window.restore();

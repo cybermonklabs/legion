@@ -79,8 +79,9 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
-import { handTo } from "./hand-on";
+import { handTo as handCardTo } from "./hand-on";
 import {
   historyScrollPadding,
   historyScrollRange,
@@ -89,7 +90,7 @@ import {
   scrollHistoryBy,
   scrollHistoryTo,
 } from "./history-scroll";
-import { inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
 import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { issueReferencedBy } from "./issue-details";
@@ -179,14 +180,13 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
-import { tabWalk } from "./issue-page-v";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { SPLIT_WIDTH } from "./reading-pane";
+import { hasReadingPane, SPLIT_WIDTH } from "./reading-pane";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
@@ -285,6 +285,7 @@ async function readHistoryDown(
     const drawn = await historyEntries(page).count();
     const answered = state === "reads" ? olderPageAnswered(page, key) : undefined;
     await press(historyShowMore(page));
+    await page.mouse.move(0, 0);
     await answered;
     await expect
       .poll(() => historyEntries(page).count(), {
@@ -1486,6 +1487,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     const drawn = await historyEntries(page).count();
     const answered = olderPageAnswered(page, issue.key);
     await showMore.click();
+    await page.mouse.move(0, 0);
 
     // The older page was the log's last: once it has landed and the press has drawn the next
     // entries, the count says no "+".
@@ -2667,6 +2669,7 @@ test("the history draws 20 entries at a time and its control says how many are l
     );
 
     await more.click();
+    await page.mouse.move(0, 0);
     await expect(entries, "a press of Show more did not draw the next 20").toHaveCount(40);
     await expect(
       entries.first(),
@@ -2849,6 +2852,7 @@ test("the sidebar's People group lists an issue's people and its Legion agents, 
       page.getByRole("heading", { level: 1 }).locator(`[data-agent-name="${oldReviewer}"]`)
     ).toBeVisible();
     await page.goBack();
+    await page.mouse.move(0, 0);
     await agentRowName(oldImplementer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldImplementer}/live`);
     await expect(
@@ -2910,13 +2914,39 @@ const asker = {
   as: "agent" as const,
 };
 
-/** The ask card's hand-on control, wherever that card is drawn: the trigger of the list of
- *  people, inside the badge the card marks with its ask's id. Every query for it is scoped to
- *  the card's own ask rather than to a bare role, since a page can draw many cards. */
+/** The hand-on control of the focused ask's facts in the new page's Details
+ *  (`ask-body/AskHandOn.tsx`, which only the facts and an Inbox row whose hand-on is out or
+ *  refused draw now): the trigger of the list of people, inside the badge marked with its ask's
+ *  id. Every query for it is scoped to the ask rather than to a bare role, since a page can draw
+ *  many asks. */
 function handOnControl(scope: Locator | Page, askId: string): Locator {
   return scope
     .locator(`[data-ask-hand-on="${askId}"]`)
     .getByRole("button", { name: "Hand this question to" });
+}
+
+/** An ask card's split button, whose menu holds Hand this question to…: the
+ *  card draws it wherever it draws an open ask - the Inbox, a margin, a decision block. */
+function cardHandOn(card: Locator): Locator {
+  return card.locator("[data-ask-menu-button]");
+}
+
+/** Hands the ask the facts' control belongs to over to `login`, as a reader does: opens the list
+ *  and presses that person, whose option the list holds once the people are read - they are read
+ *  only once the reader reaches for the control. Naming the assignee of the ask's own issue is
+ *  how a reader hands it back, and that option carries their role after the login. A pick of the
+ *  person the ask already waits on writes nothing, so the option is pressed only once the list no
+ *  longer marks that person as picked: a control still to read the last hand-on is waited for
+ *  rather than pressed. A card hands its ask on from its menu instead (`handCardTo`). */
+async function handTo(control: Locator, login: string): Promise<void> {
+  await control.click();
+  const person = control
+    .page()
+    .getByRole("listbox", { name: "Hand this question to options" })
+    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  await expect(person).toHaveCount(1);
+  await expect(person).toHaveAttribute("aria-selected", "false");
+  await person.click();
 }
 
 /** Every band heading the Inbox list is drawing, with its count. */
@@ -3037,19 +3067,20 @@ test("a person hands an ask to another person and it moves between the two Inbox
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
-    // 2. Alice hands it to bob with the control on the question's card, in the column her row
-    // opens. The hand-on is her own write, so once her hand leaves the list, which keeps the row
-    // while it is there, the column reads her next question.
+    // Handing on is the reader's write; it selects the next question without a reload.
     await selectRow(alicePage, moved.id);
-    const rowControl = handOnControl(inboxPane(alicePage), moved.id);
-    await expect(rowControl).toHaveCount(1);
-    // The Inbox's card names the person it waits on once, as the control: the reader is "you"
-    // (the design's Part 2, 9.2 row 9).
-    await expect(rowControl).toHaveAccessibleName("Hand this question to Waiting on you");
-    await expect(inboxPane(alicePage)).toContainText("Waiting on you");
-    await handTo(rowControl, "bob");
+    const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
+    await expect(cardHandOn(rowCard)).toHaveCount(1);
+    await expect(rowCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
+    await handCardTo(rowCard, "bob");
+    if (!hasReadingPane(alicePage)) {
+      await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
+      await backToList(alicePage);
+    }
     await handsOff(alicePage);
-    await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();
+    if (hasReadingPane(alicePage)) {
+      await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();
+    }
 
     // 3. Without a reload, the row leaves her list and enters his, and every count follows.
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
@@ -3105,23 +3136,21 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // column's card (pressed above, and here), in the facts of the focused ask, on a document's
     // margin and in a document's ask block.
     await selectRow(bobPage, moved.id);
-    const paneControl = handOnControl(inboxPane(bobPage), moved.id);
-    await expect(paneControl).toHaveCount(1);
-    // The trigger shows the card's turn line, whose words are this part's: the question waits on
-    // bob, who is reading it, so it says so (`ASK_HAND_ON_WORDS`; the design's Part 2, 9.2).
-    await expect(paneControl).toHaveAccessibleName("Hand this question to Waiting on you");
+    const paneCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
+    await expect(cardHandOn(paneCard)).toHaveCount(1);
+    await expect(paneCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
     await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
 
     const docPage = await alice.newPage();
     await docPage.goto(`/projects/CORE/documents/${runbook.artifact.slug}`);
     const marginCard = needsYouCards(docPage).getByTestId(`ask-${docAsk.id}`);
     await expect(marginCard).toBeVisible();
-    await expect(handOnControl(marginCard, docAsk.id)).toHaveCount(1);
+    await expect(cardHandOn(marginCard)).toHaveCount(1);
     await docPage.goto(`/issues/${blocked.key}`);
     const block = documentEditor(docPage).locator('[data-dispatch-ask-block="rollout-decision"]');
     const blockCard = block.locator(`article[data-testid="ask-${blockAsk.id}"]`);
     await expect(blockCard).toBeVisible();
-    await expect(handOnControl(blockCard, blockAsk.id)).toHaveCount(1);
+    await expect(cardHandOn(blockCard)).toHaveCount(1);
     await docPage.close();
 
     // 6. Each person's Replies list follows the same expression.
@@ -3143,7 +3172,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     // 7. The same control on the reading column hands it back to the issue's assignee, and the
     // row returns to her list, each Replies list following with no reload.
-    await handTo(paneControl, "alice");
+    await handCardTo(paneCard, "alice");
     await handsOff(bobPage);
     await expect
       .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
@@ -5233,12 +5262,93 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
   expect(sideways, sideways.join("; ")).toEqual([]);
 });
 
-// `main`'s row "on a phone a link of the history and Reply close Details" is gone with the
-// panel: at 760 px and below the sidebar stands after the body and nothing covers the page (the
-// design's Part 2, 11.2 and 11.4, "The Details panel, closed by default… Every field it held
-// has a place above"), so a link of the history and Reply leave nothing to close, and a turn's
-// own time hides nothing for a moment. What the link reaches and what Reply writes are read by
-// the rows of this file that hold them where the design draws them.
+// History moved to the in-flow sidebar. Its time keeps that same live host mounted; file
+// navigation and Reply leave no overlay covering the destination.
+test("on a phone history navigation keeps its host and leaves file and Reply destinations uncovered", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "The history on a phone" });
+      const message = await createMessage(
+        issue.key,
+        { body: "An agents' note with a Reply." },
+        asDaemon
+      );
+      await uploadIssueFile(issue.key, {
+        bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+        contentType: "image/png",
+        name: "phone-shot.png",
+      });
+      return { key: issue.key, message: message.id, messageAt: message.created_at };
+    },
+    async (page, seeded) => {
+      await page.setViewportSize(PHONE);
+      await gotoIssue(page, `/issues/${seeded.key}/activity`);
+      await expect(historyPanel(page)).toBeVisible();
+      await seededHistoryEntry(page, historyItem(page, seeded.message), seeded.messageAt);
+      await page.evaluate(() => {
+        const host = document.querySelector<HTMLElement>('[data-testid="issue-history"]');
+        if (host === null) throw new Error("the sidebar draws no history");
+        const record: string[] = [];
+        const held = window as unknown as { historyHost?: HTMLElement; historyHidden?: string[] };
+        held.historyHost = host;
+        held.historyHidden = record;
+        new MutationObserver((changes) => {
+          changes.forEach((change, index) => {
+            const name = change.attributeName ?? "";
+            const next = changes.slice(index + 1).find((later) => later.attributeName === name);
+            const value = next === undefined ? host.getAttribute(name) : next.oldValue;
+            const hidden =
+              name === "hidden" ? value !== null : (value ?? "").split(/\s+/u).includes("hidden");
+            if (hidden) record.push(`${name}="${value ?? ""}"`);
+          });
+        }).observe(host, { attributeFilter: ["hidden", "class"], attributeOldValue: true });
+      });
+      await historyItem(page, seeded.message).locator("[data-history-time]").click();
+      await page.mouse.move(0, 0);
+      await expect(page).toHaveURL(new RegExp(`/messages/${seeded.message}$`));
+      await expect(historyPanel(page)).toBeVisible();
+      await nextFrames(page);
+      const pressed = await page.evaluate(() => {
+        const held = window as unknown as { historyHost?: HTMLElement; historyHidden?: string[] };
+        return {
+          hidden: held.historyHidden ?? null,
+          same:
+            held.historyHost !== undefined &&
+            held.historyHost === document.querySelector('[data-testid="issue-history"]'),
+        };
+      });
+      expect(pressed.same, "a turn's time mounted a new history host").toBe(true);
+      expect(pressed.hidden, "the live history was transiently hidden").toEqual([]);
+      const file = historyPanel(page).getByRole("link", { exact: true, name: "phone-shot.png" });
+      const destination = await file.getAttribute("href");
+      if (destination === null) throw new Error("the history's file has no destination");
+      await file.click();
+      await page.mouse.move(0, 0);
+      await expect(page).toHaveURL(destination);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await gotoIssue(page, `/issues/${seeded.key}/activity`);
+      await seededHistoryEntry(page, historyItem(page, seeded.message), seeded.messageAt);
+      await historyPanel(page).locator(`[data-history-reply="${seeded.message}"]`).click();
+      const field = composer(page).locator("textarea:visible");
+      await expect(field).toBeFocused();
+      await expect(composerTarget(page)).toBeVisible();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(field).toBeInViewport();
+      expect(
+        await field.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return hit === node || (hit !== null && node.contains(hit));
+        }),
+        "an overlay covers the Reply destination"
+      ).toBe(true);
+    }
+  );
+});
 
 // Decision 581, the phone case of c-replies (3) (part L's row "what the reader sends from the box
 // as a reply to a turn of the daemon's thread is drawn in the panel's history under that turn"):
@@ -5409,6 +5519,7 @@ test("what references the focused row opens from its facts, and each row leads t
       await expect(control).toHaveAttribute("aria-expanded", "false");
       expect(references, "the references were read before the reader asked").toEqual([]);
       await control.click();
+      await page.mouse.move(0, 0);
       await expect(control).toHaveAttribute("aria-expanded", "true");
       const rows = facts.locator("[data-node-references] li");
       await expect(rows).toHaveCount(2);
@@ -5455,6 +5566,7 @@ test("what references the focused row opens from its facts, and each row leads t
       // The row's link focuses the citing comment's row.
       await control.click();
       await short.getByRole("link").click();
+      await page.mouse.move(0, 0);
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.comment);
 
       // A read that fails says so, with Retry, after at most three requests.
@@ -6041,11 +6153,13 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await expect(facts.getByText("Which store holds the drafts?", { exact: true })).toBeVisible();
       await expect(facts.getByText(/^Reworded by /)).toBeVisible();
 
+      // The list stands open in the facts under its `Reaches N` heading (`AskRecipients`, which
+      // the card's asker popover draws too).
       const recipients = facts.getByRole("region", { name: "Recipients" });
-      await expect(recipients, "the question's recipients are not in its facts").toContainText(
-        "Reaches 2"
-      );
-      await recipients.getByRole("button", { name: /^Reaches/ }).click();
+      await expect(
+        recipients.getByRole("heading", { name: "Reaches 2" }),
+        "the question's recipients are not in its facts"
+      ).toBeVisible();
       const followers = recipients.getByRole("list", { name: "Followers" });
       await expect(followers).toContainText(factsAsker.actor.origin.session_title);
       await expect(followers).toContainText("Facts follower (e2e)");
@@ -6208,6 +6322,7 @@ async function showEveryEntry(
       showMoreName(total - drawn)
     );
     await more.click();
+    await more.page().mouse.move(0, 0);
     await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(
       Math.min(drawn + PAGE_SIZE, total)
     );
@@ -7791,6 +7906,7 @@ test("the history is the one timeline: each run holds the handoff it reported @p
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(unreportedFields.first()).toBeVisible();
     await fold.click();
+    await page.mouse.move(0, 0);
     await expect(fold).toHaveAttribute("aria-expanded", "false");
 
     // A run written while the history is open, which it follows live, and which reports the

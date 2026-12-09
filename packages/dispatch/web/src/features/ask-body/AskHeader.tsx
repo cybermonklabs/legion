@@ -33,7 +33,7 @@ export interface AskHeaderProps {
    *  block's own header then draws neither. It draws the state label and the copy control (or
    *  the "⋯" menu that holds it) either way: the card a block hosts draws no head of its own. */
   carded?: boolean;
-  /** The host's own part at the head of the line: the block's `Decision`. */
+  /** The host's own part at the head of the line: the block's Decision. */
   leading?: ReactNode;
   /** The "⋯" menu the header draws in its copy control's place: a question inside a block is
    *  hosted by a card with no frame head of its own, so the menu that holds the session's copy

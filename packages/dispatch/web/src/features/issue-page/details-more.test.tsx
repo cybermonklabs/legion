@@ -69,6 +69,7 @@ import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focu
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { presetPath } from "./issue-address";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { PROPERTY_LABELS } from "./page-structure";
@@ -460,10 +461,36 @@ const PLANNERS_NODE: FocusedNode = {
 
 /** What the facts of the planner's question draw from its thread: its edit history, whose one
  *  earlier wording its control counts, and who a person's answer reaches, its follower and the
- *  issue's claimant, which its control counts. Each is the ask card's own words. */
+ *  issue's claimant, which the control of its Recipients counts. Each is the ask card's own
+ *  words: the facts draw `AskRecipients` as the card does, its list folded behind that control
+ *  (`recipientsListed` opens it). */
 async function threadDrawn(facts: HTMLElement): Promise<void> {
   expect(await within(facts).findByText("Show 1 previous version")).toBeDefined();
-  expect(within(facts).getByRole("button", { name: "Reaches 2" })).toBeDefined();
+  const recipients = within(facts).getByRole("region", { name: "Recipients" });
+  expect(within(recipients).getByRole("button", { name: "Reaches 2" })).toBeDefined();
+}
+
+/** Opens the Recipients the facts of the planner's question draw, as a reader does, by the control
+ *  that counts them, and answers the region once it lists the two sessions that count counts: the
+ *  question's follower, and the issue's claimant under `via claim`. */
+async function recipientsListed(facts: HTMLElement): Promise<HTMLElement> {
+  const recipients = within(facts).getByRole("region", { name: "Recipients" });
+  const reaches = within(recipients).getByRole("button", { name: "Reaches 2" });
+  expect(reaches.getAttribute("aria-expanded")).toBe("false");
+  await userEvent.click(reaches);
+  expect(reaches.getAttribute("aria-expanded")).toBe("true");
+  const [follower, ...moreFollowers] = within(
+    within(recipients).getByRole("list", { name: "Followers" })
+  ).getAllByRole("listitem");
+  expect(moreFollowers).toEqual([]);
+  expect(follower?.querySelector('[data-agent-name="planner-session-0001"]')).not.toBeNull();
+  const [claimant, ...moreReached] = within(
+    within(recipients).getByRole("list", { name: "Via claim or route" })
+  ).getAllByRole("listitem");
+  expect(moreReached).toEqual([]);
+  expect(claimant?.querySelector('[data-agent-name="implementer-session-0002"]')).not.toBeNull();
+  expect(claimant).toHaveTextContent("via claim");
+  return recipients;
 }
 
 /** Details as the page holds it around the facts: a drawer that starts shut, which `hold.open`
@@ -491,7 +518,8 @@ function FactsInDrawer({
 // Where the page holds the issue's questions read with each one's thread, the facts of a focused
 // question draw its edit history, its recipients and, behind its asker's name, the asking
 // session's copy handles, from that read: they send no read of the question, and no read of the
-// issue's questions of their own.
+// issue's questions of their own. They are drawn inside `NoTooltips`, as the page draws Details
+// (`slots/details.tsx`), where no row of the recipients the reader opens sets a `title`.
 test("a focused question's facts draw its edit history, its recipients and its copy handles from the issue's questions read with their threads, and send no read", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);
   const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
@@ -501,10 +529,12 @@ test("a focused question's facts draw its edit history, its recipients and its c
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <FocusedNodeProvider>
-          <Focus node={PLANNERS_NODE} />
-          <DetailsFocusedNode issue={issue} state={undefined} />
-        </FocusedNodeProvider>
+        <NoTooltips>
+          <FocusedNodeProvider>
+            <Focus node={PLANNERS_NODE} />
+            <DetailsFocusedNode issue={issue} state={undefined} />
+          </FocusedNodeProvider>
+        </NoTooltips>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -516,6 +546,11 @@ test("a focused question's facts draw its edit history, its recipients and its c
     );
     const facts = screen.getByTestId("focused-node-facts");
     await threadDrawn(facts);
+    const recipients = await recipientsListed(facts);
+    expect(
+      [...recipients.querySelectorAll("[title]")].map((titled) => titled.getAttribute("title")),
+      "a row of the recipients sets a title inside NoTooltips"
+    ).toEqual([]);
 
     // The handles stand behind the asker's name, shut until a press on it opens them.
     const handles = [
@@ -2785,6 +2820,15 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     }
     return box;
   });
+  // A chord's first key draws the chord indicator, a float of the foot (`ChordIndicator`,
+  // `useFootInset`), and while it floats the foot's pass asks what stands under it by
+  // `document.elementsFromPoint` (`clearScrollers`), which happy-dom lacks. The indicator floats
+  // at the window's right (`right-4`), and this layout's box is 100 px wide at its left, so
+  // nothing of the layout stands under the float. `restore` puts back the document's own
+  // descriptor, where it had one, after the page is unmounted, so no pass is asked for once this
+  // has gone.
+  const ownHitTest = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
   const anchoredOn = (parent: Element): Element | null => {
@@ -2930,6 +2974,8 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     },
     restore(): void {
       view.unmount();
+      if (ownHitTest === undefined) Reflect.deleteProperty(document, "elementsFromPoint");
+      else Object.defineProperty(document, "elementsFromPoint", ownHitTest);
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();

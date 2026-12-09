@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -12,6 +12,7 @@ import { whoAmIQuery } from "../../../api/queries";
 import type { Actor, CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { ChevronDownIcon } from "../../../components/design-controls";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../../theme/classes";
 import { pageQuietText } from "../../../theme/shell-classes";
@@ -32,6 +33,7 @@ import { Timestamp } from "../../refs/Timestamp";
 import { WorkspaceLink } from "../../refs/WorkspaceLink";
 import { takesText } from "../../shell/keymap";
 import { type EarlierPages, EarlierReplies } from "../../threads/EarlierReplies";
+import { quoteInto } from "../../threads/quote-reply";
 import { REPLIES_PAGE, useEarlierReplyPages } from "../../threads/reply-pages";
 import { ThreadHead } from "../../threads/ThreadHead";
 import { threadLayout } from "../../threads/thread-layout";
@@ -356,6 +358,22 @@ export function OpenedRecord({
     target === undefined ? undefined : recipientActor(agents, target.target, record.authors);
   const link = nodeLink(record, issue.key);
   const leave = () => setOpen(undefined);
+  // An entry quotes into the standing reply box while no reply from it is out. AskCard owns
+  // the equivalent hand-off between an open ask's answer box and a settled ask's reply box.
+  const footKey = useMemo<MutationKey>(
+    () =>
+      record.kind === "message"
+        ? ["threads-message", record.id, "foot"]
+        : ["threads-reply", record.id, "foot"],
+    [record.id, record.kind]
+  );
+  const { sending: footSending } = useSending(footKey);
+  const quoteEntry = footSending
+    ? undefined
+    : (blocks: readonly string[]) => {
+        setOpen(undefined);
+        quoteInto(footKey, blocks);
+      };
   const layout = threadLayout<Post>({ collapse: true, order, replies: record.replies, unread });
   // Reveal a newly addressed folded reply before committing. Both the focus effect and the
   // parent's split placement must find it in that commit. Unchanged requests leave manual folds
@@ -413,6 +431,7 @@ export function OpenedRecord({
         kind={record.kind === "message" ? "message" : "comment"}
         markRef={newest.id === post.id ? markRef : undefined}
         onEdit={own ? () => setOpen({ id: post.id, kind: "edit" }) : undefined}
+        onQuote={quoteEntry}
         onReply={() => setOpen({ id: post.id, kind: "reply" })}
         parent={parent}
         post={post}
@@ -500,14 +519,14 @@ export function OpenedRecord({
             issueKey={issue.key}
             label={CONTROL_LABELS.reply}
             recipientNames={recipientNames}
-            sendKey={["threads-message", record.id, "foot"]}
+            sendKey={footKey}
           />
         ) : (
           <CommentBox
             closed={closed}
             issueKey={issue.key}
             parent={record.root}
-            sendKey={["threads-reply", record.id, "foot"]}
+            sendKey={footKey}
           />
         )}
       </div>

@@ -1,21 +1,67 @@
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
+import type { ApprovalGateLine, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
+import { approvalPillClassName } from "../../components/Pill";
 import { issueProject } from "../../lib/issue-key";
 import { dsCardHead } from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
-import { ApprovalChip } from "../doc/ApprovalChip";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { gateStepLabel } from "../issue/gated-steps";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildDispatchReference, buildReferencePath, documentRoute } from "../refs/routes";
-import { awaitsReview, RequestAwaits, useRequestDocuments } from "./ApprovalRequestReview";
 import { AskMoreMenu } from "./AskFrameHead";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
-import { threadReferenceRoute } from "./list-row";
-import { ThreadKindLabel } from "./RowMarks";
+import { rowApprovalGate, threadReferenceRoute } from "./list-row";
+import { gateLineState, gateLineWords, ThreadKindLabel } from "./RowMarks";
 import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
+
+/** One line per step, unless the gate is absent. A review chip replaces its document's pill. */
+export function ApprovalLines({
+  gate,
+  review,
+  reviewDocument,
+}: {
+  gate: readonly ApprovalGateLine[] | undefined;
+  review?: ReactNode;
+  reviewDocument?: string | undefined;
+}): ReactNode {
+  if (gate === undefined || gate.length === 0) return null;
+  return (
+    <ul
+      aria-label="Approvals"
+      className="flex w-full min-w-0 flex-col gap-1"
+      data-inbox-approval-lines=""
+    >
+      {gate.map((line) => {
+        const step = gateStepLabel(line.step);
+        const state = line.approval?.state ?? "draft";
+        return (
+          <li
+            className="flex min-w-0 flex-wrap items-center gap-2"
+            data-inbox-approval-line={line.step ?? ""}
+            key={line.step ?? "primary"}
+          >
+            {step === undefined ? null : (
+              <span className={`text-xs font-medium ${pageMutedText}`}>{step}</span>
+            )}
+            {reviewDocument === line.artifact_id ? (
+              review
+            ) : (
+              <span
+                className={approvalPillClassName(state)}
+                data-inbox-approval-state={gateLineState(state)}
+              >
+                {gateLineWords(line.approval)}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /** What names an issue document in an address: its slug, and whether it is the issue's primary
  *  document, which opens as its spec. Each document field of an ask row carries both. */
@@ -114,58 +160,6 @@ export interface HeadReviews {
 /** The `HeadReviews` of the Inbox that draws the reading column; undefined where no Inbox draws
  *  the head, and nothing there listens. */
 export const HeadReviewsContext = createContext<HeadReviews | undefined>(undefined);
-
-export interface ReadingPaneHeadProps {
-  /** The document the column shows, once it is read; undefined for a question in no document
-   *  and while the read is out. It is what the phone's strip mark is drawn from
-   *  (`RequestAwaits`, `ApprovalChip`). */
-  artifact: Artifact | undefined;
-  ask: InboxRow;
-}
-
-/**
- * The reading column's head: nothing above the card, and on a phone the one mark its strip
- * carries.
- *
- * Everything this head drew is the card's frame head's now: the issue with its status mark and
- * its priority, Assign to me, Snooze, and the "⋯" menu with Open page and Copy reference (the
- * design's Part 2, 9.4, "The reading pane's own head line | The frame carries all of it"; step
- * 9's review, fix 5). The way back to a decision block and the step to the next change stand in
- * the document's own head inside the card (9.6 row 3), and an approval's state, its Approve and
- * its request for changes under that document (9.6 row 4).
- *
- * With the column on, `h`, `o` and `y` look inside the column rather than inside the selected
- * row (`hand()` returns the column in `Inbox.tsx`): they find Snooze, Open page and the copy
- * control in the card's head, which draws its "⋯" menu closed as `hidden` rather than unmounted
- * so each is there to be found (`AskFrameHead`).
- *
- * What is left is the phone's strip mark, which the view draws over the card: while a document
- * of an approval request waits on the reader, which one (`RequestAwaits`), never the first
- * document's chip alone, which read "Approved v1" for a request whose Verification document
- * waits, and never the whole chip, which the strip's one line cut (INFRA-5200). The chip itself
- * stands under the question, in the card (`ApprovalRequestReview.tsx`'s `ApprovalState`), where
- * it wraps.
- */
-export function ReadingPaneHead({ artifact, ask }: ReadingPaneHeadProps): ReactNode {
-  const approval = ask.kind === "approval" ? ask.approval : undefined;
-  // Each document the request covers, read once the column has read the first of them: the
-  // strip says which of them waits on the reader, and the chip the request's own state where
-  // none does.
-  const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
-  return (
-    <PaneHead
-      mark={
-        artifact === undefined || approval === undefined ? undefined : awaitsReview(
-            requestDocuments
-          ) ? (
-          <RequestAwaits documents={requestDocuments} />
-        ) : (
-          <ApprovalChip artifact={artifact} size="compact" />
-        )
-      }
-    />
-  );
-}
 
 /** The page a thread row's **Open page** opens: the thread's own, which the server names in the
  *  row's `ref`, at the section the column is opened at. The Reply thread of a decision block in
@@ -267,6 +261,7 @@ export function ThreadFrameHead({
           sessionAuthor={undefined}
         />
       </span>
+      <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
     </div>
   );
 }

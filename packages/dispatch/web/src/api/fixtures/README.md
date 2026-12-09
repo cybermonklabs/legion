@@ -1,18 +1,22 @@
 # The API's recorded fixtures
 
-The compatibility unit test (`../issue-status-compatibility.test.ts`) validates two complete captured answers, of the Inbox read and of the Replies read, against the OpenAPI response schemas that generated an older web client's types.
+The compatibility unit test (`../issue-status-compatibility.test.ts`) validates four complete captured answers against the OpenAPI response schemas that generated an older web client's types.
 The generated client has no runtime response parser, so the test checks old-schema validation alone: Ajv validates each answer against those schemas.
 
-## `inbox-with-issue-status.json` and `my-replies-with-issue-status.json`
+## The four recorded answers
 
-The answers of `GET /api/v1/inbox` and of `GET /api/v1/me/replies`, each a default read as `alice`, with no query string and no `Dispatch-Trees` header.
+`inbox-with-issue-status.json` and `my-replies-with-issue-status.json` are default reads of `GET /api/v1/inbox` and `GET /api/v1/me/replies` as `alice`, without a query string or `Dispatch-Trees` header.
+The corresponding `*-trees.json` files are the same reads with `Dispatch-Trees: 1`, as the dashboard reads them.
 Each answer has two rows: one on issue `TEST-1`, whose `issue.status` is `triage`, and one on a project document (`Design notes` in the Inbox, `Runbook` in Replies), which carries no issue.
 The Inbox rows are open questions; the Replies rows are comment threads a session replied in.
 
-They are the first reads of `TestInboxCarriesTheIssueStatus` (`packages/envoy/internal/dispatch/api/inbox_test.go`) and `TestMyRepliesCarryTheIssueStatus` (`replies_test.go`), the reads those tests count with `countedGet`.
-Builds Job `infra-6758-e2e-i20-status-api-capture-xdrgq` ran both tests against a real Postgres at source snapshot `e39e4740bda2ff3b131070f656559ffcbe658c96`, whose parent is `b78322c87b1dfee1ef3d771b865b2052eedf42ed`.
-A temporary log line in that run printed each body; the line is not part of this repository.
-The Inbox body was 1,919 bytes, SHA-256 `3eb2f08e51d87a126000fe2f0a237fe1be2d8523706eaf2e5df5d3cd953d4183`, and the Replies body 1,389 bytes, SHA-256 `bae509e139e44b47dad387182ae4820d31bd29656eb7485f36ef30973c4e90e9`.
+The responses without the header are the first counted reads of `TestInboxCarriesTheIssueStatus` (`packages/envoy/internal/dispatch/api/inbox_test.go`) and `TestMyRepliesCarryTheIssueStatus` (`replies_test.go`).
+Temporary instrumentation captured each response and made another read of the same route with the header, against the same test database.
+The capture used the API source at `8339a5215e29fb895622f60cc9fa63ce78e95767` against a real Postgres.
+That snapshot is the resolved forward-merge source over main at `605c67fb7612b3a945ad2430da92443a65069e6e`.
+The instrumentation is not part of the repository.
+Each header response carries the Inbox's `question_tree`, or Replies' `subject_tree` and `reply.first_line_tree`.
+The test checks these fields and refuses any tree member in a response without the header, so one recording cannot stand in for the other.
 Their ids, times and session id are the test database's.
 
 Each file keeps every member, value and member order of its body as the server wrote it.
@@ -20,7 +24,7 @@ Only JSON whitespace is added.
 
 ## `inbox-before-issue-status.schema.json` and `my-replies-before-issue-status.schema.json`
 
-The 200 response schema of each route in `packages/contracts/schemas/dispatch-openapi.json` at `3602398c6760cb5077f1ef74e8eec0e31fa669af`, main's commit under the change that adds the status, where neither answer carries it.
+These are the routes' 200 response schemas from `packages/contracts/schemas/dispatch-openapi.json` at `3602398c6760cb5077f1ef74e8eec0e31fa669af`, before either issue schema named `status`.
 `scripts/gen-api.ts` in `packages/contracts` uses that document to generate the web client's TypeScript types.
 The test uses the same schemas rather than inventing an older response shape.
 

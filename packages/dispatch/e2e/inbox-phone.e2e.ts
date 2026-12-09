@@ -361,6 +361,9 @@ test("on a phone an opened item's card body starts within 56 px of the top, unde
     expect.soft(urgentBody.top).toBeLessThanOrEqual(PHONE_ASK_BODY_TOP);
     await expect(longCard.locator("[data-ask-card-actions] [data-ask-urgency]")).toHaveText("High");
     const strip = view.locator("[data-inbox-reading-bar]");
+    await expect(strip).toBeVisible();
+    await expect(strip).not.toContainText("HIGH");
+    await expect(view.getByTestId(`ask-${seed.longId}`)).toHaveAccessibleName("Urgency: High");
     const stripEdges = await edges(strip);
     numbers.stripHeight = stripEdges.bottom - stripEdges.top;
     expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);

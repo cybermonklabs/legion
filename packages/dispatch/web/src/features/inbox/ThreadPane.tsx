@@ -12,10 +12,8 @@
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { inlineWarningText } from "../../theme/classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
@@ -23,8 +21,15 @@ import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { ASK_CARD_FRAME, AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import { DismissControl } from "./DismissControl";
+import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
+import { rowApprovalGate } from "./list-row";
 import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
-import { type QuestionDocument, ThreadFrameHead, threadPagePath } from "./ReadingPaneHead";
+import {
+  ApprovalLines,
+  type QuestionDocument,
+  ThreadFrameHead,
+  threadPagePath,
+} from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
 
 /** Which of the column's four thread bodies this is, as the pane marks it. */
@@ -207,7 +212,6 @@ function ThreadDocumentBody({
       item={thread.thread_id}
       label="Selected thread"
       loadingName={loadingName}
-      onAskAnswered={noAnswer}
       paneBody={body}
     />
   );
@@ -228,15 +232,23 @@ function questionDocumentOf(ask: AskRead["ask"]): QuestionDocument | undefined {
  *  9.6 row 3); every other ask shows its thread with its quote. */
 function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
   // The card's own key, so the card below reads no second copy of the same thread.
-  const read = useQuery(askThreadQuery(thread.thread_id));
+  const { open, thread: read } = useInboxAskRead(thread.thread_id);
   const ask = read.data?.ask;
-  if (ask !== undefined && isDecisionAsk(ask)) {
+  const decision = ask !== undefined && isDecisionAsk(ask);
+  useInboxOpenResult(
+    open,
+    read.isSuccess && decision && ask.id === thread.thread_id ? read.data : undefined,
+    thread.thread_id,
+    "ask"
+  );
+  if (decision) {
     return (
       <ThreadDocumentBody
         anchoredThread={undefined}
         around={(document, at) => (
           <AskCard
             ask={ask}
+            approvalState={<ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
             documentPanel={document}
             head={{
               issueLine: true,
@@ -340,7 +352,3 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
     />
   );
 }
-
-/** A thread's document answers nothing of the column's: an ask answered in one of its blocks is
- *  the block's own business, and the list reads its rows again on the event. */
-function noAnswer(): void {}

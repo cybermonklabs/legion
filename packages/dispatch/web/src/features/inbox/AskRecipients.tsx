@@ -141,8 +141,8 @@ export interface Reach {
   unknownRoute: boolean;
 }
 
-/** The card's `Reaches N` toggle, `Reaches N + route (unknown)` while a role route's reach is
- *  unknown, so the count never reads as the route reaching nobody. */
+/** The routing list's disclosure label, `Reaches N`, or `Reaches N + route (unknown)` while a role
+ *  route's reach is unknown, so the count never reads as the route reaching nobody. */
 export function reachLabel({ count, unknownRoute }: Pick<Reach, "count" | "unknownRoute">): string {
   return unknownRoute ? `Reaches ${count} + route (unknown)` : `Reaches ${count}`;
 }
@@ -219,7 +219,9 @@ type Confirming =
   | { kind: "subscriber"; sessionId: string };
 
 /**
- * Every session the server routes this ask's answer and replies to, under `Reaches N`: the
+ * Every session the server routes this ask's answer and replies to, behind a `Reaches N`
+ * disclosure, in the popover the asker's chevron opens on the card (`ask-body/AskAsker.tsx`), so
+ * the list is one click away and takes no line of the card itself: the
  * ask's followers (every session that wrote to the ask, minus any that unfollowed); then the
  * session holding the issue's claim, under `via claim`, and the session the issue's route reaches,
  * under `via route` (`via route (role:<name>)` for a role's holder; the bare `role:<name>`,
@@ -247,7 +249,7 @@ type Confirming =
  * as offline, lets the controls go then, and the card says
  * why its recipients are not read. A subscriber whose only matching topic is wider than this
  * owner (e.g. `notifications.dispatch.>`) names that topic and has no control, as the header's
- * Subscribed agents panel does. While the subscribers fetch is out, the toggle reads
+ * Subscribed agents panel does. While the subscribers fetch is out, the control reads
  * `Recipients` and counts nobody, since the subscribers it would add are not read yet. When the
  * fetch fails, the card says so with a retry - the shared refilling notice while Envoy's agent
  * list refills - and counts nobody, instead of passing the follower count off as the whole set.
@@ -307,8 +309,8 @@ export function AskRecipients({
   // (`human`) holds back no read in the app, since `AuthGate` (`app.tsx`) draws the dashboard
   // only for a signed-in person.
   const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
-  const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
   // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
   // (`removedEvenIfGone`). Each press carries the ask, or the owner's subscription, it is of:
@@ -404,20 +406,13 @@ export function AskRecipients({
   };
 
   return (
-    // The box's own line spaces it: it stands at that line's left, beside the way out of the
-    // question and what sends the box (`AskBody`'s `answerControls`; CR-8). A host that stands
-    // it anywhere else gives it its own room.
     <section aria-label="Recipients" className="min-w-0">
-      {/* A ghost control of the design language's one height (its Part 5, 21.2 rule 3), which
-          starts its line: its words stand at the card's content edge (fix 18). */}
       <button
         aria-expanded={open}
         className={`${dsGhostControlStart} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
         onClick={() => setOpen((shown) => !shown)}
         type="button"
       >
-        {/* Inside `NoTooltips` the control's words are the page's own, the count among them:
-            it is a count of what the page knows, not a value an author wrote (R21). */}
         <span {...page?.pageChrome}>
           {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
         </span>
@@ -429,7 +424,7 @@ export function AskRecipients({
             <ul aria-label="Followers" className="mt-1 flex flex-wrap gap-2">
               {followers.map((follower) => (
                 <li className={sessionChipClassName} key={follower.session_id}>
-                  <span title={follower.session_id}>
+                  <span title={tooltips ? follower.session_id : undefined}>
                     <AgentName
                       sessionId={follower.session_id}
                       storedTitle={undefined}
@@ -454,7 +449,7 @@ export function AskRecipients({
               {issueRows.map((row) => (
                 <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
                   {row.reaches ? (
-                    <span title={row.id}>
+                    <span title={tooltips ? row.id : undefined}>
                       <AgentName
                         sessionId={row.id}
                         storedTitle={undefined}
@@ -462,11 +457,7 @@ export function AskRecipients({
                       />
                     </span>
                   ) : (
-                    // A role route no session holds is the route itself, named by its own words
-                    // ("role:reviewer"): the page's word for an untitled session names a
-                    // session, and this row names none (`reachRows`: `reaches` is false only
-                    // for a role nobody holds). Its id stays the tooltip.
-                    <span title={row.id}>{row.id}</span>
+                    <span title={tooltips ? row.id : undefined}>{row.id}</span>
                   )}
                   <span className="text-xs italic">{row.via}</span>
                   {row.reachUnknown ? (
@@ -494,8 +485,12 @@ export function AskRecipients({
               >
                 {subscribers.map((subscriber) => (
                   <li className={sessionChipClassName} key={subscriber.session_id}>
-                    <span title={subscriber.session_id}>
-                      <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
+                    <span title={tooltips ? subscriber.session_id : undefined}>
+                      <AgentName
+                        sessionId={subscriber.session_id}
+                        storedTitle={subscriber.title}
+                        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                      />
                     </span>
                     {subscriber.removable ? (
                       <button
@@ -510,7 +505,11 @@ export function AskRecipients({
                     ) : (
                       <span
                         className="text-xs italic"
-                        title={`Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`}
+                        title={
+                          tooltips
+                            ? `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
+                            : undefined
+                        }
                       >
                         via {subscriber.via}
                       </span>

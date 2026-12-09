@@ -70,10 +70,12 @@ export function AskAnchorLink({ ask }: { ask: Ask }): ReactNode {
 
 /** The document link and quoted passage that give an anchored ask its context: the document's
  *  name and its words, which a host that hands `marks` (`AskBodyProps.marks`) gets inside the
- *  mark of a value, in the palette the host hands (`TONES`). Where the host draws full
- *  references (Threads), the body renderer draws the words from the server's reading
- *  (`anchor.quote_tree`), with the host's existing reference style and native keyboard links.
- *  An older server sends no tree, and the renderer then reads the words on the page, as before. */
+ *  mark of a value, in the palette the host hands (`TONES`). Both stand in the one element marked
+ *  `data-ask-anchor`: they are the document's words, not the ask's, and the card offers no
+ *  Define over them (`useAskCardMenu`). Where the host draws full references (Threads), the body
+ *  renderer draws the words from the server's reading (`anchor.quote_tree`), with the host's
+ *  existing reference style and native keyboard links. An older server sends no tree, and the
+ *  renderer then reads the words on the page, as before. */
 export function AskAnchorHeader({
   ask,
   inBlock,
@@ -99,7 +101,7 @@ export function AskAnchorHeader({
   }
   const tones = TONES[palette][tone];
   return (
-    <>
+    <div data-ask-anchor="">
       {artifact === undefined ? null : (
         <p
           className={
@@ -123,6 +125,6 @@ export function AskAnchorHeader({
           anchor.quote
         )}
       </blockquote>
-    </>
+    </div>
   );
 }
