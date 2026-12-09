@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "standard": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "ref",
+    "standard",
+    "reference"
+  ],
+  "type": "object"
+}
