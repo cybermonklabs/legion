@@ -1876,6 +1876,31 @@ test("a tagged Send and typed picture-note text keep the person's rows and tag",
   expect(messages(live.replay())).toEqual(shown)
 })
 
+// The picture-note check reads the whole text of each untagged `isMeta` row, live and again at
+// each replay, so its time grows with the row's length and no faster. A row that opens the note's
+// shape and never closes it is no note.
+test("an isMeta row of 1,000,017 characters that opens a picture note and never closes it is read within 1,000 ms", () => {
+  const live = harness()
+  const words = `[Image: source: /${"a".repeat(1_000_000)}`
+  expect(words).toHaveLength(1_000_017)
+  const content = [{ text: words, type: "text" as const }]
+  const started = performance.now()
+  live.feed(
+    appendRow("prompt", content, {
+      message: { content, isMeta: true, role: "user", type: "user" },
+      origin: { kind: "user" },
+      uuid: "row-open-note",
+    }),
+  )
+  const shown = messages(live.replay())
+  const took = performance.now() - started
+
+  expect(shown.map((message) => [message.id, message.role])).toEqual([["u:row-open-note", "user"]])
+  const [first] = shown
+  expect(first === undefined ? "" : textOf(first).slice(0, 20)).toBe("[Image: source: /aaa")
+  expect(took).toBeLessThan(1_000)
+})
+
 // A line a person types at the terminal while a turn is running reaches the view by the
 // `delivery` door, inside framing Claude Code wrote for the model (`../src/claude-rows`,
 // `claudeMidTurnMessage`). Measured on 2.1.310, where typing one sentence mid-turn wrote
