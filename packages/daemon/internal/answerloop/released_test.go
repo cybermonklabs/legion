@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -22,6 +23,110 @@ func releasedRig(t *testing.T) (*rig, string) {
 	r.rec.onWake = func() string { return describe(r.dispatch.posts()) }
 	r.gate.set(r.gate.released, "ses_tester", true)
 	return r, path
+}
+
+const (
+	numberedImplementerToken   claim.Token = "legion-legion-legion-9-implementer-2"
+	numberedImplementerSession             = "ses_implementer_2"
+)
+
+// releasedNumberedImplementerRig keeps the rig's session-file fixture and records that session
+// as implementer-2 before the loop receives anything.
+func releasedNumberedImplementerRig(t *testing.T) (*rig, string) {
+	t.Helper()
+	r := newRig(t)
+	path := r.conversation(numberedImplementerSession, numberedImplementerToken, 0)
+	conv, found, err := r.st.AgentConversation(r.ctx, numberedImplementerSession)
+	if err != nil || !found {
+		t.Fatalf("read the session fixture: found %t, error %v", found, err)
+	}
+	conv.Role = claim.RoleImplementer
+	if _, err := r.st.RegisterConversation(r.ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	r.ask = map[string]any{"ask": map[string]any{"id": askID, "issue_key": "LEGION-9",
+		"author": map[string]any{"kind": "session", "id": numberedImplementerSession}}, "replies": []any{}}
+	r.rec.onWake = func() string { return describe(r.dispatch.posts()) }
+	r.gate.set(r.gate.released, numberedImplementerSession, true)
+	return r, path
+}
+
+func TestReleasedNumberedAgentReceiveWakesItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	r, path := releasedNumberedImplementerRig(t)
+	before := fileContent(t, path)
+	handoff := dispatchHandoff(numberedImplementerSession, bare("comment.created", person, new("LEGION-9"),
+		map[string]any{"id": "c-numbered", "issue_key": "LEGION-9", "body": "Thanks, that settles it.", "ask_id": nil}))
+	handoff.RoleToken = string(numberedImplementerToken)
+	r.receive(handoff)
+	if len(r.rec.wakes) != 1 {
+		t.Fatalf("wakes = %+v; want one for implementer-2", r.rec.wakes)
+	}
+	wake := r.rec.wakes[0]
+	if wake.Token != numberedImplementerToken || wake.Role != claim.RoleImplementer || wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" {
+		t.Fatalf("wake = %+v; want implementer-2's own claim and conversation", wake)
+	}
+	if !strings.Contains(wake.Text, "Thanks, that settles it.") || wake.Decision != nil {
+		t.Fatalf("wake = %+v; want the comment with no decision", wake)
+	}
+	if len(r.questions()) != 0 || r.answerCount() != 0 || len(r.dispatch.posts()) != 0 || len(r.listener.posts()) != 0 ||
+		len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || fileContent(t, path) != before {
+		t.Fatal("a comment that asks nothing recorded a question, answered, posted, passed on or changed the conversation")
+	}
+}
+
+func TestReleasedNumberedAgentsHeldDecisionReplyWakesItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	r, _ := releasedNumberedImplementerRig(t)
+	handoff := dispatchHandoff(numberedImplementerSession, answeredEvent(34, person, askID, "question", []string{"B"}, new("Use B. Why did you test A?")))
+	handoff.RoleToken = string(numberedImplementerToken)
+	r.receive(handoff)
+	q := r.only()
+	if q.Token != numberedImplementerToken || q.Role != claim.RoleImplementer || !q.Wake || !q.HoldsDecision || len(r.rec.wakes) != 0 {
+		t.Fatalf("question = %+v, wakes = %+v; want implementer-2's decision held until its answer is posted", q, r.rec.wakes)
+	}
+	r.drain()
+	q = r.only()
+	if q.State != store.QuestionPosted || r.answerCount() != 1 || len(r.dispatch.posts()) != 1 || len(r.rec.wakes) != 1 {
+		t.Fatalf("question = %+v, answers %d, posts %s, wakes %+v; want one posted answer and one wake",
+			q, r.answerCount(), describe(r.dispatch.posts()), r.rec.wakes)
+	}
+	wake := r.rec.wakes[0]
+	if wake.Token != numberedImplementerToken || wake.Key != q.ID || wake.Role != claim.RoleImplementer ||
+		wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" || wake.Decision == nil || wake.Decision.ID != "dispatch:34" {
+		t.Fatalf("wake = %+v; want the held decision addressed to implementer-2's own claim", wake)
+	}
+	if !strings.Contains(wake.Text, "already answered the question in this message") || !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
+		t.Fatalf("wake text = %q, posts at wake = %s; want the answer posted before its wake", wake.Text, r.rec.atWake[0])
+	}
+	if len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || len(r.listener.posts()) != 0 {
+		t.Fatal("the numbered agent's held decision was passed on or forwarded instead")
+	}
+}
+
+func TestReleasedNumberedAgentsUnansweredQuestionWakesItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	r, path := releasedNumberedImplementerRig(t)
+	before := fileContent(t, path)
+	r.answer = func(req answer.Request) (answer.Reply, error) {
+		reply := answered(req, "I would need my working copy.")
+		reply.Kind = answer.NotAnswered
+		return reply, nil
+	}
+	handoff := messageHandoff(numberedImplementerSession, "m-numbered", 1, "Run the suite?")
+	handoff.RoleToken = string(numberedImplementerToken)
+	r.receive(handoff)
+	r.drain()
+	assertWoken(t, r, path, before, "Run the suite?")
+	q, wake := r.only(), r.rec.wakes[0]
+	if q.Token != numberedImplementerToken || q.Role != claim.RoleImplementer || q.HoldsDecision ||
+		wake.Token != numberedImplementerToken || wake.Role != claim.RoleImplementer ||
+		wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" || wake.Decision != nil {
+		t.Fatalf("question = %+v, wake = %+v; want the unanswered question addressed to implementer-2's own claim", q, wake)
+	}
+	if r.answerCount() != 1 || len(r.rec.decisions) != 0 {
+		t.Fatalf("answers = %d, decisions = %+v; want one attempted answer and no decision passed on", r.answerCount(), r.rec.decisions)
+	}
 }
 
 // A question for an agent whose claim the daemon released is answered from its conversation and

@@ -52,12 +52,12 @@ var keySafe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 type Entry = listenerwire.LegionAgentEntry
 
 // entryOf is the registry entry of row, or why it has none: a session id outside the registry's
-// pattern, or a row whose token is not the one its project, issue and role build.
+// pattern, or a row whose token names no agent of its role on its project and issue.
 func entryOf(row store.AgentConversation) (Entry, string) {
 	if !keySafe.MatchString(row.Session) {
 		return Entry{}, "its session id is not one the registry can key"
 	}
-	if token, err := claim.NewToken(row.Project, row.Issue, row.Role); err != nil || token != row.Token {
+	if !agentTokenOfRole(row.Token, row.Project, row.Issue, row.Role) {
 		return Entry{}, fmt.Sprintf("its token %s is not the one its project, issue and role build", row.Token)
 	}
 	if row.Harness != runtime.BackendOmp && row.Harness != runtime.BackendClaude {
@@ -67,6 +67,17 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 		SessionID: row.Session, LegionProject: row.Project, Issue: row.Issue, Role: string(row.Role), RoleToken: string(row.Token),
 		Title: Title(row.Role, row.Issue), Harness: string(row.Harness), StartedAt: row.StartedAt.UTC().Format(registryTime),
 	}, ""
+}
+
+// agentTokenOfRole says whether token names an agent of role on project and issue, including a
+// numbered agent whose claim is distinct from the role's first agent.
+func agentTokenOfRole(token claim.Token, project, issue string, role claim.Role) bool {
+	_, agent, ok := token.Cut()
+	if !ok || !claim.IsRole(role) || !claim.AgentOfRole(agent, role) {
+		return false
+	}
+	want, err := claim.AgentToken(project, issue, agent)
+	return err == nil && token == want
 }
 
 // Clock is time as the mirror sees it.
