@@ -149,7 +149,7 @@ func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessa
 // numberedNewestRead is the control of
 // TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops, and the arguments it binds: the
 // body list the bm25 read took for a query of conditions alone until its kinds read
-// search_items_kind_written_at (283c73e6's searchBM25ReadSQL), which numbered every item of every
+// search_items_kind_written_at, which numbered every item of every
 // asked kind that met the conditions and every narrowing of the search, by kind and newest first,
 // and kept each kind's first contracts.SearchKindDepth. For such a query that read answered this
 // list and nothing else, its scans of the bm25 indexes being gated on a word of the query, so this
