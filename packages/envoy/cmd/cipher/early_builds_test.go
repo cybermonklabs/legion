@@ -3,11 +3,11 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // startCipherEarlyBuilds starts the builds shared by the named build-cost and stress rows below.
@@ -49,7 +49,7 @@ func startCipherEarlyBuilds() func() {
 	) {
 		command, err := recordingBackoffCommand()
 		if err == nil {
-			command.Dir, err = filepath.Abs(command.Dir)
+			command.Dir, err = testcheckout.Find()
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "prepare the backoff build: %v\n", err)

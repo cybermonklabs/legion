@@ -136,6 +136,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It reads the non-test files selected by Go's default build without loading dependencies or starting `go list`.
   It leaves out nested modules and the directories that the module walk excludes, and fails when the root does not declare the expected module or lists no non-test package.
   The boundary test still checks that its registry and implementation packages were listed, and applies its own forbidden-import rules.
+  A caller under Bazel supplies a checkout-aware root through `testcheckout.In` or `testcheckout.Path`, not its runfiles-relative working directory.
 
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.

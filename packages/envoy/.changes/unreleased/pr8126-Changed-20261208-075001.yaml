@@ -1,7 +1,9 @@
 kind: Changed
 body: |-
   The agent-secrets and broker tests start selected shared binary builds before the tests
-  need them. The broker tests' early ordinary CLI build stays niced; the outage test
+  need them. The agent-secrets backoff build and its consumers use the checkout's package
+  directory under Go and Bazel, rather than Bazel's runfiles directory.
+  The broker tests' early ordinary CLI build stays niced; the outage test
   starts its two tagged builds without nice and uses the tagged CLI for key generation
   and fetching too.
   The outage test waits for every selected early build before its setup and timing checks.
