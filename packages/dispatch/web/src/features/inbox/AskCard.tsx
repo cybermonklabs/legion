@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import type {
   AnswerAskInput,
   Ask,
@@ -40,7 +41,7 @@ import {
 } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { useNearScreen } from "../shell/useNearScreen";
+import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
@@ -131,7 +132,7 @@ const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
  * else below it. The urgency is the card's coloured edge alone, and its name for a screen reader:
  * no label on the card repeats it, in a phone's reading view either. It also holds the form that
  * holds the ask's state (`useAskAnswerForm`), which reads the ask's thread while the card stands
- * on screen or near it (`useNearScreen`).
+ * on screen or near it (`useQueriesOnScreen`).
  */
 export function AskCard({
   artifactSlug,
@@ -158,7 +159,9 @@ export function AskCard({
   // Only a card on screen or near it reads its thread, so a refresh of every query (an
   // incomplete replay's) asks nothing for the cards a long page holds out of sight. Such a card
   // keeps the thread it holds, which the refresh marks stale, and reads it once it comes near.
-  const [nearScreen, nearRef] = useNearScreen();
+  // The card reports its thread where it stands, so that refresh reads the threads of the cards
+  // the reader sees before every other read it owes.
+  const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     answer,
     ask,
