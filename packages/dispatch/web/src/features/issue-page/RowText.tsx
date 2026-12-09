@@ -124,16 +124,6 @@ export function RowText({
    *  text, markup, and links than the `markdown` fallback. */
   tree?: DisplayTree;
 }): ReactNode {
-  // A text whose read sent no reading of it is parsed by the shared engine
-  // (`MarkdownEngine.parse`) into the document the server's reading of it would be, in the render
-  // that draws it, however long it is, so it is drawn in the commit that mounts it, as a reading
-  // is. Nothing is drawn while the engine loads, so no mark the author typed shows raw meanwhile
-  // (`useLoadedEngine`). A text the parser refuses is drawn as one run of its characters
-  // (`titleReading`), and so is every text once the engine's load has failed, which the renderer
-  // then draws as it draws any reading with no engine: as the text's own characters
-  // (`MarkdownBody`). So no row's words are lost from the page. A text with a reading is parsed
-  // by nothing, and the engine asked for here is the one the renderer draws that reading with, so
-  // asking for it loads nothing more.
   const { engine, failed } = useLoadedEngine();
   const parsed = useMemo(() => {
     if (tree !== undefined) return undefined;
