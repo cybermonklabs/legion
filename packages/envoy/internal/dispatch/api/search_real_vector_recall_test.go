@@ -19,8 +19,10 @@ import (
 )
 
 // The fixed fixture uses all-MiniLM-L6-v2 revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41,
-// encoding repository Markdown and Go comments with 1200-character pieces and 200 overlap.
-// It takes 2400 corpus vectors and 100 held-out queries from a 20,000-window measurement.
+// encoding this repository's own tracked Markdown files and Go comments at commit
+// 7cbf71f720ccb30ca6eb6f7dd2c9f447fe746c53 in 1200-character pieces with 200 overlap, and no
+// other text. It takes 2400 corpus vectors and 100 held-out queries from the first 20,500
+// distinct pieces in sha256 order. testdata/make_meaning_recall.py regenerates it.
 // Native 384-dimensional values are stored as float16 to keep the fixture below 2 MiB.
 // That storage slightly perturbs the original values; fourfold expansion then preserves the
 // decoded vectors' cosine and Hamming order at the database's 1536 dimensions.
@@ -31,13 +33,13 @@ import (
 // store.MeaningGraphPool windows, rescored by exact cosine, of which the arm keeps its window
 // depth, searchWindowCandidates, measured as recall@100, the items a kind's arm ranks, under the
 // settings a statement over the binary graphs runs with (searchMeaningScan). The floor is set on
-// this fixture, which holds 2400 windows of a kind: a pool of 1,000 measured 0.9983 to 0.9987 in
-// three builds of each kind's graph at ef_search 200 and 0.9985 to 0.9986 at 400, and a pool of 400
-// 0.9505 to 0.9527, a pool of 200 0.8253 to 0.8256. So 0.995 fails any pool of 400 windows or
-// fewer. On so small a corpus a pool of 1,000 already meets the floor; the recall a pool of 2,000
-// holds at production's size is store.MeaningGraphPool's measurement. The shape runs with its
-// pool cut to 200 and to 20 windows as controls, each of which must fall below the floor the real
-// pool must meet.
+// this fixture, which holds 2400 windows of a kind: in four builds of each kind's graph a pool of
+// 2,000 measured 1.0000 and a pool of 200 0.8278 to 0.8299, and in three of them a pool of 1,000
+// measured 0.9986 to 0.9989 and a pool of 400 0.9541 to 0.9555. So 0.995 fails any pool of 400
+// windows or fewer. On so small a corpus a pool of 1,000 already meets the floor; the recall a
+// pool of 2,000 holds at production's size is store.MeaningGraphPool's measurement. The shape
+// runs with its pool cut to 200 and to 20 windows as controls, each of which must fall below the
+// floor the real pool must meet.
 func TestMeaningRecallOnFixedRealModelVectors(t *testing.T) {
 	t.Parallel()
 	const floor, k = 0.995, 100
