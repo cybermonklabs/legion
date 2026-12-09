@@ -3,12 +3,13 @@
 A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v47.
 The only production text is `approved`.
 It represents tasks, canonical child workflows, qualified needs, steps and sessions, attestation, returns, CI fixes, merges, retros, later plans, retained work and external interruption.
-The issue is dispatch://INFRA-6542, approved spec v40, Verification v36 and execution plan v64.
+The issue is dispatch://INFRA-6542, approved spec v40, Verification v37 and execution plan v67.
 The root's v44 disposition approval remains dispatch://INFRA-3570/ask/f5bc1abb-8287-4c3b-a2df-466a3c8e612c.
 The earlier scope approval remains dispatch://INFRA-6542/comment/f16c07b2-ce44-4fc3-89cf-a7661a7ec2da.
 The current scope approval is dispatch://INFRA-6542/comment/1f6c41e8-3432-4b12-b190-63398a1790a5.
 R32's approval is dispatch://INFRA-6534/ask/cd30e62e-9f3c-48cf-a743-8720f26236d7.
 The own-defect scope and independent Defect notice property are approved in dispatch://INFRA-6542/comment/a7df72c2-b874-4860-ba64-ece0de11bd63 and bound by dispatch://INFRA-6542/comment/05a05084-c8d8-400b-ad61-ef6927a006f3.
+The two-seed interruption-scope hold is approved in dispatch://INFRA-6542/comment/0f5b24ba-52c5-4d6b-a3ad-33ca2efe129f and bound by plan v67.
 This candidate exports 33 properties and 43 witness predicates.
 The CI/declaration update maps both into the job inventory below, which records no passing result.
 
@@ -91,6 +92,9 @@ ALL_PROPERTIES='attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder don
 # NAME is the fixture name with hyphens changed to underscores.
 ../../../.github/scripts/quint-check.sh typecheck "fixture_${NAME}_approved.qnt"
 ../../../.github/scripts/quint-check.sh hold "fixture_${NAME}_approved.qnt" --seed 0x6542 --samples 2000 --steps 30 $ALL_PROPERTIES
+# composition-interruption-scope holds in two legs instead, of these two calls, the second with no typecheck before it.
+../../../.github/scripts/quint-check.sh hold fixture_composition_interruption_scope_approved.qnt --seed 0x6542 --samples 1000 --steps 30 $ALL_PROPERTIES
+../../../.github/scripts/quint-check.sh hold fixture_composition_interruption_scope_approved.qnt --seed 0x6543 --samples 1000 --steps 30 $ALL_PROPERTIES
 ```
 
 The `gen` job uses `.github/scripts/bun_test_run.py plan-workflow-gen` around its Bun test command to retain reports.
@@ -101,10 +105,11 @@ A failed conjunction preserves its counterexample, but certifies none of the oth
 The job/leg and declaration counts in the following inventory describe the CI after the v40/v36 mapping update.
 It includes the added property and both added witnesses; no successful 33-property check is inferred from that inventory.
 The fifteen matrix names are `disposition-cancel`, `disposition-invalid`, `disposition-check`, `composition-needs`, `composition-cycle`, `composition-missing`, `composition-handover`, `composition-subset`, `composition-views`, `composition-default-child`, `composition-readiness`, `composition-legacy`, `composition-interruption`, `composition-interruption-scope` and `composition-labelled-handover`.
-There are five fast job definitions and 89 fast check declarations.
+There are five fast job definitions and 90 fast check declarations.
 The main job has four legs, `checks-typecheck`, `checks-test`, `approved` and `gen`.
 The other jobs are `model-plan-workflow-tests` and `model-plan-workflow-composition-tests`, two legs each, `model-plan-workflow-witnesses`, eleven legs, and `model-plan-workflow-fixtures`.
-The fixture job has fifteen matrix legs.
+The fixture job has sixteen matrix legs: one for each fixture, and a second for `composition-interruption-scope`, which holds at seed `0x6542` in one leg and `0x6543` in the other, 1,000 samples and 30 steps each.
+Each of those two holds is a check of its own, so the fixture holds only where both pass; neither leg has a measured time yet, and the fixture's hold at seed `0x6542` and 2,000 samples was cancelled 300 s in, at its job's limit, in run 48338379992.
 All share `BAZEL_UNIT: model-plan-workflow/model-plan-workflow`.
 Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
 
@@ -117,7 +122,7 @@ Their targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:t
 | `model-plan-workflow-tests` `workflow` and `faults` | `plan-workflow-checks-test-workflow`; `plan-workflow-checks-test-faults`. | 10; 6 |
 | `model-plan-workflow-composition-tests` `workflow` and `faults` | `plan-workflow-composition-test-workflow`; `plan-workflow-composition-test-faults`. | 10; 6 |
 | Eleven witness legs | Forty-three `plan-workflow-witnesses-<hyphenated-name>` checks, three or four to a leg. | 10 each |
-| Fifteen fixture legs | `plan-workflow-fixtures-typecheck-<fixture>` and `plan-workflow-fixtures-hold-<fixture>`. | 6 each |
+| Sixteen fixture legs | `plan-workflow-fixtures-typecheck-<fixture>` and `plan-workflow-fixtures-hold-<fixture>`; the second `composition-interruption-scope` leg holds `plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543` alone. | 6 each |
 
 Each limit is the larger of the earlier one and twice the leg's checker steps, as run 48338379992 at `379df9f8` measured them, plus its setup ([`ci.md`](../../../.github/ci-notes/ci.md#what-model-plan-workflow-runs) gives each leg's times).
 A leg whose checker steps have no measured time keeps its earlier limit, and no measurement yet establishes the required five-minute fast bound.
@@ -2250,7 +2255,7 @@ Historical v40/variant results below retain their own source identities and do n
 | Earlier fast ordinary/fixture samplers and forty witness calls | The earlier sampler failures are explicit above. No final-head or complete witness result is claimed. |
 | Earlier deep setups/family/shards/corpus/simulator | The earlier deep simulator has the 16-state counterexample. No current exhaustive result or generic hold is established. |
 | Earlier CI configuration | 80 fast and 22 deep declarations, with eight fast jobs, before the interruption CI additions. These are not new-source timings. |
-| Current CI configuration | 89 fast and 22 deep declarations, five fast jobs, fifteen fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
+| Current CI configuration | 90 fast and 22 deep declarations, five fast jobs, sixteen fixture legs and 43 witness calls in eleven legs. No completed full-batch result is recorded. |
 
 ### Local catalog-migration observations
 

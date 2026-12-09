@@ -820,8 +820,11 @@ jobs:
       matrix:
         fixture: [disposition-cancel, disposition-invalid, disposition-check, composition-needs, composition-cycle,
           composition-missing, composition-handover, composition-subset, composition-views, composition-default-child,
-          composition-readiness, composition-legacy, composition-interruption, composition-interruption-scope,
-          composition-labelled-handover]
+          composition-readiness, composition-legacy, composition-interruption, composition-labelled-handover]
+        # composition-interruption-scope holds in two legs, at two seeds of 1,000 samples each, each leg's hold a check of its own.
+        include:
+          - {fixture: composition-interruption-scope, seed: '0x6542'}
+          - {fixture: composition-interruption-scope, seed: '0x6543'}
     timeout-minutes: 6 # provisional, the fixture legs' earlier limit
     env: *fast-unit
     defaults: *fast-directory
@@ -831,7 +834,7 @@ jobs:
       - *fast-tools
       - id: check-plan-workflow-fixtures-typecheck
         name: Typecheck the fixture's main module
-        if: *fast-ready
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.seed != '0x6543' }}
         env: {FIXTURE: '${{ matrix.fixture }}'}
         run: ../../../.github/scripts/quint-check.sh typecheck "fixture_${FIXTURE//-/_}_approved.qnt"
       - id: check-plan-workflow-fixtures-hold
@@ -841,12 +844,12 @@ jobs:
           FIXTURE: '${{ matrix.fixture }}'
           HOLDS: *holds
           KEEPS: *keeps
-        run: ../../../.github/scripts/quint-check.sh hold "fixture_${FIXTURE//-/_}_approved.qnt" --seed 0x6542 --samples 2000 --steps 30 ${{ env.HOLDS }} ${{ env.KEEPS }}
+        run: ../../../.github/scripts/quint-check.sh hold "fixture_${FIXTURE//-/_}_approved.qnt" --seed ${{ matrix.seed || '0x6542' }} --samples ${{ matrix.seed && 1000 || 2000 }} --steps 30 ${{ env.HOLDS }} ${{ env.KEEPS }}
       - name: Keep the fixture leg's traces
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: trace-plan-workflow-fixtures-${{ matrix.fixture }}-${{ github.run_attempt }}
+          name: trace-plan-workflow-fixtures-${{ matrix.fixture }}${{ matrix.seed && format('-{0}', matrix.seed) || '' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/traces/
           if-no-files-found: ignore
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
@@ -856,7 +859,7 @@ jobs:
         working-directory: .
         env:
           STEPS: ${{ toJSON(steps) }}
-        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-fixtures' --leg plan-workflow-fixtures --suffix '-${{ matrix.fixture }}'
+        run: .github/scripts/model-outcomes.sh plan-workflow 'model-plan-workflow / model-plan-workflow-fixtures' --leg plan-workflow-fixtures --suffix '-${{ matrix.fixture }}${{ matrix.seed == '0x6543' && '-seed-0x6543' || '' }}'
       - *fast-results
       - *fast-ci-ok
 

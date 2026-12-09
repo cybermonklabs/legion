@@ -3561,7 +3561,7 @@ model-plan-workflow runs the approved plan-workflow text, which states root spec
 Five jobs of .github/workflows/ci-job-models.yaml run for it in parallel, each carrying `if: inputs.job == 'model-plan-workflow'`, and each runs in legs.
 The job of the caller's own id has four legs, `checks-typecheck`, `checks-test`, `approved` and `gen`.
 `model-plan-workflow-tests` and `model-plan-workflow-composition-tests` have two legs each, `workflow` and `faults`, one for each test module, since R4 runs each test module in one `quint test` call.
-`model-plan-workflow-witnesses` has one leg for each of eleven groups of witnesses, `1` to `11`, and `model-plan-workflow-fixtures` one leg for each of fifteen fixtures.
+`model-plan-workflow-witnesses` has one leg for each of eleven groups of witnesses, `1` to `11`, and `model-plan-workflow-fixtures` one leg for each of fourteen fixtures and two for composition-interruption-scope.
 GitHub names their check runs `model-plan-workflow / <job id> (<leg>)`.
 A check step runs after a failed check too, and only once its job's tools are installed: one that could not run reads skipped.
 The checks-typecheck leg typechecks plan_workflow.qnt, deep.qnt, sim_deep.qnt, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt, every main module but the fixtures' own, and the checks-test leg tests faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.
@@ -3589,7 +3589,9 @@ gen/texts.ts writes each fixture's main module, `fixture_<fixture>_approved.qnt`
 Each module binds the one workflow to that one setup of FIXTURES, with its own bounds, proposals and reduction flag, REDUCE_ALL, the witness flags, no plan and no fault: REDUCE_ALL reduces the setup where it reduces, and every move interleaves where it does not.
 Its init starts from `onlyElement(wf::setups)`, so a run ends with Quint's status error, never a pass, where Legion admits no setup of that name or more than one; a name that FIXTURES lacks and a setup that Legion refuses both leave none.
 A leg typechecks its module, then holds all 33 properties there at seed 0x6542, 2,000 samples and 30 steps, and uploads the trace of a hold run that broke a property as `trace-plan-workflow-fixtures-<fixture>-<attempt>`.
-Its two checker steps have the fixed ids `check-plan-workflow-fixtures-typecheck` and `check-plan-workflow-fixtures-hold`, and its outcomes step passes `--leg plan-workflow-fixtures --suffix -<fixture>`, as a deep part passes its suffix, so each leg reports its own two of the job's 30 declarations and none of another leg's.
+composition-interruption-scope instead holds in two legs, at seed 0x6542 and at seed 0x6543, 1,000 samples and 30 steps each, uploads each leg's traces as `trace-plan-workflow-fixtures-composition-interruption-scope-<seed>-<attempt>`, and runs no typecheck in its leg at 0x6543; each leg's hold is a check of its own, plan-workflow-fixtures-hold-composition-interruption-scope and plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543, so the fixture holds only where both legs pass and both ran.
+Dispatch keeps each result of a check of the spec files as a row of its own and lists a commit's rows newest first (`packages/envoy/internal/dispatch/specresults/specresults.go#Results`), combining none into one verdict, so one check written by both legs would let the later leg's result stand above the earlier one's.
+Its two checker steps have the fixed ids `check-plan-workflow-fixtures-typecheck` and `check-plan-workflow-fixtures-hold`, and its outcomes step passes `--leg plan-workflow-fixtures --suffix -<fixture>`, `-composition-interruption-scope-seed-0x6543` for the leg at 0x6543, as a deep part passes its suffix, so each leg reports its own of the job's 31 declarations and none of another leg's.
 After the merge, the setups part of formal-models-deep checks each of these fixtures exhaustively in deep.qnt at its own bounds, and no check before the merge waits for that result.
 The family, its shards and the corpus modules have no composition input and no later version, so no composition or disposition result rests on them.
 
@@ -3662,7 +3664,7 @@ The retained parts keep their result ids, trace uploads and shared outcomes/resu
 Version 37 runs only in the fixed-action tests of findings 1 to 7.
 The four variants have no production legs, parts or declarations; the model's README preserves their measured results, plans, traces and commits as historical evidence.
 Each checker step has one declaration in .dispatch/spec/plan-workflow.yaml under the check-run name of the job that holds it, with no matrix leg, and each checker step of a fixture leg has one for each fixture.
-The model has 89 fast checks and 22 deep checker steps, 111 declarations in total: twelve checker steps in the legs of the job of the caller's id, one in each leg of model-plan-workflow-tests and of model-plan-workflow-composition-tests, 43 in the legs of model-plan-workflow-witnesses, three or four to a leg, and two in each of the fifteen fixture legs.
+The model has 90 fast checks and 22 deep checker steps, 112 declarations in total: twelve checker steps in the legs of the job of the caller's id, one in each leg of model-plan-workflow-tests and of model-plan-workflow-composition-tests, 43 in the legs of model-plan-workflow-witnesses, three or four to a leg, and two in each fixture leg but the leg of composition-interruption-scope at 0x6543, which holds one.
 The jobs still run the ordinary Bun commands and .github/scripts/quint-check.sh, not a separate model runner.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
