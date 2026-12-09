@@ -1420,8 +1420,39 @@ describe("separatePod's literal shell inputs", () => {
       `echo $(( "$(echo "(")" ; $(cat <<'X'\n)\nX\n) ; ${probe} ))`,
       false,
     ],
-    // Bash takes this body as arithmetic, since its count balances and it holds no comment, `case`
-    // or backtick: the pod start's words are operands, and nothing runs but date. A command
+    [
+      "a pod start after a double-quoted paren and a parameter pattern with a close",
+      `echo $(( "$(echo "(")" ; $(echo \${x%)}) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a double-quoted paren and a parameter pattern with an open",
+      `echo $(( "$(echo "(")" ; $(echo \${x#(}) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a double quote in a substitution in a double-quoted word",
+      `echo $(( "a $(echo "b") c" ; ${unbalanced} ; ${probe} ))`,
+      false,
+    ],
+    ["a pod start spelled as operands after a balanced shift", `echo $(( 1 << ${probe} ))`, true],
+    [
+      "a pod start spelled as operands after a balanced backtick substitution",
+      `echo $(( \`echo 1\` + ${probe} ))`,
+      true,
+    ],
+    [
+      "a pod start spelled as operands after a backtick substitution with arithmetic",
+      `echo $(( \`echo $((1 + 2))\` + ${probe} ))`,
+      true,
+    ],
+    [
+      "a data here-document after arithmetic with a close in a double-quoted substitution",
+      `echo $(( "$(echo ")")" + 1 ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    // Bash takes this body as arithmetic, since its count balances and it holds no comment or
+    // `case`: the pod start's words are operands, and nothing runs but date. A command
     // reading of the body would find the pod start.
     [
       "a pod start spelled as operands of balanced arithmetic around a substitution",
