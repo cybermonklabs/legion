@@ -124,35 +124,24 @@ func (s *server) meaningWalkNow(ctx context.Context) meaningWalk {
 // store.MeaningGraphPool gives the recall each pool measured, and the fixed real-model recall test
 // holds it (TestMeaningRecallOnFixedRealModelVectors).
 //
-// A walk can stop short of the pool: filters reject windows as it reads, and windows whose bits
-// are equal can leave the graph's walk exhausted before it. name_walk_full counts the walk once,
-// and a walk that stopped short gives its place to an exact sort of the same eligible windows by
-// cosine, `+ 0` keeping any index from serving that order. Each branch is gated by that count, an
-// uncorrelated subquery Postgres runs once, so a full walk reads nothing of the exact branch
-// (TestMeaningFullBinaryWalkRescoresByExactCosine).
+// A walk can stop short of the pool, and then gives its place to an exact sort of the same eligible
+// windows by cosine (searchMeaningShortWalkFallback, which counts the walk once and gates both the
+// rescored windows and the exact sort on that count), so a full walk reads nothing of the exact
+// branch and a short one rescores nothing (TestMeaningFullBinaryWalkRescoresByExactCosine).
 func searchMeaningBinaryCandidates(name, columns, source string, pool, depth int, vector string) string {
-	walk, full, rescored := name+"_walk", name+"_walk_full", name+"_rescored"
-	walked, kept := strconv.Itoa(pool), strconv.Itoa(depth)
+	walk, rescored := name+"_walk", name+"_rescored"
+	kept := strconv.Itoa(depth)
 	return walk + ` as materialized (
   select ` + columns + `, e.ctid as embedding_row` + source + `
    order by ` + store.MeaningGraphOrder("e.embedding", vector) + `
-   limit ` + walked + `
-),
-` + full + ` as materialized (
-  select count(*) = ` + walked + ` as complete from ` + walk + `
+   limit ` + strconv.Itoa(pool) + `
 ),
 ` + rescored + ` as materialized (
   select w.*, (select v.embedding <=> ` + vector + ` from embeddings v where v.ctid = w.embedding_row) as distance
     from ` + walk + ` w
-   where (select complete from ` + full + `)
 ),
-` + name + `_candidates as (
- (select * from ` + rescored + ` order by distance + 0 limit ` + kept + `)
-  union all
- (select ` + columns + `, e.ctid as embedding_row, e.embedding <=> ` + vector + ` as distance` + source + `
-     and not (select complete from ` + full + `)
-   order by (e.embedding <=> ` + vector + `) + 0
-   limit ` + kept + `)
-),
-`
+` + searchMeaningShortWalkFallback(name, strconv.Itoa(pool),
+		` (select * from `+rescored+` where `+searchMeaningWalkComplete(name)+` order by distance + 0 limit `+kept+`)`,
+		`select `+columns+`, e.ctid as embedding_row, e.embedding <=> `+vector+` as distance`+source,
+		`e.embedding <=> `+vector, kept)
 }

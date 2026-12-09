@@ -103,7 +103,7 @@ func TestMeaningFullBinaryWalkRescoresByExactCosine(t *testing.T) {
 			var raw []byte
 			runSearchStatement(t, ctx, database, "explain (analyze,format json) "+statement, []any{embed.Literal(query)}, settings,
 				func(r pgx.CollectableRow) error { return r.Scan(&raw) })
-			full, walked, fallback := false, false, false
+			full, walked, rescored, fallback := false, false, false, false
 			for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, raw)) {
 				if node.SubplanName == "CTE measured_walk" && node.Rows == float64(rescorePool) && node.Loops == 1 {
 					full = true
@@ -111,13 +111,16 @@ func TestMeaningFullBinaryWalkRescoresByExactCosine(t *testing.T) {
 				if node.Index == searchMeaningArmIndexes["comment"] && node.Loops > 0 {
 					walked = true
 				}
+				if node.Type == "Tid Scan" && node.Loops > 0 {
+					rescored = true
+				}
 				if node.Relation == "embeddings" && node.Index != searchMeaningArmIndexes["comment"] && node.Type != "Tid Scan" && node.Loops > 0 {
 					fallback = true
 				}
 			}
-			if !walked || full != row.full || fallback == row.full {
-				t.Fatalf("the walk read the binary graph %t, was full %t and the fallback read embeddings %t; want true, %t and %t:\n%s",
-					walked, full, fallback, row.full, !row.full, raw)
+			if !walked || full != row.full || rescored != row.full || fallback == row.full {
+				t.Fatalf("the walk read the binary graph %t, was full %t, rescored a window by its address %t and the fallback read embeddings %t; want true, %t, %t and %t:\n%s",
+					walked, full, rescored, fallback, row.full, row.full, !row.full, raw)
 			}
 		})
 	}
