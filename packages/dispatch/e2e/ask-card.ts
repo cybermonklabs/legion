@@ -541,6 +541,7 @@ export async function pressMenuItem(card: Locator, item: MenuItemId): Promise<vo
  *  keeps any text it holds, and the split button's action then reads Ask back. */
 export async function startAskBack(card: Locator): Promise<void> {
   const action = card.locator("[data-ask-action]");
+  // The action's label is drawn with the card, from the ask's options and pick alone, never later.
   if ((await action.textContent())?.trim() !== "Ask back") {
     await pressMenuItem(card, "ask-back");
     await expect(card.locator("[data-ask-answer]")).toHaveAttribute("data-asking-back", "true");
