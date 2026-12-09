@@ -1,7 +1,8 @@
 /** Credential protection in the outside agent's tailnet leg and browser gate, against stand-ins:
- *  workflow inputs travel on stdin to private or internal repositories, the full member's helper
- *  login is revoked when TERM ends the leg, invitation links stay out of argv and output, and
- *  grants naming an operator or approver are never selected for a revoke probe.
+ *  workflow inputs travel on stdin to private or internal repositories, the full member's agent
+ *  token and helper login are revoked on the normal path, the helper login is revoked when TERM
+ *  ends the leg, invitation links stay out of argv and output, and grants naming an operator or
+ *  approver are never selected for a revoke probe.
  *  Each case runs the complete path around those checks, including its controls. */
 
 import { describe, expect, test } from "bun:test";
@@ -29,9 +30,8 @@ import {
 } from "./outside-agent-tailnet-stand-ins";
 
 // Prefer tmpfs where it has room. Then this file's directories and its legs' own work do not wait
-// on a shared disk. The earlier whole-file peak of 3,166,208 allocated bytes is an upper bound
-// for this file. Up to eight concurrent runs may share the host. Each run holds this scratch once.
-// The need is eight times that bound, rounded up to a power-of-two number of MiB: 32 MiB.
+// on a shared disk. Up to eight concurrent runs may share the host. Each run holds this scratch once.
+// The 32 MiB need is a free-space threshold for selecting tmpfs, not a reservation.
 const scratch = temporaryDirectories("outside-agent-acceptance", {
   root: memoryRoot({ need: 32 * 2 ** 20 }),
 });
@@ -138,6 +138,13 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect({ verdicts: verdictsOf(started.stdout), stdout: started.stdout }).toMatchObject({
           verdicts: { T1: "PASS", T4: "PASS", public: "PASS", sweep: "PASS" },
         });
+        // The full member's agent token and helper login are revoked on the normal path.
+        expect(started.seen).toEqual(
+          expect.arrayContaining([
+            "DELETE /api/v1/me/agent-tokens/token-1",
+            "POST /api/v1/machine-logins/cred-full-0001/revoke",
+          ])
+        );
         // An input the workflow does not declare: GitHub's 422, and no wait on the login only the
         // run would have approved.
         expect({ verdicts: verdictsOf(refused.stdout), stdout: refused.stdout }).toMatchObject({
