@@ -724,22 +724,19 @@ export async function checkLayout(
   const { inFlight } = requests;
   await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + 60_000));
   const address = route.path(seed);
-  // Removing the mark keeps the very same document/body state but does not open its drawer.
-  const bodyAddress =
-    route.documentComments === true ? address.replace(/\?mark=[^&#]*/, "") : address;
   const failures: LayoutFailure[] = [];
   const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
   const widthsAt2560 = new Map<LayoutState | undefined, WidthReading>();
   // Set before each navigation is attempted, so a load whose ready wait fails still drains.
   let documentNeedsDrain = false;
-  const load = async (width: number, bodyOnly: boolean, body?: number) => {
+  const load = async (width: number, body?: number) => {
     await page.mouse.move(0, 0);
     await nextBodyInput(page, body);
     await page.setViewportSize({ height: HEIGHT, width });
     // One drain covers reads the left document started before and after this resize.
     if (documentNeedsDrain) await drainLayoutRequests(inFlight);
     documentNeedsDrain = true;
-    await loadSettled(page, route, bodyOnly ? bodyAddress : address, requests);
+    await loadSettled(page, route, address, requests);
     await waitForLayoutFonts(page);
   };
   const unmodified = async (place: ReadingPlace, state?: LayoutState) => {
@@ -792,7 +789,8 @@ export async function checkLayout(
     };
     try {
       if (read.kind === "route") {
-        await load(read.width, false);
+        await load(read.width);
+        await route.open?.(page, seed);
         await state?.act(page, seed);
         await waitForRouteSettled(page, route, requests);
         if (route.newIssuePage === true) await settleForComparison(page, inFlight);
@@ -813,7 +811,7 @@ export async function checkLayout(
         }
         continue;
       }
-      await load(read.width, true, read.body);
+      await load(read.width, read.body);
       await state?.act(page, seed);
       await settleForComparison(page, inFlight);
       const candidate = await readBodyInput(page, read.width, read.body);
@@ -857,7 +855,7 @@ export async function checkLayout(
       expect(Number.isInteger(body), "the live measured B must be an exact viewport input").toBe(
         true
       );
-      await load(body, true, read.body === undefined ? undefined : body);
+      await load(body, read.body === undefined ? undefined : body);
       await state?.act(page, seed);
       await settleForComparison(page, inFlight);
       const reference = await readBodyInput(page, body, read.body === undefined ? undefined : body);

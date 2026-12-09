@@ -15,6 +15,7 @@ import { type BrowserContext, expect, type Locator, type Page } from "@playwrigh
 
 import type { RecordResponse } from "../web/src/api/types";
 import type { Preset } from "../web/src/features/issue-page/page-words";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { expectTimeout } from "./expect-timeout";
@@ -22,6 +23,7 @@ import { openDisplayMenu } from "./filters";
 import { showPhoneOptions } from "./inbox-filter";
 import { openIssueDetails } from "./issue-details";
 import { marginResizeHandle, marginShell } from "./issue-page";
+import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { hasReadingPane } from "./reading-pane";
@@ -166,6 +168,9 @@ export interface LayoutRoute {
   readonly prepare?: (context: BrowserContext) => Promise<void>;
   /** Browser answers or init scripts installed before the first load, after replay routes. */
   readonly setup?: (page: Page) => Promise<void>;
+  /** The reader's way to the route's own surface after each fresh load of `path`, before any
+   *  reader state: an act the page offers, never a write. Pair loads stay on `path` alone. */
+  readonly open?: (page: Page, seed: LayoutSeed) => Promise<void>;
   /** Extra samples for this route, read in order with the common widths. */
   readonly extraWidths?: readonly number[];
   readonly newIssuePage?: boolean;
@@ -449,6 +454,31 @@ async function expectClassicScrollbar(page: Page): Promise<void> {
   expect(clientWidth, "the resize reading requires a classic page scrollbar").toBeLessThan(
     innerWidth
   );
+}
+
+/** The requirement block of the review seed's requirements document that the preservation
+ *  route's first anchored thread quotes (`e2e/review-seed.ts`, `REQUIREMENTS`). */
+export const ANCHORED_BLOCK = "r1";
+
+/** Opens the anchored block's row for editing, the one way this source draws a document on the
+ *  new issue page (`StagedDocument`), and answers that drawn document. It waits for the page's
+ *  own opening to land first, since that opening moves the focus (`expectOpeningLanded`), then
+ *  puts the focus on the row and presses Enter, which edits it and writes nothing. */
+export async function openAnchoredBlock(page: Page, seed: LayoutSeed): Promise<Locator> {
+  await expectOpeningLanded(page);
+  const row = await focusRow(page, blockNodeId(seed.issueArtifactSlug, ANCHORED_BLOCK));
+  await page.keyboard.press("Enter");
+  const drawn = row.locator("[data-editor-box] [data-document-drawn]");
+  await expect(drawn, "Enter draws the anchored block's document").toBeVisible(STATE_WAIT);
+  return drawn;
+}
+
+/** Presses the first anchored thread's mark in that drawn document, as a reader does, which
+ *  opens the retained comment drawer (a modal sheet through 761 px) with the document's cards. */
+async function openAnchoredComment(page: Page, seed: LayoutSeed): Promise<void> {
+  const drawn = await openAnchoredBlock(page, seed);
+  await drawn.locator(`[data-id=${JSON.stringify(seed.documentMark)}]`).first().click(STATE_WAIT);
+  await expect(marginShell(page), "the mark opens the comment drawer").toBeVisible(STATE_WAIT);
 }
 
 async function dragDetailsWide(page: Page): Promise<void> {
@@ -874,6 +904,53 @@ const outlineViews: readonly {
   { name: "issue-threads-new", view: "threads", drawn: "[data-thread-record]" },
 ];
 
+/** What the new issue page has drawn once its issue's read answered and its header settled, with
+ *  `drawn` the stage's own mark. The page's root draws in its first frame, saying "Loading
+ *  issue…"; the column and the title are drawn once its read of the issue answered
+ *  (`e2e/issue-page.ts`'s `gotoIssue`). */
+function outlineReady(page: Page, drawn: string): readonly Locator[] {
+  return [
+    page.getByTestId("issue-column"),
+    page.locator(drawn),
+    // The stress issue's whole title, and its labels: one of them drawn, or - where the page
+    // folds every one of them by width under INFRA-1196's R13, as at 360 px - its count of all
+    // thirteen. From 761 to 1279 px the labels stand in the sidebar the page folds to one line
+    // of its group names (the design's 11.2), so there the line the issue's read drew is what
+    // the page shows of them. A controlled equal-B input hides the sidebar slot in its own
+    // style (`installBodyProof`), so there the body row that holds the input's allocation
+    // stands for the labels, once its hidden sidebar holds them drawn.
+    page
+      .locator("[data-issue-page]")
+      .getByRole("heading", { exact: true, level: 1, name: STRESS_TITLE }),
+    page
+      .locator("[data-issue-page]")
+      .getByText(STRESS_LABEL_TEXT)
+      .filter({ visible: true })
+      .or(
+        page
+          .locator("[data-issue-page]")
+          .getByRole("button", { exact: true, name: `+${STRESS_LABELS.length} labels` })
+      )
+      .or(page.locator("[data-issue-page] [data-sidebar-fold] > button[aria-controls]"))
+      .or(
+        page
+          .locator("[data-issue-page] [data-issue-body-row]")
+          .filter({ has: page.locator("[data-layout-proof-allocation]") })
+          .filter({
+            has: page.locator("[data-issue-sidebar-slot]").getByText(STRESS_LABEL_TEXT),
+          })
+      )
+      .first(),
+    // The header's count of what waits on the reader: the stress issue gives alice one item,
+    // a decision, which `useWaitingItems` draws only once the decisions document's comments
+    // answer, a read the page sends after the issue and its decisions answered. Until then the
+    // header's first line is one control short, and a reading in that time reads a header
+    // still filling: CI run 47478728527 read the labels' box 10 px wide at 761 px while the
+    // count came in, before the labels' fit could read the line again.
+    page.locator("[data-issue-page]").getByTestId("issue-whose-turn"),
+  ];
+}
+
 export const layoutRoutes: readonly LayoutRoute[] = [
   ...reviewed,
   ...outlineViews.map(({ name, view, drawn, states }): LayoutRoute => {
@@ -900,48 +977,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
           );
         }
       },
-      // The page's root draws in its first frame, saying "Loading issue…"; the column and the
-      // title are drawn once its read of the issue answered (`e2e/issue-page.ts`'s `gotoIssue`).
-      ready: (page) => [
-        page.getByTestId("issue-column"),
-        page.locator(drawn),
-        // The stress issue's whole title, and its labels: one of them drawn, or - where the page
-        // folds every one of them by width under INFRA-1196's R13, as at 360 px - its count of all
-        // thirteen. From 761 to 1279 px the labels stand in the sidebar the page folds to one line
-        // of its group names (the design's 11.2), so there the line the issue's read drew is what
-        // the page shows of them. A controlled equal-B input hides the sidebar slot in its own
-        // style (`installBodyProof`), so there the body row that holds the input's allocation
-        // stands for the labels, once its hidden sidebar holds them drawn.
-        page
-          .locator("[data-issue-page]")
-          .getByRole("heading", { exact: true, level: 1, name: STRESS_TITLE }),
-        page
-          .locator("[data-issue-page]")
-          .getByText(STRESS_LABEL_TEXT)
-          .filter({ visible: true })
-          .or(
-            page
-              .locator("[data-issue-page]")
-              .getByRole("button", { exact: true, name: `+${STRESS_LABELS.length} labels` })
-          )
-          .or(page.locator("[data-issue-page] [data-sidebar-fold] > button[aria-controls]"))
-          .or(
-            page
-              .locator("[data-issue-page] [data-issue-body-row]")
-              .filter({ has: page.locator("[data-layout-proof-allocation]") })
-              .filter({
-                has: page.locator("[data-issue-sidebar-slot]").getByText(STRESS_LABEL_TEXT),
-              })
-          )
-          .first(),
-        // The header's count of what waits on the reader: the stress issue gives alice one item,
-        // a decision, which `useWaitingItems` draws only once the decisions document's comments
-        // answer, a read the page sends after the issue and its decisions answered. Until then the
-        // header's first line is one control short, and a reading in that time reads a header
-        // still filling: CI run 47478728527 read the labels' box 10 px wide at 761 px while the
-        // count came in, before the labels' fit could read the line again.
-        page.locator("[data-issue-page]").getByTestId("issue-whose-turn"),
-      ],
+      ready: (page) => outlineReady(page, drawn),
       states: [
         {
           act: sidebarGroupsDrawn,
@@ -958,8 +994,11 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     documentComments: true,
     extraWidths: ISSUE_PAGE_WIDTHS,
     bodyStates: [bodyState],
-    path: (seed) =>
-      `/issues/${seed.issue}/artifacts/${seed.issueArtifactSlug}?mark=${seed.documentComment}`,
+    // This source mounts a document on the new page only for a block row a reader edits
+    // (`StagedDocument`, `IssuePresetPanels.tsx`): an address that names a document draws the
+    // outline (`slots/stage.tsx`), and the drawer draws its cards only beside a drawn document.
+    // So the route loads the Conversation and `open` edits the anchored block, as a reader does.
+    path: (seed) => `/issues/${seed.issue}/conversation`,
     pattern: "/issues/:key/*",
     prepare: async (context) => {
       await withIssuePage(context, "alice");
@@ -968,7 +1007,8 @@ export const layoutRoutes: readonly LayoutRoute[] = [
         userPreferenceStorageKey("alice", "shell.margin-width")
       );
     },
-    ready: (page) => [page.getByTestId("issue-column"), page.locator("[data-document-drawn]")],
+    ready: (page) => outlineReady(page, "[data-issue-body]"),
+    open: openAnchoredComment,
     states: documentResizeStates,
   },
   {
