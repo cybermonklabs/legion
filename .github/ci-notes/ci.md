@@ -735,7 +735,11 @@ the pmdoc differential builds no base revision and runs the gates that read the 
 the migration check loads the head's sets and compares none;
 the image package check gives rule 10 no recipe base, so a pin behind the recipe is refused;
 and the registry check's `TestRegistryMoves` skips, naming the missing base, while its fixture tests run.
-A check that fails still fails the run beside ShellCheck's incomplete result, which Bazel counts as a passed target: Bazel's test result has no incomplete state, so the INCOMPLETE line in the target's log is where that result lives.
+Bazel's test result has only pass and fail, so ShellCheck's target passes and carries its incomplete result beside its exit status: under Bazel the check also writes its INCOMPLETE line into a `*.part` file of `TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR`, which Bazel joins into the test's `test.outputs_manifest/ANNOTATIONS`, and the build events name.
+`bazel-shards run` reads, after each group's collection and whatever its status, the incomplete marker of every target of the group that wrote one, from no list of targets, and prints each incomplete target with its reason.
+It ranks a failure, then an incomplete result, then a pass: it exits 1 where a group's command or collection failed, else 3 where a target is incomplete, else 0 (the run section of `tools/bazelci/cmd/bazel-shards/main.go`).
+So a check that fails still fails the run beside ShellCheck's incomplete result, and a run whose one gap is ShellCheck exits 3, which is no pass.
+A CI plan always has a base, so no CI run reaches the incomplete state.
 
 ## The commit main pointed at before the push the bypass check read
 

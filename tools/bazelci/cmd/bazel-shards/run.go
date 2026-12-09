@@ -23,6 +23,26 @@ import (
 // root of the checkout.
 const previousBuildPin = "packages/envoy/scripts/dispatch-previous-build-commit.txt"
 
+// A target marks itself incomplete in its test annotations: Bazel's test result has only pass and
+// fail, so the result travels beside the exit status. Each *.part file a test writes into
+// TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR, Bazel's test-setup.sh joins into the test's
+// test.outputs_manifest/ANNOTATIONS, which the TestResult's testActionOutput names
+// annotationsOutput (Bazel 8.9.0's TestFileNameConstants). A line of it that starts with
+// incompleteMarker marks the target incomplete, the rest of the line its reason.
+const (
+	annotationsOutput = "test.outputs_manifest__ANNOTATIONS"
+	incompleteMarker  = "INCOMPLETE:"
+)
+
+// statusIncomplete is run's status where no group's command or collection failed and a target
+// marked itself incomplete: neither a failure (1) nor a pass (0).
+const statusIncomplete = 3
+
+// incompleteTarget is a target that marked itself incomplete in a group, with its reason.
+type incompleteTarget struct {
+	configuration, label, reason string
+}
+
 func runRun(args []string, stdout, stderr io.Writer) (status int) {
 	flags := flag.NewFlagSet("bazel-shards run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -108,6 +128,7 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 		}()
 	}
 	var failed []string
+	var incomplete []incompleteTarget
 	for _, g := range e.Groups {
 		before := len(failed)
 		token := g.Configuration + "-0000"
@@ -152,7 +173,7 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 		}
 		// Collect before the next configuration can replace Bazel's output files. A failed
 		// test still has a complete invocation and must reach the uploader.
-		_, err = bep.Bundle(bep.BundleInput{
+		m, err := bep.Bundle(bep.BundleInput{
 			BEP: filepath.Join(dir, "bep.json"), ExecLog: filepath.Join(dir, "execution-log.binpb.zst"),
 			DiskCache: diskCacheDir,
 			Scope:     scope,
@@ -164,6 +185,16 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 				Architecture: architecture, Command: g.Command,
 			},
 		})
+		if m != nil {
+			// The results are whole, a failed command's too, even where the cache collection
+			// failed: read the markers of every target of the group.
+			found, markerErr := incompleteTargets(g.Configuration, filepath.Join(resultsDir, token), m)
+			err = errors.Join(err, markerErr)
+			for _, t := range found {
+				fmt.Fprintf(stdout, "bazel-shards: %s: %s is incomplete: %s\n", t.configuration, t.label, t.reason)
+			}
+			incomplete = append(incomplete, found...)
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "::error::bazel-shards run: collect %s: %v\n", g.Configuration, err)
 			if len(failed) == before {
@@ -178,8 +209,50 @@ func runRun(args []string, stdout, stderr io.Writer) (status int) {
 			*job, e.Entry, len(failed), len(e.Groups), strings.Join(failed, ", "))
 		return 1
 	}
+	if len(incomplete) > 0 {
+		fmt.Fprintf(stdout, "bazel-shards: %s %s: none of its %d configuration groups failed, and %d of its targets are incomplete, so it did not pass\n",
+			*job, e.Entry, len(e.Groups), len(incomplete))
+		return statusIncomplete
+	}
 	fmt.Fprintf(stdout, "bazel-shards: %s %s: each of its %d configuration groups passed\n", *job, e.Entry, len(e.Groups))
 	return 0
+}
+
+// incompleteTargets reads the incomplete markers of the configuration's invocation that Bundle
+// collected into results with the manifest m: each line that starts with incompleteMarker in each
+// annotations report a TestResult names, whatever the result's status, once for each target and
+// reason. A result that names no annotations has no marker. An annotations report it cannot read,
+// or whose copy is no file, is an error, and it reads the others.
+func incompleteTargets(configuration, results string, m *bep.Manifest) ([]incompleteTarget, error) {
+	var found []incompleteTarget
+	var errs []error
+	for _, rr := range m.Results {
+		for _, rep := range rr.Reports {
+			if rep.Reference.Name != annotationsOutput {
+				continue
+			}
+			if rep.SymlinkTarget != "" || len(rep.Members) > 0 {
+				errs = append(errs, fmt.Errorf("%s: the copy %s of its annotations is no file", rr.Result.Label, rep.Path))
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(results, filepath.FromSlash(rep.Path)))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: its annotations: %w", rr.Result.Label, err))
+				continue
+			}
+			for line := range bytes.Lines(data) {
+				reason, ok := bytes.CutPrefix(bytes.TrimSuffix(line, []byte{'\n'}), []byte(incompleteMarker))
+				if !ok {
+					continue
+				}
+				t := incompleteTarget{configuration: configuration, label: rr.Result.Label, reason: string(bytes.TrimSpace(reason))}
+				if !slices.Contains(found, t) {
+					found = append(found, t)
+				}
+			}
+		}
+	}
+	return found, errors.Join(errs...)
 }
 
 // commandEnvironment is the environment of each command of a group: the job's, with the plan's

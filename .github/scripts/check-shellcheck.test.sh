@@ -3,7 +3,10 @@
 # edits and fails on a finding; with the no-base fact of a local plan (CI_COMPARISON_KIND=none)
 # and no base, it reads no file, fetches nothing, prints an INCOMPLETE line and no pass, and exits
 # 0, while a class census that fails still fails; the fact beside a base, or of another value, is
-# refused, and so is a run that names neither.
+# refused, and so is a run that names neither. Given Bazel's
+# TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR, the no-base run alone writes its incomplete marker
+# there, the INCOMPLETE line in a *.part file, and a failing census or a run with a base writes
+# none.
 #
 # Each case builds a miniature repository whose .gitattributes classes *.sh as shell, with the
 # real script linked in, untracked, and an origin that does not exist, so any fetch would fail the
@@ -18,7 +21,9 @@ shopt -s inherit_errexit
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
-unset CI_COMPARISON_KIND CI_BASE_SHA BAZEL_PINS
+# The harness's own annotations directory, where Bazel runs it, is no case's: each case that means
+# one gives its own.
+unset CI_COMPARISON_KIND CI_BASE_SHA BAZEL_PINS TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=shellcheck-test GIT_AUTHOR_EMAIL=shellcheck-test@example.invalid
 export GIT_COMMITTER_NAME=shellcheck-test GIT_COMMITTER_EMAIL=shellcheck-test@example.invalid
@@ -50,10 +55,10 @@ SH
 chmod +x "$work/bin/shellcheck"
 export PATH="$work/bin:$PATH"
 
-# repository <name> [<attributes>]: a repository whose base commit, tagged base, holds
-# .gitattributes (`*.sh quality-class=shell` where none is given) and one clean shell file, with
-# the real script linked in under .github/scripts, untracked, and an origin that does not exist.
-# Echoes its root.
+# repository <name> [<attributes>]: a repository whose base commit, tagged base, holds one clean
+# shell file and a .gitattributes whose one line is <attributes>, or `*.sh quality-class=shell`
+# where none is given, with the real script linked in under .github/scripts, untracked, and an
+# origin that does not exist. Echoes its root.
 repository() {
   local root="$work/$1"
   git init -q -b main "$root"
@@ -103,6 +108,13 @@ run_check() {
   fi
 }
 
+# annotations <name>: an empty directory for a case's TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR, as
+# Bazel makes one for each test. Echoes its path.
+annotations() {
+  mkdir "$work/annotations-$1"
+  echo "$work/annotations-$1"
+}
+
 echo "case: with a base, a change that adds a shell file with a finding fails"
 root=$(repository finding)
 change "$root" planted.sh FINDING
@@ -122,7 +134,7 @@ echo "case: no base, the same change with a finding: INCOMPLETE, no file read, n
 root=$(repository no-base)
 change "$root" planted.sh FINDING
 run_check "$root" CI_COMPARISON_KIND=none
-check "it exits 0, leaving the verdict to the run's other checks" "$(is "$status" 0)"
+check "it exits 0: Bazel's test result has only pass and fail" "$(is "$status" 0)"
 check "it reports an incomplete result" "$(contains "$out" '^INCOMPLETE: ')"
 check "the incomplete result names the no-base fact" "$(contains "$out" '^INCOMPLETE: .*CI_COMPARISON_KIND=none')"
 check "the stand-in read no file" "$(is "$read" '')"
@@ -135,6 +147,41 @@ run_check "$root" CI_COMPARISON_KIND=none
 check "it exits 1" "$(is "$status" 1)"
 check "it names .gitattributes" "$(contains "$out" '^::error file=.gitattributes::')"
 check "it reports no incomplete result" "$(is "$(contains "$out" '^INCOMPLETE:')" false)"
+
+echo "case: no base, under Bazel: the incomplete marker in the test's annotations names the missing base"
+root=$(repository no-base-marker)
+change "$root" planted.sh FINDING
+dir=$(annotations no-base)
+run_check "$root" CI_COMPARISON_KIND=none "TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR=$dir"
+marker=$(find "$dir" -type f -name '*.part' -exec cat {} +)
+check "it exits 0" "$(is "$status" 0)"
+check "it writes a marker that starts INCOMPLETE:" "$(contains "$marker" '^INCOMPLETE: ')"
+check "the marker names the no-base fact" "$(contains "$marker" '^INCOMPLETE: .*CI_COMPARISON_KIND=none')"
+check "the marker is the incomplete line it prints" "$(is "$marker" "$(grep '^INCOMPLETE:' <<<"$out")")"
+check "it writes nothing there but *.part files" "$(is "$(find "$dir" -mindepth 1 ! -name '*.part')" '')"
+check "the stand-in read no file" "$(is "$read" '')"
+
+echo "case: no base, under Bazel, a class census that fails still fails and writes no marker"
+root=$(repository no-base-census-marker '*.bash quality-class=shell')
+dir=$(annotations no-base-census)
+run_check "$root" CI_COMPARISON_KIND=none "TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR=$dir"
+check "it exits 1" "$(is "$status" 1)"
+check "it writes no marker" "$(is "$(find "$dir" -mindepth 1)" '')"
+
+echo "case: with a base, under Bazel, a passing and a failing change write no marker"
+for text in fine FINDING; do
+  root=$(repository "base-marker-$text")
+  change "$root" changed.sh "$text"
+  dir=$(annotations "base-$text")
+  run_check "$root" "TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR=$dir" -- base
+  if [ "$text" = fine ]; then
+    check "fine: it exits 0" "$(is "$status" 0)"
+  else
+    check "FINDING: it does not exit 0" "$(is "$(is "$status" 0)" false)"
+  fi
+  check "$text: the stand-in read the changed file" "$(is "$read" changed.sh)"
+  check "$text: it writes no marker" "$(is "$(find "$dir" -mindepth 1)" '')"
+done
 
 echo "case: the no-base fact beside a base, and the fact of another value, exit 2 and read nothing"
 root=$(repository refusals)

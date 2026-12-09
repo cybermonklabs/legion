@@ -1665,8 +1665,10 @@ step_test(
 # follows the base, with the pinned ShellCheck first on its PATH. It fetches the base from origin
 # where the checkout lacks it. In a plan with no base the configuration passes
 # CI_COMPARISON_KIND=none in place of CI_BASE_SHA, and the command passes the script no base: it
-# reports an INCOMPLETE result naming the missing base, never a pass. The command reads both
-# variables itself, since checkout.sh refuses a ${NAME} argument whose variable is unset.
+# reports an INCOMPLETE result naming the missing base, never a pass, and writes the same line as
+# its incomplete marker into the test's annotations (TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR), which
+# bazel-shards run reads to rank the run incomplete. The command reads both variables itself, since
+# checkout.sh refuses a ${NAME} argument whose variable is unset.
 step_test(
     name = "shellcheck_check",
     command = [

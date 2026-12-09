@@ -20,9 +20,15 @@
 # with no base, which //.github/scripts:shellcheck_check passes in place of the base. With no base
 # the files the change adds or edits are unknown, and reading the whole class instead would be
 # another scope. So the check fetches nothing and reads no file: once the class census passes, it
-# prints a line that starts `INCOMPLETE:` and names the missing base, prints no pass, and exits
-# 0, so the run's other checks decide its verdict. A census that fails still fails, before any
-# incomplete line. CI_COMPARISON_KIND of another value, or the fact beside a base argument, exits 2.
+# prints a line that starts `INCOMPLETE:` and names the missing base, prints no pass, and exits 0.
+# Bazel's test result has only pass and fail, so the target passes, and under Bazel the check also
+# writes that line, its incomplete marker, into a *.part file of
+# TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR, the test's annotations: `bazel-shards run` reads it and
+# ranks the run incomplete, below another check's failure and above a pass (the run section of
+# tools/bazelci/cmd/bazel-shards/main.go). Outside Bazel the variable is unset, and the check
+# writes no marker; no other path writes one. A census that fails still fails, before any
+# incomplete line or marker. CI_COMPARISON_KIND of another value, or the fact beside a base
+# argument, exits 2.
 #
 # One ShellCheck process per file: one process holds the memory of every file it read, and the
 # largest shell files take gigabytes alone. So a file of 400 KiB or more runs alone, one after
@@ -53,7 +59,11 @@ fi
 [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] ||
   { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 1; }
 if [ -z "$base" ]; then
-  echo "INCOMPLETE: ShellCheck read no file: this run has no base (CI_COMPARISON_KIND=none), so the shell-class files the change adds or edits are unknown"
+  incomplete="INCOMPLETE: ShellCheck read no file: this run has no base (CI_COMPARISON_KIND=none), so the shell-class files the change adds or edits are unknown"
+  echo "$incomplete"
+  if [ -n "${TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR:-}" ]; then
+    printf '%s\n' "$incomplete" > "$TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR/check-shellcheck-incomplete.part"
+  fi
   exit 0
 fi
 
