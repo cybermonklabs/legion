@@ -115,23 +115,7 @@ jobs:
       # Quint uses the Apalache server that answers on localhost:8822 and starts one of its own only
       # where none does, so every transpile of this job shares this one.
       - name: Start the pinned Apalache server
-        run: &apalache-server |
-          missing=()
-          for setting in QUINT_HOME APALACHE_VERSION; do [[ -n ${!setting-} ]] || missing+=("$setting"); done
-          [[ ${#missing[@]} -gt 0 || -x $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc ]] ||
-            missing=("an executable $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc")
-          if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "::error::the Apalache server cannot start: the environment lacks ${missing[*]}; export what '.github/actions/install-model-tools/install.sh --java <tools dir>' prints (tests/models/README.md, \"Run a model\")"
-            exit 1
-          fi
-          (cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
-          for _ in $(seq 120); do
-            if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/apalache-server.log"
-          echo "::error::the Apalache server did not answer on localhost:8822 within 120 s"
-          exit 1
+        run: &apalache-server '"$GITHUB_WORKSPACE/.github/scripts/start-apalache-server.sh"'
       # Each Quint check is one call of .github/scripts/quint-check.sh from the model's directory, whose
       # header says what each kind runs and passes on.
       - id: check-fixture-model-typechecks
@@ -347,11 +331,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The plan-workflow model's fast check (tests/models/plan-workflow/README.md, "Run it") is this job's three legs and
-  # the eight jobs after it, each a check run of its own whose checker steps have five minutes. All nine run for the
-  # one caller, and each check's declaration names the job that holds its step, so a job lists its own checks alone.
-  # A check step runs after a failed check too, and only once its job's tools are installed: one that could not run
-  # reads skipped.
   # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow:
     if: inputs.job == 'model-plan-workflow'
@@ -499,7 +478,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # workflow_test.qnt has a job of its own: with the checks leg's steps it would take more than five minutes.
   # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow-tests:
     if: inputs.job == 'model-plan-workflow'
@@ -529,7 +507,6 @@ jobs:
       - *fast-results
       - *fast-ci-ok
 
-  # The tests and planted faults of the root spec version 44's rules.
   # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow-composition-tests:
     if: inputs.job == 'model-plan-workflow'
@@ -560,9 +537,6 @@ jobs:
       - *fast-results
       - *fast-ci-ok
 
-  # The 24 witnesses, twelve a job: their ids share one prefix, which no leg of one job divides, and together they
-  # need more than one job's five minutes. Each step runs its witness's negation, which must break with a trace, with TLC where
-  # the simulator gives no verdict, so these two jobs install Java and start the Apalache server.
   # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow-witnesses-1:
     if: inputs.job == 'model-plan-workflow'
@@ -737,7 +711,6 @@ jobs:
       - *fast-results
       - *fast-ci-ok
 
-  # The 16 witnesses of root spec version 44, eight a job, as the 24 before them.
   # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow-witnesses-3:
     if: inputs.job == 'model-plan-workflow'
@@ -864,7 +837,6 @@ jobs:
       - *fast-results
       - *fast-ci-ok
 
-  # A separate checker for interruption recovery, defect notice and own-defect recovery keeps the existing witness groups unchanged.
   # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow-witnesses-5:
     if: inputs.job == 'model-plan-workflow'
@@ -903,8 +875,6 @@ jobs:
       - *fast-results
       - *fast-ci-ok
 
-  # Each fixture alone, from the main module gen/texts.ts writes for it, not a draw of plan_workflow.qnt's init. Its
-  # check ids are its steps' ids with the fixture appended (--suffix).
   # why: .github/ci-notes/ci.md#what-model-plan-workflow-runs
   model-plan-workflow-fixtures:
     if: inputs.job == 'model-plan-workflow'
@@ -1123,9 +1093,7 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: ${{ !startsWith(matrix.part, 'plan-workflow-simulator-') }}
-      # The part's text, shard and plan, off its name; its kind, empty where the install failed; the outcomes step's
-      # model id, leg and suffix (OUTCOMES_*); and plan-workflow's properties, reusing the fast run's HOLDS anchor.
-      # HOLDS is the 28 hold properties that every hold run checks, noLostWork among them.
+      # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
       - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
         name: Read the plan-workflow part's kind, text, shard, plan and properties
         env:
@@ -1136,21 +1104,7 @@ jobs:
           FAMILY_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
           CORPUS_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
           SIM_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
-        run: |
-          part=${PART#plan-workflow-} && kind=${part%%-*} && part=${part#*-}
-          case $kind in
-            shard) text=${part%-*} shard=${part##*-} && suffix=-$text-shard$shard ;;
-            corpus) text=${part##*-} plan=${part%-*} && suffix=-$(sed 's/-\([0-9]\)/\1/g' <<< "${plan,,}")-$text ;;
-            *) text=$part suffix=-$part ;;
-          esac
-          printf 'OUTCOMES_MODEL=plan-workflow\nOUTCOMES_LEG=plan-workflow-%s\nOUTCOMES_SUFFIX=%s\n' "$kind" "$suffix" >> "$GITHUB_ENV"
-          [[ $TOOLS == success ]] || kind=
-          printf 'KIND=%s\nTEXT=%s\nSHARD=%s\nPLAN=%s\nHOLDS=%s\n' "$kind" "$text" "${shard-}" "${plan-}" "$HOLDS" >> "$GITHUB_ENV"
-          if [[ $PART != plan-workflow-shard-* ]]; then
-            for keeps in DEEP_KEEPS FAMILY_KEEPS CORPUS_KEEPS SIM_KEEPS; do
-              value=$(jq -er --arg text "$text" '.[$text]' <<< "${!keeps}"); printf '%s=%s\n' "$keeps" "$value" >> "$GITHUB_ENV"
-            done
-          fi
+        run: .github/scripts/plan-workflow-deep-part.sh
       - if: env.KIND == 'shard'
         uses: ./.github/actions/setup-bun
       - id: write-shard

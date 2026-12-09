@@ -3511,9 +3511,10 @@ this job passes `--temporal`.
 
 .github/actions/install-model-tools installs Quint, its evaluator, the JRE and Apalache from their
 pinned rows, and puts Quint and the JRE's bin directory on PATH, since Apalache's server runs as the
-`java` PATH finds. A step before the checks starts the pinned `apalache-mc server` on
-localhost:8822, where Quint looks for one before it starts its own, so every transpile of the job
-shares it. Each TLC run takes one worker and a 2 GB heap, `--heap 2G --workers 1`, which the script
+`java` PATH finds. A step before the checks, .github/scripts/start-apalache-server.sh, starts the
+pinned `apalache-mc server` on localhost:8822, where Quint looks for one before it starts its own,
+so every transpile of the job shares it; each job and part that runs TLC starts it the same way.
+Each TLC run takes one worker and a 2 GB heap, `--heap 2G --workers 1`, which the script
 hands to TLC.
 
 The job runs in no legs. Its checks other than TLC took 7.3 s in a pod, where TLC does not run,
@@ -3562,6 +3563,7 @@ The job of the caller's own id has three legs, `checks`, `approved` and `gen`.
 `model-plan-workflow-fixtures` has one leg for each of fifteen fixtures.
 The other seven are `model-plan-workflow-tests`, `model-plan-workflow-composition-tests` and `model-plan-workflow-witnesses-1` to `model-plan-workflow-witnesses-5`, ordinary jobs with no matrix.
 GitHub names their check runs `model-plan-workflow / model-plan-workflow (<leg>)`, `model-plan-workflow / model-plan-workflow-fixtures (<fixture>)` and `model-plan-workflow / <job id>`.
+A check step runs after a failed check too, and only once its job's tools are installed: one that could not run reads skipped.
 The checks leg typechecks plan_workflow.qnt, deep.qnt, sim_deep.qnt, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt, every main module but the fixtures' own, and tests faults_test.qnt, faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.
 model-plan-workflow-tests tests workflow_test.qnt, which does not fit the checks leg's five minutes beside its other steps.
 model-plan-workflow-composition-tests tests v44_test.qnt and faults_v44_test.qnt, the fixed-action tests and the planted faults of the rules of root spec version 44, each at seed 0x6542 and one sample.
@@ -3572,7 +3574,7 @@ A successful conjunction certifies all listed properties within that run's bound
 A failed group does not certify the other properties.
 The approved leg uploads its traces as `trace-plan-workflow-approved-<attempt>`, the trace of a hold run that broke a property.
 The five witness jobs keep all 43 witness checks at the same simulator bounds, in the workflow's order: twelve each in the first two, didMerge to didNoticeFailed and didTakeHead to didLateDefect, eight each in the third and fourth, didCancellation to didChildBoundary and didReadyBeforeVerification to didTransfer, and didInterruptionRecovery, didDefectNotice and didOwnDefectRecovery in the fifth.
-The fifth job checks recovery through an owner's later version after a diagnosed and noticed external interruption, without adding work to the existing witness groups.
+The fifth job checks recovery through an owner's later version after a diagnosed and noticed external interruption, a role-reported defect's notice to the owner of its issue, and a noticed role defect's recovery through a repaired route, without adding work to the existing witness groups.
 Each witness check first runs in the simulator, then uses TLC fallback on the same invariant if the simulator gives `ok`.
 The fallback uses a 2G heap and one worker.
 Simulator `violation` with a trace of at least one state whose status is `violation`, or TLC exit 12, passes that check; a simulator `violation` with no trace, which Quint gives where the module's init admits no state, fails it with no TLC run, and so do simulator errors and every other TLC exit; a simulator `violation` with a trace of the status `ok`, which Quint gives where a later sample's init gives no state, is no verdict, as `ok` is, so TLC decides.
@@ -3737,6 +3739,9 @@ The outcomes step selects a fixture or airlock part's one check step through `--
 It selects a plan-workflow part's checker steps through OUTCOMES_LEG and OUTCOMES_SUFFIX, passed as `--leg` and `--suffix`.
 Every leg installs the Go that packages/envoy/go.mod
 names, since both steps build commands of it.
+A plan-workflow part's step after its install, .github/scripts/plan-workflow-deep-part.sh, reads the part's kind, text, shard and plan off its name.
+It writes them to the job's environment with OUTCOMES_MODEL, OUTCOMES_LEG and OUTCOMES_SUFFIX, HOLDS, the fast run's HOLDS anchor, and, for a part that is no shard, the keep lists of its text.
+It writes an empty kind where the install failed, so no checker step of the part runs, while the outcomes step still reads the part's leg and suffix.
 
 Each leg's timeout-minutes is its own, read off the part by name, since a matrix value beside the
 part would join the part in the check run's name: 15 for `fixture-simulate`, whose 200000 samples
