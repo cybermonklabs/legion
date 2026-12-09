@@ -6,6 +6,7 @@ body: |-
   bot group in effect at the attempt's start, including groups carried from earlier days.
   Differences give fixed reasons, including the bot's left-out code, without private issue
   details. Missing comparison facts are explicit rather than agreement.
+  Known membership requires a nonempty list whose entries each name a pull request and its head.
 time: 2026-12-08T02:01:34Z
 custom:
   Issue: merge-bot-shadow

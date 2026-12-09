@@ -357,6 +357,48 @@ func TestTheShadowOfADayWhoseEveryMembershipIsUnknownFailsIt(t *testing.T) {
 	}
 }
 
+func TestTheShadowDayRequiresNamedMemberHeads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		entries []mergebot.QueueEntry
+		known   bool
+	}{
+		{name: "control named head", entries: []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}, known: true},
+		{name: "empty membership", entries: []mergebot.QueueEntry{}},
+		{name: "unnamed entry", entries: []mergebot.QueueEntry{{Position: 1}}},
+		{name: "missing number", entries: []mergebot.QueueEntry{{Head: "h1", Position: 1}}},
+		{name: "missing head", entries: []mergebot.QueueEntry{{Number: 1, Position: 1}}},
+		{name: "partly unnamed membership", entries: []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}, {Position: 2}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			records := &shadowRecords{
+				groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 4, Mode: mergebot.ModePrint,
+					Members: []mergebot.Member{{Number: 1, Head: "h1"}}}},
+				reads: []mergebot.QueueRead{{Repo: shadowRepo, ReadAt: shadowAt(0, 59),
+					Groups: []mergebot.QueueGroup{{GroupSHA: "g1", Entries: row.entries}}}},
+			}
+			handler, _ := shadowServer(t, records, []shadowRun{{id: 101, sha: "g1", created: shadowAt(1, 0), conclusion: "success"}}, nil)
+			report := shadowOf(t, handler, "alice")
+			run := shadowRunOf(t, report, 101)
+			if run.Members == nil || len(run.Members) != len(row.entries) {
+				t.Fatalf("the queue read's entries must be retained: %+v", run.Members)
+			}
+			want := []string{}
+			if !row.known {
+				want = append(want, shadowMembershipsUnknown)
+			}
+			kinds := []string{}
+			for _, failure := range report.Failures {
+				kinds = append(kinds, failure.Kind)
+			}
+			if !slices.Equal(kinds, want) {
+				t.Fatalf("entries %+v: day failures %v, want %v", row.entries, kinds, want)
+			}
+		})
+	}
+}
+
 // Verification failures and incomplete coverage are separate, fixed-code answers.
 func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	t.Parallel()

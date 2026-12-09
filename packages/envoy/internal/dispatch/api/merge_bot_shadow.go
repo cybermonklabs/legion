@@ -419,7 +419,9 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 	nonempty := slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool { return len(group.Members) > 0 })
 	known, tested, failedCause := false, false, false
 	for _, run := range runs {
-		known = known || run.Members != nil
+		known = known || (len(run.Members) > 0 && !slices.ContainsFunc(run.Members, func(member mergeBotShadowMemberV2) bool {
+			return member.Number <= 0 || member.Head == ""
+		}))
 		switch run.BotVerdict {
 		case "lands", "leaves", "splits", "runs_again":
 			tested = true
