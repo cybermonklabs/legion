@@ -921,7 +921,9 @@ type IssueClaim struct {
 // claim now in force (nil on a release); Previous is the claim this one replaced or cleared,
 // so a takeover names whose work was taken and the outbox can tell that session. Reason is
 // "claimed", "takeover", "forced", "released", or "closed". Repo and ResolvedRepo are the
-// issue's, as on every issue event.
+// issue's, as on every issue event. Ancestors is the issue's parent chain, parent first up to
+// the root ([] for a root), read in the write's own transaction as IssueEventPayload's is, and
+// absent from an event written before it existed.
 type IssueClaimEventPayload struct {
 	Key          string      `json:"key"`
 	Status       string      `json:"status"`
@@ -930,6 +932,7 @@ type IssueClaimEventPayload struct {
 	Claim        *IssueClaim `json:"claim"`
 	Previous     *IssueClaim `json:"previous_claim,omitempty"`
 	Reason       string      `json:"reason"`
+	Ancestors    []string    `json:"ancestors,omitzero"`
 }
 
 // ProgressCount is done of total: the task items of a spec, or the direct children of an issue.
