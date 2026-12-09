@@ -27,6 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
+// write core, shows under the test hooks. This includes a PATCH, a status change's step
+// (status_change.go) and the parent status fix's write (parent_status_fix.go). The connection's own
+// name returns when the transaction ends.
+const IssuePatchApplicationName = "dispatch-issue-patch"
+
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
 // the statement's own moment, clock_timestamp(), and never below what the row already holds. A
 // write's transaction begins before it takes the issue's locks, and now() is that beginning, so
@@ -77,26 +83,24 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.patchIssueAs(w, r, input, nil)
+	s.answerIssueWrite(w, r, issueWriteCall{fields: input})
 }
 
-// patchIssueAs serves the plain issue PATCH of both versions through writeIssue; the status-change
-// form of PATCH /api/v2/issues/{key} goes to changeIssueStatusFrom. Only /api/v2 takes
-// design_gates alongside the other issue fields.
-func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input updateIssueInput, gates []issueDesignGate) {
-	writer, err := s.requestWriter(r, input.Actor)
+// answerIssueWrite serves one write of the issue the request's path names through writeIssue: it
+// resolves who writes from the request and the actor the call's fields name, writes, and answers
+// the issue with its advice, or the write's refusal. The plain PATCH of both versions and the
+// marked status write (POST /api/v2/issues/{key}/status-writes) answer through it, so the two
+// answer alike; the status-change form of PATCH /api/v2/issues/{key} goes to
+// changeIssueStatusFrom. Only /api/v2 takes design_gates alongside the other issue fields.
+func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
+	writer, err := s.requestWriter(r, call.fields.Actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	written, err := s.writeIssue(r.Context(), issueWriteCall{
-		writer:      writer,
-		key:         r.PathValue("key"),
-		fields:      input,
-		gates:       gates,
-		outliving:   outlivingTheClient(r),
-		adviceRoute: routeName(r.Context()),
-	})
+	call.writer, call.key = writer, r.PathValue("key")
+	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
+	written, err := s.writeIssue(r.Context(), call)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -127,6 +131,14 @@ type issueWriteCall struct {
 	// step is what the write of one step of a status change (status_change.go) or of R25's fix
 	// (parent_status_fix.go) carries beside the PATCH's fields, or nil for a PATCH.
 	step *issueWriteCallStep
+	// writeID is the UUID of a marked status write (POST /api/v2/issues/{key}/status-writes),
+	// which writeIssue stores on the write's own issue event (model.IssueEventPayload.WriteID) and
+	// on no other event it appends: not on the asks' events of a close or a reopen, nor on the
+	// parent's, nor on those of the issues under it. It records the UUID beside that event in
+	// event_write_ids (queueWriteID), whose key refuses a UUID an event already carries, on any
+	// issue: the write then answers 409 WRITE_ID_TAKEN and appends nothing (writeIDTaken). Empty
+	// for every other write.
+	writeID string
 }
 
 // issueWriteCallStep is what the write of one step of a status change (POST
@@ -400,6 +412,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if s.deps.TestHooksEnabled {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
+			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
+		}
+	}
 	// A close withdraws the issue's open asks and a reopen restores them, writing their blocks
 	// into the issue's documents, which reach their rooms through the ledger's commit. That
 	// document work runs before the patch's first write, holding no transaction id; its
@@ -656,8 +673,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	// The default assignee of the issue's project, for an assignee move that leaves one side
-	// holding nobody: a question on an issue nobody holds reaches its project's default, the
-	// chain's last step (askedOfPersonExpression), so that side of the move names the default
+	// holding nobody: a question with no explicit recipient on an unassigned issue reaches its
+	// project's default, the chain's last step (askedOfPersonExpression), so that side names the default
 	// rather than nobody (movedAssignees below). Without it, an issue nobody held gaining an
 	// assignee would name only the new one, and the default's open Inbox would keep a row the
 	// server no longer gives them. It is read here, under the issue's owner lock and before the
@@ -933,6 +950,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	payload.P0Role = p0Role
+	// The marked status write's UUID goes on this payload alone, which only the write's own issue
+	// event below carries: every other event the write appends builds a payload of its own.
+	payload.WriteID = call.writeID
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read
@@ -952,8 +972,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// unions in the people the assignee move moved (events.IssueLoginsOf). Any other move names
 	// only those people, which this transaction already knows. The Replies list leaves out an
 	// open ask on an open issue that waits on the reader (api/replies.go, myRepliesOwner), so
-	// moving the assignee takes the asks nobody has handed on out of one person's list and puts
-	// them into the other's; an ask somebody handed on waits on that person wherever its issue
+	// moving the assignee moves asks without an explicit recipient between the lists; an ask with
+	// an explicit recipient waits on that person wherever its issue
 	// goes, so the move leaves its row where it is.
 	var logins *events.Logins
 	if statusChanged || movedAssignees != nil {
@@ -1046,6 +1066,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	// A marked status write records its UUID beside that event, right after the event's insert,
+	// so a UUID an event already carries, on any issue, fails the write phase here and the
+	// transaction appends nothing (queueWriteID).
+	if call.writeID != "" {
+		if err := queueWriteID(ledger, call.writeID, key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
 		return nil
@@ -1054,7 +1082,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	appended = append(appended, event)
 	if previousClaim != nil {
-		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed"))
+		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1168,7 +1196,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		return issueWriteResult{}, err
+		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
 	// A change of closed_at reaches the document rooms of every process, this one's included, from

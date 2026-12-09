@@ -993,5 +993,12 @@ answer to the reread without judging it, since the store may hold the write or n
 to do next: after a `set`, run it again, since `secret show` reads no value; after a `delete`,
 `restore` or `retag`, read the secret with the `secret show` it names.
 
+On a local stack, a `set`, `delete`, `restore` or `retag` replaces the memory store's file whole,
+then syncs the file's directory and reads the file back. When that sync or that read fails, the
+file may already hold the write, so the form answers it as above: it says
+`the store's answer leaves open whether this write landed`, exits 1, asks the broker to reread
+the secret and says what to do next. A write that fails before it replaces the file wrote
+nothing, and its error does not say that the outcome is open.
+
 [Troubleshooting](/legion/broker/guides/troubleshooting/#managing-a-secret) lists the messages the
 `secret` forms print and what to do about each.
