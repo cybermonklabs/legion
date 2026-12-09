@@ -122,8 +122,8 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 }
 
 // searchBM25PostStands keeps out the search_items row of a comment or a message a delete has
-// marked, for each of the two kinds kinds asks for (kinds is the set left out): the deleted_at of
-// the post's own row, read by its primary key, must be null. A delete clears the post's body and
+// marked, for each of the two kinds kinds asks for (kinds is the set left out): the post's own
+// row, read by its primary key, must stand with no deleted_at. A delete clears the post's body and
 // stamps deleted_at in its own transaction and leaves the post's search_items row to the search
 // items worker, which rewrites it a tick after the delete commits, and the row stands after that
 // with the cleared body's empty vector. No search of the present answers or counts a deleted post
@@ -138,6 +138,20 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 //     comment and message arms join to the post's row and drop (searchBM25Legs), and the probe
 //     inside a ranked scan read a heap row for each candidate it passed, 6 to 27% of a read of
 //     `spec` on production's shape.
+//
+// A post whose row is gone, which the worker has not removed yet, is left out too, as the arms
+// leave it out. The probe asks whether the standing row's id is there (`is not null`), not
+// whether its deleted_at is missing (`is null`): Postgres has no statistics of a subquery's
+// value, and takes a test of it for null to hold for 0.5% of rows and a test for not null for
+// 99.5%. Asked as `is null`, the count of the keyword and meaning statements, which stops at
+// searchTotalCap matches, was estimated to keep under a quarter of the rows it keeps, and so to
+// read four times as far before it stops: on production's shape its estimated cost for `the
+// -spec` grew from 54k to 690k, past the 323k of the statement's generic plan, and a statement
+// pgx prepares (it keeps each one a connection runs) ran that generic plan from its sixth run on.
+// That plan's count reads the GIN index for the negation, 204,744 entries, so the keyword
+// statement of `the -spec` took 1.9 s at its median and 2.2 s at its slowest against 66 ms, past
+// the 1 s the fallback after a meaning statement's timeout leaves it, and 3.2 s at its median on
+// a machine loaded past 400, past the 3 s a hedge leaves it.
 //
 // The probe reads the post's row through the table's primary key. The index of deleted posts
 // (comments_deleted, messages_deleted), which the read at a cut probes, holds no heap fetch, but a
@@ -157,8 +171,8 @@ func searchBM25PostStands(kinds searchKinds) string {
 			continue
 		}
 		stands += `
-     and (s.kind <> ` + store.QuoteLiteral(searchIndexedKinds[post.kind]) + ` or (select post.deleted_at from ` + post.table + ` post
-            where post.id = ` + store.CanonicalUUID("s.id") + `) is null)`
+     and (s.kind <> ` + store.QuoteLiteral(searchIndexedKinds[post.kind]) + ` or (select post.id from ` + post.table + ` post
+            where post.id = ` + store.CanonicalUUID("s.id") + ` and post.deleted_at is null) is not null)`
 	}
 	return stands
 }

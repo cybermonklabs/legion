@@ -1,8 +1,16 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // A search of the present leaves out a comment or a message its delete has marked, at the read
@@ -64,6 +72,117 @@ func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *tes
 
 	drainSearchItems(t, ctx, database)
 	requireNoDeletedPost(t, handler, "after the search items worker rewrote their rows", queries, posts, before)
+}
+
+// searchPostProbeEstimateBound is the share of its rows the count's scan of search_items may be
+// estimated to keep with searchBM25PostStands' probes beside the same scan without them, which
+// TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs holds it to.
+const searchPostProbeEstimateBound = 0.9
+
+// The probe that leaves deleted posts out of the count (searchBM25PostStands) leaves the
+// planner's estimate of the rows the count's scan keeps as it is, within
+// searchPostProbeEstimateBound, on a table that is mostly comments. The count stops at
+// searchTotalCap matches, so a scan estimated to keep fewer rows is estimated to read further and
+// to cost more: asked as `(select post.deleted_at ...) is null`, which Postgres takes to hold for
+// 0.5% of rows, the keyword statement's custom plans of `the -spec` on production's shape were
+// estimated past its generic plan, and the statement pgx prepares ran that generic plan from its
+// sixth run on, its count reading the GIN index for the negation whole: 1.9 s at its median
+// against 66 ms. The control is that form of the probe, which the check fails.
+func TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	issue := createInteractionIssue(t, handler, "RPROBE", "Ledger survey", "")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (issue_key, author, body)
+		select $1, '{"kind":"user","id":"alice"}', 'A routine remark ' || n from generate_series(1, 400) n`, issue.Key); err != nil {
+		t.Fatalf("write the comments: %v", err)
+	}
+	drainSearchItems(t, ctx, database)
+	if _, err := database.Pool.Exec(ctx, `analyze search_items`); err != nil {
+		t.Fatalf("analyze search_items: %v", err)
+	}
+	parameters := searchParameters{text: "the -ferry", limit: searchDefaultLimit}
+	statement := parameters.kinds.statements().keyword
+	probe := searchBM25PostStands(parameters.kinds)
+	if !strings.Contains(statement, probe) {
+		t.Fatalf("the keyword statement holds no probe %s", probe)
+	}
+	asNull := strings.ReplaceAll(strings.ReplaceAll(probe, "(select post.id from", "(select post.deleted_at from"),
+		" and post.deleted_at is null) is not null)", ") is null)")
+	if asNull == probe {
+		t.Fatalf("the probe %s is not the form the control rewrites", probe)
+	}
+	without := countScanEstimate(t, ctx, database, parameters, strings.ReplaceAll(statement, probe, ""))
+	with := countScanEstimate(t, ctx, database, parameters, statement)
+	requireProbeKeepsEstimate(t, "the probe", with, without)
+	control := countScanEstimate(t, ctx, database, parameters, strings.ReplaceAll(statement, probe, asNull))
+	explaintest.RequireControlFails(t, "the probe asked as `is null`", "the control",
+		"a probe that leaves the count's estimate as it is from one that cuts it", nil,
+		func(tb testing.TB) { requireProbeKeepsEstimate(tb, "the probe asked as `is null`", control, without) })
+}
+
+// requireProbeKeepsEstimate fails tb where with, the rows the count's scan is estimated to keep
+// with a probe, is less than searchPostProbeEstimateBound of without, the scan's estimate with
+// none.
+func requireProbeKeepsEstimate(tb testing.TB, name string, with, without float64) {
+	tb.Helper()
+	tb.Logf("%s: the count's scan of search_items is estimated to keep %.0f rows, %.0f without a probe", name, with, without)
+	if with < searchPostProbeEstimateBound*without {
+		tb.Errorf("%s: the count's scan is estimated to keep %.0f rows; want at least %.0f%% of the %.0f it keeps without a probe",
+			name, with, 100*searchPostProbeEstimateBound, without)
+	}
+}
+
+// countScanEstimate is the planner's estimate of the rows the scan of search_items under the
+// counted CTE keeps, in the plan of statement, a keyword statement of the present, planned with the
+// values of parameters' search (pgx.QueryExecModeDescribeExec, an unnamed statement Postgres plans
+// with its values), from the bm25 read of parameters.
+func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, statement string) float64 {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
+	if err != nil {
+		t.Fatalf("run the bm25 read of %q: %v", parameters.text, err)
+	}
+	arguments := append([]any{pgx.QueryExecModeDescribeExec}, searchBM25StatementArguments(searchQueryArguments(parameters), read)...)
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain the keyword statement of %q: %v", parameters.text, err)
+	}
+	type node struct {
+		Relation string  `json:"Relation Name"`
+		Subplan  string  `json:"Subplan Name"`
+		Rows     float64 `json:"Plan Rows"`
+		Plans    []node  `json:"Plans"`
+	}
+	var root node
+	if err := json.Unmarshal(explaintest.OnePlan(t, raw), &root); err != nil {
+		t.Fatalf("read the keyword statement's plan: %v", err)
+	}
+	var find func(n node, counted bool) (float64, bool)
+	find = func(n node, counted bool) (float64, bool) {
+		counted = counted || n.Subplan == "CTE counted"
+		if counted && n.Relation == "search_items" {
+			return n.Rows, true
+		}
+		for _, child := range n.Plans {
+			if rows, found := find(child, counted); found {
+				return rows, true
+			}
+		}
+		return 0, false
+	}
+	rows, found := find(root, false)
+	if !found {
+		t.Fatalf("the keyword statement's plan of %q holds no scan of search_items under the counted CTE:\n%s",
+			parameters.text, explaintest.Outline(t, explaintest.OnePlan(t, raw)))
+	}
+	return rows
 }
 
 // requireNoDeletedPost fails t where a search of queries answers one of posts, kind to id, all of
