@@ -15,14 +15,13 @@ The `pi-legion` job's step "See whether a label-texts run kept go test events" r
 With no batch marked it gives `kept=false`, and the job keeps nothing.
 With a batch marked and no `$RUNNER_TEMP/go-test-events` directory it fails the step, naming each marked batch, since that batch meant to keep events and the job lost them.
 With a batch marked and the directory there it gives `kept=true`, and the job's check and upload run.
-go applies a GOFLAGS entry only to a command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it (go-cpu.test.sh's W12 holds this of go test, go run, go vet and go list).
-So that one line reaches every go test of those jobs, among them those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), those the store-form count runs (`packages/envoy/scripts/backend-count.sh`) and those the skip counter's own test runs (`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the pins of `.github/ci-gates/envoy-go.py` and the hashes `.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are.
+go applies a GOFLAGS entry only to a command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it.
+So that one line reaches every go test of those jobs, including those the skip counter runs (`packages/envoy/scripts/database-skips.sh`) and those the store-form count runs (`packages/envoy/scripts/backend-count.sh`), without changing their go test lines.
 The wrapper runs the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then exits as the binary did.
 Its header says what it passes on and what a row holds.
 
 Each job builds `pg-counters` from `packages/envoy/testdbcost/pgcounters` into `$RUNNER_TEMP/pg-counters` before its tests, in its step `Build pg-counters for <job>`.
 The wrapper runs the first of `$GO_CPU_PG_COUNTERS` and `$RUNNER_TEMP/pg-counters` that is an executable file.
-`database-skips.test.sh` sets `GO_CPU_PG_COUNTERS` to the job's copy where it is unset, because it hands each case a `RUNNER_TEMP` of its own.
 The wrapper reads a binary's servers only for a `.test` binary that runs its tests (its arguments hold no `-test.list`) and whose environment sets one or more of `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN` and `DISPATCH_BENCH_DATABASE_URL`.
 It gives `pg-counters` the names of the variables that are set, never their values.
 It reads once before it starts the binary and, where that reading read a server, once more after it reaps the binary.
@@ -54,11 +53,8 @@ Its figures describe the whole server between those readings, not the work one b
 It does not derive logical request counts by subtracting those coalesced counters.
 A statement with an unknown server remains a request-attribution gap, not an extra counter observation.
 
-`database-skips.test.sh` sets GOFLAGS itself at its call sites, each replacing the job's, so it puts the job's `-exec=` entry first in each of them and keeps `GO_CPU_DIR` at the job's directory.
-It writes each control case's events and `testdbcost` spans under `$RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/<case>/`.
-
 The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or which tests run.
-It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run, which `.github/scripts/go-cpu.test.sh` holds the wrapper to.
+It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run.
 It takes the value only whole, and only in a workflow's or a job's `env:`.
 It takes it only for the steps of a ci.yaml job whose gate reads the wrapper, so that a change to the wrapper selects the job it runs in.
 Each wrapped job's gate in `.github/ci-gates/` reads the wrapper and `pg-counters`, so a change to either selects the jobs that run it.
@@ -209,3 +205,202 @@ Zero-request inference applies only to jobs whose head metadata matches the supp
 A known non-user with a wrapper server observation can contribute zero logical requests without an open span, while still counting as an overlapping binary.
 An actual user missing recorder evidence, a missing wrapper row or an omitted `postgres` field remains unknown.
 Without a full-population input, the previous conservative behavior remains.
+
+## Captured CPU input provenance
+
+The following header is preserved verbatim from `.github/scripts/go_cpu_record.test.sh` (lines 1–190).
+Its case names and commands describe that source's captured and constructed inputs, not current checks or passing evidence.
+
+```bash
+#!/usr/bin/env bash
+# Tests for `go_cpu_record.py`, the reader of the envoy-go jobs' wall times over several runs of
+# one commit and of the factors that may account for their spread. `spread` refuses fewer than
+# five runs, runs of more than one commit and a run whose attempt is not 1; otherwise it prints,
+# for each counted job, its successful job-runs' n, min, median and max and the spread (max −
+# min) ÷ median, with the job ids of its min and its max, then each job-run's id, conclusion and
+# wall, `completed_at − started_at`, and exits 1 naming each job with fewer than five successful
+# job-runs. `factors` prints one row per job-run with the factors the jobs API, the job's log and
+# the CPU rows of its artifact give, UNKNOWN where they give none, and the decision rule's
+# statistics and verdict for each branch. `cpu` prints each Go job's CPU seconds by package from
+# the rows of its artifact, and holds the job's total to its log's `go-cpu job:` line; `coverage`
+# holds each package a Go job's events show running a test binary to having a row. `rule` runs
+# the decision rule over a table given as a file, and `postgres-packages` splits the package
+# directories under a root into those whose tests use Postgres and the others.
+# `cpu --by-invocation` matches each binary's row to its test invocation; `gain` compares
+# job and invocation walls with a reference. `roundtrips` matches those invocations to Postgres
+# timing and checks the delay controls. `kept` compares Go executions and shell verdicts across
+# runs, and `bars` checks the time limits for packages and leaf tests.
+#
+# The reader reads GitHub only through gh. Here gh is a stand-in on PATH that answers `gh api`
+# from fixture files by the URL's path and query, and `gh run download <run> -R
+# cybermonklabs/legion -n <name> -D <dir>` by copying the fixture artifact of that name into
+# <dir>, and logs each call. A log read without --allow-escape-sequences gets the refusal gh
+# itself prints for a job log, and a download of a name no fixture artifact has gets gh's `no
+# artifact matches any of the names or patterns provided` and exit 1 (both read from the real gh
+# 2.98.0); any call that is not one of the reader's four reads is refused with exit 1 and a
+# message, so an unexpected call fails the case that made it. Nothing here reaches the network.
+#
+# The fixtures under testdata/go-cpu/ were captured from runs of ci.yaml on 2026-11-28:
+#
+#   run-<id>.json
+#       gh api repos/cybermonklabs/legion/actions/runs/<id> | jq -c '{id, name, head_sha,
+#       head_branch, event, status, conclusion, run_attempt, created_at, run_started_at,
+#       updated_at}'
+#     for INFRA-5794's six runs 46040397906, 46040403701, 46040410283, 46040421210, 46040426159
+#     and 46040431439 (head 09bf0bc6aa0a, attempt 1); for run 46084080784, a merge-group run of
+#     main's 91e57a4886cb; and for run 46131638614, this pull request's first CI run (head
+#     3f0944fad455, attempt 1), whose Go jobs kept the first CPU record.
+#   jobs-<id>-p<n>.json
+#       gh api 'repos/cybermonklabs/legion/actions/runs/<id>/attempts/1/jobs?per_page=100&page=<n>'
+#       | jq -c '{total_count, jobs: [.jobs[] | {id, run_id, run_attempt, name, status,
+#       conclusion, created_at, started_at, completed_at, runner_name} + (if (.name |
+#       test("^envoy-go / |^envoy-go-checks / ")) then {steps: [.steps[]? | {name, number,
+#       status, conclusion, started_at, completed_at}]} else {steps: []} end)]}'
+#     For each of the six runs, the fixtures hold 111 jobs: 100 on page 1 and 11 on page 2.
+#     Run 46131638614's 68 jobs fit on one captured page.
+#     The stand-in serves the captured jobs 30 to a page, as the reader asks: four pages for
+#     each of the six runs and three for run 46131638614.
+#     The fixtures still hold `envoy-go / envoy-go`; the reader ignores it.
+#     Only the envoy-go lane's jobs keep their steps, to keep the fixtures small; every other job
+#     has an empty list. Run 46084080784's jobs are not kept: `spread` refuses its set before it
+#     reads any run's jobs.
+#   log-<job id>.excerpt.txt
+#       gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/<job id>/logs
+#       | tr -d '\033' | grep -E '^.{29}(go-cpu |Region: |Worker ID: |Version: |Image: |Cache hit
+#       for restore-key: |Cache restored from key: |Cache not found for input keys|Cache Size: )'
+#     (the grep's pattern is one line), the lines the reader parses, for job 140647302858, leg 2
+#     of run 46040397906 (Region centralus, a restore-key hit of the build cache), and for job
+#     140585658657, a probe job of another workflow's run (Region northcentralus), which restores
+#     no cache, so its excerpt holds the Set up job lines alone. Neither job printed a `go-cpu`
+#     line: both ran before the CPU record. And for six jobs of run 46131638614: leg 5
+#     (140938293835), leg 2 (140938293813), the skip counter (140938293829), alone (140938293806),
+#     race-impossible (140938293848), which go-cpu.test.sh's R4 reads, and envoy-go-checks
+#     (140938293854), which prints a runner and a usage line and no job line. The job line of each
+#     of the first four is rewritten by hand to the sums of the rows its artifact below keeps
+#     (binaries, nested, runs, user, sys, cpu and wall, added up as go-cpu-runner.py's job line
+#     adds them), so that a job's total in its log is that of its cut artifact; their real cpu= are
+#     138.39, 270.29, 13.59 and 84.10. Every other line is as captured.
+#   log-miss.hand-made.txt
+#     written by hand, not captured: the Set up job lines and the line actions/cache prints when
+#     it finds no entry for any of its keys, since neither captured job missed.
+#   go-test-events-<job id>/
+#       gh run download 46131638614 -R cybermonklabs/legion -n go-test-events-<job id> -D <dir>
+#     the artifacts of the same four Go jobs of run 46131638614, cut: cpu/runner/ whole but for
+#     sampler.pid, which the repository's .gitignore keeps out (*.pid) and nothing here reads, and
+#     of the rows in cpu/ those whose ids end in these pids, each class the job holds:
+#       leg 5          3113 (run) and the test rows of internal/pgmigrate (3560), loadtest (3620),
+#                      internal/pglisten (10448), internal/dispatch/asof (10675) and
+#                      internal/testpg/testdb (12085), whose tests use Postgres, and of
+#                      internal/testnats (3553), internal/cistore (3629), clitest (5951) and
+#                      internal/bus/kvrecords (11099), whose tests do not
+#       leg 2          3110 (run), the test row of cmd/cipher (3615) with its two nested rows
+#                      (24090 and 24174), the run's only nested rows, and that of
+#                      internal/cipher/api (3652)
+#       skip counter   9040 (list) and 7905 (outside), both of internal/dispatch/api, 2963 (run),
+#                      and the test rows of internal/cipher/api (3135 and 3574), cmd/cipher
+#                      (3134), cmd/dispatch-route-adopt (17229) and internal/dispatch/api (4523),
+#                      a control run of the database-skips harness, which keeps no events
+#       alone          3218 (run) and the test rows of cmd/cipher (3508), internal/cistore (4571),
+#                      internal/cipher/natscallout (6072) and internal/dispatch/docs (7153)
+#     Run 46131638614 kept no events, so beside cpu/ each holds the events of the same job of
+#     INFRA-6313's run 46131305951, whose jobs ran the same packages:
+#       gh run download 46131305951 -R cybermonklabs/legion -n go-test-events-<job id> -D <dir>
+#     for leg 5 (140937008585), leg 2 (140937008517), the skip counter (140937008472) and alone
+#     (140937008441), each file under its own name, cut to the packages of the rows kept: of each,
+#     its package-level events and those of the first two top-level tests it ran, with their
+#     subtests, but for the tests' outputs, which say nothing of the package and cite test files
+#     by line, which ci_citations.py refuses under .github/; and each build event of the package's
+#     test binary (alone's internal/dispatch/docs.test prints one and still runs). Leg 5's keeps
+#     internal/testpg, a package with no test files, too. Its hand-made-build-failed.jsonl is
+#     written by hand, not captured: internal/webhook failing to build, in the shapes go 1.27.3's
+#     `go test -json` printed for a package that failed to build here, since no captured run failed
+#     to build one; the file its compiler error names, handmade.go, is no file of the repository.
+#   lscpu-140585658657.txt, raw-runner-facts-140938293854.txt, cpu-stat-140938293848/
+#     read by go-cpu.test.sh alone, whose header says how each was captured.
+#
+# The stand-in serves the first excerpt as its own job's log, the second as the log of leg 2 of
+# run 46040403701 and the hand-made one as that of leg 2 of run 46040410283, so that one set of
+# runs holds all three, and answers every other job's log as gh answers a log GitHub does not
+# hold, `gh: Not Found (HTTP 404)`. It serves run 46131638614's excerpts as their own jobs' logs,
+# and its artifacts as their own; INFRA-5794's runs have none.
+#
+# The cases of `cpu` (P1-P4) and `coverage` (C1-C4) read run 46131638614 with its jobs page cut to
+# the four Go jobs whose artifacts are kept, so that every Go job it holds has one, and P2 reads
+# it whole. F3 and the applied F5 read it as one of five runs of its commit, since `factors`
+# refuses fewer: the other four, 9000000001 to 9000000004, are made up here as copies of it, each
+# job id raised by 10^12 for each place the run stands after the first, and each serves leg 5's
+# artifact as its own. The copy in the second run has the wall_s of its rows of the Postgres
+# packages raised by half, by hand and their CPU left as it was, as a wait on Postgres would.
+# These cases use a fixture with five Postgres packages and four others in leg 5.
+# F5's package check and the roundtrips and invocation CPU cases use a separate fixture below.
+#
+# The roundtrips cases serve separate jobs pages for `jobs?filter=all&per_page=30&page=<n>`.
+# roundtrips-walls.hand-made.tsv supplies the invocation, plain, half-delay and both full-delay
+# package walls (s), and plain localhost load (µs) for the constructed leg-2 artifacts.
+# The constructed runs use the delay lines from the captured race-impossible logs.
+#
+# roundtrips-captured.tar.xz holds the nine instrumented runs of 66fc8ed92b9e, all with
+# every-job=true (ids and modes in R5). The pages keep every attempt of the nine Go jobs and
+# the old aggregator, which the reader ignores, and only the chosen execution's steps.
+# From each downloaded go-test-events-<id> artifact, the archive keeps selected test/outside
+# CPU rows, their package events, and each invocation's first and last timed event (time and
+# action only if the package is not kept); the default skip counter keeps one nested control excerpt.
+# The serial, batch, sleep and mixed bursts are whole. Concurrent keeps nearest ranks at 2.5%
+# intervals, including p50 and p90. Load keeps every 25th point within 15 s of a kept CPU window,
+# both neighbors of an empty window, short windows whole and nearest ranks at 2.5% intervals
+# plus ERR in long windows. The default leg 2, race and skip counter keep whole load windows.
+# Logs keep only the delay lines; the 500us request's 499us spelling is as captured.
+# go-test-events-143392737792 (artifact 15592459726) and go-test-events-143385521417 are from
+# runs 46861406433 and 46858948632, respectively, via gh run download by artifact name.
+# They predate the probe and are unchanged (the ignored sampler.pid is not tracked).
+# jobs-skip-history.excerpt.json keeps the relevant steps' start and end from `gh api
+# repos/cybermonklabs/legion/actions/jobs/<job id>` of those two successful jobs.
+#
+# The K cases use the same whole CPU rows and top-level events of jobs 143392737792 and
+# 143385521417. `jobs-46861406433-p1.json` and `jobs-46858948632-p1.json` are the runs' complete
+# jobs pages from `jobs?filter=latest&per_page=100&page=1`, trimmed to the fields listed above.
+# The fixture run 46936024858's `jobs?filter=latest` returned no jobs while its rerun was queued.
+# Its `jobs?filter=all` pages listed exactly one attempt of each captured job, both successful:
+# skip counter 143658482325 and race-impossible 143658482553. Its envoy-go excerpt keeps those
+# jobs and the skip counter's steps. `gh run download` as above kept skip's CPU rows and
+# `controls/database-skips.test.sh/` whole and race's two API CPU rows. Both keep just the first
+# and last timed events and package ends of their relevant top-level events files, and no pg/.
+# The two historical and two fixture-run log excerpts keep only `go-cpu job:`.
+#
+# `kept-jobs.excerpt.json`: fields from `gh api --paginate .../jobs?filter=latest&per_page=30`
+# and `.../attempts/1/jobs?per_page=30`, selected to the jobs below and their upload/pool steps.
+# Each source job and its latest attempt concluded `success`. A failed-jobs rerun reports
+# carried-over jobs under new ids without rerunning them; those artifacts keep the original ids.
+# `kept-go-test-events-<job>/`: `gh run download` as above, keeping named top-level JSONL files
+# and dropping output events and unrelated packages/tests. It reuses 143658482325's whole
+# `controls/` from the K fixture above. In both skip counter captures' `controls/` trees, the
+# `output` events of a test (a `Test` field) whose text cites a `_test.go` file by a line number
+# are dropped: no case reads a test's own output, and ci_citations.py refuses such a citation in
+# any text file under .github/.
+#   46936024858, attempt 1: leg 2 143658482392 (two proxy tests, both protocols, and a cmd/cipher
+#     test); race-api leg 1
+#     143658483116 (as-of message test); race-docs leg 1 143658483115 (one test);
+#     race leg 6 143658484030 (one test in each of its three forced-order files);
+#     skip counter 143658482325 (one backend-count test); natslive 143658482497
+#     (internal/testnats); dispatch-memory 143658483479 (a pass and a skip);
+#     race-impossible 143658482553 (both API invocations).
+#   46936033300, attempt 1: race-docs leg 1 143658822814, race leg 6 143658823241 and skip
+#     counter 143658820420, cut like their partners.
+#   46936033300, attempt 2: leg 2 143701407113, race-api leg 1 143701409640 and natslive
+#     143701406261, cut like their partners. API route cases hold different real message UUIDs.
+#   46921923837 and 46937290789, attempt 1: dispatch-two-builds-same 143608306400 and
+#     dispatch-two-builds 143670203053, respectively (cmd/dispatch, the same-build pair).
+# `log-<job>.kept.excerpt.txt`: `gh api --allow-escape-sequences .../jobs/<job>/logs` as above:
+#   both natslive jobs' callout step header and six verdicts; both skip counters' harness and
+#   backend-count step headers and verdicts; both race leg 6 jobs' forced-order harness header and
+#   verdicts; 46936024858's attempt-2 `test` job 143703254466, only the `go_cpu_record.test.sh`
+#   and `ci-router-outputs.test.sh` pool group boundaries, case headings and verdict lines.
+#
+# `bars` reuses the leg 2 and leg 5 events above (228.322 s package pass and `[no test files]`
+# package skip), and the `kept` capture of the as-of message test in job 143658483116.
+#
+# Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
+#
+# Run from anywhere: .github/scripts/go_cpu_record.test.sh
+```
+

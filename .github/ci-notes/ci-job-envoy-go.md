@@ -58,22 +58,6 @@ passes of each on every store the registry's files name, so a test whose half on
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.
 
-## What the database skip counter tests
-
-The unit legs and envoy-go-race-api use the same skip counter for the module's database-backed packages.
-“Test the database skip counter” runs `packages/envoy/scripts/database-skips.test.sh`.
-The harness plants a skipped test in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and
-./internal/dispatch/api/ through a Go overlay and
-holds the counter to count it; holds it to database_skips=UNKNOWN with a variable unset
-and on a report that shows no run (no test of its packages ran, or one package's did not);
-holds it to failing on a failed test; holds its --timeout to ending a test binary; holds a
-copy of it with one line of its expected-skip table deleted, in a temporary checkout of
-this commit, to counting that test's skip; and holds its --count-table to counting the
-table's packages among those it runs, to counting no skip of the others and failing on
-their failures, and to database_skips=NONE for a run that holds no package of the table.
-Each control stands beside a run the counter passes, and each run is narrowed with -run to
-the tests it is about.
-
 ## What the natslive step runs
 
 internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of envoy-go-legs runs, start no container.

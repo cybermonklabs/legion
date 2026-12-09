@@ -50,8 +50,7 @@ package, so that script takes the leg's `-run=^(…)$` as its own argument. An `
 whose test the package still has and the pattern leaves out is another leg's and is not held in
 this one; without that, every leg would report `database_skips=UNKNOWN` for the expected skips its
 group does not hold. A line whose test the package no longer has is held in every leg, so a deleted
-or renamed test's line still reads `UNKNOWN` (`packages/envoy/scripts/database-skips.test.sh`,
-control 7).
+or renamed test's line still reads `UNKNOWN`.
 
 The `packages/envoy` entry of `.github/go-legs.yaml` lists every package of the module in one place:
 a leg of envoy-go, envoy-go-race, envoy-go-race-api or envoy-go-race-docs, or `elsewhere` with the
