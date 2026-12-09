@@ -225,7 +225,7 @@ check "reports it once" "$(is "$(errors "$out")" 1)"
 echo "case: a file name holding a comma and a colon, and a key holding the legacy ##[ command"
 # The runner ends a command's properties at the first `::` and splits them on `,`, so the file
 # name is escaped as a property; and it recognises `##[` anywhere in a line, so the message's keys
-# are escaped as ci_filter_coverage.py escapes an annotation's message.
+# are escaped as the check escapes an annotation's message.
 root=$(fixture escaped-property)
 cat > "$root/.github/workflows/a,b:c.yaml" <<'YAML'
 name: Build
@@ -908,7 +908,9 @@ check "refuses those thirteen and nothing else" "$(contains "$out" '^13 problem(
 echo "case: a settings script that prints no command line is refused by name, and the read-back is still held"
 broken="$work/broken-scripts"
 mkdir -p "$broken"
-cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/postgres_service_steps.py" "$script_dir/bun_test_steps.py" "$script_dir/bun_test_record.py" "$broken/"
+cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/postgres_service_steps.py" "$script_dir/bun_test_steps.py" \
+  "$script_dir/bun_test_record.py" "$script_dir/ci_workflow_rules.py" \
+  "$script_dir/ci_router_outputs.py" "$script_dir/ci_ok_classes.py" "$broken/"
 printf '#!/usr/bin/env bash\necho "no settings here" >&2\nexit 3\n' > "$broken/postgres-service-settings.sh"
 root="$work/broken-settings"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows"
@@ -1161,13 +1163,14 @@ check "exits 0: each yields its required name where its condition fails, and so 
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
 # merge_group_file <root> <the private-names job's first name condition> <its if:>: ci.yaml's
 # shape, a required check posted on a merge group alone, and under a name of its own on a
-# scheduled run, beside jobs that run on other events.
+# scheduled run, beside jobs that run on other events. It holds no job named `changes`, so the
+# file is no router and rules 12, 13, 14, 16 and 17 hold nothing in it.
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
 on: [pull_request, merge_group]
 jobs:
-  changes:
+  lint:
     if: \${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
@@ -1196,7 +1199,7 @@ merge_group_file "$root" "github.event_name == 'pull_request'" "(github.event_na
 run_check "$root"
 check "the same job named for a pull request's condition: exits 1" "$(is "$status" 1)"
 check "names the job beside it that writes another condition" \
-  "$(contains "$out" "job 'changes' waits for no job and writes .* where job 'private-names', which a required check is named for")"
+  "$(contains "$out" "job 'lint' waits for no job and writes .* where job 'private-names', which a required check is named for")"
 root=$(fixture merge-group-check-drift)
 merge_group_file "$root" "$merge_group_if" "github.event_name == 'merge_group'"
 run_check "$root"

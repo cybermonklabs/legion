@@ -21,7 +21,7 @@ go_test(
         "rotation_test.go",
     ],
     data = [
-        "//packages/envoy:infra/README.md",  # keep
+        "//packages/envoy/infra:README.md",  # keep
     ],
     embed = [":kvrecords"],
     deps = [
