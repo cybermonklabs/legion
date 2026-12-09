@@ -18,7 +18,7 @@ import (
 
 // searchIndexesBuildingText is what a search of the present answers while the search indexes are
 // still being built (searchIndexesReady).
-const searchIndexesBuildingText = "the search indexes are still being built; try again in a few minutes"
+const searchIndexesBuildingText = "the search indexes are still being built, which took 18 to 20 minutes at production's size; after a first rollout, expect up to about 30 minutes, then try again"
 
 // The search paths a search of the present refuses on while an index it reads is missing, and the
 // ones that take a past time (as_of), which /api/v2/search-results does not declare.

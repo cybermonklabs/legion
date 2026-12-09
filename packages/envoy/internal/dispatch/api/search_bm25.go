@@ -689,11 +689,13 @@ func (s *server) prepareSearchOfThePresent(ctx context.Context) error {
 // search_items is missing or not yet valid (store.SearchIndexesReady): a bm25 read that names a
 // kind's index answers an error where that index is not there, and a count without the GIN index
 // scans the whole table. On a large table the boot leaves the build to a background task of the
-// serving process (cmd/dispatch's startup_search_indexes.go), which takes minutes, so the refusal
-// is 503 SEARCH_ITEMS_NOT_FILLED, the code a search refuses with while the table is not ready to
-// read, and the build goes on meanwhile. A search at a past time reads none of these indexes and
-// is never refused here. Nothing drops an index at run time, so the server reads the catalog only
-// until it reads every index built (server.searchIndexesBuilt).
+// serving process (cmd/dispatch's startup_search_indexes.go): at production's size the ten builds
+// took 18 min 22 s and 19 min 20 s, so the refusal tells the reader to expect up to about 30
+// minutes after a first rollout. The refusal is 503 SEARCH_ITEMS_NOT_FILLED, the code a search
+// refuses with while the table is not ready to read, and the build goes on meanwhile. A search at
+// a past time reads none of these indexes and is never refused here. Nothing drops an index at run
+// time, so the server reads the catalog only until it reads every index built
+// (server.searchIndexesBuilt).
 func (s *server) searchIndexesReady(ctx context.Context) error {
 	if s.searchIndexesBuilt.Load() {
 		return nil
@@ -704,7 +706,7 @@ func (s *server) searchIndexesReady(ctx context.Context) error {
 	}
 	if !ready {
 		return errorf(apicode.SearchItemsNotFilled,
-			"search is not ready: the search indexes are still being built; try again in a few minutes")
+			"search is not ready: the search indexes are still being built, which took 18 to 20 minutes at production's size; after a first rollout, expect up to about 30 minutes, then try again")
 	}
 	s.searchIndexesBuilt.Store(true)
 	return nil
