@@ -1872,6 +1872,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/migrationcensus",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",

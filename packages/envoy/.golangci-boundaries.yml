@@ -1427,7 +1427,13 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/migrationcensus$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/reporename$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$

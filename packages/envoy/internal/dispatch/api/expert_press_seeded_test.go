@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/migrationcensus"
 )
 
 const (
@@ -113,7 +114,9 @@ func openExpertPressClone(t *testing.T, dsn, scale string) *store.Store {
 	if !privateClone {
 		t.Fatal("connected database is not the expected writable loopback clone with the public schema")
 	}
-	versions, err := store.CheckVersions(ctx, dsn)
+	versions, err := migrationcensus.CheckVersions(ctx, migrationcensus.Schema{
+		Migrations: store.Migrations(), VersionTable: store.VersionTable, DSNSetting: store.DSNSetting, ConnConfig: store.ConnConfig,
+	}, dsn)
 	if err != nil {
 		t.Fatalf("check the clone's migration records: %v", err)
 	}
