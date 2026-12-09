@@ -5,15 +5,35 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { onFakeClock, onRealTurns, tick } from "../../../__tests__/fake-clock";
 import { answerRequests } from "../../../__tests__/network";
+import { userOnFakeClock } from "../../../__tests__/user";
+import type { Admission } from "../../../api/background-admission";
+import { createApiClient, type ReadAdmission } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
+import {
+  openPageLoadScope,
+  READ_SCOPE_QUIET_MS,
+  readInBackground,
+  watchReadGestures,
+} from "../../../api/read-purpose";
+import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  DASHBOARD_WORDS,
+  EMPTY_STATE_LINES,
+  THREADS_WORDS,
+} from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
+import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
+import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
@@ -229,6 +249,227 @@ describe("load, failure, an older build and empty", () => {
     } finally {
       drawn.done();
       window.restore();
+    }
+  });
+});
+
+/** The thread the captured unread rows name that no first page of All holds: Waiting on me reads
+ *  it through its own route. */
+const UNHELD = commentReplyToBody.comment.id;
+
+const SHOW_NEXT = new RegExp(`^${DASHBOARD_WORDS.next_twenty}`);
+
+/** The id of each record the list draws now, in order. */
+const drawnIds = () => Array.from(rows(), (row) => row.getAttribute("data-thread-row") ?? "");
+
+/** A page whose client sends each read through `fetch` and names it (`Dispatch-Web-Read`), and
+ *  whose budget of background starts hands out one only when a row grants it: each background
+ *  read waits in `waiting` until `grant` lets it go. */
+function heldBudget() {
+  const waiting: ((start: Admission) => void)[] = [];
+  const admission: ReadAdmission = {
+    admit: ({ signal }) => {
+      if (signal?.aborted === true) return Promise.reject(signal.reason);
+      const { promise, reject, resolve } = Promise.withResolvers<Admission>();
+      waiting.push(resolve);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          const at = waiting.indexOf(resolve);
+          if (at !== -1) waiting.splice(at, 1);
+          reject(signal.reason);
+        },
+        { once: true }
+      );
+      return promise;
+    },
+  };
+  const client = signedInAsReader(
+    new DispatchQueryClient({
+      api: createApiClient(
+        (input, init) => fetch(input, init),
+        undefined,
+        undefined,
+        "initial",
+        admission
+      ),
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    })
+  );
+  return {
+    client,
+    grant: (count: number) => {
+      for (let granted = 0; granted < count; granted += 1) {
+        waiting.shift()?.({ started: () => undefined });
+      }
+    },
+    waiting: () => waiting.length,
+  };
+}
+
+// Waiting on me reads each thread no page of All holds through that thread's own route, once
+// All's first pages have answered. Here the pages answer long after the press that turned Waiting
+// on me on, so that press's scope is closed by then, and the budget of background starts hands out
+// none for the thread's read: the read goes as the person's, and its row is drawn.
+test("read ownership: Waiting on me reads a thread no page holds as the person's when All answers long after the press, and draws it", async () => {
+  await warmMarkdownRenderer();
+  await onFakeClock(async () => {
+    const stage = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const threadReads: { id: string; read: string | null }[] = [];
+    answerRequests(
+      http.get("/api/v1/comments/:id", ({ params, request }) => {
+        const read = request.headers.get("Dispatch-Web-Read");
+        threadReads.push({ id: String(params.id), read });
+        return Response.json(commentReplyToBody);
+      })
+    );
+    const budget = heldBudget();
+    const drawn = drawThreads(listPath, { client: budget.client });
+    const stopWatching = watchReadGestures(budget.client, window);
+    const user = userOnFakeClock();
+    try {
+      // The page's first reads mount with no scope open, so each waits for a start: All's three
+      // routes and the unread rows at least.
+      await onRealTurns(() => budget.waiting() >= 4, "the page's first reads waiting for a start");
+      await user.click(screen.getByRole("button", { name: THREADS_WORDS.choices.waiting }));
+      await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+      expect(threadReads).toEqual([]);
+      // All's pages and the rest of the page's first reads get their starts only now.
+      act(() => budget.grant(budget.waiting()));
+
+      let turns = 0;
+      await onRealTurns(
+        () => threadReads.length > 0 || (turns > 20 && budget.waiting() > 0),
+        "the thread's own read sent, or left waiting for a start",
+        {
+          each: () => {
+            turns += 1;
+          },
+        }
+      );
+      expect(
+        threadReads,
+        "the thread no page holds was not read as the person's, and waits for a start"
+      ).toEqual([{ id: UNHELD, read: "interactive" }]);
+      expect(budget.waiting()).toBe(0);
+      await onRealTurns(() => drawnIds().includes(UNHELD), "the thread's row drawn");
+    } finally {
+      stopWatching();
+      drawn.done();
+      budget.client.clear();
+      stage.restore();
+    }
+  });
+});
+
+// A refresh nobody asked for can add a thread no page holds to the rows Waiting on me draws. The
+// rows already drawn stay, and Show the next 20 reads busy while that thread's read waits for a
+// start. A press then promotes that read and joins the page it asks for: the page draws the new
+// row, and no second page of 20 rows is added.
+test("read ownership: Show the next 20 promotes the thread read an idle refresh added to Waiting on me and draws that page, not a second one", async () => {
+  await warmMarkdownRenderer();
+  await onFakeClock(async () => {
+    const stage = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const unheldRow = repliesUnreadBody.rows.find((row) => row.thread_id === UNHELD);
+    const captured = repliesUnreadBody.rows.filter(
+      (row) => row.thread_id !== UNHELD && !row.root_author.id.startsWith("legion-daemon:")
+    );
+    const shape = captured[0];
+    if (unheldRow === undefined || shape === undefined) {
+      throw new Error("the captured unread rows hold no thread to draw");
+    }
+    // 22 unread rows whose threads are all on All's first pages: a first page of 20 and 2 left.
+    const used = new Set(captured.map((row) => row.thread_id));
+    const added = ((commentsInBody as unknown as CommentThreadPage).threads ?? [])
+      .map((row) => row.comment.id)
+      .filter((id) => !used.has(id))
+      .slice(0, 18)
+      .map((id) => ({ ...shape, kind: "comment", thread_id: id }));
+    const held = [...captured, ...added];
+    let replies = { ...repliesUnreadBody, rows: held, total: held.length };
+    const threadReads: { id: string; read: string | null }[] = [];
+    answerRequests(
+      http.get("/api/v1/me/replies", ({ request }) =>
+        new URL(request.url).searchParams.has("limit") ? undefined : Response.json(replies)
+      ),
+      http.get("/api/v1/comments/:id", ({ params, request }) => {
+        const read = request.headers.get("Dispatch-Web-Read");
+        threadReads.push({ id: String(params.id), read });
+        return Response.json(commentReplyToBody);
+      })
+    );
+    const budget = heldBudget();
+    openPageLoadScope(budget.client);
+    const drawn = drawThreads(listPath, { client: budget.client });
+    const user = userOnFakeClock();
+    const waitingChip = () => screen.getByRole("button", { name: THREADS_WORDS.choices.waiting });
+    const left = () => {
+      const next = screen.queryByRole("button", { name: SHOW_NEXT });
+      return Number(/· (\d+) /.exec(next?.textContent ?? "")?.[1]);
+    };
+    try {
+      await onRealTurns(
+        () => rows().length === 20 && budget.client.isFetching() === 0,
+        "All's first 20 rows drawn"
+      );
+      // The page-load scope closes once every read it took has answered and its quiet wait passed.
+      await tick(READ_SCOPE_QUIET_MS * 2);
+      await user.click(waitingChip());
+      await onRealTurns(
+        () => waitingChip().getAttribute("aria-pressed") === "true" && left() === 2,
+        "Waiting on me's first page drawn"
+      );
+      const first = drawnIds();
+
+      // The refresh is a background read, which gets the one start the row grants it. The new
+      // row's thread is read once it answers, and its read waits for a start of its own.
+      replies = { ...repliesUnreadBody, rows: [unheldRow, ...held], total: held.length + 1 };
+      act(() => {
+        readInBackground(budget.client, () => {
+          void budget.client.invalidateQueries({
+            exact: true,
+            queryKey: dashboardRepliesQuery(KEY).queryKey,
+          });
+        });
+      });
+      await onRealTurns(() => budget.waiting() === 1, "the refresh waiting for a start");
+      act(() => budget.grant(1));
+      const unheldKey = threadQuery(KEY, { kind: "comment", thread_id: UNHELD }).queryKey;
+      await onRealTurns(
+        () =>
+          budget.waiting() === 1 &&
+          budget.client.getQueryState(unheldKey)?.fetchStatus === "fetching",
+        "the new thread's read waiting for a start"
+      );
+      expect(screen.getByRole("button", { name: SHOW_NEXT })).toHaveAttribute("aria-busy", "true");
+      expect(drawnIds(), "the busy page took the rows it drew away").toEqual(first);
+      expect(threadReads).toEqual([]);
+
+      await user.click(screen.getByRole("button", { name: SHOW_NEXT }));
+      let turns = 0;
+      await onRealTurns(
+        () => threadReads.length > 0 || (turns > 20 && budget.waiting() > 0),
+        "the thread's own read sent, or left waiting for a start",
+        {
+          each: () => {
+            turns += 1;
+          },
+        }
+      );
+      expect(
+        threadReads,
+        "a press of Show the next 20 did not promote the thread read it waits on"
+      ).toEqual([{ id: UNHELD, read: "interactive" }]);
+      expect(budget.waiting()).toBe(0);
+      await onRealTurns(() => drawnIds().includes(UNHELD), "the new thread's row drawn");
+      expect(left(), "the press asked for a second page of 20 rows").toBe(3);
+      expect(drawnIds()).not.toContain(held.at(-1)?.thread_id ?? "");
+    } finally {
+      drawn.done();
+      budget.client.clear();
+      stage.restore();
     }
   });
 });

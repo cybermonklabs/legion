@@ -8,7 +8,7 @@ import {
   QueryObserver,
   useQuery,
 } from "@tanstack/react-query";
-import { act, render, renderHook, screen } from "@testing-library/react";
+import { act, type RenderResult, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { onFakeClock, tick } from "../__tests__/fake-clock";
@@ -20,9 +20,12 @@ import { DispatchQueryClient } from "./query-client";
 import { refreshQueries } from "./query-refresh";
 import {
   BACKGROUND_READ,
+  INTERACTIVE_READ,
+  openInteractiveScope,
   openPageLoadScope,
   personWaitsOn,
   promoteFetchOut,
+  READ_SCOPE_QUIET_MS,
   readContextOf,
   readerOf,
   readFetchMeta,
@@ -432,3 +435,249 @@ test("Steps mounted during an already-pending failed refetch say a generic failu
     }
   });
 });
+
+/** The sign-in check's answer once a slow gate lets it go. */
+const SIGNED_IN = { event_head: "0", kind: "user", login: "alice" } as const;
+
+/** A Dispatch whose budget of background starts hands out none: every background read waits for
+ *  a start that never comes, and `claims` counts them. The sign-in check, the gate, fails once
+ *  where `failsFirst` and then answers only when the row lets it, long after a scope's quiet
+ *  wait; the people and project lists answer at once. `sent` keeps each request's path and the
+ *  read it named (`Dispatch-Web-Read`). */
+function slowGate(failsFirst: boolean) {
+  const answer = Promise.withResolvers<Response>();
+  const sent: { path: string; read: string | null }[] = [];
+  let claims = 0;
+  let gateReads = 0;
+  const admission: ReadAdmission = {
+    admit: ({ signal }) => {
+      claims += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (input, init) => {
+        const path = String(input);
+        sent.push({ path, read: new Headers(init?.headers).get("Dispatch-Web-Read") });
+        if (path === "/api/v1/users") return Response.json({ users: [{ login: "carol" }] });
+        if (path === "/api/v1/projects") return Response.json([]);
+        gateReads += 1;
+        return failsFirst && gateReads === 1
+          ? Response.json({ code: "DATABASE_BUSY", error: "busy" }, { status: 503 })
+          : answer.promise;
+      },
+      undefined,
+      undefined,
+      "initial",
+      admission
+    ),
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  return { answer, claims: () => claims, client, sent };
+}
+
+// A Retry reads its gate as the person's, and a child the gate's answer mounts needs the same
+// ownership: the scope the press stands in is long closed by then, since the gate's answer took
+// more than twice the quiet wait. Here the budget hands out no start, so a child that mounts as
+// the page's own would wait for ever; it sends at once as the person's read. A Retry pressed
+// twice, and an automatic read asked meanwhile, change neither.
+for (const retry of [
+  "fresh Retry",
+  "promoted Retry of a decided background read",
+  "promoted Retry of a decided read the network paused",
+  "promoted Retry of an undecided read the network paused",
+] as const) {
+  test(`read ownership: ${retry} keeps the child of a slow gate interactive while admission stays shut`, async () => {
+    await onFakeClock(async () => {
+      const { answer, claims, client, sent } = slowGate(true);
+      const queryKey = ["slow-gate", retry];
+      const paused = retry.includes("paused");
+      const presses: { refetch?: () => unknown; retry?: () => unknown } = {};
+      function Child() {
+        const read = useQuery({
+          queryKey: ["slow-gate-child", retry],
+          queryFn: (context) => readerOf(context).listUsers(),
+        });
+        return <p>{read.data?.[0]?.login ?? "Child waiting"}</p>;
+      }
+      function Page() {
+        const read = useQuery({ queryKey, queryFn: (context) => readerOf(context).whoAmI() });
+        const gate = useReadRetry(read, queryKey);
+        presses.refetch = read.refetch;
+        presses.retry = gate.retry;
+        if (read.data !== undefined) return <Child />;
+        return <p>{gate.error === null ? "Gate loading" : "Gate failed"}</p>;
+      }
+      function Follower() {
+        useQuery({
+          queryKey: ["after-retry-scope", retry],
+          queryFn: (context) => readerOf(context).listProjects(),
+        });
+        return <p>Follower mounted</p>;
+      }
+      openPageLoadScope(client);
+      const view = render(
+        <QueryClientProvider client={client}>
+          <Page />
+        </QueryClientProvider>
+      );
+      let follower: RenderResult | undefined;
+      try {
+        await tick(0);
+        expect(screen.getByText("Gate failed")).toBeInTheDocument();
+        // The page-load scope closes once the gate's first read has settled and nothing joins it.
+        await tick(READ_SCOPE_QUIET_MS * 2);
+        sent.length = 0;
+        if (retry !== "fresh Retry") {
+          act(() => {
+            if (paused) onlineManager.setOnline(false);
+            if (retry.includes("undecided")) void presses.refetch?.();
+            else readInBackground(client, () => void client.refetchQueries({ queryKey }));
+          });
+          await tick(0);
+          expect(sent).toEqual([]);
+        }
+        act(() => {
+          void presses.retry?.();
+          void presses.retry?.();
+        });
+        if (paused) {
+          await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+          expect(sent).toEqual([]);
+          act(() => onlineManager.setOnline(true));
+        }
+        await tick(0);
+        expect(sent.map(({ read }) => read)).toEqual(["interactive"]);
+
+        // An automatic read asked while the gate is out stays the page's own.
+        const claimed = claims();
+        act(() => {
+          readInBackground(client, () => {
+            void client.prefetchQuery({
+              queryKey: ["automatic-during-retry", retry],
+              queryFn: (context) => readerOf(context).listProjects(),
+            });
+          });
+        });
+        await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+        expect(claims(), "an automatic read took the person's scope").toBeGreaterThan(claimed);
+        expect(sent.map(({ path }) => path)).not.toContain("/api/v1/projects");
+
+        await act(async () => {
+          answer.resolve(Response.json(SIGNED_IN));
+        });
+        await tick(100, 25);
+        expect(
+          sent.filter(({ path }) => path === "/api/v1/users"),
+          "the child the gate's answer mounted did not send as the person's read"
+        ).toEqual([{ path: "/api/v1/users", read: "interactive" }]);
+        expect(screen.getByText("carol")).toBeInTheDocument();
+
+        // Once the person's read has settled and its quiet wait has passed, the scope is gone.
+        await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+        const settled = sent.length;
+        const waiting = claims();
+        follower = render(
+          <QueryClientProvider client={client}>
+            <Follower />
+          </QueryClientProvider>
+        );
+        await tick(0);
+        expect(claims(), "a read mounted after the scope settled sent as the person's").toBe(
+          waiting + 1
+        );
+        expect(sent).toHaveLength(settled);
+      } finally {
+        await act(async () => {
+          answer.resolve(Response.json(SIGNED_IN));
+          follower?.unmount();
+          view.unmount();
+          client.clear();
+          onlineManager.setOnline(true);
+        });
+      }
+    });
+  });
+}
+
+// A fetch that names its read as the person's, by its fetch metadata or by the call that started
+// it, keeps that person's scope open until its answer lands and mounts what depends on it. Here
+// the gate answers long after the press's scope would have closed on its own, whether the fetch
+// ran at once or the network paused it first.
+for (const declaration of ["explicit fetch metadata", "readingAs(INTERACTIVE_READ)"] as const) {
+  for (const network of ["decided fetch", "network-paused fetch"] as const) {
+    test(`read ownership: ${declaration} on a ${network} keeps the child of a slow gate interactive while admission stays shut`, async () => {
+      await onFakeClock(async () => {
+        const { answer, claims, client, sent } = slowGate(false);
+        const queryKey = ["declared-gate", declaration, network];
+        function Child() {
+          const read = useQuery({
+            queryKey: ["declared-gate-child", declaration, network],
+            queryFn: (context) => readerOf(context).listUsers(),
+          });
+          return <p>{read.data?.[0]?.login ?? "Child waiting"}</p>;
+        }
+        function Page() {
+          const gate = useQuery({
+            enabled: false,
+            queryKey,
+            queryFn: (context) => readerOf(context).whoAmI(),
+          });
+          return gate.data === undefined ? <p>Gate loading</p> : <Child />;
+        }
+        const view = render(
+          <QueryClientProvider client={client}>
+            <Page />
+          </QueryClientProvider>
+        );
+        const query = client.getQueryCache().find({ exact: true, queryKey });
+        let fetched: Promise<unknown> | undefined;
+        try {
+          if (query === undefined) throw new Error("the mounted gate is missing");
+          // The press's own scope, which closes on its own once its quiet wait passes.
+          openInteractiveScope(client);
+          act(() => {
+            if (network === "network-paused fetch") onlineManager.setOnline(false);
+            fetched = (
+              declaration === "explicit fetch metadata"
+                ? query.fetch(undefined, { meta: readFetchMeta(INTERACTIVE_READ) })
+                : readingAs(client, INTERACTIVE_READ, () => query.fetch())
+            ).catch(() => undefined);
+          });
+          if (network === "network-paused fetch") {
+            await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+            expect(sent).toEqual([]);
+            act(() => onlineManager.setOnline(true));
+          }
+          await tick(0);
+          expect(sent.map(({ read }) => read)).toEqual(["interactive"]);
+          await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+          expect(screen.getByText("Gate loading")).toBeInTheDocument();
+
+          await act(async () => {
+            answer.resolve(Response.json(SIGNED_IN));
+            await fetched;
+          });
+          await tick(100, 25);
+          expect(
+            sent.filter(({ path }) => path === "/api/v1/users"),
+            "the child the gate's answer mounted did not send as the person's read"
+          ).toEqual([{ path: "/api/v1/users", read: "interactive" }]);
+          expect(screen.getByText("carol")).toBeInTheDocument();
+          expect(claims()).toBe(0);
+        } finally {
+          await act(async () => {
+            answer.resolve(Response.json(SIGNED_IN));
+            view.unmount();
+            client.clear();
+            onlineManager.setOnline(true);
+            await fetched;
+          });
+        }
+      });
+    });
+  }
+}

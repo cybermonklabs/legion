@@ -1,11 +1,11 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { deletePendingEdits, openPendingEdits } from "@legion/proof-editor/transport";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -914,3 +914,213 @@ test("ProofDocument applies a read-only admission that arrives while the editor 
     view.unmount();
   }
 });
+
+/** What the page says while a read found content this build cannot read yet. */
+const NEWER_CONTENT_LINE =
+  "This document holds content this version of Dispatch cannot show yet. It reloads in a minute.";
+
+// The page's own timer reads the text again after content this build cannot read yet, on the
+// refusal schedule and then once a minute, and after a socket the server refused as outside the
+// Proof schema. A browser document that is hidden starts no automatic read: that read waits for
+// the document to be shown, is then one pending read, and goes with the document if it is
+// disposed first. The effect's own `document` is the connection, so the browser's is read as the
+// global one.
+for (const cause of [
+  "newer-content retry on the short schedule",
+  "newer-content retry after a minute",
+  "retry after a socket refused as outside the schema",
+] as const) {
+  for (const ending of [
+    "resumes once when the document is shown",
+    "ends with the document disposed",
+  ] as const) {
+    test(`read ownership: a ${cause} sends no text request while the browser document is hidden and ${ending}`, async () => {
+      await onFakeClock(async () => {
+        const refusedSocket = cause.startsWith("retry after a socket");
+        const browser = globalThis.document;
+        const visibilityState = Object.getOwnPropertyDescriptor(browser, "visibilityState");
+        const hiddenFlag = Object.getOwnPropertyDescriptor(browser, "hidden");
+        let shown = true;
+        Object.defineProperty(browser, "visibilityState", {
+          configurable: true,
+          get: () => (shown ? "visible" : "hidden"),
+        });
+        Object.defineProperty(browser, "hidden", { configurable: true, get: () => !shown });
+        const show = (next: boolean) => {
+          shown = next;
+          act(() => {
+            browser.dispatchEvent(new Event("visibilitychange"));
+            window.dispatchEvent(new Event("visibilitychange"));
+          });
+        };
+        const held = Promise.withResolvers<Response>();
+        const named: (string | null)[] = [];
+        let newer = !refusedSocket;
+        let holding = false;
+        let inFlight = 0;
+        let mostInFlight = 0;
+        const text = {
+          markdown: "The live document",
+          token: "sha256:live-document",
+          unsettled: false,
+          version: 1,
+        } satisfies ArtifactText;
+        const admitsNothing: ReadAdmission = {
+          admit: ({ signal }) => {
+            const { promise, reject } = Promise.withResolvers<never>();
+            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+            return promise;
+          },
+        };
+        const client = new DispatchQueryClient({
+          api: createApiClient(
+            async (input, init) => {
+              const path = new URL(String(input), location.href).pathname;
+              if (path !== `/api/v1/artifacts/${artifact.id}/text`) return fetch(input, init);
+              named.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+              inFlight += 1;
+              mostInFlight = Math.max(mostInFlight, inFlight);
+              try {
+                if (holding) return await held.promise;
+                if (newer) {
+                  return Response.json(
+                    { code: "DOC_NEWER_CONTENT", error: "this build cannot read this document" },
+                    { status: 409 }
+                  );
+                }
+                return Response.json(text);
+              } finally {
+                inFlight -= 1;
+              }
+            },
+            undefined,
+            undefined,
+            "initial",
+            admitsNothing
+          ),
+          defaultOptions: {
+            queries: {
+              refetchOnWindowFocus: false,
+              retry: false,
+              staleTime: Number.POSITIVE_INFINITY,
+            },
+          },
+        });
+        const fake = fakeDocumentRuntime({ text: "The live document" });
+        let view: RenderResult | undefined;
+        try {
+          view = renderProofDocument({ fake, queryClient: client }).view;
+          if (refusedSocket) {
+            await onRealTurns(() => fake.connections.length === 1, "the first socket opened");
+            // The fake records construction before its promise hands over the handle.
+            await act(async () => {
+              fake.callbacks.at(-1)?.onSynced();
+              await settle();
+            });
+            await onRealTurns(() => fake.editors.length === 1, "the first editor opened");
+            act(() => fake.refuse());
+          } else {
+            await onRealTurns(
+              () => screen.queryAllByText(NEWER_CONTENT_LINE).length > 0,
+              "the refusal of content this build cannot read drawn"
+            );
+            if (cause === "newer-content retry after a minute") {
+              for (const delay of [0, 1_000, 2_000, 4_000, 8_000]) {
+                const asked = named.length;
+                await tick(delay);
+                await onRealTurns(
+                  () => named.length === asked + 1 && inFlight === 0,
+                  "the short retry answered"
+                );
+                await tick(0);
+              }
+            }
+          }
+
+          const reads = named.length;
+          show(false);
+          await tick(61_000, 1_000);
+          expect(
+            named,
+            "an automatic re-admission sent a text read while the browser document was hidden"
+          ).toHaveLength(reads);
+          expect(fake.connections).toHaveLength(refusedSocket ? 1 : 0);
+
+          if (ending === "ends with the document disposed") {
+            view.unmount();
+            show(true);
+            show(false);
+            show(true);
+            await tick(61_000, 1_000);
+            expect(
+              named,
+              "a disposed document left a retry or a visibility listener that read"
+            ).toHaveLength(reads);
+            expect(fake.connections.every((connection) => connection.destroyed)).toBe(true);
+            return;
+          }
+
+          newer = false;
+          holding = true;
+          mostInFlight = 0;
+          await act(async () => {
+            show(true);
+            await settle();
+          });
+          // Run queued zero-delay work, not another retry interval.
+          await tick(0);
+          await onRealTurns(
+            () => named.length > reads,
+            "the pending read started when the document was shown"
+          );
+          expect(named, "showing the document did not resume exactly one pending read").toHaveLength(
+            reads + 1
+          );
+          expect(named.at(-1), "the resumed read is the person's, as a visible one is").toBe(
+            "interactive"
+          );
+          expect(inFlight).toBe(1);
+
+          // Hiding and showing again while that read is out starts no second admission.
+          show(false);
+          show(true);
+          await tick(61_000, 1_000);
+          expect(named).toHaveLength(reads + 1);
+          expect(mostInFlight).toBe(1);
+
+          await act(async () => {
+            held.resolve(Response.json(text));
+          });
+          const sockets = refusedSocket ? 2 : 1;
+          await onRealTurns(
+            () => fake.connections.length === sockets,
+            "the resumed admission opened its socket"
+          );
+          // A destroyed provider cannot sync again; only the current socket reports its sync.
+          await act(async () => {
+            fake.callbacks.at(-1)?.onSynced();
+            await settle();
+          });
+          await onRealTurns(() => fake.editors.length === sockets, "the resumed editor opened");
+          await tick(61_000, 1_000);
+          expect(named).toHaveLength(reads + 1);
+          expect(fake.connections.filter((connection) => !connection.destroyed)).toHaveLength(1);
+        } finally {
+          try {
+            await act(async () => {
+              view?.unmount();
+              held.resolve(Response.json(text));
+              client.clear();
+              await settle();
+            });
+          } finally {
+            if (visibilityState === undefined) Reflect.deleteProperty(browser, "visibilityState");
+            else Object.defineProperty(browser, "visibilityState", visibilityState);
+            if (hiddenFlag === undefined) Reflect.deleteProperty(browser, "hidden");
+            else Object.defineProperty(browser, "hidden", hiddenFlag);
+          }
+        }
+      });
+    });
+  }
+}

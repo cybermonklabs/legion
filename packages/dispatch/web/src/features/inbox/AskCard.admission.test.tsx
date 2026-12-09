@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { type Sleep, sleep } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { act, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 
@@ -19,7 +19,17 @@ import {
 import { createApiClient, type ReadAdmission } from "../../api/client";
 import { inboxQuery, issueCoverageQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { readerOf, readInBackground } from "../../api/read-purpose";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
+import {
+  openInteractiveScope,
+  READ_SCOPE_QUIET_MS,
+  readerOf,
+  readInBackground,
+} from "../../api/read-purpose";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -595,3 +605,237 @@ test("an ask-card opening promotes its owner read and preserves picks before the
   await checkPick("later-before-render", undefined, "badge");
   await checkPick("later-before-render", undefined, "shortcut");
 });
+
+// The people list is read once a reader points at the hand-on badge. A pointer entering is no
+// press, so no scope of a person's is open then: the read still goes as the person's, whether it
+// is new or a background read already waiting for a start that the budget never hands out.
+for (const entry of ["cold pointer entry", "joining a queued users read"] as const) {
+  test(`read ownership: HandOnControl lists people through an interactive read on ${entry} while admission stays shut`, async () => {
+    await onFakeClock(async () => {
+      const sent: { path: string; read: string | null }[] = [];
+      const people = Promise.withResolvers<Response>();
+      let claims = 0;
+      const admission: ReadAdmission = {
+        admit: ({ signal }) => {
+          claims += 1;
+          const { promise, reject } = Promise.withResolvers<never>();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return promise;
+        },
+      };
+      const client = new DispatchQueryClient({
+        api: createApiClient(
+          async (input, init) => {
+            const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+            sent.push({ path: String(input), read });
+            return people.promise;
+          },
+          undefined,
+          undefined,
+          "initial",
+          admission
+        ),
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      const ask = answeredAsk({
+        answer: null,
+        asked_of: "alice",
+        state: "open",
+        waiting_on_person: "alice",
+      });
+      const { view } = renderCard(<AskHandOn ask={ask} assignee={null} />, client);
+      const page = within(document.body);
+      const user = userOnFakeClock();
+      const trigger = () => page.getByRole("button", { name: /^Hand this question to/ });
+      try {
+        // An earlier press's scope, closed by its quiet wait.
+        openInteractiveScope(client);
+        await tick(READ_SCOPE_QUIET_MS * 2);
+        expect(client.getQueryState(usersQuery().queryKey)?.fetchStatus).toBe("idle");
+        expect(sent).toEqual([]);
+        const asked = claims + (entry === "joining a queued users read" ? 2 : 1);
+        act(() => {
+          readInBackground(client, () => {
+            void client.prefetchQuery(issueCoverageQuery("CORE-2"));
+            if (entry === "joining a queued users read") void client.prefetchQuery(usersQuery());
+          });
+        });
+        await onRealTurns(() => claims === asked, "the background reads waiting for a start");
+        expect(sent).toEqual([]);
+
+        await user.hover(trigger());
+        await tick(0);
+        expect(sent, "pointer entry sent no users read as the person's").toEqual([
+          { path: "/api/v1/users", read: "interactive" },
+        ]);
+        await user.click(trigger());
+        await act(async () => {
+          people.resolve(Response.json({ users: [{ login: "alice" }, { login: "bob" }] }));
+        });
+        await tick(100, 25);
+        expect(page.getByRole("option", { name: "bob" })).toBeInTheDocument();
+
+        // The list is kept for the session: it opens again from the cache with no further read,
+        // and the read nobody asked for stays the page's own.
+        await user.keyboard("{Escape}");
+        await tick(READ_SCOPE_QUIET_MS * 2);
+        await user.click(trigger());
+        expect(page.getByRole("option", { name: "bob" })).toBeInTheDocument();
+        expect(sent).toEqual([{ path: "/api/v1/users", read: "interactive" }]);
+        expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+          "fetching"
+        );
+      } finally {
+        await act(async () => {
+          people.resolve(Response.json({ users: [] }));
+          view.unmount();
+          client.clear();
+        });
+      }
+    });
+  });
+}
+
+// The scheduler owes an event's refresh of an ask's source but holds it back for the minimum
+// interval since that source's last fetch began. Meanwhile the source is invalidated with no read
+// out and no new answer. A pick of the person the card shows is then the person's explicit
+// hand-on, and it writes, whether the refresh was owed as the picker opened or after it.
+for (const owed of ["present as the picker opens", "arriving after the picker opens"] as const) {
+  test(`read ownership: an explicit pick of the person shown writes while a refresh of the ask source is owed ${owed}`, async () => {
+    await onFakeClock(async () => {
+      const shared = new IDBFactory();
+      const tab = openTab(shared);
+      const ownerKey = ["asks", "CORE-1", "thread"];
+      const ownerPath = "/api/v1/issues/CORE-1/asks?state=all&thread=1";
+      const marked = answeredAsk({
+        answer: null,
+        asked_of: "bob",
+        state: "open",
+        waiting_on_person: "bob",
+      });
+      const row = { ...marked, thread: thread(marked, []) };
+      const write = Promise.withResolvers<Response>();
+      const sent: { method: string; path: string; read: string | null; body: unknown }[] = [];
+      const unmatched: string[] = [];
+      const transport = createApiClient(
+        async (input, init) => {
+          const path = String(input);
+          const method = init?.method ?? "GET";
+          sent.push({
+            body: init?.body === undefined ? null : JSON.parse(String(init.body)),
+            method,
+            path,
+            read: new Headers(init?.headers).get("Dispatch-Web-Read"),
+          });
+          if (path === ownerPath) return Response.json([row]);
+          if (path === "/api/v1/issues/CORE-1/subscribers") return Response.json([]);
+          if (path === "/api/v1/issues/CORE-1/coverage") return Response.json({});
+          if (path === "/api/v1/agents") return Response.json([]);
+          if (path === "/api/v1/asks/ask-1") return Response.json(thread(marked, []));
+          if (method === "PUT" && path === "/api/v1/asks/ask-1/asked-of") return write.promise;
+          unmatched.push(`${method} ${path}`);
+          return noRoute(method, path);
+        },
+        undefined,
+        undefined,
+        "initial",
+        tab.admission
+      );
+      const client = new DispatchQueryClient({
+        api: transport,
+        defaultOptions: {
+          mutations: { retry: false },
+          queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+        },
+      });
+      client.setQueryData(ownerKey, [row]);
+      client.setQueryData(usersQuery().queryKey, [{ login: "alice" }, { login: "bob" }]);
+      client.setQueryData(whoAmIQuery().queryKey, {
+        event_head: "0",
+        kind: "user",
+        login: "alice",
+      });
+      const handAskTo = spyOn(api, "handAskTo").mockImplementation((...args) =>
+        transport.handAskTo(...args)
+      );
+      const ownerRead = queryOptions({
+        queryKey: ownerKey,
+        queryFn: (context) => readerOf(context).listIssueAskThreads("CORE-1", "all"),
+      });
+      function OwnerCard() {
+        const source = useQuery(ownerRead);
+        const ask = source.data?.[0];
+        return ask === undefined ? null : <AskCard ask={ask} initialThread={thread(ask, [])} />;
+      }
+      // The card's own reads go as the person's, so the shut budget below holds back only the
+      // refresh.
+      openInteractiveScope(client);
+      const { view } = renderCard(<OwnerCard />, client);
+      const user = userOnFakeClock();
+      const page = within(document.body);
+      try {
+        await onRealTurns(() => client.isFetching() === 0, "the card's reads settled");
+        trackQueryFetches(client);
+        const startedAt = Date.now();
+        await act(async () => {
+          await client.fetchQuery({ ...ownerRead, staleTime: 0 });
+        });
+        const revision = client.getQueryState(ownerKey)?.dataUpdateCount;
+        await budgetOf(shared, 0);
+        sent.length = 0;
+        const oweRefresh = () =>
+          act(() => refreshQueries(client, [{ exact: true, queryKey: ownerKey }]));
+        if (owed === "present as the picker opens") oweRefresh();
+
+        await user.click(within(view.container).getByRole("button", { name: "More actions" }));
+        await user.click(page.getByRole("menuitem", { name: /^Hand this question to/ }));
+        const picker = page.getByRole("dialog", { name: "Hand this question to" });
+        const bob = within(picker).getByRole("button", { name: /^bob/ });
+        expect(within(bob).getByRole("img", { name: "Asked of now" })).toBeInTheDocument();
+        if (owed === "arriving after the picker opens") {
+          expect(client.getQueryState(ownerKey)?.isInvalidated).toBe(false);
+          oweRefresh();
+        }
+        expect(client.getQueryState(ownerKey)).toMatchObject({
+          dataUpdateCount: revision,
+          fetchStatus: "idle",
+          isInvalidated: true,
+        });
+        expect(Date.now() - startedAt).toBeLessThan(MIN_REFETCH_INTERVAL_MS);
+        expect(sent).toEqual([]);
+
+        await user.click(bob);
+        let turns = 0;
+        await onRealTurns(
+          () =>
+            sent.some(({ method }) => method === "PUT") ||
+            (turns > 20 && client.isMutating() === 0),
+          "the hand-on PUT sent",
+          {
+            each: () => {
+              turns += 1;
+            },
+          }
+        );
+        expect(sent, "the pick of the person shown was dropped as a no-op").toEqual([
+          {
+            body: { asked_of: "bob" },
+            method: "PUT",
+            path: "/api/v1/asks/ask-1/asked-of",
+            read: "write",
+          },
+        ]);
+        expect(client.getQueryState(ownerKey)?.fetchStatus).toBe("idle");
+        expect(unmatched).toEqual([]);
+      } finally {
+        await act(async () => {
+          write.resolve(Response.json(marked));
+          view.unmount();
+          client.clear();
+          await turn();
+        });
+        handAskTo.mockRestore();
+      }
+    });
+  });
+}

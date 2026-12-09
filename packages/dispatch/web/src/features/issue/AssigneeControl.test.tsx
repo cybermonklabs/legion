@@ -11,16 +11,21 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
-import { realClock } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, NetworkError } from "../../api/client";
-import { projectDefaultAssigneesQuery } from "../../api/queries";
+import { ApiError, createApiClient, NetworkError, type ReadAdmission } from "../../api/client";
+import { issueCoverageQuery, projectDefaultAssigneesQuery, usersQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import {
+  openInteractiveScope,
+  READ_SCOPE_QUIET_MS,
+  readInBackground,
+} from "../../api/read-purpose";
 import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -538,3 +543,88 @@ test("an assignee the reader stopped says Retry asks again under its key, not a 
     patchIssue.mockRestore();
   }
 });
+
+// The people list is read once a reader points at the control. A pointer entering is no press, so
+// no scope of a person's is open then: the read still goes as the person's, whether it is new or
+// a background read already waiting for a start that the budget never hands out.
+for (const entry of ["cold pointer entry", "joining a queued users read"] as const) {
+  test(`read ownership: AssigneeControl lists people through an interactive read on ${entry} while admission stays shut`, async () => {
+    await onFakeClock(async () => {
+      const sent: { path: string; read: string | null }[] = [];
+      const people = Promise.withResolvers<Response>();
+      let claims = 0;
+      const admission: ReadAdmission = {
+        admit: ({ signal }) => {
+          claims += 1;
+          const { promise, reject } = Promise.withResolvers<never>();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return promise;
+        },
+      };
+      const client = new DispatchQueryClient({
+        api: createApiClient(
+          async (input, init) => {
+            const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+            sent.push({ path: String(input), read });
+            return people.promise;
+          },
+          undefined,
+          undefined,
+          "initial",
+          admission
+        ),
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      const view = render(
+        <QueryClientProvider client={client}>
+          <AssigneeControl assignee="alice" issueKey={issue.key} />
+        </QueryClientProvider>
+      );
+      const user = userOnFakeClock();
+      try {
+        // An earlier press's scope, closed by its quiet wait.
+        openInteractiveScope(client);
+        await tick(READ_SCOPE_QUIET_MS * 2);
+        expect(client.getQueryState(usersQuery().queryKey)?.fetchStatus).toBe("idle");
+        const asked = claims + (entry === "joining a queued users read" ? 2 : 1);
+        act(() => {
+          readInBackground(client, () => {
+            void client.prefetchQuery(issueCoverageQuery("CORE-2"));
+            if (entry === "joining a queued users read") void client.prefetchQuery(usersQuery());
+          });
+        });
+        await onRealTurns(() => claims === asked, "the background reads waiting for a start");
+        expect(sent).toEqual([]);
+
+        await user.hover(trigger());
+        await tick(0);
+        expect(sent, "pointer entry sent no users read as the person's").toEqual([
+          { path: "/api/v1/users", read: "interactive" },
+        ]);
+        await user.click(trigger());
+        await act(async () => {
+          people.resolve(Response.json({ users: [{ login: "alice" }, { login: "bob" }] }));
+        });
+        await tick(100, 25);
+        expect(screen.getByRole("option", { name: "bob" })).toBeInTheDocument();
+
+        // The list is kept for the session: it opens again from the cache with no further read,
+        // and the read nobody asked for stays the page's own.
+        await user.keyboard("{Escape}");
+        await tick(READ_SCOPE_QUIET_MS * 2);
+        await user.click(trigger());
+        expect(screen.getByRole("option", { name: "bob" })).toBeInTheDocument();
+        expect(sent).toEqual([{ path: "/api/v1/users", read: "interactive" }]);
+        expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+          "fetching"
+        );
+      } finally {
+        await act(async () => {
+          people.resolve(Response.json({ users: [] }));
+          view.unmount();
+          client.clear();
+        });
+      }
+    });
+  });
+}
