@@ -1,5 +1,6 @@
 import { MessageType } from "@hocuspocus/provider";
 import { createDecoder, readVarUint } from "lib0/decoding";
+import { createEncoder, toUint8Array, writeUint8Array, writeVarUint8Array } from "lib0/encoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
@@ -35,11 +36,26 @@ export interface RefusalOutcome {
   dropped: number;
 }
 
+/** What `refused` answers when it dropped nothing and the store did not change. */
+export const NOTHING_DROPPED: Readonly<RefusalOutcome> = Object.freeze({
+  changed: false,
+  dropped: 0,
+});
+
 export interface PendingSync {
   /** Starts a fresh acknowledgement sequence for a newly opened socket. */
   socketOpened(): void;
   /** Counts a SyncStep2 or Update frame that actually reached the socket. */
   frameWritten(frame: Uint8Array): void;
+  /**
+   * What the socket is to carry of `frame`, a frame the provider is about to write, or undefined
+   * for none. While this page holds an unanswered edit, the editor's repair of the document is
+   * kept off the socket: its Update is dropped, and a SyncStep2 is written again without its
+   * deletions. A refusal of that edit, or of what it builds on, would otherwise leave the server
+   * the repair's deletion of the block that edit broke, a person's content among it. Every other
+   * frame goes as it is.
+   */
+  filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
   /** Pairs an incoming SyncStatus frame with the next counted sent frame. */
   frameReceived(frame: Uint8Array): Promise<void>;
   /**
@@ -61,7 +77,8 @@ export interface PendingSync {
    * `gcFilter`. Not for a transaction this sync keeps unanswered (a person's edit, an update held
    * in memory) or one a restore applies: a refusal of it, or of what it builds on, takes its
    * deletions back in the recovery row, which needs the deleted content. The server's answer 1
-   * to it releases that content.
+   * to it releases that content. Nor for the editor's repair while an edit is unanswered
+   * (`filterOutgoing`), which the recovery row leaves out: it is released once none is left.
    */
   mayCollect(): boolean;
   /**
@@ -358,6 +375,98 @@ function rangesLeft(
   return left;
 }
 
+/** Adds each deletion of `clients`, a delete set's ranges by client, to `removed`. */
+function addDeletions(
+  removed: Map<number, ClockRange[]>,
+  clients: ReadonlyMap<number, readonly ClockRange[]>
+): void {
+  for (const [client, ranges] of clients) {
+    removed.set(client, [...(removed.get(client) ?? []), ...ranges]);
+  }
+}
+
+/** Every deletion the editor's repairs `repairs` made, by client. */
+function repairDeletions(repairs: readonly Uint8Array[]): Map<number, ClockRange[]> {
+  const removed = new Map<number, ClockRange[]>();
+  for (const repair of repairs) {
+    addDeletions(removed, Y.decodeUpdate(repair).ds.clients);
+  }
+  return removed;
+}
+
+/**
+ * `doc`, whose whole state is `state`, cut back to `cut`: a `gc: false` copy read as a snapshot at
+ * the document's state vector, each client's clock lowered to its cut, with every deletion of the
+ * document but those of `removed` applied again, and none past the cut. A `gc: false` result keeps
+ * the content of what those deletions delete, as the document does.
+ */
+function cutBack(
+  doc: Y.Doc,
+  state: Uint8Array,
+  cut: Map<number, number>,
+  removed: ReadonlyMap<number, readonly ClockRange[]>,
+  gc: boolean
+): Y.Doc {
+  const copy = new Y.Doc({ gc: false });
+  Y.applyUpdate(copy, state);
+  // Y.createDocFromSnapshot splits only Y.Item structs at a client's cut clock, never a Y.GC
+  // struct that spans it, which would write refused clocks past the cut into the recovery row.
+  for (const [client, cutClock] of cut) {
+    if (cutClock === 0) {
+      continue;
+    }
+    const structs = copy.store.clients.get(client);
+    if (structs === undefined || structs.length === 0) {
+      continue;
+    }
+    const index = Y.findIndexSS(structs, cutClock - 1);
+    const struct = structs[index];
+    if (struct instanceof Y.GC && struct.id.clock + struct.length > cutClock) {
+      const keep = cutClock - struct.id.clock;
+      const tail = new Y.GC(Y.createID(client, cutClock), struct.length - keep);
+      struct.length = keep;
+      structs.splice(index + 1, 0, tail);
+    }
+  }
+  const recovered = Y.createDocFromSnapshot(
+    copy,
+    Y.createSnapshot(Y.createDeleteSet(), cut),
+    new Y.Doc({ gc })
+  );
+  copy.destroy();
+  // Reapply only deletions outside `removed`, split at both ends of each kept range. No deletion
+  // beyond the cut is applied: it would park forever without the excluded content.
+  recovered.transact((transaction) => {
+    for (const [client, ranges] of Y.createDeleteSetFromStructStore(doc.store).clients) {
+      for (const { clock, len } of rangesLeft(
+        ranges,
+        removed.get(client) ?? [],
+        cut.get(client) ?? 0
+      )) {
+        const end = clock + len;
+        Y.getItemCleanStart(transaction, Y.createID(client, clock));
+        if (end < Y.getState(recovered.store, client)) {
+          Y.getItemCleanStart(transaction, Y.createID(client, end));
+        }
+        const structs = recovered.store.clients.get(client);
+        if (structs === undefined) {
+          continue;
+        }
+        for (let index = Y.findIndexSS(structs, clock); index < structs.length; index += 1) {
+          const item = structs[index];
+          if (item.id.clock >= end) {
+            break;
+          }
+          if (item instanceof Y.Item) {
+            item.delete(transaction);
+          }
+        }
+      }
+    }
+  });
+  return recovered;
+}
+
 /**
  * What a refusal leaves of `doc` and of `units`, the updates of the pending rows. `seed` names, for
  * each refused Yjs client, the clock from which that client's structs are excluded: an ID is
@@ -366,13 +475,15 @@ function rangesLeft(
  * every later struct of its client, which continues that clock; and a unit that holds an excluded
  * struct, or deletes one, is tainted, and every struct it holds is excluded.
  *
- * The recovery row is `doc` cut back to the exclusion: a `gc: false` copy read as a snapshot at
- * the document's state vector, each client's clock lowered to its exclusion, with every deletion
- * of the document but the tainted units' applied again, and none past the cut.
+ * The recovery row is `doc` cut back to the exclusion (`cutBack`), with every deletion of the
+ * document applied again but the tainted units' and those of `repairs`, the editor's repairs this
+ * page kept off the socket: the server never took them, and the recovery row must not delete for
+ * everyone the block a refused row broke in this page's editor.
  */
 function planRefusal(
   doc: Y.Doc,
   seed: ReadonlyMap<number, number>,
+  repairs: readonly Uint8Array[],
   units: readonly Uint8Array[]
 ): { recovery: Uint8Array; tainted: boolean[] } {
   const from = new Map(seed);
@@ -435,67 +546,45 @@ function planRefusal(
   for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc))) {
     cut.set(client, Math.min(clock, from.get(client) ?? clock));
   }
-  const removed = new Map<number, ClockRange[]>();
+  const removed = repairDeletions(repairs);
   decoded.forEach((unit, index) => {
     if (tainted[index]) {
-      for (const [client, ranges] of unit.ds.clients) {
-        removed.set(client, [...(removed.get(client) ?? []), ...ranges]);
-      }
+      addDeletions(removed, unit.ds.clients);
     }
   });
-  const copy = new Y.Doc({ gc: false });
-  Y.applyUpdate(copy, state);
-  // Y.createDocFromSnapshot splits only Y.Item structs at a client's cut clock, never a Y.GC
-  // struct that spans it, which would write refused clocks past the cut into the recovery row.
-  for (const [client, cutClock] of cut) {
-    if (cutClock === 0) {
-      continue;
-    }
-    const structs = copy.store.clients.get(client);
-    if (structs === undefined || structs.length === 0) {
-      continue;
-    }
-    const index = Y.findIndexSS(structs, cutClock - 1);
-    const struct = structs[index];
-    if (struct instanceof Y.GC && struct.id.clock + struct.length > cutClock) {
-      const keep = cutClock - struct.id.clock;
-      const tail = new Y.GC(Y.createID(client, cutClock), struct.length - keep);
-      struct.length = keep;
-      structs.splice(index + 1, 0, tail);
+  const recovered = cutBack(doc, state, cut, removed, true);
+  const recovery = Y.encodeStateAsUpdate(recovered);
+  recovered.destroy();
+  return { recovery, tainted };
+}
+
+/**
+ * `update`, the payload of a SyncStep2 `doc` wrote, without the deletions of `repairs`: the same
+ * structs, from the clock at which `update` starts each client's (the server's state vector,
+ * which only the server's SyncStep1 named), read off a copy of `doc` that never took those
+ * deletions (`cutBack` at the document's whole state).
+ */
+function withoutRepairs(
+  doc: Y.Doc,
+  update: Uint8Array,
+  repairs: readonly Uint8Array[]
+): Uint8Array {
+  const starts = new Map<number, number>();
+  for (const struct of Y.decodeUpdate(update).structs) {
+    if (!(struct instanceof Y.Skip)) {
+      const { client, clock } = struct.id;
+      starts.set(client, Math.min(clock, starts.get(client) ?? clock));
     }
   }
-  const recovered = Y.createDocFromSnapshot(copy, Y.createSnapshot(Y.createDeleteSet(), cut));
-  // Reapply only deletions outside the tainted rows, split at both ends of each kept range.
-  // No deletion beyond the cut is applied: it would park forever without the excluded content.
-  recovered.transact((transaction) => {
-    for (const [client, ranges] of Y.createDeleteSetFromStructStore(doc.store).clients) {
-      for (const { clock, len } of rangesLeft(
-        ranges,
-        removed.get(client) ?? [],
-        cut.get(client) ?? 0
-      )) {
-        const end = clock + len;
-        Y.getItemCleanStart(transaction, Y.createID(client, clock));
-        if (end < Y.getState(recovered.store, client)) {
-          Y.getItemCleanStart(transaction, Y.createID(client, end));
-        }
-        const structs = recovered.store.clients.get(client);
-        if (structs === undefined) {
-          continue;
-        }
-        for (let index = Y.findIndexSS(structs, clock); index < structs.length; index += 1) {
-          const item = structs[index];
-          if (item.id.clock >= end) {
-            break;
-          }
-          if (item instanceof Y.Item) {
-            item.delete(transaction);
-          }
-        }
-      }
-    }
-  });
-  return { recovery: Y.encodeStateAsUpdate(recovered), tainted };
+  const whole = Y.decodeStateVector(Y.encodeStateVector(doc));
+  const base = new Map<number, number>();
+  for (const [client, clock] of whole) {
+    base.set(client, starts.get(client) ?? clock);
+  }
+  const clean = cutBack(doc, Y.encodeStateAsUpdate(doc), whole, repairDeletions(repairs), false);
+  const rewritten = Y.encodeStateAsUpdate(clean, Y.encodeStateVector(base));
+  clean.destroy();
+  return rewritten;
 }
 
 export function startPendingSync({
@@ -547,6 +636,12 @@ export function startPendingSync({
   // applying rows (`mayCollect`).
   let keeping = false;
   let restoring = false;
+  // The editor's repairs made while this page held an unanswered edit, kept in memory, never
+  // stored and never counted, and kept off the socket (`filterOutgoing`) until no such edit is
+  // left. `repairing` is set while Yjs emits a repair's own update: the provider's listener,
+  // registered before this sync's, writes that update's frame before `onUpdate` keeps it.
+  let repairs: Uint8Array[] = [];
+  let repairing = false;
 
   const ready: Promise<PendingEdits> = store
     .catch((error: unknown) => {
@@ -701,32 +796,47 @@ export function startPendingSync({
     return pruning;
   };
 
-  // What `onUpdate` does with a transaction. The editor's repair is never kept. A page whose
+  // What `onUpdate` does with a transaction. The editor's repair is never stored. A page whose
   // schema lacks an element is admitted read-only, and the server drops what that socket sends.
-  // A later writable admission would replay a kept repair, and delete for everyone the element
-  // this editor could not show. An update that changes only what the editor derives is held in
-  // memory, uncounted and unstored, until the server acknowledges it or a person's edit stores it.
-  // A read-only admission's editor takes no typing, so any other update it makes is still one the
-  // editor derives from the document as loaded, which the server refuses and the next load
-  // derives again: no edit of a person's to keep. Should the admission turn writable, the
-  // reconnect's SyncStep2, which carries all this document holds that the server lacks, sends it.
+  // A later writable admission would replay a stored repair, and delete for everyone the element
+  // this editor could not show. While this page holds an unanswered edit, a repair is kept in
+  // memory and off the socket instead: the element it deletes may be one that edit broke, and a
+  // refusal of the edit must leave the server the element, not its deletion. With no unanswered
+  // edit, the repair goes out as any update does: it is how the page deletes a block the server
+  // sent that the schema does not take. An update that changes only what the editor derives is
+  // held in memory, uncounted and unstored, until the server acknowledges it or a person's edit
+  // stores it. A read-only admission's editor takes no typing, so any other update it makes is
+  // still one the editor derives from the document as loaded, which the server refuses and the
+  // next load derives again: no edit of a person's to keep. Should the admission turn writable,
+  // the reconnect's SyncStep2, which carries all this document holds that the server lacks,
+  // sends it.
+  const holdsUnanswered = (): boolean =>
+    recorded.length > 0 || restoredRows.length > 0 || derived.length > 0;
   const handlingOf = (
     origin: unknown,
     transaction: Y.Transaction
-  ): "ignored" | "held" | "judged" | "recorded" => {
-    if (
-      destroyed ||
-      refusing ||
-      origin === remoteOrigin ||
-      origin === RECOVERY ||
-      isEditorRepair(origin, transaction)
-    ) {
+  ): "ignored" | "held" | "judged" | "recorded" | "repair" => {
+    if (destroyed || refusing || origin === remoteOrigin || origin === RECOVERY) {
       return "ignored";
+    }
+    if (isEditorRepair(origin, transaction)) {
+      return holdsUnanswered() ? "repair" : "ignored";
     }
     if (changesOnlyDerived(transaction)) {
       return "held";
     }
     return readOnly ? "judged" : "recorded";
+  };
+
+  // Once no unanswered edit is left, no refusal can take back what the kept repairs deleted.
+  const releaseRepairs = (): void => {
+    if (repairs.length === 0 || holdsUnanswered()) {
+      return;
+    }
+    for (const repair of repairs) {
+      releaseDeleted(doc, repair);
+    }
+    repairs = [];
   };
 
   const onUpdate = (
@@ -737,6 +847,9 @@ export function startPendingSync({
   ) => {
     switch (handlingOf(origin, transaction)) {
       case "ignored":
+        return;
+      case "repair":
+        repairs.push(update);
         return;
       // What a read-only admission's editor derives can make a row an earlier read-only load
       // stored change nothing, so such an admission judges the stored rows again.
@@ -767,13 +880,18 @@ export function startPendingSync({
   // asking the document's `gcFilter` (`mayCollect`).
   const onAfterTransaction = (transaction: Y.Transaction) => {
     const handling = handlingOf(transaction.origin, transaction);
-    keeping = handling === "held" || handling === "recorded";
+    keeping = handling === "held" || handling === "recorded" || handling === "repair";
+    repairing = handling === "repair";
   };
   const onAfterCleanup = () => {
     keeping = false;
   };
+  const onAfterAll = () => {
+    repairing = false;
+  };
   doc.on("afterTransaction", onAfterTransaction);
   doc.on("afterTransactionCleanup", onAfterCleanup);
+  doc.on("afterAllTransactions", onAfterAll);
 
   const dropRestored = async (edits: PendingEdits, rows: readonly RestoredRow[]): Promise<void> => {
     for (const row of rows) {
@@ -1000,6 +1118,37 @@ export function startPendingSync({
         console.error("Could not parse an outgoing document sync frame", error);
       }
     },
+    filterOutgoing(frame) {
+      if (!repairing && repairs.length === 0) {
+        return frame;
+      }
+      try {
+        const decoder = createDecoder(frame);
+        readField(decoder); // the document name
+        if (readVarUint(decoder) !== MessageType.Sync) {
+          return frame;
+        }
+        const kind = readVarUint(decoder);
+        const payloadAt = decoder.pos;
+        const update = readField(decoder);
+        if (kind === messageYjsUpdate) {
+          // The provider writes a repair's Update while Yjs emits it, and its bytes again only
+          // from its queue for a socket that was not open yet.
+          return repairing || repairs.some((repair) => equals(repair, update)) ? undefined : frame;
+        }
+        if (kind !== messageYjsSyncStep2 || repairs.length === 0) {
+          return frame;
+        }
+        const encoder = createEncoder();
+        writeUint8Array(encoder, frame.subarray(0, payloadAt));
+        writeVarUint8Array(encoder, withoutRepairs(doc, update, repairs));
+        writeUint8Array(encoder, frame.subarray(decoder.pos));
+        return toUint8Array(encoder);
+      } catch (error) {
+        console.error("Could not parse an outgoing document sync frame", error);
+        return frame;
+      }
+    },
     async frameReceived(frame) {
       if (destroyed) {
         return;
@@ -1036,6 +1185,7 @@ export function startPendingSync({
         } else {
           await clearThrough(entry.through);
         }
+        releaseRepairs();
       } catch (error) {
         console.error("Could not clear an acknowledged pending document edit", error);
       }
@@ -1060,14 +1210,14 @@ export function startPendingSync({
       refusing = true;
       const named = seed;
       if (destroyed || named === undefined) {
-        return { changed: false, dropped: 0 };
+        return NOTHING_DROPPED;
       }
       try {
         const edits = await ready;
         await Promise.all(recorded.map((entry) => entry.written));
         const stored = (await edits.restoreRows()).filter((row) => row.kind !== "recovery");
         if (destroyed) {
-          return { changed: false, dropped: 0 };
+          return NOTHING_DROPPED;
         }
         // From here to the creation of the store's transaction nothing waits, so the rows and
         // the document read here are what that transaction replaces.
@@ -1081,7 +1231,7 @@ export function startPendingSync({
           (entry) => entry.seq === undefined || !storedSeqs.has(entry.seq)
         );
         const held = derived;
-        const { recovery, tainted } = planRefusal(doc, named, [
+        const { recovery, tainted } = planRefusal(doc, named, repairs, [
           ...stored.map((row) => row.update),
           ...unstored.map((entry) => entry.update),
           ...held.map((entry) => entry.update),
@@ -1125,7 +1275,7 @@ export function startPendingSync({
         };
       } catch (error) {
         console.error("Could not drop the browser's refused document edits", error);
-        return { changed: false, dropped: 0 };
+        return NOTHING_DROPPED;
       }
     },
     async rebuilt() {
@@ -1150,9 +1300,12 @@ export function startPendingSync({
       }
       destroyed = true;
       derived = [];
+      repairs = [];
+      repairing = false;
       doc.off("update", onUpdate);
       doc.off("afterTransaction", onAfterTransaction);
       doc.off("afterTransactionCleanup", onAfterCleanup);
+      doc.off("afterAllTransactions", onAfterAll);
       void ready.then((edits) => edits.close());
     },
   };

@@ -95,6 +95,7 @@ import { RequirementMarks } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
+import { registerTestEditorHandle } from "./test-editor-handle";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
 
@@ -516,6 +517,16 @@ export function ProofDocument({
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
+  /** What the live editor of `connection` lets the reader do: nothing but read while the server
+   *  has refused an update of that connection (`refusedConnectionRef`), else as `editorAccess`
+   *  decides. Like `page`, it is fixed for the life of a mount. */
+  const liveAccess = useCallback(
+    (connection: DocumentConnection | undefined, closed: boolean) =>
+      connection !== undefined && connection === refusedConnectionRef.current
+        ? "read"
+        : editorAccess(page, closed, schemaReadOnlyRef.current),
+    [page]
+  );
   useEffect(() => {
     if (page || admission === undefined) {
       return;
@@ -897,6 +908,9 @@ export function ProofDocument({
     // Whether the host has this effect's editor: its view as it was constructed, or its handle.
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
+    // Gives this effect's editor back to the browser suite, which took it only where its init
+    // script asked for it (`test-editor-handle.ts`).
+    let unregisterTestEditor: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
     // Refusals of an update that changed nothing in the store, in a row since this effect began: a
@@ -953,6 +967,8 @@ export function ProofDocument({
       // Capture `tornDown` before clearing `editor` below, since React invokes the updater later.
       setEditorHandle((current) => (current === tornDown ? undefined : current));
       if (handedOver) onEditorHandleRef.current?.(undefined);
+      unregisterTestEditor?.();
+      unregisterTestEditor = undefined;
       handedOver = false;
       disposeEditorBindings = undefined;
       construction = undefined;
@@ -1036,6 +1052,17 @@ export function ProofDocument({
         }
       };
     };
+    // A refusal the next admission would meet again: the page reads the text again after the
+    // refusal schedule's `attempt`th wait, and past the schedule's end stops and says `failure`.
+    const backOff = (attempt: number, failure: string) => {
+      const delay = SCHEMA_REFUSAL_DELAYS_MS[attempt];
+      if (delay === undefined) {
+        reportLoadFailure(new Error(failure));
+        return;
+      }
+      setConnection("connecting");
+      refusalTimer = window.setTimeout(admit, delay);
+    };
     // Each admission - this mount, a socket the server refused as outside the Proof schema, a
     // socket closed for an update the server refused, and a blocked admission's re-admission -
     // opens a connection only once its own fresh `/text` read succeeds, and that read alone
@@ -1109,29 +1136,18 @@ export function ProofDocument({
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
-              construction?.setAccess(
-                refusedConnectionRef.current === connection
-                  ? "read"
-                  : editorAccess(page, isClosedRef.current, readOnly)
-              );
+              construction?.setAccess(liveAccess(connection, isClosedRef.current));
             },
             onOutsideSchema: () => {
               if (!mounted) {
                 return;
               }
               teardown();
-              const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
+              backOff(
+                refusals,
+                "the server keeps refusing its connection; reload the page to try again"
+              );
               refusals += 1;
-              if (delay === undefined) {
-                reportLoadFailure(
-                  new Error(
-                    "the server keeps refusing its connection; reload the page to try again"
-                  )
-                );
-                return;
-              }
-              setConnection("connecting");
-              refusalTimer = window.setTimeout(admit, delay);
             },
             onUpdateRefused: (outcome) => {
               if (!mounted || document !== connection) {
@@ -1159,18 +1175,11 @@ export function ProofDocument({
                 // A refusal that changed nothing - no message named the update, or the store
                 // failed - meets the same refusal at the next admission, so it backs off as a
                 // refused socket does, and stops.
-                const delay = SCHEMA_REFUSAL_DELAYS_MS[updateRefusals];
+                backOff(
+                  updateRefusals,
+                  "the server keeps refusing this page's edits; reload the page to try again"
+                );
                 updateRefusals += 1;
-                if (delay === undefined) {
-                  reportLoadFailure(
-                    new Error(
-                      "the server keeps refusing this page's edits; reload the page to try again"
-                    )
-                  );
-                  return;
-                }
-                setConnection("connecting");
-                refusalTimer = window.setTimeout(admit, delay);
               });
             },
             onStatus: (status) => {
@@ -1301,11 +1310,7 @@ export function ProofDocument({
                   constructionRef.current = built;
                   // An admission or a close that landed since `createEditor` was called, so the
                   // editor has the access from its first batch.
-                  built.setAccess(
-                    refusedConnectionRef.current === connection
-                      ? "read"
-                      : editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
-                  );
+                  built.setAccess(liveAccess(connection, isClosedRef.current));
                 },
                 undo: sharedUndo ? "shared" : "local",
                 ydoc: connection.doc,
@@ -1325,6 +1330,7 @@ export function ProofDocument({
                   setEditorHandle(handle);
                   handedOver = true;
                   onEditorHandleRef.current?.(handle);
+                  if (page) unregisterTestEditor = registerTestEditorHandle(artifact.id, handle);
                   disposeEditorBindings = bindEditor(handle, connection);
                 })
                 .catch(reportLoadFailure);
@@ -1353,6 +1359,7 @@ export function ProofDocument({
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,
+    liveAccess,
     loadTransport,
     page,
     pendingWaiter,
@@ -1380,17 +1387,12 @@ export function ProofDocument({
   // read-only admission it was given.
   useEffect(() => {
     setQuoteRefusal(undefined);
-    const live = connectionRef.current;
-    constructionRef.current?.setAccess(
-      live !== undefined && live === refusedConnectionRef.current
-        ? "read"
-        : editorAccess(page, isClosed, schemaReadOnlyRef.current)
-    );
+    constructionRef.current?.setAccess(liveAccess(connectionRef.current, isClosed));
     if (wasClosedRef.current && !isClosed) {
       readmit();
     }
     wasClosedRef.current = isClosed;
-  }, [isClosed, page, readmit]);
+  }, [isClosed, liveAccess, readmit]);
 
   // The quote the host asked for, highlighted without changing the document; naming no mark
   // clears whatever the last one highlighted.

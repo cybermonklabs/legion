@@ -21,6 +21,7 @@ bun_test(
         # The Go side's tables its tests hold the editor to, read by relative path.
         "//packages/envoy/going:reads_proof_editor",
         "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
+        "//packages/envoy/cmd/dispatch:reads_proof_editor",
     ],
     git_index = True,
 )

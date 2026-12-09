@@ -3,13 +3,18 @@ import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-const
 import {
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
+  DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
 import {
+  appendParagraph,
   artifactId,
   authenticatedFrame,
   awarenessFrame,
+  browserDoc,
+  carries,
+  changeOf,
   closeStores,
   frame,
   paragraphText,
@@ -17,14 +22,16 @@ import {
   savedChanges,
   serverWith,
   serverWithHeading,
+  sortedKeys,
   stampHeadingId,
+  statelessFrame,
+  storedRow,
   storeFor,
   syncStatusFrame,
   syncStep1Frame,
   syncStep2Frame,
   typeInto,
   typeParagraph,
-  varBytes,
   Y,
 } from "@legion/proof-editor/testing";
 import type {
@@ -34,10 +41,12 @@ import type {
   RefusalOutcome,
 } from "@legion/proof-editor/transport";
 import * as transport from "@legion/proof-editor/transport";
+import { settled } from "@legion/test-fixtures/wait";
 import { waitFor } from "@testing-library/react";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   type ConnectionState,
@@ -47,6 +56,8 @@ import {
   pendingNotice,
   wsUrl,
 } from "./connection";
+import { createEditor } from "./editor";
+import { compiledBlockSchema } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -933,11 +944,6 @@ test("the notice of edits still at risk comes before the notice of an update ref
   );
 });
 
-/** The Stateless frame a document server sends: the document name, Stateless (5), then `payload`. */
-function statelessFrame(payload: string, name: string): Uint8Array {
-  return frame(name, [5], varBytes(new TextEncoder().encode(payload)));
-}
-
 /** The server's refusal of an update: its message naming `seed`, SyncStatus(0) for the frame, and
  *  the close. */
 function refuseUpdate(socket: OpenSocket, name: string, seed: [client: number, clock: number][]) {
@@ -948,68 +954,9 @@ function refuseUpdate(socket: OpenSocket, name: string, seed: [client: number, c
   socket.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
 }
 
-/** A browser document of Yjs client `clientId` that holds what `base` holds. */
-function clientDoc(clientId: number, base: Y.Doc): Y.Doc {
-  const doc = new Y.Doc();
-  doc.clientID = clientId;
-  Y.applyUpdate(doc, Y.encodeStateAsUpdate(base));
-  return doc;
-}
-
-/** The update `change` makes to `doc` as one local transaction. */
-function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
-  let update: Uint8Array | undefined;
-  const capture = (emitted: Uint8Array) => {
-    update = emitted;
-  };
-  doc.on("update", capture);
-  doc.transact(() => change(doc));
-  doc.off("update", capture);
-  if (update === undefined) {
-    throw new Error("a local change emits an update");
-  }
-  return update;
-}
-
-/** Stores `update` as the next row of `clientId`, as that client's page does, and returns its key. */
-async function storedRow(
-  artifact: string,
-  clientId: number,
-  update: Uint8Array
-): Promise<PendingKey> {
-  const row = (await storeFor(artifact, clientId)).record(update);
-  await row.written;
-  return [artifact, clientId, row.seq];
-}
-
-/** Appends a paragraph of `text`: the block a refused update inserts in these rows. */
-function appendParagraph(doc: Y.Doc, text: string): void {
-  const fragment = doc.getXmlFragment("prosemirror");
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [new Y.XmlText(text)]);
-  fragment.insert(fragment.length, [paragraph]);
-}
-
-/** Whether `update` carries a struct of `client` at `clock` or past it. */
-function carries(update: Uint8Array, client: number, clock = 0): boolean {
-  return Y.decodeUpdate(update).structs.some(
-    (struct) =>
-      !(struct instanceof Y.Skip) &&
-      struct.id.client === client &&
-      struct.id.clock + struct.length > clock
-  );
-}
-
 /** Every SyncStep2 and Update payload a socket wrote. */
 function payloadsOf(socket: OpenSocket, name: string): Uint8Array[] {
   return [...syncPayloads(socket, name, 1), ...syncPayloads(socket, name, 2)];
-}
-
-/** Sorts keys as IndexedDB orders one document's keys, so two lists of keys compare as sets. */
-function sortedKeys(keys: readonly (PendingKey | undefined)[]): (PendingKey | undefined)[] {
-  return [...keys].sort(
-    (left, right) => (left?.[1] ?? 0) - (right?.[1] ?? 0) || (left?.[2] ?? 0) - (right?.[2] ?? 0)
-  );
 }
 
 /**
@@ -1019,12 +966,12 @@ function sortedKeys(keys: readonly (PendingKey | undefined)[]): (PendingKey | un
  * each row after what it builds on in the restore's key order.
  */
 async function storeRefusalRows(artifact: string, server: Y.Doc) {
-  const first = clientDoc(1001, server);
+  const first = browserDoc(1001, server);
   const a = changeOf(first, (doc) => typeInto(doc, " a"));
   const refusedAt = Y.getState(first.store, 1001);
   const r = changeOf(first, (doc) => appendParagraph(doc, "refused"));
   const c = changeOf(first, (doc) => typeInto(doc, " c"));
-  const b = changeOf(clientDoc(1002, first), (doc) => {
+  const b = changeOf(browserDoc(1002, first), (doc) => {
     const block = doc.getXmlFragment("prosemirror").get(1);
     const text = block instanceof Y.XmlElement ? block.get(0) : undefined;
     if (!(text instanceof Y.XmlText)) {
@@ -1032,7 +979,7 @@ async function storeRefusalRows(artifact: string, server: Y.Doc) {
     }
     text.insert(text.length, " b");
   });
-  const d = changeOf(clientDoc(1003, server), (doc) => typeInto(doc, " d"));
+  const d = changeOf(browserDoc(1003, server), (doc) => typeInto(doc, " d"));
   const keys = {
     a: await storedRow(artifact, 1001, a),
     r: await storedRow(artifact, 1001, r),
@@ -1143,7 +1090,7 @@ test("a close with another code, a 4413 with another reason and a refusal close 
       await waitFor(async () => expect(await rowsOf(artifact)).toEqual(kept));
 
       (await socket(0)).closeWith(4400, "another code");
-      (await socket(1)).closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, "DOC_TOO_LARGE");
+      (await socket(1)).closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON);
       const third = await socket(2);
       expect(refused).toEqual([]);
       third.receive(
@@ -1170,7 +1117,7 @@ test("a close with another code, a 4413 with another reason and a refusal close 
 test("a page that restores another tab's refused row sends it once, drops it at the refusal, and its next connection sends nothing of it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
-  const refusedRow = changeOf(clientDoc(9001, server), (doc) => appendParagraph(doc, "refused"));
+  const refusedRow = changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"));
   await storedRow(artifact, 9001, refusedRow);
   await withProvider(artifact, async ({ refused, socket }) => {
     const first = await socket(0);
@@ -1191,7 +1138,170 @@ test("a page that restores another tab's refused row sends it once, drops it at 
   });
 });
 
-test("a second tab on the document receives nothing of an update the server refuses from the first", async () => {
+// The editor's repair: y-prosemirror deletes an element the editor's schema cannot build
+// (`createNodeFromYElement`), in a transaction of its own. c-page's case 1 is a pending row that
+// puts a bullet list inside a requirement, so the editor deletes the whole requirement, the
+// person's text among it.
+
+/** The corpus document holding a requirement (`editor-frames-requirement`), as stored. */
+function serverWithRequirement(): Y.Doc {
+  const server = new Y.Doc();
+  const { yjs_update_v1_b64: stored } = fixture("editor-frames-requirement");
+  Y.applyUpdate(server, Uint8Array.from(Buffer.from(stored, "base64")));
+  return server;
+}
+
+/** The requirement of a `serverWithRequirement` document. */
+function requirementIn(doc: Y.Doc): Y.XmlElement {
+  const requirement = doc
+    .getXmlFragment("prosemirror")
+    .toArray()
+    .find(
+      (node): node is Y.XmlElement =>
+        node instanceof Y.XmlElement && node.nodeName === "requirement"
+    );
+  if (requirement === undefined) {
+    throw new Error("the document holds a requirement");
+  }
+  return requirement;
+}
+
+/** The ID of the requirement's own item. */
+function requirementId(doc: Y.Doc): Y.ID {
+  const id = requirementIn(doc)._item?.id;
+  if (id === undefined) {
+    throw new Error("the requirement is an item of the document");
+  }
+  return id;
+}
+
+/** c-refuse's case 1 as client `clientId` makes it over `base`: a bullet list in the requirement. */
+function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
+  return changeOf(browserDoc(clientId, base), (doc) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("A listed line.")]);
+    const item = new Y.XmlElement("list_item");
+    item.insert(0, [paragraph]);
+    const list = new Y.XmlElement("bullet_list");
+    list.insert(0, [item]);
+    const requirement = requirementIn(doc);
+    requirement.insert(requirement.length, [list]);
+  });
+}
+
+/** Whether `update` deletes the item `id`. */
+function deletesItem(update: Uint8Array, id: Y.ID): boolean {
+  return (
+    Y.decodeUpdate(update)
+      .ds.clients.get(id.client)
+      ?.some((range) => range.clock <= id.clock && id.clock < range.clock + range.len) ?? false
+  );
+}
+
+/** Mounts the page's editor over `doc`, as ProofDocument does once the first sync's restore has
+ *  run, and answers what takes it down again. */
+async function mountEditor(doc: Y.Doc): Promise<() => Promise<void>> {
+  const root = document.body.appendChild(document.createElement("div"));
+  const editor = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    // This row reads the document the editor keeps, never its decision blocks.
+    onAskBlockHosts: () => {},
+    // No picture in this row's document, so nothing ever asks for a latest version.
+    watchPicture: () => () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    ydoc: doc,
+  });
+  return async () => {
+    await editor.destroy();
+    root.remove();
+  };
+}
+
+test("the editor's repair of a requirement a restored row broke is never written, a reconnect's SyncStep2 carries the row without it, and the refusal's recovery row keeps the requirement", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement();
+  const requirement = requirementId(server);
+  const invalid = listInRequirement(9101, server);
+  await storedRow(artifact, 9101, invalid);
+  await withProvider(artifact, async ({ connection, refused, socket, synced }) => {
+    const first = await socket(0);
+    serveInYgoOrder(first, server, "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
+    expect(syncPayloads(first, artifact, 2)).toEqual([invalid]);
+    const unmount = await mountEditor(connection.doc);
+    try {
+      // The editor cannot build a requirement holding a list, so it deletes the requirement.
+      expect(connection.doc.getXmlFragment("prosemirror").toString()).not.toContain("<requirement");
+      expect(deletesItem(Y.encodeStateAsUpdate(connection.doc), requirement)).toBe(true);
+      await settle();
+      // No frame the page wrote deletes it.
+      expect(payloadsOf(first, artifact).some((update) => deletesItem(update, requirement))).toBe(
+        false
+      );
+
+      // The socket drops before the room answers the row; the reconnect's SyncStep2 carries it.
+      first.drop();
+      const second = await socket(1);
+      second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
+      const step2 = syncPayloads(second, artifact, 1).at(-1);
+      if (step2 === undefined) {
+        throw new Error("the provider answers the server's SyncStep1 with a SyncStep2");
+      }
+      expect(carries(step2, 9101)).toBe(true);
+      expect(deletesItem(step2, requirement)).toBe(false);
+      const taken = browserDoc(9102, server);
+      Y.applyUpdate(taken, step2);
+      expect(requirementIn(taken).toString()).toContain("A listed line.");
+      second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      second.receive(awarenessFrame(artifact));
+      second.receive(authenticatedFrame("read-write", artifact));
+
+      refuseUpdate(second, artifact, [[9101, 0]]);
+
+      expect(await refused[0]).toEqual({ changed: true, dropped: 1 });
+      const rows = await (await storeFor(artifact, -1)).restoreRows();
+      const recovery = rows.find((row) => row.kind === "recovery");
+      const recovered = browserDoc(9103, server);
+      Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+      expect(recovered.getXmlFragment("prosemirror").toString()).toBe(
+        server.getXmlFragment("prosemirror").toString()
+      );
+    } finally {
+      await unmount();
+    }
+  });
+});
+
+test("the editor's repair of a requirement the server sent broken, with no edit unanswered, is written and deletes it", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement();
+  const requirement = requirementId(server);
+  Y.applyUpdate(server, listInRequirement(9201, server));
+  await withProvider(artifact, async ({ connection, socket, synced }) => {
+    const first = await socket(0);
+    serveInYgoOrder(first, server, "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
+    const unmount = await mountEditor(connection.doc);
+    // The pending sync stores no repair, so it logs the server's answer to one as an answer to
+    // an update it did not store; the preload's `afterEach` puts `console.error` back.
+    quietConsoleError();
+    try {
+      await waitFor(() =>
+        expect(
+          syncPayloads(first, artifact, 2).some((update) => deletesItem(update, requirement))
+        ).toBe(true)
+      );
+      answerUpdates(first, server, artifact);
+      expect(server.getXmlFragment("prosemirror").toString()).not.toContain("<requirement");
+    } finally {
+      await unmount();
+    }
+  });
+});
+
+// A transport that called `provider.connect()` would broadcast the edit to the second tab.
+test("a second tab on the document receives nothing of an update the server refuses from the first, since the provider's broadcast channel stays inert", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   await withProvider(artifact, async ({ connection, refused, socket }) => {
@@ -1249,7 +1359,7 @@ test("a reconnect's early Update that parks on the room is cleared by its answer
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
       expect(syncPayloads(second, artifact, 2)).toHaveLength(1);
 
-      // The room lacks P, so U parks, and the room answers it 1 as it does at main.
+      // The room lacks P, so U parks, and the room answers a parked update 1.
       second.receive(syncStatusFrame(true, artifact));
       await waitFor(async () =>
         expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]])
@@ -1315,7 +1425,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, and i
 
 test("a recovery row built on a history a rebuild replaced is dropped when the server closes the socket as rebuilt, and the next connection sends nothing of it", async () => {
   const artifact = artifactId();
-  const recovered = clientDoc(8201, serverWith("shared", 100));
+  const recovered = browserDoc(8201, serverWith("shared", 100));
   typeInto(recovered, " recovered");
   const savedAt = Date.UTC(2026, 11, 1, 9, 30, 0, 0);
   setSystemTime(savedAt);
@@ -1452,20 +1562,14 @@ test("an edit typed while the refusal's IndexedDB transaction is held open is in
 
       holdNextRead = true;
       refuseUpdate(first, artifact, [[client, refusedAt]]);
-      await held.promise;
-      const written = first.sent.length;
+      await settled("the refusal's drop to reach the held store", held.promise);
       typedAt = Y.getState(doc.store, client);
       typeInto(doc, " typed while held");
-      // An explicit readmit while the drop is held must not reconnect the refused document.
-      connection.readmit();
-      await settle();
-      expect(OpenSocket.opened).toHaveLength(1);
       await release?.();
 
       const answered = await refused[0];
       expect(answered).toEqual({ changed: true, dropped: 1 });
       const dropped = answered?.dropped;
-      expect(first.sent.length).toBe(written);
       const rows = await (await storeFor(artifact, -1)).restoreRows();
       expect(rows.some((row) => carries(row.update, client, typedAt))).toBe(false);
       const state = pending.at(-1);

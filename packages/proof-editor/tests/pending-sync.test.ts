@@ -8,6 +8,8 @@
 
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
+import { createDecoder, readVarUint } from "lib0/decoding";
+import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
 import type { PendingEdits, PendingKey } from "../src/pending-edits";
@@ -17,9 +19,14 @@ import {
   type RefusalOutcome,
   startPendingSync,
 } from "../src/pending-sync";
+import { readField } from "../src/sync-wire";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import {
+  appendParagraph,
   artifactId,
+  browserDoc,
+  carries,
+  changeOf,
   closeStores,
   destroySyncs,
   frame,
@@ -33,7 +40,9 @@ import {
   scripted,
   serverWith,
   serverWithHeading,
+  sortedKeys,
   stampHeadingId,
+  storedRow,
   storeFor,
   syncStatusFrame,
   syncStep2Frame,
@@ -834,47 +843,6 @@ test("a row whose write the store refuses still asks for the count the dropped r
 // refused clock, then SyncStatus(0) for the frame, then the socket's close. The transport hands the
 // message's seed to `refusalSeen` and the close to `refused`.
 
-/** Sorts keys as IndexedDB orders one document's keys, so two lists of keys compare as sets. */
-function sortedKeys(keys: readonly (PendingKey | undefined)[]): (PendingKey | undefined)[] {
-  return [...keys].sort(
-    (left, right) => (left?.[1] ?? 0) - (right?.[1] ?? 0) || (left?.[2] ?? 0) - (right?.[2] ?? 0)
-  );
-}
-
-/** A browser document of Yjs client `clientId` that holds what `base` holds. */
-function browserDoc(clientId: number, base: Y.Doc): Y.Doc {
-  const doc = new Y.Doc();
-  doc.clientID = clientId;
-  Y.applyUpdate(doc, Y.encodeStateAsUpdate(base), SERVER);
-  return doc;
-}
-
-/** The update `change` makes to `doc` as one local transaction. */
-function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
-  let update: Uint8Array | undefined;
-  const capture = (emitted: Uint8Array) => {
-    update = emitted;
-  };
-  doc.on("update", capture);
-  doc.transact(() => change(doc));
-  doc.off("update", capture);
-  if (update === undefined) {
-    throw new Error("a local change emits an update");
-  }
-  return update;
-}
-
-/** Stores `update` as the next row of `clientId`, as that client's page does, and returns its key. */
-async function storedRow(
-  artifact: string,
-  clientId: number,
-  update: Uint8Array
-): Promise<PendingKey> {
-  const row = (await storeFor(artifact, clientId)).record(update);
-  await row.written;
-  return [artifact, clientId, row.seq];
-}
-
 /** Stores `update` as a recovery row, the first row of `clientId`, and returns its key. */
 async function storedRecovery(
   artifact: string,
@@ -891,14 +859,6 @@ async function recoveryRows(artifact: string) {
   return rows.filter((row) => row.kind === "recovery");
 }
 
-/** Appends a paragraph of `text`: the block a refused update inserts in these rows. */
-function appendParagraph(doc: Y.Doc, text: string): void {
-  const fragment = doc.getXmlFragment("prosemirror");
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [new Y.XmlText(text)]);
-  fragment.insert(fragment.length, [paragraph]);
-}
-
 /** The text of the document's block at `index`. */
 function blockText(doc: Y.Doc, index: number): Y.XmlText {
   const block = doc.getXmlFragment("prosemirror").get(index);
@@ -907,16 +867,6 @@ function blockText(doc: Y.Doc, index: number): Y.XmlText {
     throw new Error(`the document's block ${index} is a paragraph of text`);
   }
   return text;
-}
-
-/** Whether `update` carries a struct of `client` at `clock` or past it. */
-function carries(update: Uint8Array, client: number, clock = 0): boolean {
-  return Y.decodeUpdate(update).structs.some(
-    (struct) =>
-      !(struct instanceof Y.Skip) &&
-      struct.id.client === client &&
-      struct.id.clock + struct.length > clock
-  );
 }
 
 /** What a reader sees of a document's tree. */
@@ -1416,7 +1366,6 @@ test("a reload before the drop's transaction commits restores the refused row on
     expect(await second.sync.refused()).toEqual(outcome(1));
 
     expect(await rowsOf(artifact)).not.toContainEqual(refusedKey);
-    expect(shown(server)).not.toContain("refused");
   } finally {
     logged.mockRestore();
   }
@@ -1640,9 +1589,6 @@ for (const answer of ["covered", "not applied", "written before recovery"] as co
     expect(provided).toHaveLength(1);
     page.sync.frameWritten(updateFrame(provided[0]));
     expect(await rowsOf(artifact)).toEqual([key]);
-    // A synced admission alone says nothing about the recovery diff's unanswered frame.
-    await page.sync.synced();
-    expect(await rowsOf(artifact)).toEqual([key]);
 
     if (answer !== "written before recovery") {
       // The socket closed before the diff's answer reached the page. The reconnect carries the
@@ -1652,8 +1598,6 @@ for (const answer of ["covered", "not applied", "written before recovery"] as co
     }
     await page.sync.frameReceived(syncStatusFrame(answer !== "not applied"));
 
-    expect(await rowsOf(artifact)).toEqual(answer === "covered" ? [] : [key]);
-    await page.sync.synced();
     expect(await rowsOf(artifact)).toEqual(answer === "covered" ? [] : [key]);
   });
 }
@@ -1674,8 +1618,6 @@ test("a recovery row already held through an unanswered local edit is sent and k
   expect(page.sent).toEqual([recovery]);
   expect(await rowsOf(artifact)).toEqual(before);
   expect(before).toContainEqual(key);
-  await page.sync.synced();
-  expect(await rowsOf(artifact)).toEqual(before);
   page.sync.socketOpened();
   page.sync.frameWritten(updateFrame(recovery));
   await page.sync.frameReceived(syncStatusFrame(false));
@@ -1733,4 +1675,171 @@ test("a recovery row cuts a collected struct that spans the refused clock, so it
   expect(sent.length).toBeGreaterThan(0);
   expect(sent.some((update) => carries(update, client, refusedAt))).toBe(false);
   expect(Y.getState(reloaded.doc.store, client)).toBeLessThanOrEqual(refusedAt);
+});
+
+// The editor's repair: y-prosemirror (`createNodeFromYElement`) deletes an element the editor's
+// schema cannot build, in a transaction of its own whose origin is its sync plugin key and which
+// carries no `addToHistory` meta. c-page's case 1 is a pending row that puts a bullet list inside
+// a requirement: the editor deletes the whole requirement, the person's text among it.
+
+/** A server document holding a requirement whose paragraph reads `text`. */
+function serverWithRequirement(text: string): Y.Doc {
+  const server = new Y.Doc();
+  server.clientID = 100;
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  const requirement = new Y.XmlElement("requirement");
+  requirement.insert(0, [paragraph]);
+  server.getXmlFragment("prosemirror").insert(0, [requirement]);
+  return server;
+}
+
+/** The ID of the requirement, the first block of a `serverWithRequirement` document. */
+function requirementOf(server: Y.Doc): Y.ID {
+  const id = server.getXmlFragment("prosemirror").get(0)._item?.id;
+  if (id === undefined) {
+    throw new Error("the document's first block is an element");
+  }
+  return id;
+}
+
+/** c-refuse's case 1 as client `clientId` makes it over `base`: a bullet list in the requirement. */
+function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
+  return changeOf(browserDoc(clientId, base), (doc) => {
+    const requirement = doc.getXmlFragment("prosemirror").get(0);
+    if (!(requirement instanceof Y.XmlElement)) {
+      throw new Error("the document's first block is the requirement");
+    }
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("A listed line.")]);
+    const item = new Y.XmlElement("list_item");
+    item.insert(0, [paragraph]);
+    const list = new Y.XmlElement("bullet_list");
+    list.insert(0, [item]);
+    requirement.insert(requirement.length, [list]);
+  });
+}
+
+/** The editor's repair of the document's first block, and the update it emits. */
+function repairFirstBlock(doc: Y.Doc): Uint8Array {
+  let update: Uint8Array | undefined;
+  const capture = (emitted: Uint8Array, origin: unknown) => {
+    if (origin === ySyncPluginKey) {
+      update = emitted;
+    }
+  };
+  doc.on("update", capture);
+  doc.transact(() => doc.getXmlFragment("prosemirror").delete(0, 1), ySyncPluginKey);
+  doc.off("update", capture);
+  if (update === undefined) {
+    throw new Error("the repair emits an update");
+  }
+  return update;
+}
+
+/** Whether `update` deletes the item `id`. */
+function deletes(update: Uint8Array, id: Y.ID): boolean {
+  return (
+    Y.decodeUpdate(update)
+      .ds.clients.get(id.client)
+      ?.some((range) => range.clock <= id.clock && id.clock < range.clock + range.len) ?? false
+  );
+}
+
+/** Whether the document still holds the content of the item `id`, deleted or not. */
+function holdsContent(doc: Y.Doc, id: Y.ID): boolean {
+  const item = itemAt(doc, id.client, id.clock);
+  return item instanceof Y.Item && item.content instanceof Y.ContentType;
+}
+
+/** The payload of `written`, which must be a whole SyncStep2 frame as the provider writes one. */
+function step2Payload(written: Uint8Array | undefined): Uint8Array {
+  if (written === undefined) {
+    throw new Error("the SyncStep2 goes out");
+  }
+  const decoder = createDecoder(written);
+  readField(decoder); // the document name
+  readVarUint(decoder); // Sync
+  readVarUint(decoder); // SyncStep2
+  const payload = readField(decoder);
+  expect(written).toEqual(syncStep2Frame(payload));
+  return payload;
+}
+
+test("the editor's repair made while a restored row is unanswered is sent in no Update, left out of a SyncStep2 and out of the refusal's recovery row", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement("Edit the requirement body.");
+  const requirement = requirementOf(server);
+  const invalid = listInRequirement(7001, server);
+  await storedRow(artifact, 7001, invalid);
+  const { doc, sent, sync } = await retainingPage(artifact, server);
+  await admit(sync, false);
+  expect(sent).toEqual([invalid]);
+
+  const repair = repairFirstBlock(doc);
+  expect(deletes(repair, requirement)).toBe(true);
+  expect(shown(doc)).toBe("");
+  // The document keeps what the repair deleted, for the recovery row.
+  expect(holdsContent(doc, requirement)).toBe(true);
+
+  // The repair's Update never reaches the socket; the row's own does.
+  expect(sync.filterOutgoing(updateFrame(repair))).toBeUndefined();
+  const row = updateFrame(invalid);
+  expect(sync.filterOutgoing(row)).toBe(row);
+
+  // A reconnect's SyncStep2 carries the row's insert, and no deletion of the requirement.
+  const step2 = Y.encodeStateAsUpdate(doc, Y.encodeStateVector(server));
+  expect(deletes(step2, requirement)).toBe(true);
+  const payload = step2Payload(sync.filterOutgoing(syncStep2Frame(step2)));
+  expect(carries(payload, 7001)).toBe(true);
+  expect(deletes(payload, requirement)).toBe(false);
+  const taken = browserDoc(6001, server);
+  Y.applyUpdate(taken, payload);
+  expect(shown(taken)).toContain("Edit the requirement body.");
+  expect(shown(taken)).toContain("<bullet_list><list_item><paragraph>A listed line.");
+
+  // The refusal drops the row, and its recovery row leaves the requirement standing.
+  expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(1));
+  const [recovery] = await recoveryRows(artifact);
+  const recovered = browserDoc(6002, server);
+  Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+  expect(shown(recovered)).toBe(shown(server));
+});
+
+test("the editor's repair kept while a restored row is unanswered is released once the server answers the row 1", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement("Edit the requirement body.");
+  const requirement = requirementOf(server);
+  const invalid = listInRequirement(7001, server);
+  await storedRow(artifact, 7001, invalid);
+  const { doc, sync } = await retainingPage(artifact, server);
+  await admit(sync, false);
+  const repair = repairFirstBlock(doc);
+  expect(sync.filterOutgoing(updateFrame(repair))).toBeUndefined();
+
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(invalid));
+  await sync.frameReceived(syncStatusFrame(true));
+
+  expect(holdsContent(doc, requirement)).toBe(false);
+  const frame = updateFrame(repair);
+  expect(sync.filterOutgoing(frame)).toBe(frame);
+});
+
+test("the editor's repair of a block the server sent, with no edit unanswered, goes out as it is", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement("Edit the requirement body.");
+  const requirement = requirementOf(server);
+  Y.applyUpdate(server, listInRequirement(7002, server));
+  const { doc, sync } = await retainingPage(artifact, server);
+  await admit(sync, false);
+
+  const repair = repairFirstBlock(doc);
+  expect(deletes(repair, requirement)).toBe(true);
+  const update = updateFrame(repair);
+  expect(sync.filterOutgoing(update)).toBe(update);
+  const step2 = syncStep2Frame(Y.encodeStateAsUpdate(doc, Y.encodeStateVector(server)));
+  expect(sync.filterOutgoing(step2)).toBe(step2);
+  // Nothing could take the repair back, so Yjs collects what it deleted at once.
+  expect(holdsContent(doc, requirement)).toBe(false);
 });

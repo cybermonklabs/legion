@@ -613,7 +613,7 @@ const DocumentRebuiltCloseReason = "the document was rebuilt after this page loa
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
-// close a browser whose update the document refuses. The main server sends only the update-refused
+// close a browser whose update the document refuses. The server sends only the update-refused
 // reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
 // never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
 // It does not send that refusal for a deletion, a child count or order rule, an update that only

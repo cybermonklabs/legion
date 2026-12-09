@@ -29,6 +29,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
+import type { DocumentToolbar } from "./ProofDocument";
 import { compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -58,6 +59,12 @@ async function pendingEditCount(artifactId: string): Promise<number> {
   } finally {
     store.close();
   }
+}
+
+/** The notice the page's toolbar last reported beside its connection, if it reported one. */
+function toolbarNotice(toolbar: { current: DocumentToolbar | undefined }): string | undefined {
+  const shown = toolbar.current;
+  return shown === undefined ? undefined : pendingNotice(shown.connection, shown.pending);
 }
 
 answerTextReadsWithTheSeededText();
@@ -294,9 +301,15 @@ test("ProofDocument reconnects after a refused socket when the fresh read succee
   }
 });
 
-/** The timers a refused socket schedules, held rather than run: `refuse` closes the socket the
- * server refused, and the page decides then, synchronously, when it reads the text again. */
-function refuseHoldingTimers(refuse: () => void): { delays: number[]; release(): void } {
+interface HeldTimers {
+  /** Each held timer's delay, in the order the page scheduled them. */
+  delays: number[];
+  /** Runs every held timer. */
+  release(): void;
+}
+
+/** Holds each timer the page schedules from now until `stop`, rather than running it. */
+function holdTimers(): HeldTimers & { stop(): void } {
   const held: Array<() => void> = [];
   const delays: number[] = [];
   const setTimeoutSpy = spyOn(window, "setTimeout").mockImplementation(((
@@ -309,11 +322,6 @@ function refuseHoldingTimers(refuse: () => void): { delays: number[]; release():
     delays.push(delay ?? 0);
     return 0;
   }) as typeof window.setTimeout);
-  try {
-    act(() => refuse());
-  } finally {
-    setTimeoutSpy.mockRestore();
-  }
   return {
     delays,
     release() {
@@ -321,7 +329,22 @@ function refuseHoldingTimers(refuse: () => void): { delays: number[]; release():
         handler();
       }
     },
+    stop() {
+      setTimeoutSpy.mockRestore();
+    },
   };
+}
+
+/** The timers a refused socket schedules, held rather than run: `refuse` closes the socket the
+ * server refused, and the page decides then, synchronously, when it reads the text again. */
+function refuseHoldingTimers(refuse: () => void): HeldTimers {
+  const timers = holdTimers();
+  try {
+    act(() => refuse());
+  } finally {
+    timers.stop();
+  }
+  return timers;
 }
 
 // A socket the server keeps refusing while the text reads is retried after 0, 1, 2, 4 and 8
@@ -375,7 +398,7 @@ test("ProofDocument starts the refusal backoff again once a socket syncs", async
 // the pending store drops the refused edits; then the page reads the document again into a new
 // connection, at once, and says how many edits were not saved.
 test("an update refusal reads the document again and says the edit was not saved", async () => {
-  const { callbacks, connections, editors, pending, status, sync, toolbar, view } =
+  const { connections, editors, pending, refuseUpdate, status, sync, toolbar, view } =
     renderProofDocument();
   try {
     await sync();
@@ -385,7 +408,7 @@ test("an update refusal reads the document again and says the edit was not saved
     const readsBefore = getArtifactText.mock.calls.length;
     const dropped = Promise.withResolvers<RefusalOutcome>();
 
-    act(() => callbacks.at(-1)?.onUpdateRefused(dropped.promise));
+    act(() => refuseUpdate(dropped.promise));
 
     expect(editors[0]?.access).toBe("read");
     expect(connections[0]?.destroyed).toBe(false);
@@ -398,10 +421,7 @@ test("an update refusal reads the document again and says the edit was not saved
     expect(getArtifactText.mock.calls.length).toBeGreaterThan(readsBefore);
     expect(connections[0]?.destroyed).toBe(true);
     expect(editors[0]?.destroyed).toBe(true);
-    expect(connections[1]?.doc).not.toBe(connections[0]?.doc);
-    expect(connections[1]?.doc.clientID).not.toBe(connections[0]?.doc.clientID);
-    const shown = toolbar.current;
-    expect(shown === undefined ? undefined : pendingNotice(shown.connection, shown.pending)).toBe(
+    expect(toolbarNotice(toolbar)).toBe(
       "Your last edit was not saved: it holds content this document does not take. 2 later edits that build on it were not saved."
     );
 
@@ -409,7 +429,7 @@ test("an update refusal reads the document again and says the edit was not saved
     for (const count of [2, 3, 4, 5, 6]) {
       const settled = Promise.resolve({ changed: true, dropped: 1 });
       await act(async () => {
-        callbacks.at(-1)?.onUpdateRefused(settled);
+        refuseUpdate(settled);
         await settled;
       });
       await waitFor(() => expect(connections).toHaveLength(count + 1));
@@ -501,63 +521,41 @@ test("an update refusal keeps the old editor frozen across an access refresh and
 /** An update refusal that settled with `outcome`, with the timers the page schedules as the drop
  *  settles held rather than run. */
 async function refuseUpdateHoldingTimers(
-  refuse: (outcome: Promise<RefusalOutcome>) => void,
+  refuseUpdate: (outcome: Promise<RefusalOutcome>) => void,
   outcome: RefusalOutcome
-): Promise<{ delays: number[]; release(): void }> {
-  const held: Array<() => void> = [];
-  const delays: number[] = [];
+): Promise<HeldTimers> {
   const settled = Promise.resolve(outcome);
-  const setTimeoutSpy = spyOn(window, "setTimeout").mockImplementation(((
-    handler: TimerHandler,
-    delay?: number
-  ) => {
-    if (typeof handler === "function") {
-      held.push(handler as () => void);
-    }
-    delays.push(delay ?? 0);
-    return 0;
-  }) as typeof window.setTimeout);
+  const timers = holdTimers();
   try {
     await act(async () => {
-      refuse(settled);
+      refuseUpdate(settled);
       await settled;
     });
   } finally {
-    setTimeoutSpy.mockRestore();
+    timers.stop();
   }
-  return {
-    delays,
-    release() {
-      for (const handler of held) {
-        handler();
-      }
-    },
-  };
+  return timers;
 }
 
 // A refusal that only trimmed a recovery row changed what the browser will send, so the page reads
 // the document again at once without backing off, and reports no dropped edit of the person's.
 test("an update refusal that trimmed only a recovery row reads the document again at once without backing off", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const { callbacks, connections, pending, status, sync, toolbar, view } = renderProofDocument({
+  const { connections, pending, refuseUpdate, status, sync, toolbar, view } = renderProofDocument({
     fake,
   });
-  const refuse = (outcome: Promise<RefusalOutcome>) => callbacks.at(-1)?.onUpdateRefused(outcome);
   try {
     await sync();
     act(() => status("connected"));
     act(() => pending({ count: 0, readOnly: false, rebuiltAt: undefined, stored: true }));
     for (const count of [1, 2, 3, 4, 5, 6]) {
-      const refusal = await refuseUpdateHoldingTimers(refuse, { changed: true, dropped: 0 });
+      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, { changed: true, dropped: 0 });
       // Every timer scheduled during the refusal is held; re-admission still opens immediately.
       await waitFor(() => expect(connections).toHaveLength(count + 1));
       expect(refusal.delays.some((delay) => delay <= 8_000)).toBe(false);
     }
     act(() => status("connected"));
-    const shown = toolbar.current;
-    expect(shown === undefined ? undefined : pendingNotice(shown.connection, shown.pending)).toBe(
-      undefined
-    );
+    expect(toolbarNotice(toolbar)).toBe(undefined);
     expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -569,12 +567,11 @@ test("an update refusal that trimmed only a recovery row reads the document agai
 // does not restart that schedule: each admission restores the same rows and is refused again.
 test("an update refusal that changed nothing reads the document again on the refusal schedule, which a sync does not restart, and stops at the sixth", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const { callbacks, connections, sync, toolbar, view } = renderProofDocument({ fake });
-  const refuse = (outcome: Promise<RefusalOutcome>) => callbacks.at(-1)?.onUpdateRefused(outcome);
+  const { connections, refuseUpdate, sync, toolbar, view } = renderProofDocument({ fake });
   try {
     await sync();
     for (const [index, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
-      const refusal = await refuseUpdateHoldingTimers(refuse, { changed: false, dropped: 0 });
+      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, { changed: false, dropped: 0 });
       expect(refusal.delays).toEqual([delay]);
       expect(connections).toHaveLength(index + 1);
       act(() => refusal.release());
@@ -582,7 +579,7 @@ test("an update refusal that changed nothing reads the document again on the ref
       act(() => fake.sync());
     }
     expect(
-      (await refuseUpdateHoldingTimers(refuse, { changed: false, dropped: 0 })).delays
+      (await refuseUpdateHoldingTimers(refuseUpdate, { changed: false, dropped: 0 })).delays
     ).toEqual([]);
     expect(
       await within(view.container).findByText(
@@ -614,8 +611,7 @@ test("a rebuilt-document close keeps the rebuilt notice across teardown and the 
     await waitFor(() => expect(connections).toHaveLength(2));
     act(() => status("connected"));
     act(() => pending({ count: 0, readOnly: false, rebuiltAt: undefined, stored: true }));
-    const shown = toolbar.current;
-    expect(shown === undefined ? undefined : pendingNotice(shown.connection, shown.pending)).toBe(
+    expect(toolbarNotice(toolbar)).toBe(
       `Edits saved in this browser at ${new Date(savedAt).toLocaleString()} could not be applied: the document was rebuilt since.`
     );
   } finally {

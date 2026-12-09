@@ -14,6 +14,7 @@ import type {
   ConnectionStatus,
   DocumentConnection,
   PendingState,
+  RefusalOutcome,
 } from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
@@ -97,6 +98,9 @@ export interface FakeDocumentRuntime {
   /** The server refuses the current socket because the stored document is outside the Proof
    * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
   refuse(): void;
+  /** The server refuses an update the current connection sent and closes its socket; `outcome`
+   * is what the pending store's drop of the refused edits settles with. */
+  refuseUpdate(outcome: Promise<RefusalOutcome>): void;
   runtime: DocumentRuntimeValue;
   status(state: ConnectionStatus): void;
   sync(): void;
@@ -341,6 +345,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     },
     refuse() {
       callbacks.at(-1)?.onOutsideSchema();
+    },
+    refuseUpdate(outcome) {
+      callbacks.at(-1)?.onUpdateRefused(outcome);
     },
     runtime: { createEditor, loadTransport: async () => connect },
     status(state) {

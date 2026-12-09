@@ -21,6 +21,7 @@ import { Doc } from "yjs";
 
 import { openPendingEdits } from "./pending-edits";
 import {
+  NOTHING_DROPPED,
   type PendingState,
   type PendingSync,
   type RefusalOutcome,
@@ -106,9 +107,9 @@ export interface DocumentConnectionOptions {
  * The seed of the server's refusal message, the payload after
  * `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`: a JSON array of `[client, clock]` pairs, each refused
  * Yjs client at its smallest refused clock. A payload that is no such array, or names no pair, is
- * no seed.
+ * no seed. `tests/refusal-trace.test.ts` reads the payloads the server wrote with it.
  */
-function refusalSeed(payload: string): Map<number, number> | undefined {
+export function refusalSeed(payload: string): Map<number, number> | undefined {
   let pairs: unknown;
   try {
     pairs = JSON.parse(payload);
@@ -133,6 +134,14 @@ function refusalSeed(payload: string): Map<number, number> | undefined {
   return seed;
 }
 
+/** Whether the server closed the socket for an update this page sent. */
+function isUpdateRefusedClose(event: { code: number; reason: string }): boolean {
+  return (
+    event.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
+    event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
+  );
+}
+
 /**
  * Opens a document's live connection: a fresh Yjs document, a Hocuspocus provider over a socket of
  * its own, and the pending sync that stores what the server has not taken yet. It connects
@@ -154,9 +163,6 @@ export function createDocumentConnection({
   // Whether any admission has been handed to the pending sync: the first one's restore ends in
   // the host's `onSynced`.
   let announced = false;
-  // Set when the server closes the socket for a refused update: the connection stays stopped,
-  // and the host reads the document into a new one.
-  let updateRefused = false;
   let provider: HocuspocusProvider;
   // The socket the server last answered (its Authenticated frame), and whether it admitted that
   // socket read-only.
@@ -180,10 +186,7 @@ export function createDocumentConnection({
         sync?.socketOpened();
       });
       this.addEventListener("close", (event) => {
-        if (
-          event.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
-          event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
-        ) {
+        if (isUpdateRefusedClose(event)) {
           // The websocket's own close listener runs before the provider's onClose and may open
           // its retry synchronously. Stop it before it can send this document a second time.
           websocket.shouldConnect = false;
@@ -192,10 +195,18 @@ export function createDocumentConnection({
     }
 
     override send(data: Parameters<WebSocket["send"]>[0]): void {
-      super.send(data);
-      if (data instanceof Uint8Array) {
-        sync?.frameWritten(data);
+      if (!(data instanceof Uint8Array)) {
+        super.send(data);
+        return;
       }
+      // The pending sync keeps the editor's repair off the socket while an edit is unanswered
+      // (`PendingSync.filterOutgoing`); a frame it drops is never written, and never answered.
+      const outgoing = sync === undefined ? data : sync.filterOutgoing(data);
+      if (outgoing === undefined) {
+        return;
+      }
+      super.send(outgoing);
+      sync?.frameWritten(outgoing);
     }
   };
   // The server decides admission from these when it accepts the socket. A server that predates
@@ -263,19 +274,13 @@ export function createDocumentConnection({
     },
     onClose: ({ event }) => {
       // Hocuspocus answers every other close by reconnecting.
-      if (
-        event.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
-        event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
-      ) {
+      if (isUpdateRefusedClose(event)) {
         // The server refused an update this page sent, and a reconnect would send it again: the
         // provider stops here, and the host reads the document again once the pending sync has
         // dropped the refused edits. The host stops its editor before that drop waits on the
         // store.
-        updateRefused = true;
         provider.disconnect();
-        callbacks.onUpdateRefused(
-          sync?.refused() ?? Promise.resolve({ changed: false, dropped: 0 })
-        );
+        callbacks.onUpdateRefused(sync?.refused() ?? Promise.resolve(NOTHING_DROPPED));
         return;
       }
       // The server's decision about the stored document (`DOCUMENT_SCHEMA_CLOSE_CODE`): the
@@ -356,8 +361,10 @@ export function createDocumentConnection({
     doc,
     readmit() {
       const socket = websocket.webSocket;
-      // With no socket, the provider's next one connects after this call.
-      if (destroyed || updateRefused || socket === null) {
+      // With no socket, the provider's next one connects after this call. A connection the
+      // server closed for a refused update has none and opens none: the provider's websocket
+      // drops its socket before `onClose` above runs, and that close stopped its reconnect.
+      if (destroyed || socket === null) {
         return;
       }
       if (admitted === undefined || admitted.socket !== socket) {

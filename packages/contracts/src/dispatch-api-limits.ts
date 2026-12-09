@@ -284,7 +284,7 @@ export const DOCUMENT_REBUILT_CLOSE_REASON = "the document was rebuilt after thi
 
 /**
  * The close code the document websocket (`/ws/doc/{room}`) uses to refuse one page's update.
- * The main server sends it with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` when the update's own apply
+ * The server sends it with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` when the update's own apply
  * inserts a node, mark or attribute the Proof schema never admits at its place, including the
  * node-depth and decoded attribute-value nesting bounds. It does not send that refusal for a
  * deletion, a child count or order rule, an update that only waits for a predecessor, or a value

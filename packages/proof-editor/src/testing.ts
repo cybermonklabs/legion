@@ -13,9 +13,13 @@ export { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 export { Awareness } from "y-protocols/awareness";
 export * as Y from "yjs";
 export {
+  appendParagraph,
   artifactId,
   authenticatedFrame,
   awarenessFrame,
+  browserDoc,
+  carries,
+  changeOf,
   closeStores,
   destroySyncs,
   frame,
@@ -27,7 +31,10 @@ export {
   scripted,
   serverWith,
   serverWithHeading,
+  sortedKeys,
   stampHeadingId,
+  statelessFrame,
+  storedRow,
   storeFor,
   syncStatusFrame,
   syncStep1Frame,

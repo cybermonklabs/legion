@@ -40,6 +40,9 @@ export const authenticatedFrame = (scope: string, name: string) =>
   frame(name, [2, 2], varBytes(new TextEncoder().encode(scope)));
 /** An awareness frame naming no client, as a room no other peer is in sends it. */
 export const awarenessFrame = (name: string) => frame(name, [1], varBytes(Uint8Array.of(0)));
+/** The Stateless frame a document server sends: the document name, Stateless (5), then `payload`. */
+export const statelessFrame = (payload: string, name: string) =>
+  frame(name, [5], varBytes(new TextEncoder().encode(payload)));
 
 let next = 0;
 export function artifactId(): string {
@@ -68,6 +71,24 @@ export async function storeFor(artifact: string, clientId: number): Promise<Pend
 /** The keys a document's rows hold, read through a store of a client that wrote none. */
 export async function rowsOf(artifact: string): Promise<PendingKey[]> {
   return (await (await storeFor(artifact, -1)).restoreRows()).map((row) => row.key);
+}
+
+/** Stores `update` as the next row of `clientId`, as that client's page does, and returns its key. */
+export async function storedRow(
+  artifact: string,
+  clientId: number,
+  update: Uint8Array
+): Promise<PendingKey> {
+  const row = (await storeFor(artifact, clientId)).record(update);
+  await row.written;
+  return [artifact, clientId, row.seq];
+}
+
+/** Sorts keys as IndexedDB orders one document's keys, so two lists of keys compare as sets. */
+export function sortedKeys(keys: readonly (PendingKey | undefined)[]): (PendingKey | undefined)[] {
+  return [...keys].sort(
+    (left, right) => (left?.[1] ?? 0) - (right?.[1] ?? 0) || (left?.[2] ?? 0) - (right?.[2] ?? 0)
+  );
 }
 
 /** Stands in for the provider: updates it applies from the server carry it as their origin. */
@@ -240,4 +261,45 @@ export function serverWith(text: string, clientId: number): Y.Doc {
   server.clientID = clientId;
   typeInto(server, text);
   return server;
+}
+
+/** A browser document of Yjs client `clientId` that holds what `base` holds. */
+export function browserDoc(clientId: number, base: Y.Doc): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(base), SERVER);
+  return doc;
+}
+
+/** The update `change` makes to `doc` as one local transaction. */
+export function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
+  let update: Uint8Array | undefined;
+  const capture = (emitted: Uint8Array) => {
+    update = emitted;
+  };
+  doc.on("update", capture);
+  doc.transact(() => change(doc));
+  doc.off("update", capture);
+  if (update === undefined) {
+    throw new Error("a local change emits an update");
+  }
+  return update;
+}
+
+/** Appends a paragraph of `text`: the block a refused update inserts in the refusal rows. */
+export function appendParagraph(doc: Y.Doc, text: string): void {
+  const fragment = doc.getXmlFragment("prosemirror");
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  fragment.insert(fragment.length, [paragraph]);
+}
+
+/** Whether `update` carries a struct of `client` at `clock` or past it. */
+export function carries(update: Uint8Array, client: number, clock = 0): boolean {
+  return Y.decodeUpdate(update).structs.some(
+    (struct) =>
+      !(struct instanceof Y.Skip) &&
+      struct.id.client === client &&
+      struct.id.clock + struct.length > clock
+  );
 }

@@ -17,7 +17,7 @@ const STORE = "edits";
 
 export type PendingKey = [artifactId: string, clientId: number, seq: number];
 
-/** What a row that is not ordinary holds. Every row a build before this kind stored has none. */
+/** What a row that is not ordinary holds. A row stored without `kind` is ordinary. */
 type PendingRowKind = "recovery";
 
 interface PendingRow {
@@ -103,6 +103,21 @@ function restored(row: PendingRow): RestoredEdit {
   return edit;
 }
 
+/** The row of `clientId` at `seq` that holds `update`, recorded now. */
+function newRow(
+  artifactId: string,
+  clientId: number,
+  seq: number,
+  update: Uint8Array,
+  kind: PendingRowKind | undefined
+): PendingRow {
+  const row: PendingRow = { artifactId, at: Date.now(), clientId, seq, update };
+  if (kind !== undefined) {
+    row.kind = kind;
+  }
+  return row;
+}
+
 const REFUSED = "Edits typed in a document will not survive a reload: IndexedDB refused";
 
 /** The database, or `undefined` when this browser has no IndexedDB or refuses to open it (a
@@ -166,11 +181,7 @@ export async function openPendingEdits(
   };
   const row = (update: Uint8Array, kind?: PendingRowKind): PendingRow => {
     seq += 1;
-    const added: PendingRow = { artifactId, at: Date.now(), clientId, seq, update };
-    if (kind !== undefined) {
-      added.kind = kind;
-    }
-    return added;
+    return newRow(artifactId, clientId, seq, update, kind);
   };
 
   return {
@@ -242,10 +253,10 @@ export function memoryPendingEdits(artifactId: string, clientId: number): Pendin
     }
     return rows;
   };
-  const keep = (remove: (row: PendingRow) => boolean): void => {
+  const removeWhere = (matches: (row: PendingRow) => boolean): void => {
     memoryRows.set(
       artifactId,
-      rowsOf().filter((row) => !remove(row))
+      rowsOf().filter((row) => !matches(row))
     );
   };
   let seq = 0;
@@ -256,10 +267,7 @@ export function memoryPendingEdits(artifactId: string, clientId: number): Pendin
   }
   const append = (update: Uint8Array, kind?: PendingRowKind): number => {
     seq += 1;
-    const added: PendingRow = { artifactId, at: Date.now(), clientId, seq, update };
-    if (kind !== undefined) {
-      added.kind = kind;
-    }
+    const added = newRow(artifactId, clientId, seq, update, kind);
     rowsOf().push(added);
     return seq;
   };
@@ -268,10 +276,10 @@ export function memoryPendingEdits(artifactId: string, clientId: number): Pendin
       return { seq: append(update), written: Promise.resolve() };
     },
     async clear(at) {
-      keep((row) => row.clientId === clientId && row.seq === at);
+      removeWhere((row) => row.clientId === clientId && row.seq === at);
     },
     async clearThrough(through) {
-      keep((row) => row.clientId === clientId && row.seq <= through);
+      removeWhere((row) => row.clientId === clientId && row.seq <= through);
     },
     async restoreRows() {
       return [...rowsOf()]
@@ -279,10 +287,10 @@ export function memoryPendingEdits(artifactId: string, clientId: number): Pendin
         .map(restored);
     },
     async drop(keys) {
-      keep((row) => keys.some((key) => sameKey(row, key)));
+      removeWhere((row) => keys.some((key) => sameKey(row, key)));
     },
     async replace(drop, add) {
-      keep((row) => drop.some((key) => sameKey(row, key)));
+      removeWhere((row) => drop.some((key) => sameKey(row, key)));
       for (const { kind, update } of add) {
         append(update, kind);
       }
