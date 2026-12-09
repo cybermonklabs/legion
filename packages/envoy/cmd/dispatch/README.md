@@ -7848,8 +7848,12 @@ It commits neither aggregate: it writes one file per path and component under `p
 It also writes the ignored aggregates `dispatch-openapi.json` and `dispatch-openapi-v2.json`; every root `bun install` assembles these from the committed entries before generating TypeScript.
 `--check` writes nothing and exits 1 for a changed, missing or extra entry, naming the entry.
 `--version 1` or `--version 2` takes that version's document alone, and `--out <path>`, which needs `--version`, writes it to that file instead (`-` for standard output), or with `--check` compares that file.
-The `/api/v2` document lists, for the operation of a `/api/v2` row, the refusal codes it can answer with their statuses (`x-refusal-codes`), but those that no layer of the mount writes, and every code `/api/v2` can answer, once, under `components.x-refusal-codes`; the operations of the test hooks (`/api/v2/_test/…`) list none.
-The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their `/api/v1` shape, so their operations list no refusal codes, a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
+Operations bound by the `/api/v2` rules list declared and mounted-layer refusal codes, with HTTP statuses, in `x-refusal-codes`.
+Codes that no layer of the mount writes are omitted.
+Each code the `/api/v2` document can answer appears once under `components.x-refusal-codes`.
+Other writes list `WRITE_CONFLICT: 503`, plus `PROJECT_SCOPE` for project-scoped `/api/v2` operations, including test-hook writes.
+Legacy delivery and Legion reads, and test-hook reads, list no refusal codes.
+The delivery and Legion rows of the INFRA-979 tree keep their `/api/v1` shape: a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The test hooks keep their `/api/v1` rules the same way: a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The clients' TypeScript types are rendered from the assembled documents (`@legion/contracts` for `/api/v1`, `@legion/contracts/dispatch-api-v2` for `/api/v2`), so a route added to the table reaches them with no type hand-written for it.
 Each route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go` (`internal/dispatch/routefile` names it): each `/api/v1` route but the INFRA-979 tree's holds one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`), the `/api/v2` route that answers it among them (`Successor`), and each `/api/v2` route but a test hook's holds one `declareRow(func(s *server) routeRow { ... })`, whose named columns state every fact of it (`routes_versions.go`).
