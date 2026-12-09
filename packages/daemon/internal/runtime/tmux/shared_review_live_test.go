@@ -334,6 +334,24 @@ var resumeDirectoryFormer = ghrepo.MustParse("acme-former/gadgets")
 // runtime launched, less that option.
 var dropResumeInCWD = []string{"/bin/sh", "-c", `for word do shift; [ "$word" = --resume-in-cwd ] || set -- "$@" "$word"; done; exec "$@"`, "drop-resume-in-cwd"}
 
+// recordSession is the recording launch's prefix, setup and no evidence: it starts the pane's Oh
+// My Pi in dir, under `--session-id id` before the runtime's own arguments. The runtime's fresh
+// launch names no session, and an Oh My Pi started so writes no session file before its session
+// holds a message, which this arm never sends, having no prompt for it; one started under
+// --session-id writes the file, its header naming its directory, as it starts. So the resumes
+// after it have a recorded file to resume, by the file and by the id.
+func recordSession(dir, id string) []string {
+	return []string{"/bin/sh", "-c", `cd "$1" && id=$2 && shift 2 && agent=$1 && shift && exec "$agent" --session-id "$id" "$@"`, "record-session", dir, id}
+}
+
+// newSessionID is a fresh session id in the form --session-id takes: a lowercase UUID, here a
+// random one of version 4.
+func newSessionID(t *testing.T) string {
+	t.Helper()
+	h := randomHex(t, 16)
+	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
+}
+
 // realOmp has a rig's runtime launch the pinned Oh My Pi at omp behind prefix, its panes under the
 // `legion` profile of the rig's HOME: the runtime's own Oh My Pi launch, with no stand-in.
 func realOmp(omp string, prefix []string) func(*Options) {
@@ -348,18 +366,21 @@ func realOmp(omp string, prefix []string) func(*Options) {
 // resumeDirectoryProof is one recorded directory's arm of real-omp-resume-directory. The issue
 // workspace W, LEGION_WORKSPACE, is at the recorded commit A, and the recorded directory, a
 // detached worktree of the same clone at A, stays for the whole arm. A real reviewer pane records
-// its session there: in the retired review clone through a launch prefix that starts the pane's
-// Oh My Pi in it, as an earlier build's reviewer ran there, and in the former workspace through a
-// launch on the other repository, whose workspace it is. Its directory and its session come from
-// the agent's own answers over the stream, a bash command and get_state, never from a
-// registration, which a real Oh My Pi with no plugin makes none of; then its pane is suspended
-// and gone. Three resumes from W follow, each of the pane before it: the control, through a
-// runtime whose launch prefix drops --resume-in-cwd (dropResumeInCWD), by the recorded file, which
-// must run in the recorded directory; then the runtime's own Resume by the recorded file and by
-// the session's id, which must run in W at A in the same session, with the recorded directory
-// still there and the agent's /proc command line holding the resume and --resume-in-cwd after it.
-// The control runs first, so it reads the session as it was recorded. Each launch's answers are an
-// evidence file under evidence, and each passed resume logs its PASS line for the script.
+// its session there, through a test-owned launch prefix (recordSession), which is setup and no
+// evidence: it starts the pane's Oh My Pi in the recorded directory, as an earlier build's
+// reviewer ran in the retired review clone, and names a session id the test made. The former
+// workspace's pane is also a launch on the other repository, whose workspace it is, so the
+// runtime starts that pane there itself. Its directory and its session come from the agent's own
+// answers over the stream, a bash command and get_state, never from a registration, which a real
+// Oh My Pi with no plugin makes none of; then its pane is suspended and gone, and the session file
+// must name the recorded directory. Three resumes from W follow, each of the pane before it, with
+// no recording prefix: the control, through a runtime whose launch prefix drops --resume-in-cwd
+// (dropResumeInCWD), by the recorded file, which must run in the recorded directory; then the
+// runtime's own Resume by the recorded file and by the session's id, which must run in W at A in
+// the same session, with the recorded directory still there and the agent's /proc command line
+// holding the resume and --resume-in-cwd after it. The control runs first, so it reads the
+// session as it was recorded. Each launch's answers are an evidence file under evidence, and each
+// passed resume logs its PASS line for the script.
 func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded string) {
 	p := newSharedReviewProof(t, fixture, evidence, source, "", realOmp(omp, nil))
 	home := ""
@@ -375,7 +396,6 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
 		"modelRoles:\n  default: operator/resume-test\n")
 	spec := p.realOmpSpec()
-	recorder := p.r.rt
 	var x string
 	switch recorded {
 	case resumeDirectoryRetiredClone:
@@ -384,7 +404,6 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 			t.Fatal(err)
 		}
 		x = dir
-		recorder = p.r.newRuntime(realOmp(omp, []string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, recorded, x}))
 	case resumeDirectoryFormerWorkspace:
 		former, err := workspace.Location(p.r.stateDir, resumeDirectoryFormer, "LEGION-15")
 		if err != nil {
@@ -399,6 +418,8 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 	}
 	p.f.Run(p.ws.Clone, p.git, "worktree", "add", "--quiet", "--detach", x, p.head)
 	x, w := physicalDir(t, x), physicalDir(t, p.ws.Dir)
+	id := newSessionID(t)
+	recorder := p.r.newRuntime(realOmp(omp, recordSession(x, id)))
 	if err := workerbin.Install(p.r.stateDir, p.r.legion, spec.Env["PATH"]); err != nil {
 		t.Fatal(err)
 	}
@@ -407,8 +428,8 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 		t.Fatalf("Spawn the reviewer that records its session in %s: %v", x, err)
 	}
 	saved := p.askOmp(loc, 0, "recorded", x, omp)
-	if saved.WorkingDir != x || saved.Pwd != x || saved.Head != p.head || saved.SessionID == "" || saved.SessionFile == "" {
-		t.Fatalf("the recording reviewer answered %+v; want a session in %s at %s", saved, x, p.head)
+	if saved.WorkingDir != x || saved.Pwd != x || saved.Head != p.head || saved.SessionID != id || saved.SessionFile == "" {
+		t.Fatalf("the recording reviewer answered %+v; want session %s in %s at %s", saved, id, x, p.head)
 	}
 	p.suspend(recorder, loc, "the recording reviewer")
 	if header := sessionHeaderCwd(t, saved.SessionFile); header != x {

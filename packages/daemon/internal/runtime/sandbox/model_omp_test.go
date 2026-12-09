@@ -207,8 +207,9 @@ type ompAnswer struct{ workingDir, procDir, sessionFile, sessionID string }
 
 // askOmp runs argv in dir under environ, sends it a bash command (`pwd -P`) and then get_state,
 // and closes its input once both are answered, so it ends as a pod's agent does when its shim
-// closes its input: what the bash command added to its session is written before it exits, and an
-// exit other than 0 fails the test. A bash command is no model request.
+// closes its input, and an exit other than 0 fails the test. A bash command is no model request.
+// Oh My Pi writes a session file at start only for a launch that names its session
+// (`--session-id`): one with no session word writes none before its session holds a message.
 func askOmp(t *testing.T, argv []string, dir string, environ []string) ompAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

@@ -114,11 +114,14 @@ The former workspace is the ordinary workspace path of another owner and reposit
 
 The subtest `real-omp-resume-directory` of `TestSharedReviewerInTmuxLive` runs the Oh My Pi that `LEGION_OMP_PATH` names in real worker-shim panes, with no stand-in.
 Each recorded directory gets a rig of its own, and the directory is a detached worktree at A that stays for the whole subtest.
-A real reviewer pane records the session there.
-For the retired clone, a launch prefix starts the pane's Oh My Pi in it; for the former workspace, the launch names the other repository, whose workspace it is.
+A real reviewer pane records the session there, through a test-owned launch prefix that is setup and not evidence.
+The prefix starts the pane's Oh My Pi in the recorded directory, under `--session-id` with an id the test makes.
+Oh My Pi writes no session file before its session holds a message, and no stage sends a prompt, so a launch with no session word would leave nothing to resume; one started under `--session-id` writes the file as it starts.
+For the former workspace, the launch also names the other repository, whose workspace it is.
 The agent's own `bash` command (`pwd -P; git rev-parse HEAD`) and `get_state`, sent over the worker stream, give its directory, HEAD and session, and `/proc` gives its cwd and command line.
+The session must be the test's id, and after the pane is suspended the session file must name the recorded directory.
 No registration is read, since a real Oh My Pi with no plugin makes none.
-The pane is then suspended, and each stage below resumes the pane before it.
+Each stage below resumes the pane before it through a runtime with no recording prefix.
 
 | Stage | Launch | Required |
 | :--- | :--- | :--- |
@@ -139,7 +142,7 @@ Its home is in the fixture's directory under the reviewer's `TMPDIR`.
 
 As setup, which is not evidence, the implementer makes the former workspace on the volume with `git worktree add --detach` at A, and the evidence records whether that role could.
 The reviewer makes the retired clone's path under its own generation's cover of the reviews directory.
-The reviewer's role shell then records one session in each directory with the same wrapper, home and environment.
+The reviewer's role shell then records one session in each directory with the same wrapper, home and environment, under `--session-id` with a fresh id, for the reason the tmux recording names one.
 Each stage is the runtime's `Resume` by the session's id with `ResumeByAgent`, the one resume form a pod with no session database can make.
 The driver waits for the resumed Oh My Pi to answer `get_state` on the worker stream before the script reads, as the reviewer, the agent's `/proc` cwd and command line and `git rev-parse HEAD` in its directory.
 

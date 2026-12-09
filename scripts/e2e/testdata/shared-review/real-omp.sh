@@ -6,10 +6,13 @@
 #                             LEGION_E2E_REAL_OMP (internal/daemon's shared_review_live_test.go);
 #                             ARG... is the runtime's own argv tail, which it keeps, as sent, in
 #                             argv-<role>-<generation> beside this file
-#   real-omp.sh record ID     setup, not evidence: starts session ID in the working directory,
-#                             has the agent's bash command run `pwd -P` there so the session is
-#                             saved, reads get_state, ends the agent by closing its input, and
-#                             prints one JSON line: workingDir, sessionId, sessionFile, exit
+#   real-omp.sh record ID     setup, not evidence: starts session ID in the working directory
+#                             under --session-id, which writes the session's file as it starts
+#                             (Oh My Pi writes none for a launch with no session word until the
+#                             session holds a message, and nothing here sends one), has the
+#                             agent's bash command run `pwd -P` there, reads get_state, ends the
+#                             agent by closing its input, and prints one JSON line: workingDir,
+#                             sessionId, sessionFile, exit
 #   real-omp.sh run ARG...    the same Oh My Pi, run with ARG... as they are
 #
 # Every Oh My Pi here runs through run_omp: /opt/omp/bin/omp under HOME=<this directory>/omp-home,
