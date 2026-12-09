@@ -327,7 +327,6 @@ function useDocumentAtBlock({
   // it, in declaration order, so another item runs the reading cleanup, then this one, then the
   // reading effect: the old hold goes before the new one is armed. A failed read that recovers
   // does not arm a second placement for the same item.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
