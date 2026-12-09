@@ -607,6 +607,55 @@ function fits(node: Block, depth: number): boolean {
   return true;
 }
 
+/** The item a selected item of one list joins on Tab, and how the numbered sublist it is put in
+ *  goes on. */
+interface SinkTarget {
+  /** The last item that stays, and its marker. */
+  other: Item | undefined;
+  otherHead: ListMarker | undefined;
+  /** In a numbered list, whether the next item put in `other` joins the numbered list `other`
+   *  ends with, and where the paragraph it ends with ends; undefined before the first is put. */
+  joins: boolean | undefined;
+  paragraphEnd: number | undefined;
+}
+
+/** Tab on `item`, a selected item of `list` that stands `depth` blocks deep and whose marker
+ *  `head` reads: it moves into the sublist of `target.other` at that item's content column. In a
+ *  numbered list it opens that sublist at 1 where it does not join the numbered list `other` ends
+ *  with. Adds the changes to `edits`, keeps `target`'s `joins` and `paragraphEnd` for the next
+ *  item put in `other`, and returns whether `item` moved. */
+function sinkItem(
+  text: string,
+  list: List,
+  target: SinkTarget,
+  item: Item,
+  head: ListMarker,
+  depth: number,
+  quotes: number,
+  original: (offset: number) => number,
+  edits: SourceEdit[]
+): boolean {
+  const { other, otherHead } = target;
+  // One Tab puts the item in `other`'s sublist, two blocks deeper than it stands.
+  if (other === undefined || !fits(item, depth + 2)) return false;
+  const by = otherHead === undefined ? 0 : otherHead.indent + otherHead.width - head.indent;
+  if (list.ordered && target.joins === undefined) {
+    target.joins = joinsList(text, other, head.token, quotes, original, selectionMarker);
+    target.paragraphEnd = endingParagraph(other, original);
+  }
+  const token = target.joins === false ? `1${head.token.at(-1)}` : head.token;
+  const moved =
+    by === 0 ? undefined : moveItem(text, item, head, by, token, quotes, original, edits);
+  if (moved === undefined) return false;
+  if (target.joins === false) {
+    // An item that cannot interrupt the paragraph becomes more of it, which then runs to the
+    // item's end. Any other opens the list the next item joins.
+    if (continuesParagraph(text, head, target.paragraphEnd)) target.paragraphEnd = moved.end;
+    else target.joins = true;
+  }
+  return true;
+}
+
 /** Plans selected sibling runs from one tree, then re-indents each moved subtree once.
  *  Descendants of moved items are never revisited. Lifts adopt following siblings under the
  *  last lifted item. The disjoint source edits share one replacement and position map, so the
@@ -634,15 +683,13 @@ export function listSelectionTabEdit(
       if (node.type === "blockquote") visit(node.children, undefined, quotes + 1, depth + 1);
       if (node.type !== "list") continue;
       const lifted: number[] = [];
-      // The item a touched item joins on Tab: the last that stays.
-      let other: Item | undefined;
-      let otherHead: ListMarker | undefined;
-      // In a numbered list, whether the next item put in `other` joins the numbered list `other`
-      // ends with, and where the paragraph it ends with ends; undefined before the first is put.
-      let joins: boolean | undefined;
-      let paragraphEnd: number | undefined;
-      // This list's items stand `depth + 2` deep, and one Tab puts in `other`'s sublist two deeper.
-      const sunkDepth = depth + 4;
+      // What a touched item joins on Tab (`sinkItem`): no item before the list's first stays.
+      const target: SinkTarget = {
+        joins: undefined,
+        other: undefined,
+        otherHead: undefined,
+        paragraphEnd: undefined,
+      };
       for (let index = 0; index < node.children.length; index++) {
         const item = node.children[index];
         // The selection touches no item whose line starts after the selection's end, nor any
@@ -659,25 +706,8 @@ export function listSelectionTabEdit(
               lifted.push(index);
               continue;
             }
-          } else if (index > 0 && fits(item, sunkDepth)) {
-            const by =
-              otherHead === undefined ? 0 : otherHead.indent + otherHead.width - head.indent;
-            if (node.ordered && other !== undefined && joins === undefined) {
-              joins = joinsList(text, other, head.token, quotes, original, selectionMarker);
-              paragraphEnd = endingParagraph(other, original);
-            }
-            const token = joins === false ? `1${head.token.at(-1)}` : head.token;
-            const moved =
-              by === 0 ? undefined : moveItem(text, item, head, by, token, quotes, original, edits);
-            if (moved !== undefined) {
-              if (joins === false) {
-                // An item that cannot interrupt the paragraph becomes more of it, which then runs
-                // to the item's end. Any other opens the list the next item joins.
-                if (continuesParagraph(text, head, paragraphEnd)) paragraphEnd = moved.end;
-                else joins = true;
-              }
-              continue;
-            }
+          } else if (sinkItem(text, node, target, item, head, depth + 2, quotes, original, edits)) {
+            continue;
           }
         }
         // An item after a lifted one moves under it, and nothing in it is touched: the selection
@@ -687,10 +717,10 @@ export function listSelectionTabEdit(
         // it, so the items next to it and in it move by that item.
         const isBare = item.position !== undefined && bare.has(item.position.start.line);
         if (!isBare) {
-          other = item;
-          otherHead = head;
-          joins = undefined;
-          paragraphEnd = undefined;
+          target.other = item;
+          target.otherHead = head;
+          target.joins = undefined;
+          target.paragraphEnd = undefined;
         }
         if (isBare) visit(item.children, parent, quotes, depth);
         else visit(item.children, head, quotes, depth + 2);

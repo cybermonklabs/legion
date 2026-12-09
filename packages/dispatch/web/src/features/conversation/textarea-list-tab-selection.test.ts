@@ -1,0 +1,831 @@
+import { expect, test } from "bun:test";
+import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
+
+import { type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
+import { listSelectionTabEdit, listTabEdit, textareaListKey } from "./textarea-list-tab";
+import { applyEdit, itemDepth } from "./textarea-list-tab-fixture";
+
+// Native insertText can cut a replacement at maxLength, so the moves of a selection that would
+// pass it are refused whole: the key is taken and the text stays, though moving the first item
+// alone would fit.
+test("a selection's moves past maxLength are refused whole", () => {
+  const text = "- One\n- Two\n- Three";
+  const [from, to] = [text.indexOf("Two"), text.length];
+  const edit = listSelectionTabEdit(text, from, to, false);
+  expect(edit === undefined ? 0 : edit.replacement.length - (edit.end - edit.start)).toBe(4);
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.maxLength = text.length + 2;
+  field.setSelectionRange(from, to);
+  const event = new KeyboardEvent("keydown", { cancelable: true, key: "Tab", keyCode: 9 });
+  expect(textareaListKey(event, field)).toBe(true);
+  expect(event.defaultPrevented).toBe(true);
+  expect(field.value).toBe(text);
+  expect([field.selectionStart, field.selectionEnd]).toEqual([from, to]);
+});
+
+// Shift+Tab adopts the lifted item's later siblings. A first adopted item with nothing after its
+// marker needs a blank line after a paragraph, or CommonMark loses it. A task's box is words to
+// CommonMark, and an existing blank or a sublist already keeps the item separate. Both paths keep
+// the same words selected and map offsets after the blank.
+for (const [before, after, items] of [
+  [
+    "- Parent\n  - First\n  - \n  - Tail",
+    "- Parent\n- First\n\n  - \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "1. Parent\n   1. First\n   2. \n   3. Tail",
+    "1. Parent\n1. First\n\n   1. \n   2. Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n  - [ ] \n  - Tail",
+    "- Parent\n- First\n  - [ ] \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["[ ]", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "> - Parent\n>   - First\n>   - \n>   - Tail",
+    "> - Parent\n> - First\n>\n>   - \n>   - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n    - Own\n  - \n  - Tail",
+    "- Parent\n- First\n  - Own\n  - \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["Own", "First"],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n  -\n  - Tail",
+    "- Parent\n- First\n\n  -\n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n\n  - \n  - Tail",
+    "- Parent\n- First\n\n  - \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+] satisfies readonly (readonly [string, string, MarkdownItems])[]) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab keeps an adopted empty item: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf("First");
+      const to = from + "First".length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, from + 3, true)
+          : listSelectionTabEdit(before, from, to, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(markdownItems(moved)).toEqual(items);
+      expect(moved.slice(edit.map(from), edit.map(to))).toBe("First");
+      expect(edit.map(from + 3)).toBe(moved.indexOf("First") + 3);
+      expect(edit.map(before.indexOf("Tail"))).toBe(moved.indexOf("Tail"));
+    });
+  }
+}
+
+/** A key and what the list is after it: its items as `markdownItems` reads them, or `unchanged`
+ *  where the selection touches items none of which can move, so the key is taken with no edit. */
+type Press = readonly [outdent: boolean, after: MarkdownItems | "unchanged"];
+
+// Tab and Shift+Tab over a selection move every list item it touches, as the Proof editor moves
+// the same list and selection. Tab leaves a list's first item and moves the touched items after
+// it under the item before them. Shift+Tab leaves an item in no other item, and lifts touched
+// nested items out to just after their parent, the parent's later items becoming children of the
+// last item lifted. A moved item's children move with it. Each row selects from its first word
+// to the end of its last and presses its keys in turn: each key is taken, and the same words
+// stay selected.
+for (const { text, first, last, presses } of [
+  {
+    first: "Two",
+    last: "Three",
+    presses: [
+      [
+        false,
+        [
+          ["One", null],
+          ["Two", "One"],
+          ["Three", "One"],
+        ],
+      ],
+      [
+        true,
+        [
+          ["One", null],
+          ["Two", null],
+          ["Three", null],
+        ],
+      ],
+    ],
+    text: "- One\n- Two\n- Three",
+  },
+  {
+    first: "One",
+    last: "Three",
+    presses: [
+      [
+        false,
+        [
+          ["One", null],
+          ["Two", "One"],
+          ["Three", "One"],
+        ],
+      ],
+      [
+        true,
+        [
+          ["One", null],
+          ["Two", null],
+          ["Three", null],
+        ],
+      ],
+    ],
+    text: "- One\n- Two\n- Three",
+  },
+  {
+    first: "One",
+    last: "One",
+    presses: [
+      [false, "unchanged"],
+      [true, "unchanged"],
+    ],
+    text: "- One\n- Two\n- Three",
+  },
+  {
+    first: "Two",
+    last: "Three",
+    presses: [
+      [
+        false,
+        [
+          ["One", null],
+          ["Two", "One"],
+          ["Three", "One"],
+          ["Four", "Three"],
+        ],
+      ],
+      [
+        true,
+        [
+          ["One", null],
+          ["Two", null],
+          ["Three", null],
+          ["Four", "Three"],
+        ],
+      ],
+    ],
+    text: "- One\n  - Two\n- Three\n  - Four",
+  },
+  {
+    first: "Intro",
+    last: "Two",
+    presses: [
+      [
+        false,
+        [
+          ["One", null],
+          ["Two", "One"],
+        ],
+      ],
+      [
+        true,
+        [
+          ["One", null],
+          ["Two", null],
+        ],
+      ],
+    ],
+    text: "Intro\n\n- One\n- Two",
+  },
+  {
+    first: "B",
+    last: "D",
+    presses: [
+      [
+        false,
+        [
+          ["A", null],
+          ["B", "A"],
+          ["C", null],
+          ["D", "C"],
+        ],
+      ],
+      [
+        true,
+        [
+          ["A", null],
+          ["B", null],
+          ["C", null],
+          ["D", null],
+        ],
+      ],
+    ],
+    text: "- A\n- B\n\nText\n\n- C\n- D",
+  },
+  {
+    first: "B",
+    last: "C",
+    presses: [
+      [
+        false,
+        [
+          ["A", null],
+          ["B", "A"],
+          ["C", "A"],
+        ],
+      ],
+      [
+        true,
+        [
+          ["A", null],
+          ["B", null],
+          ["C", null],
+        ],
+      ],
+    ],
+    text: "1. A\n2. B\n3. C",
+  },
+  {
+    first: "B",
+    last: "C",
+    presses: [
+      [
+        true,
+        [
+          ["A", null],
+          ["B", null],
+          ["C", null],
+          ["D", "C"],
+        ],
+      ],
+    ],
+    text: "- A\n  - B\n  - C\n  - D",
+  },
+  {
+    first: "B",
+    last: "C",
+    presses: [
+      [
+        true,
+        [
+          ["A", null],
+          ["B", null],
+          ["C", null],
+        ],
+      ],
+      [
+        false,
+        [
+          ["A", null],
+          ["B", "A"],
+          ["C", "A"],
+        ],
+      ],
+    ],
+    text: "- A\n  - B\n- C",
+  },
+  {
+    first: "B",
+    last: "C",
+    presses: [
+      [
+        false,
+        [
+          ["A", null],
+          ["B", "A"],
+          ["C", "B"],
+          ["D", null],
+        ],
+      ],
+      [
+        true,
+        [
+          ["A", null],
+          ["B", null],
+          ["C", "B"],
+          ["D", null],
+        ],
+      ],
+    ],
+    text: "- A\n- B\n  - C\n- D",
+  },
+  {
+    first: "B",
+    last: "C",
+    presses: [
+      [
+        true,
+        [
+          ["A", null],
+          ["B", null],
+          ["Own", "B"],
+          ["C", null],
+          ["D", "C"],
+          ["Tail", null],
+        ],
+      ],
+    ],
+    text: "- A\n  - B\n    - Own\n  - C\n  - D\n- Tail",
+  },
+  {
+    first: "B",
+    last: "B",
+    presses: [
+      [
+        true,
+        [
+          ["A", null],
+          ["B", null],
+          ["Own", "B"],
+          ["C", "B"],
+          ["D", "B"],
+          ["Tail", null],
+        ],
+      ],
+    ],
+    text: "- A\n  - B\n    - Own\n  - C\n  - D\n- Tail",
+  },
+  {
+    first: "Alpha",
+    last: "Alpha",
+    presses: [
+      [false, "unchanged"],
+      [
+        true,
+        [
+          ["A", null],
+          ["", null],
+          ["Alpha", null],
+          ["Tail", null],
+        ],
+      ],
+    ],
+    text: "- A\n- - Alpha\n- Tail",
+  },
+  {
+    first: "Beta",
+    last: "Beta",
+    presses: [
+      [
+        false,
+        [
+          ["", null],
+          ["Alpha", ""],
+          ["Beta", "Alpha"],
+          ["Tail", ""],
+        ],
+      ],
+      [
+        true,
+        [
+          ["", null],
+          ["Alpha", ""],
+          ["Beta", ""],
+          ["Tail", ""],
+        ],
+      ],
+    ],
+    text: "- - Alpha\n  - Beta\n  - Tail",
+  },
+  {
+    first: "Alpha",
+    last: "Bravo",
+    presses: [
+      [
+        false,
+        [
+          ["", null],
+          ["Alpha", ""],
+          ["Bravo", "Alpha"],
+          ["Charlie", ""],
+          ["Delta", null],
+        ],
+      ],
+    ],
+    text: "- > - Alpha\n  > - Bravo\n  > - Charlie\n- Delta",
+  },
+  {
+    first: "Bravo",
+    last: "Charlie",
+    presses: [
+      [
+        false,
+        [
+          ["", null],
+          ["Alpha", ""],
+          ["Bravo", "Alpha"],
+          ["Charlie", "Alpha"],
+          ["Delta", null],
+        ],
+      ],
+    ],
+    text: "- > - Alpha\n  > - Bravo\n  > - Charlie\n- Delta",
+  },
+  {
+    first: "Alpha",
+    last: "Bravo",
+    presses: [
+      [
+        false,
+        [
+          ["", null],
+          ["", ""],
+          ["Alpha", ""],
+          ["Bravo", "Alpha"],
+          ["Charlie", ""],
+          ["Delta", null],
+        ],
+      ],
+    ],
+    text: "- > - - Alpha\n  >   - Bravo\n  > - Charlie\n- Delta",
+  },
+  {
+    first: "Alpha",
+    last: "Bravo",
+    presses: [
+      [
+        true,
+        [
+          ["", null],
+          ["", ""],
+          ["Alpha", ""],
+          ["Bravo", ""],
+          ["Charlie", ""],
+          ["Delta", null],
+        ],
+      ],
+    ],
+    text: "- > - - Alpha\n  >   - Bravo\n  > - Charlie\n- Delta",
+  },
+  {
+    first: "Alpha",
+    last: "Bravo",
+    presses: [
+      [
+        true,
+        [
+          ["", null],
+          ["Alpha", null],
+          ["Bravo", null],
+          ["Charlie", "Bravo"],
+          ["Delta", null],
+        ],
+      ],
+    ],
+    text: "> - - Alpha\n>   - Bravo\n>   - Charlie\n> - Delta",
+  },
+  {
+    first: "Bravo",
+    last: "Charlie",
+    presses: [
+      [
+        false,
+        [
+          ["Alpha", null],
+          ["Bravo", "Alpha"],
+          ["Charlie", "Alpha"],
+          ["Delta", null],
+        ],
+      ],
+    ],
+    text: "> - Alpha\n > - Bravo\n> - Charlie\n> - Delta",
+  },
+] satisfies readonly { first: string; last: string; presses: readonly Press[]; text: string }[]) {
+  test(`selection moves as in the editor: ${JSON.stringify(text)} ${first}..${last}`, () => {
+    let before: string = text;
+    let from = text.indexOf(first);
+    let to = text.indexOf(last, from) + last.length;
+    for (const [outdent, after] of presses) {
+      const edit = listSelectionTabEdit(before, from, to, outdent);
+      expect(edit).toBeDefined();
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      if (after === "unchanged") {
+        expect([edit.start, edit.end, edit.replacement]).toEqual([from, from, ""]);
+        expect(moved).toBe(before);
+      } else expect(markdownItems(moved)).toEqual(after);
+      from = edit.map(from);
+      to = edit.map(to);
+      expect(moved.slice(from, to)).toStartWith(first);
+      expect(moved.slice(from, to)).toEndWith(last);
+      before = moved;
+    }
+  });
+}
+
+/** The items One to Four after a key that moves Two alone: Tab puts it under One, and Shift+Tab
+ *  lifts it out of One with Three under it. CommonMark without GFM, which `markdownItems` reads,
+ *  takes a task's box as the first of an item's words; `box` is that box. */
+function twoAlone(outdent: boolean, box: string): MarkdownItems {
+  const one = `${box}One`;
+  const two = `${box}Two`;
+  const three = `${box}Three`;
+  const four = `${box}Four`;
+  if (outdent) {
+    return [
+      [one, null],
+      [two, null],
+      [three, two],
+      [four, null],
+    ];
+  }
+  return [
+    [one, null],
+    [two, one],
+    [three, null],
+    [four, null],
+  ];
+}
+
+// A selection touches an item only where it holds part of the item's words, as the Proof editor's
+// `touchesParagraph` reads a paragraph: the item's marker, a task's box and the line break before
+// the item are no words. Shift+ArrowDown from the start of Two's words ends the selection at the
+// start of Three's words, where the editor moves Two alone, as it does for a selection that ends
+// inside Three's marker or box or at its line's start. Each row selects from the start of Two's
+// words to where each of its stops starts, and the key keeps the selection from the start of
+// Two's words to as far before Three's words.
+for (const { after, box, outdent, stops, text } of [
+  {
+    after: "- One\n  - Two\n- Three\n- Four",
+    box: "",
+    outdent: false,
+    stops: ["Three", " Three", "- Three"],
+    text: "- One\n- Two\n- Three\n- Four",
+  },
+  {
+    after: "1. One\n   1. Two\n3. Three\n4. Four",
+    box: "",
+    outdent: false,
+    stops: ["Three", ". Three"],
+    text: "1. One\n2. Two\n3. Three\n4. Four",
+  },
+  {
+    after: "- [ ] One\n  - [ ] Two\n- [ ] Three\n- [ ] Four",
+    box: "[ ] ",
+    outdent: false,
+    stops: ["Three", " Three", "] Three", "[ ] Three"],
+    text: "- [ ] One\n- [ ] Two\n- [ ] Three\n- [ ] Four",
+  },
+  {
+    after: "> - One\n>   - Two\n> - Three\n> - Four",
+    box: "",
+    outdent: false,
+    stops: ["Three", " Three", "- Three", "> - Three"],
+    text: "> - One\n> - Two\n> - Three\n> - Four",
+  },
+  {
+    after: "- One\n- Two\n  - Three\n- Four",
+    box: "",
+    outdent: true,
+    stops: ["Three", " Three", "- Three"],
+    text: "- One\n  - Two\n  - Three\n- Four",
+  },
+  {
+    after: "1. One\n1. Two\n   1. Three\n2. Four",
+    box: "",
+    outdent: true,
+    stops: ["Three", ". Three"],
+    text: "1. One\n   1. Two\n   2. Three\n2. Four",
+  },
+  {
+    after: "- [ ] One\n- [ ] Two\n  - [ ] Three\n- [ ] Four",
+    box: "[ ] ",
+    outdent: true,
+    stops: ["Three", " Three", "] Three", "[ ] Three"],
+    text: "- [ ] One\n  - [ ] Two\n  - [ ] Three\n- [ ] Four",
+  },
+  {
+    after: "> - One\n> - Two\n>   - Three\n> - Four",
+    box: "",
+    outdent: true,
+    stops: ["Three", " Three", "- Three"],
+    text: "> - One\n>   - Two\n>   - Three\n> - Four",
+  },
+] as const) {
+  for (const stop of stops) {
+    test(`a selection ending where ${JSON.stringify(stop)} starts moves Two alone: ${JSON.stringify(text)}`, () => {
+      const from = text.indexOf("Two");
+      const to = text.indexOf(stop, from);
+      const edit = listSelectionTabEdit(text, from, to, outdent);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(text, edit);
+      expect(moved).toBe(after);
+      expect(markdownItems(moved)).toEqual(twoAlone(outdent, box));
+      expect(edit.map(from)).toBe(moved.indexOf("Two"));
+      expect(moved.indexOf("Three") - edit.map(to)).toBe(text.indexOf("Three") - to);
+    });
+  }
+}
+
+/** A box's text whose lines are `rows`, each after `prefix`, the quotes its list stands in. */
+function quotedLines(prefix: string, ...rows: string[]): string {
+  return rows.map((row) => prefix + row).join("\n");
+}
+
+// A task's box can end its line, and the task's words then start on the next line.
+for (const [prefix, boxLine, words] of [
+  ["", "- [ ]", "[ ]\nThree"],
+  ["> ", "- [x] ", "[x]\nThree"],
+] as const) {
+  test(`a selection ending where a task's words start under its box moves Two alone: ${JSON.stringify(prefix + boxLine)}`, () => {
+    const text = quotedLines(prefix, "- [ ] One", "- [ ] Two", boxLine, "  Three", "- [ ] Four");
+    const from = text.indexOf("Two");
+    const to = text.indexOf("Three");
+    const edit = listSelectionTabEdit(text, from, to, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(text, edit);
+    expect(moved).toBe(
+      quotedLines(prefix, "- [ ] One", "  - [ ] Two", boxLine, "  Three", "- [ ] Four")
+    );
+    expect(markdownItems(moved)).toEqual([
+      ["[ ] One", null],
+      ["[ ] Two", "[ ] One"],
+      [words, null],
+      ["[ ] Four", null],
+    ]);
+    expect(edit.map(from)).toBe(moved.indexOf("Two"));
+    expect(edit.map(to)).toBe(moved.indexOf("Three"));
+  });
+}
+
+// A selection that starts at the end of an item's words holds none of them, so it leaves that
+// item: Tab moves Three alone, under Two.
+test("a selection that starts at the end of an item's words leaves that item", () => {
+  const text = "- One\n- Two\n- Three\n- Four";
+  const from = text.indexOf("Two") + "Two".length;
+  const to = text.indexOf("Three") + "Three".length;
+  const edit = listSelectionTabEdit(text, from, to, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  const moved = applyEdit(text, edit);
+  expect(moved).toBe("- One\n- Two\n  - Three\n- Four");
+  expect(markdownItems(moved)).toEqual([
+    ["One", null],
+    ["Two", null],
+    ["Three", "Two"],
+    ["Four", null],
+  ]);
+  expect(edit.map(from)).toBe(moved.indexOf("Two") + "Two".length);
+  expect(edit.map(to)).toBe(moved.indexOf("Three") + "Three".length);
+});
+
+// A selection over paragraphs alone touches no list item, so the browser keeps Tab and moves
+// the focus.
+test("a selection that touches no list item leaves Tab to the browser", () => {
+  const text = "Intro\n\nMore\n\n- One";
+  const to = text.indexOf("More") + "More".length;
+  expect(listSelectionTabEdit(text, 0, to, false)).toBeUndefined();
+});
+
+// A bare marker nested on the line after its parent's words is no list item to CommonMark, but a
+// selection over it moves it as the caret does (`listTabEdit`), and keeps the same text selected.
+test("a selection moves a bare nested marker as the caret does", () => {
+  const flat = "- Parent\n-";
+  const nested = "- Parent\n  -";
+  for (const [before, outdent, after] of [
+    [flat, false, nested],
+    [nested, true, flat],
+  ] as const) {
+    const edit = listSelectionTabEdit(before, before.indexOf("Parent"), before.length, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+    expect([edit.map(before.indexOf("Parent")), edit.map(before.length)]).toEqual([
+      after.indexOf("Parent"),
+      after.length,
+    ]);
+  }
+});
+
+// Lists, items and quotes count toward the editor's shared block limit. Tab may reach the limit,
+// but not cross it, including when only a descendant would cross it or no parent item exists.
+for (const [levels, child, quotes, moves] of [
+  [maxBlockNesting / 2 - 1, false, 0, true],
+  [maxBlockNesting / 2 - 1, true, 0, false],
+  [maxBlockNesting / 2, false, 0, false],
+  [maxBlockNesting / 2 - 1, false, 2, false],
+  [maxBlockNesting / 2 - 2, true, 2, false],
+  [1, false, maxBlockNesting - 2, false],
+  [1, false, maxBlockNesting - 4, true],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Tab nesting: ${levels} levels, child ${child}, ${quotes} quotes`, () => {
+      const prefix = "> ".repeat(quotes);
+      const lines = Array.from(
+        { length: levels },
+        (_, index) => `${prefix}${"  ".repeat(index)}- Level${index}`
+      );
+      lines.push(`${prefix}${"  ".repeat(levels - 1)}- Target`);
+      if (child) lines.push(`${prefix}${"  ".repeat(levels)}- Child`);
+      const before = lines.join("\n");
+      const from = before.indexOf("Target");
+      const to = from + "Target".length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, from + 3, false)
+          : listSelectionTabEdit(before, from, to, false);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const after = applyEdit(before, edit);
+      expect(itemDepth(after, "Target")).toBe(levels + Number(moves));
+      if (child) expect(itemDepth(after, "Child")).toBe(levels + 1);
+      if (moves)
+        expect(after).toBe(
+          `${lines.slice(0, -1).join("\n")}\n${prefix}${"  ".repeat(levels)}- Target`
+        );
+      else expect(after).toBe(before);
+      expect(after.slice(edit.map(from), edit.map(to))).toBe("Target");
+      expect(edit.map(from + 3)).toBe(after.indexOf("Target") + 3);
+
+      const lift =
+        mode === "caret"
+          ? listTabEdit(before, from + 3, true)
+          : listSelectionTabEdit(before, from, to, true);
+      if (lift === undefined) throw new Error("The lift key was not taken");
+      const lifted = applyEdit(before, lift);
+      const liftedLines = lines.slice(0, levels);
+      liftedLines.push(`${prefix}${"  ".repeat(Math.max(0, levels - 2))}- Target`);
+      if (child) liftedLines.push(`${prefix}${"  ".repeat(levels - 1)}- Child`);
+      expect(lifted).toBe(liftedLines.join("\n"));
+      expect(itemDepth(lifted, "Target")).toBe(Math.max(1, levels - 1));
+      if (child) expect(itemDepth(lifted, "Child")).toBe(levels);
+      expect(lift.map(from + 3)).toBe(lifted.indexOf("Target") + 3);
+      expect(lifted.slice(lift.map(from), lift.map(to))).toBe("Target");
+    });
+  }
+}
+
+// An empty item holds one place, after its marker, as an empty paragraph does in the Proof
+// editor. A selection that ends at the item's line start holds only the line break before it and
+// leaves the item; one that ends at that place touches it. Tab moves First alone under Zero, or
+// First and the empty item.
+for (const prefix of ["", "> "]) {
+  test(`a selection ending at an empty item's line start leaves it, and one ending after its marker includes it: ${JSON.stringify(prefix)}`, () => {
+    const before = quotedLines(prefix, "- Parent", "  - Zero", "  - First", "  - ", "  - Tail");
+    const from = before.indexOf("First");
+    const tab = (to: number) => {
+      const edit = listSelectionTabEdit(before, from, to, false);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const after = applyEdit(before, edit);
+      expect(edit.map(from)).toBe(after.indexOf("First"));
+      return { after, to: edit.map(to) };
+    };
+    const leaves = tab(before.indexOf(`\n${prefix}  - \n`) + 1);
+    expect(leaves.after).toBe(
+      quotedLines(prefix, "- Parent", "  - Zero", "    - First", "  - ", "  - Tail")
+    );
+    expect(markdownItems(leaves.after)).toEqual([
+      ["Parent", null],
+      ["Zero", "Parent"],
+      ["First", "Zero"],
+      ["", "Parent"],
+      ["Tail", "Parent"],
+    ]);
+    expect(leaves.to).toBe(leaves.after.indexOf(`\n${prefix}  - \n`) + 1);
+    const takes = tab(before.indexOf(`\n${prefix}  - Tail`));
+    expect(takes.after).toBe(
+      quotedLines(prefix, "- Parent", "  - Zero", "    - First", "    - ", "  - Tail")
+    );
+    expect(markdownItems(takes.after)).toEqual([
+      ["Parent", null],
+      ["Zero", "Parent"],
+      ["First", "Zero"],
+      ["", "Zero"],
+      ["Tail", "Parent"],
+    ]);
+    expect(takes.to).toBe(takes.after.indexOf(`\n${prefix}  - Tail`));
+  });
+}

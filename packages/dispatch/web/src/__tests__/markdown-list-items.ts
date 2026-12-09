@@ -3,8 +3,8 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 /**
  * How a test reads the list items CommonMark finds in Markdown, from the tree
  * `mdast-util-from-markdown` builds: `e2e/rich-list-tab.e2e.ts` reads a stored description with
- * it, `e2e/textarea-list-tab.e2e.ts` and `features/conversation/textarea-list-tab.test.ts` a
- * writing box's text, and `features/conversation/list-item-writers.test.ts` the textarea's text
+ * it, `e2e/textarea-list-tab.e2e.ts` and the tests of `features/conversation/textarea-list-tab.ts`
+ * a writing box's text, and `features/conversation/list-item-writers.test.ts` the textarea's text
  * and the Markdown the Proof engine writes, so each names an item by the same words.
  */
 
@@ -22,11 +22,13 @@ export function itemWords(item: MarkdownNode): string {
   return (first.children ?? []).map((child) => child.value ?? "").join("");
 }
 
+/** List items in document order, each with its own words and its parent item's words, or null
+ *  for an item in no other item. */
+export type MarkdownItems = readonly (readonly [words: string, parent: string | null])[];
+
 /** The list items CommonMark reads in `markdown`, in document order: each item's own words and
  *  its parent item's, or null for an item in no other item. It reads no item numbers. */
-export function markdownItems(
-  markdown: string
-): readonly (readonly [words: string, parent: string | null])[] {
+export function markdownItems(markdown: string): MarkdownItems {
   const items: (readonly [string, string | null])[] = [];
   const walk = (node: MarkdownNode, parent: string | null) => {
     const words = node.type === "listItem" ? itemWords(node) : undefined;
