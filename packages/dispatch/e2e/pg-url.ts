@@ -137,7 +137,9 @@ export function databaseAddress(url: string): DatabaseAddress {
     else hostaddr = value;
   }
   if (hostaddr !== "") {
-    refuse("it names a hostaddr, which libpq connects to in place of its host and pgx does not read");
+    refuse(
+      "it names a hostaddr, which libpq connects to in place of its host and pgx does not read"
+    );
   }
   if (host === "") refuse("it names no host, in its hosts or in a host= of its query string");
   if (host.includes(",") || port.includes(",")) refuse("it names more than one host");

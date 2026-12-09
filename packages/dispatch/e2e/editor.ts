@@ -27,18 +27,15 @@ export function documentEditor(page: Page): Locator {
 export async function editorDocument(scope: Locator): Promise<EditorModel> {
   let model: EditorModel | undefined;
   await expect
-    .poll(
-      async () => {
-        model = await scope.evaluate((element) => {
-          const root = element.matches(".ProseMirror")
-            ? element
-            : element.querySelector<HTMLElement>(".ProseMirror");
-          return root instanceof HTMLElement ? window.__dispatchEditorModel?.(root) : undefined;
-        });
-        return model !== undefined;
-      },
-      "the editor's whole model is available"
-    )
+    .poll(async () => {
+      model = await scope.evaluate((element) => {
+        const root = element.matches(".ProseMirror")
+          ? element
+          : element.querySelector<HTMLElement>(".ProseMirror");
+        return root instanceof HTMLElement ? window.__dispatchEditorModel?.(root) : undefined;
+      });
+      return model !== undefined;
+    }, "the editor's whole model is available")
     .toBe(true);
   if (model === undefined) throw new Error("the editor's whole model is unavailable");
   return model;

@@ -107,80 +107,92 @@ async function startRelay(database: string, home: string): Promise<Relay> {
 }
 
 for (const transport of ["socket", "tcp"] as const) {
-  test(`relays ${transport} traffic and withholds only notifications in blackout`, async () => {
-    const work = scratch();
-    const directory = join(work, "socket +dir");
-    mkdirSync(directory);
-    const incoming = Promise.withResolvers<{ socket: Socket; read: ReadBytes }>();
-    const upstream = createServer((socket) => incoming.resolve({ socket, read: bytes(socket) }));
-    if (transport === "socket") upstream.listen(join(directory, ".s.PGSQL.5433"));
-    else upstream.listen(0, "127.0.0.1");
-    await once(upstream, "listening");
-    const address = upstream.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    const database =
-      transport === "socket"
-        ? `${socketUrl("user:not-a-secret%40password", "test%20database", directory)}&po%72t=5433`
-        : `postgres://user:not-a-secret%40password@127.0.0.1:${port}/test%20database`;
-    let relay: Relay | undefined;
-    let client: Socket | undefined;
-    let server: Socket | undefined;
-    try {
-      relay = await startRelay(database, work);
-      client = connect(relay.port, "127.0.0.1");
-      const read = bytes(client);
-      await once(client, "connect");
-      // Encryption requests never go upstream. The connection continues with the same startup.
-      const encryption = Buffer.alloc(8);
-      encryption.writeInt32BE(8);
-      encryption.writeInt32BE(80877103, 4);
-      client.write(encryption);
-      expect(await read(1)).toEqual(Buffer.from("N"));
-      const startup = Buffer.from("0000000800030000", "hex");
-      client.write(startup);
-      const accepted = await incoming.promise;
-      server = accepted.socket;
-      expect(await accepted.read(startup.length)).toEqual(startup);
+  test(
+    `relays ${transport} traffic and withholds only notifications in blackout`,
+    async () => {
+      const work = scratch();
+      const directory = join(work, "socket +dir");
+      mkdirSync(directory);
+      const incoming = Promise.withResolvers<{ socket: Socket; read: ReadBytes }>();
+      const upstream = createServer((socket) => incoming.resolve({ socket, read: bytes(socket) }));
+      if (transport === "socket") upstream.listen(join(directory, ".s.PGSQL.5433"));
+      else upstream.listen(0, "127.0.0.1");
+      await once(upstream, "listening");
+      const address = upstream.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      const database =
+        transport === "socket"
+          ? `${socketUrl("user:not-a-secret%40password", "test%20database", directory)}&po%72t=5433`
+          : `postgres://user:not-a-secret%40password@127.0.0.1:${port}/test%20database`;
+      let relay: Relay | undefined;
+      let client: Socket | undefined;
+      let server: Socket | undefined;
+      try {
+        relay = await startRelay(database, work);
+        client = connect(relay.port, "127.0.0.1");
+        const read = bytes(client);
+        await once(client, "connect");
+        // Encryption requests never go upstream. The connection continues with the same startup.
+        const encryption = Buffer.alloc(8);
+        encryption.writeInt32BE(8);
+        encryption.writeInt32BE(80877103, 4);
+        client.write(encryption);
+        expect(await read(1)).toEqual(Buffer.from("N"));
+        const startup = Buffer.from("0000000800030000", "hex");
+        client.write(startup);
+        const accepted = await incoming.promise;
+        server = accepted.socket;
+        expect(await accepted.read(startup.length)).toEqual(startup);
 
-      const notification = message("A", Buffer.from("0000000174657374007061796c6f616400", "hex"));
-      const ready = message("Z", Buffer.from("I"));
-      const command = message("C", Buffer.from("SELECT 1\0"));
-      server.write(Buffer.concat([notification, ready]));
-      expect(await read(notification.length + ready.length)).toEqual(
-        Buffer.concat([notification, ready])
-      );
-      expect(await relay.control("/stats")).toEqual({ blackout: false, dropped: 0, forwarded: 1 });
+        const notification = message("A", Buffer.from("0000000174657374007061796c6f616400", "hex"));
+        const ready = message("Z", Buffer.from("I"));
+        const command = message("C", Buffer.from("SELECT 1\0"));
+        server.write(Buffer.concat([notification, ready]));
+        expect(await read(notification.length + ready.length)).toEqual(
+          Buffer.concat([notification, ready])
+        );
+        expect(await relay.control("/stats")).toEqual({
+          blackout: false,
+          dropped: 0,
+          forwarded: 1,
+        });
 
-      expect(await relay.control("/blackout/on", "POST")).toEqual({
-        blackout: true,
-        dropped: 0,
-        forwarded: 1,
-      });
-      // Split a message across writes, then coalesce its tail with other messages: only A goes.
-      server.write(notification.subarray(0, 3));
-      server.write(Buffer.concat([notification.subarray(3), command, ready]));
-      expect(await read(command.length + ready.length)).toEqual(Buffer.concat([command, ready]));
-      expect(await relay.control("/stats")).toEqual({ blackout: true, dropped: 1, forwarded: 1 });
+        expect(await relay.control("/blackout/on", "POST")).toEqual({
+          blackout: true,
+          dropped: 0,
+          forwarded: 1,
+        });
+        // Split a message across writes, then coalesce its tail with other messages: only A goes.
+        server.write(notification.subarray(0, 3));
+        server.write(Buffer.concat([notification.subarray(3), command, ready]));
+        expect(await read(command.length + ready.length)).toEqual(Buffer.concat([command, ready]));
+        expect(await relay.control("/stats")).toEqual({ blackout: true, dropped: 1, forwarded: 1 });
 
-      // Query traffic still reaches Postgres while its notifications are withheld.
-      const query = message("Q", Buffer.from("select 1\0"));
-      client.write(query);
-      expect(await accepted.read(query.length)).toEqual(query);
-      await relay.control("/blackout/off", "POST");
-      server.write(Buffer.concat([notification, ready]));
-      expect(await read(notification.length + ready.length)).toEqual(
-        Buffer.concat([notification, ready])
-      );
-      expect(await relay.control("/stats")).toEqual({ blackout: false, dropped: 1, forwarded: 2 });
-    } finally {
-      client?.destroy();
-      server?.destroy();
-      await relay?.stop();
-      const closed = Promise.withResolvers<void>();
-      upstream.close(() => closed.resolve());
-      await closed.promise;
-    }
-  }, rowLimit("short"));
+        // Query traffic still reaches Postgres while its notifications are withheld.
+        const query = message("Q", Buffer.from("select 1\0"));
+        client.write(query);
+        expect(await accepted.read(query.length)).toEqual(query);
+        await relay.control("/blackout/off", "POST");
+        server.write(Buffer.concat([notification, ready]));
+        expect(await read(notification.length + ready.length)).toEqual(
+          Buffer.concat([notification, ready])
+        );
+        expect(await relay.control("/stats")).toEqual({
+          blackout: false,
+          dropped: 1,
+          forwarded: 2,
+        });
+      } finally {
+        client?.destroy();
+        server?.destroy();
+        await relay?.stop();
+        const closed = Promise.withResolvers<void>();
+        upstream.close(() => closed.resolve());
+        await closed.promise;
+      }
+    },
+    rowLimit("short")
+  );
 }
 
 test(
