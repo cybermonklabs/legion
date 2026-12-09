@@ -181,6 +181,8 @@ func TestWebTextReadFixture(t *testing.T) {
 			request := newDispatchRequest(t, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text?blocks=true", nil, "alice")
 			request.Header.Set("Dispatch-Trees", "1")
 			request.Header.Set("Dispatch-Asks", "1")
+			// Anchor marks are opt-in even when the request asks for a display tree.
+			request.Header.Set("Dispatch-Marks", "1")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 			if response.Code != http.StatusOK {
