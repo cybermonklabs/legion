@@ -615,7 +615,7 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 		t.Fatalf("read the chunked private record into the copy: %v", err)
 	}
 	clock.Set(clock.Now().Add(InterestReapAllowance(InterestReapGrace) + time.Minute))
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, rowHeartbeat(reg), InterestReapGrace)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
 	if err != nil || sweep != (InterestSweep{Reaped: 1}) {
 		t.Fatalf("Reap = %+v, %v; want only the gone session's row deleted", sweep, err)
 	}
@@ -692,11 +692,11 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	}
 	useKV(t, reg, deleteFailingKeyValue{KeyValue: legacy, key: "ses_dead"})
 	clock.Set(time.Now().Add(InterestReapAllowance(InterestReapGrace) + kvchunk.Grace))
-	if _, err := reg.Reap(func(string) (bool, error) { return false, nil }, rowHeartbeat(reg), InterestReapGrace); err == nil {
+	if _, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace); err == nil {
 		t.Fatal("the reap whose delete fails answered no error, so the pass below is not the failing one")
 	}
 	ctx, stop := context.WithCancel(t.Context())
-	done := reg.StartReaper(ctx, func(string) (bool, error) { return false, nil }, rowHeartbeat(reg), 20*time.Millisecond, InterestReapGrace)
+	done := reg.StartReaper(ctx, func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 20*time.Millisecond, InterestReapGrace)
 	t.Cleanup(func() { stop(); <-done })
 	waitFor(t, 10*time.Second, func() bool { return len(kvchunktest.LiveChunkKeys(t, kv)) == 0 })
 }

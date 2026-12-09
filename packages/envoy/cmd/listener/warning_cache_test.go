@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -83,16 +82,7 @@ func singleRepositoryWarning(t *testing.T, warnings []string) string {
 
 func registrationWarning(t *testing.T, answer *httptest.ResponseRecorder) string {
 	t.Helper()
-	if answer.Code != http.StatusOK {
-		t.Fatalf("subscribe: status %d, body %s", answer.Code, answer.Body.String())
-	}
-	var response struct {
-		Warnings []string `json:"warnings"`
-	}
-	if err := json.NewDecoder(answer.Body).Decode(&response); err != nil {
-		t.Fatal(err)
-	}
-	return singleRepositoryWarning(t, response.Warnings)
+	return singleRepositoryWarning(t, decodeSubscribeWarnings(t, answer, "subscribe"))
 }
 
 func TestUnwiredRepositoryWarningReadsEachRepositoryOncePerAge(t *testing.T) {

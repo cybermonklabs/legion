@@ -20,8 +20,8 @@ const (
 )
 
 // repositoryWarningCache keeps the answer of each repository's unwired-repository lookup
-// (unwiredRepositoryWarning), keyed by the repository's owner and name joined with a NUL, as the
-// subscribe route keys them. Registrations of one repository at the same time share one lookup:
+// (unwiredRepositoryWarning), keyed by githubRepositoryTopic.repositoryKey. Registrations of one
+// repository at the same time share one lookup:
 // a registration that finds no answer kept starts it, or joins the one in flight, never the one
 // after it. The lookup runs on a context of its own, detached from the registration that started
 // it and bounded by unwiredRepositoryWarningTimeout on the route's clock, so a registration that
@@ -33,7 +33,7 @@ const (
 // by value, and the mutex here must not be copied.
 type repositoryWarningCache struct {
 	mu sync.Mutex
-	// kept holds each repository's last answer, until an answer stored after it has expired drops it.
+	// kept holds each repository's last answer, until it has expired and the next answer stored drops it (keep).
 	kept map[string]*repositoryWarningLookup
 	// running holds each repository's lookup in flight.
 	running map[string]*repositoryWarningLookup

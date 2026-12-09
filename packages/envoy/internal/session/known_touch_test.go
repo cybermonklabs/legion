@@ -30,7 +30,7 @@ func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	client := setupNATS(t)
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
-	// These rows drive hourly passes; the separate start row releases first-read readiness.
+	// Ready never answers, so no start pass runs here; TestTheSweepTouchesOnceAfterAStartAndThenEachHour covers start passes.
 	touches := KnownSessionTouches{Sessions: func() []string { return slices.Clone(ids) }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
 	timers.AwaitArmedAt(t, "the known store's hourly sweep", timers.Now().Add(time.Hour))
@@ -159,11 +159,11 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 		return err == nil && found && got.LastSeen == clk.Now().UnixMilli()
 	})
 	r.requireTouched(t, "ses_start_touch", initial)
+	before, err := r.kv.Get("ses_start_touch")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for hour := 1; hour <= 25; hour++ {
-		before, err := r.kv.Get("ses_start_touch")
-		if err != nil {
-			t.Fatal(err)
-		}
 		clk.set(clk.Now().Add(time.Hour))
 		r.pass(t)
 		after, err := r.kv.Get("ses_start_touch")
@@ -175,6 +175,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 		} else if after.Revision() != before.Revision() {
 			t.Fatalf("hour %d touched a record younger than a day", hour)
 		}
+		before = after
 	}
 }
 
@@ -198,11 +199,14 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	}
 	clk.set(clk.Now().Add(25 * time.Hour))
 	timers := clocktest.New(clk.Now())
-	opts := knownSessionsOpts{now: clk.Now, clock: timers}
-	WithKnownSessionTouches(KnownSessionTouches{
-		Sessions: func() []string { return []string{id} },
-		Ready:    func(context.Context) error { return nil },
-	})(&opts)
+	opts := knownSessionsOpts{
+		now:   clk.Now,
+		clock: timers,
+		touches: KnownSessionTouches{
+			Sessions: func() []string { return []string{id} },
+			Ready:    func(context.Context) error { return nil },
+		},
+	}
 	known := newKnownSessions(client.Conn, opts)
 	t.Cleanup(known.StopWatch)
 	go known.sweepUntilStopped()
@@ -413,11 +417,11 @@ func TestALiveSessionUnchangedForThirtyOneDaysKeepsItsKnownRecordAndPrincipal(t 
 	useKnownKV(t, r.known, wrapped)
 	var lastTouch time.Time
 	touches := 0
+	before, err := r.kv.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for hour := 1; hour <= 31*24; hour++ {
-		before, err := r.kv.Get(id)
-		if err != nil {
-			t.Fatal(err)
-		}
 		writesBefore := wrapped.calls.Load()
 		r.clock.set(r.clock.Now().Add(time.Hour))
 		r.pass(t)
@@ -453,6 +457,7 @@ func TestALiveSessionUnchangedForThirtyOneDaysKeepsItsKnownRecordAndPrincipal(t 
 			lastTouch = r.clock.Now()
 			touches++
 		}
+		before = after
 	}
 	if touches != 31 {
 		t.Fatalf("touches = %d; want one per day for 31 days", touches)

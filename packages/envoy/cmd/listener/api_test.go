@@ -2399,8 +2399,13 @@ func subscribeWarnings(t *testing.T, state *listenerDeps, topics ...string) []st
 	body := consumerRegistration("ses_subscriber", "e", topics...)
 	recorder := httptest.NewRecorder()
 	subscribeHandler(state, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+	return decodeSubscribeWarnings(t, recorder, fmt.Sprintf("subscribe %v", topics))
+}
+
+func decodeSubscribeWarnings(t *testing.T, recorder *httptest.ResponseRecorder, label string) []string {
+	t.Helper()
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("subscribe %v: status %d, body %s", topics, recorder.Code, recorder.Body.String())
+		t.Fatalf("%s: status %d, body %s", label, recorder.Code, recorder.Body.String())
 	}
 	var response struct {
 		Warnings []string `json:"warnings"`

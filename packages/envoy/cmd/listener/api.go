@@ -2393,11 +2393,8 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 // session that died before it reads as unknown.
 func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
 	row := listenerwire.InterestRow{Interest: item.Wire()}
-	if entry, err := sessions.Get(item.SessionID); err == nil {
-		row.LastSeen = entry.UpdatedAt
-	} else {
-		row.LastSeen = sessions.LastSeen(item.SessionID)
-	}
+	entry, _ := sessions.Get(item.SessionID)
+	row.LastSeen = lastSeenOf(sessions, item.SessionID, entry)
 	return row
 }
 
@@ -3326,6 +3323,11 @@ type githubRepositoryTopic struct {
 	rest []string
 }
 
+// repositoryKey is the per-repository key shared by the subscribe route and repositoryWarningCache.
+func (g githubRepositoryTopic) repositoryKey() string {
+	return g.owner + "\x00" + g.repo
+}
+
 func parseGithubRepositoryTopic(topic string) (githubRepositoryTopic, bool) {
 	const githubTopicPrefix = "notifications.github."
 	remainder, ok := strings.CutPrefix(topic, githubTopicPrefix)
@@ -3428,7 +3430,7 @@ func unwiredRepositoryWarning(ctx context.Context, d *listenerDeps, topic string
 		logger.Warn("listener ignored GitHub repository topic with wildcard segment", slog.String("topic", topic))
 		return ""
 	}
-	warning, err := d.repositoryWarnings.warning(ctx, d.clk(), owner+"\x00"+repo, func(lookupCtx context.Context) (string, error) {
+	warning, err := d.repositoryWarnings.warning(ctx, d.clk(), parsed.repositoryKey(), func(lookupCtx context.Context) (string, error) {
 		streamName := d.streamName
 		if streamName == "" {
 			streamName = bus.Stream
@@ -4296,7 +4298,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if warning := lifecycleOnlyWarning(parsed, topic, body.Topics); warning != "" {
 				warnings = append(warnings, warning)
 			}
-			key := parsed.owner + "\x00" + parsed.repo
+			key := parsed.repositoryKey()
 			if _, seen := warnedRepositories[key]; seen {
 				continue
 			}

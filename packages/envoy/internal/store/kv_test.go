@@ -1822,7 +1822,7 @@ func TestInterestReaper(t *testing.T) {
 	// one is 10 minutes old) is reaped, and the live session's row is kept.
 	sweep, err := reg.Reap(func(sessionID string) (bool, error) {
 		return sessionID == "ses_alive", nil
-	}, rowHeartbeat(reg), 0)
+	}, interestLastWrite(reg), 0)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
@@ -1871,7 +1871,7 @@ func TestReapKeepsRoleClaimsForSessionRecovery(t *testing.T) {
 	}
 	interestCache{reg}.Apply(kvwatch.Entry{Key: sessionID, Value: raw, Revision: revision}, kvwatch.Read{})
 
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, rowHeartbeat(reg), 0)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 0)
 	if err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
@@ -2042,7 +2042,7 @@ func TestReaperGraceWindow(t *testing.T) {
 		}
 	}
 
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, rowHeartbeat(reg), InterestReapGrace)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
@@ -2210,7 +2210,7 @@ func TestReapCallsIsAliveWithoutHoldingTheInterestLock(t *testing.T) {
 			upserted = upsertWithin(t, reg, Interest{SessionID: "ses_other", MachineID: "m1"}, []string{"notifications.agent.ses_other"})
 		}
 		return false, nil
-	}, rowHeartbeat(reg), 0)
+	}, interestLastWrite(reg), 0)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
@@ -2244,7 +2244,7 @@ func TestReapKeepsAnInterestReupsertedDuringThePass(t *testing.T) {
 			upsertWithin(t, reg, Interest{SessionID: "ses_back", MachineID: "m1"}, []string{"notifications.agent.ses_back"})
 		}
 		return false, nil
-	}, rowHeartbeat(reg), 0)
+	}, interestLastWrite(reg), 0)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}
@@ -2277,7 +2277,7 @@ func TestReapKeepsAnInterestWrittenAfterItsRecheck(t *testing.T) {
 		beforeDelete: func() { putInterest(t, kv, fresh) },
 	}, current.WatchHandle(), current.Streams()), interestCache{reg})
 
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, rowHeartbeat(reg), 0)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 0)
 	if err != nil {
 		t.Fatalf("Reap failed: %v", err)
 	}

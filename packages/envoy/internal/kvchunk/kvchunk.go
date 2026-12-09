@@ -402,9 +402,9 @@ func sentWrite(sent Sent, kv bus.KeyValue, key string) {
 	}
 }
 
-// sentDelete counts on sent the delete of key that is about to go out through kv, unless kv
+// SentDelete counts on sent the delete of key that is about to go out through kv, unless kv
 // refuses the key before sending anything (bus.KeyValue.RefusesDelete).
-func sentDelete(sent Sent, kv bus.KeyValue, key string) {
+func SentDelete(sent Sent, kv bus.KeyValue, key string) {
 	if sent != nil && kv.RefusesDelete(key) == nil {
 		sent.Inc()
 	}
@@ -505,7 +505,7 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string, sent Sent) {
 	for _, chunk := range chunks {
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-			sentDelete(sent, kv, chunk)
+			SentDelete(sent, kv, chunk)
 			return struct{}{}, kv.Delete(chunk)
 		})
 		if !answered || err != nil {
@@ -522,7 +522,7 @@ func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Log
 func Collect(ctx context.Context, kv bus.KeyValue, chunks []string, sent Sent) (int, error) {
 	for collected, chunk := range chunks {
 		if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-			sentDelete(sent, kv, chunk)
+			SentDelete(sent, kv, chunk)
 			return struct{}{}, kv.Delete(chunk)
 		}); !answered || err != nil {
 			return collected, fmt.Errorf("collect chunk %s: %w", chunk, err)

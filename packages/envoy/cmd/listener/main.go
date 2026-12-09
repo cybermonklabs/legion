@@ -232,10 +232,8 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 // entry the copy still holds, a gone one included.
 func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
-		if entry, err := sessions.Get(id); err == nil {
-			return entry.UpdatedAt
-		}
-		return sessions.LastSeen(id)
+		entry, _ := sessions.Get(id)
+		return lastSeenOf(sessions, id, entry)
 	}
 }
 
@@ -1687,7 +1685,7 @@ func main() {
 	// count, its warm-up and its reaper cycles are JSON records with this machine's id. Never
 	// slog.SetDefault instead: see store.WithLogger for the CloudWatch filters that breaks.
 	registry, err := store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-		store.WithReaperCounters(store.ReaperCounters{Stopped: checkCounters.InterestReaperStopped, Deleted: checkCounters.InterestReaperDeleted, ChunksCollected: checkCounters.InterestChunksCollected}))
+		store.WithReaperCounters(checkCounters.reaper()))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1842,7 +1840,7 @@ func main() {
 		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
-		session.WithKnownSessionCounters(session.KnownSessionCounters{Refreshes: checkCounters.KnownSessionRefreshes, ChunksCollected: checkCounters.KnownSessionChunksCollected}),
+		session.WithKnownSessionCounters(checkCounters.knownSessions()),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",

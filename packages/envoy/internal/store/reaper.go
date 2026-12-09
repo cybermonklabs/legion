@@ -9,7 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	envoyclock "github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -568,13 +568,14 @@ func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string
 	})
 }
 
-// everyInterval runs pass in a background goroutine at each tick of interval until ctx ends, and
-// returns a channel closed once the goroutine has returned.
-func everyInterval(ctx context.Context, clk envoyclock.Clock, interval time.Duration, pass func()) <-chan struct{} {
+// everyInterval runs pass in a background goroutine on clk at each tick of interval until ctx ends,
+// arming each tick once its pass returns (clock.Ticker), and returns a channel closed once the
+// goroutine has returned.
+func everyInterval(ctx context.Context, clk clock.Clock, interval time.Duration, pass func()) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := envoyclock.NewTicker(clk, interval, false)
+		ticker := clock.NewTicker(clk, interval, false)
 		defer ticker.Stop()
 		for {
 			select {

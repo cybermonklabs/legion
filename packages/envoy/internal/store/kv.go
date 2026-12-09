@@ -262,12 +262,12 @@ func WithClock(now func() time.Time) OpenOption {
 
 // WithTimerClock sets the clock the registry's own timers run on: a claim's tries
 // (claimTriesContext) read the time left to their caller's deadline on it and arm their own deadline
-// on it, since it is to be the clock that armed the caller's deadline. It is a test seam: the
+// on it, since it is to be the clock that armed the caller's deadline, and the interest and role
+// claim reaper loops (StartReaper, StartRoleClaimReaper) tick on it. It is a test seam: the
 // listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
 // budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
-// the registry the same fake, so a claim those routes make ends its tries only where the test moves
-// that fake. WithClock is the
-// time the registry records and judges windows by.
+// the registry the same fake, so claims and reaper ticks advance only when the test moves that fake.
+// WithClock is the time the registry records and judges windows by.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
 }

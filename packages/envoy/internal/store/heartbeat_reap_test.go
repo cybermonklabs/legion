@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rowHeartbeat keeps existing reaper fixtures on their registration's last write.
-func rowHeartbeat(reg *Registry) func(string) int64 {
+// interestLastWrite keeps existing reaper fixtures on their registration's last write.
+func interestLastWrite(reg *Registry) func(string) int64 {
 	return func(id string) int64 {
 		row, _ := reg.Cached(id)
 		return row.UpdatedAt
@@ -180,7 +180,7 @@ func TestTheReaperCycleLineKeepsItsFields(t *testing.T) {
 	})
 	clk.Set(start.Add(InterestReapAllowance(InterestReapGrace) + kvchunk.Grace))
 	ctx, cancel := context.WithCancel(testwait.Context(t))
-	done := reg.StartReaper(ctx, func(string) (bool, error) { return false, nil }, rowHeartbeat(reg), time.Minute, InterestReapGrace)
+	done := reg.StartReaper(ctx, func(string) (bool, error) { return false, nil }, interestLastWrite(reg), time.Minute, InterestReapGrace)
 	t.Cleanup(func() { cancel(); testwait.Receive(t, "the reaper loop to end", done) })
 	timers.AwaitArmedAt(t, "the first reaper tick", start.Add(time.Minute))
 	timers.Advance(time.Minute)

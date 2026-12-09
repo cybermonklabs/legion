@@ -86,55 +86,55 @@ func (p *bucketWriteProbe) Delete(key string, opts ...nats.DeleteOpt) error {
 }
 func (p *bucketWriteProbe) wrap(kv nats.KeyValue) nats.KeyValue { p.KeyValue = kv; return p }
 
-// stoppedCounterClock makes the hourly ticker's deferred Stop observable, so a
+// stopReportingClock makes the hourly ticker's deferred Stop observable, so a
 // stopped known store proves its held pass returned without releasing the answer.
-type stoppedCounterClock struct {
+type stopReportingClock struct {
 	clock.Clock
 	stopped chan time.Duration
 }
-type stoppedCounterTimer struct {
+type stopReportingTimer struct {
 	clock.Timer
 	period  time.Duration
 	stopped chan<- time.Duration
 }
 
-func (c *stoppedCounterClock) NewTimer(d time.Duration) clock.Timer {
-	return &stoppedCounterTimer{c.Clock.NewTimer(d), d, c.stopped}
+func (c *stopReportingClock) NewTimer(d time.Duration) clock.Timer {
+	return &stopReportingTimer{c.Clock.NewTimer(d), d, c.stopped}
 }
-func (t *stoppedCounterTimer) Stop() bool {
+func (t *stopReportingTimer) Stop() bool {
 	stopped := t.Timer.Stop()
 	t.stopped <- t.period
 	return stopped
 }
 
 type productionCounterRig struct {
+	start                                      time.Time
 	client                                     *bus.Client
 	harness                                    listenerDeliveryHarness
 	known                                      *session.KnownSessions
 	met                                        *metrics.Registry
 	counters                                   productionCheckCounters
 	stamp, interestTimers, knownTimers         *clocktest.Fake
-	knownClock                                 *stoppedCounterClock
+	knownClock                                 *stopReportingClock
 	interestWrites, knownWrites, sessionWrites *bucketWriteProbe
 	interests, knownRows, sessions             nats.KeyValue
-	deps                                       *listenerDeps
 }
 
 func newProductionCounterRig(t *testing.T) *productionCounterRig {
 	t.Helper()
 	start := time.Now().Truncate(time.Millisecond)
-	r := &productionCounterRig{met: metrics.New(), stamp: clocktest.New(start), interestTimers: clocktest.New(start), knownTimers: clocktest.New(start), interestWrites: &bucketWriteProbe{}, knownWrites: &bucketWriteProbe{}, sessionWrites: &bucketWriteProbe{}}
+	r := &productionCounterRig{start: start, met: metrics.New(), stamp: clocktest.New(start), interestTimers: clocktest.New(start), knownTimers: clocktest.New(start), interestWrites: &bucketWriteProbe{}, knownWrites: &bucketWriteProbe{}, sessionWrites: &bucketWriteProbe{}}
 	r.counters = newProductionCheckCounters(r.met)
 	r.client = setupPublishTestClient(t)
 	r.harness = newListenerDeliveryHarnessWith(t, r.client, []store.OpenOption{
 		store.WithClock(r.stamp.Now), store.WithTimerClock(r.interestTimers),
-		store.WithReaperCounters(store.ReaperCounters{Stopped: r.counters.InterestReaperStopped, Deleted: r.counters.InterestReaperDeleted, ChunksCollected: r.counters.InterestChunksCollected}),
+		store.WithReaperCounters(r.counters.reaper()),
 		store.WithBucketWrap(r.interestWrites.wrap),
 	}, session.WithSessionClock(r.stamp.Now), session.WithSessionBucketWrap(r.sessionWrites.wrap))
-	r.knownClock = &stoppedCounterClock{Clock: r.knownTimers, stopped: make(chan time.Duration, 32)}
+	r.knownClock = &stopReportingClock{Clock: r.knownTimers, stopped: make(chan time.Duration, 32)}
 	r.known = openKnownSessionsOn(t, r.client.Conn, r.stamp.Now,
 		session.WithKnownSessionTimers(r.knownClock),
-		session.WithKnownSessionCounters(session.KnownSessionCounters{Refreshes: r.counters.KnownSessionRefreshes, ChunksCollected: r.counters.KnownSessionChunksCollected}),
+		session.WithKnownSessionCounters(r.counters.knownSessions()),
 		session.WithKnownSessionBucketWrap(r.knownWrites.wrap),
 		session.WithKnownSessionTouches(session.KnownSessionTouches{Sessions: func() []string { return []string{"ses_counter"} }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 	var err error
@@ -150,19 +150,18 @@ func newProductionCounterRig(t *testing.T) *productionCounterRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.deps = onStillClock(&listenerDeps{client: r.client, registry: r.harness.registry, sessions: r.harness.sessions, known: r.known, consumers: setupSessionConsumers(t, r.client), delivery: &r.harness.config}, clocktest.New(start))
 	r.knownTimers.AwaitArmedAt(t, "the known store's hourly ticker", start.Add(time.Hour))
 	return r
 }
 
+func (r *productionCounterRig) registrationDeps(t *testing.T) *listenerDeps {
+	t.Helper()
+	return onStillClock(&listenerDeps{client: r.client, registry: r.harness.registry, sessions: r.harness.sessions, known: r.known, consumers: setupSessionConsumers(t, r.client), delivery: &r.harness.config}, clocktest.New(r.start))
+}
+
 func productionCounterSamples(t *testing.T, met *metrics.Registry, atStart bool) map[string]int64 {
 	t.Helper()
-	rr := httptest.NewRecorder()
-	met.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("GET /metrics: %d %s", rr.Code, rr.Body.String())
-	}
-	text := rr.Body.String()
+	text := metricsScrape(t, met.Handler())
 	values := make(map[string]int64, len(productionCounterNames))
 	for field, name := range productionCounterNames {
 		if !strings.Contains(text, "# TYPE "+name+" counter\n") {
@@ -331,15 +330,21 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 	}
 	covered := map[string]bool{}
 	for _, row := range []struct {
-		name, path string
-		chunked    bool
+		name, path      string
+		chunked, beaten bool
 	}{
-		{"stop whole", "InterestReaperStopped", false}, {"stop two chunks", "InterestReaperStopped", true},
-		{"delete whole", "InterestReaperDeleted", false}, {"delete two chunks", "InterestReaperDeleted", true},
-		{"touch whole", "KnownSessionRefreshes", false}, {"touch two chunks", "KnownSessionRefreshes", true},
-		{"interest chunk collection", "InterestChunksCollected", false}, {"known chunk collection", "KnownSessionChunksCollected", false},
-		{"beaten touch of two chunks", "KnownSessionRefreshes", true},
-		{"registration", "", false}, {"unsubscribe", "", false}, {"clean stop", "", false},
+		{name: "stop whole", path: "InterestReaperStopped"},
+		{name: "stop two chunks", path: "InterestReaperStopped", chunked: true},
+		{name: "delete whole", path: "InterestReaperDeleted"},
+		{name: "delete two chunks", path: "InterestReaperDeleted", chunked: true},
+		{name: "touch whole", path: "KnownSessionRefreshes"},
+		{name: "touch two chunks", path: "KnownSessionRefreshes", chunked: true},
+		{name: "interest chunk collection", path: "InterestChunksCollected"},
+		{name: "known chunk collection", path: "KnownSessionChunksCollected"},
+		{name: "beaten touch of two chunks", path: "KnownSessionRefreshes", chunked: true, beaten: true},
+		{name: "registration"},
+		{name: "unsubscribe"},
+		{name: "clean stop"},
 	} {
 		if row.path != "" {
 			covered[row.path] = true
@@ -358,8 +363,12 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			case "KnownSessionChunksCollected":
 				orphan = r.seedOrphan(t, true)
 			}
-			if row.path == "" && row.name != "registration" {
-				subscribeWarnings(t, r.deps, "notifications.team.counter", "notifications.team.kept")
+			var deps *listenerDeps
+			if row.path == "" {
+				deps = r.registrationDeps(t)
+				if row.name != "registration" {
+					subscribeWarnings(t, deps, "notifications.team.counter", "notifications.team.kept")
+				}
 			}
 			before := productionCounterSamples(t, r.met, false)
 			r.resetWrites()
@@ -383,7 +392,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 				sent = r.interestWrites.writes.Load()
 			case "KnownSessionRefreshes":
 				r.stamp.Advance(25 * time.Hour)
-				if strings.HasPrefix(row.name, "beaten") {
+				if row.beaten {
 					replacedChunks := kvchunktest.HeadLayout(t, r.knownRows, "ses_counter").Keys()
 					var once sync.Once
 					r.knownWrites.beforeUpdate = func(key string) {
@@ -413,7 +422,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 				if err != nil || !found || got.LastSeen != r.stamp.Now().UnixMilli() {
 					t.Errorf("touch = %+v, %t, %v; want last_seen at %d", got, found, err, r.stamp.Now().UnixMilli())
 				}
-				if strings.HasPrefix(row.name, "beaten") {
+				if row.beaten {
 					if got.Title != "winner" || got.Principal != "winner@example.com" || r.knownWrites.conflicts.Load() != 1 {
 						t.Errorf("beaten touch = %+v, CAS refusals %d; want the winning registration and one refused head", got, r.knownWrites.conflicts.Load())
 					}
@@ -434,10 +443,10 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 				sent = r.knownWrites.writes.Load()
 			default:
 				mux := http.NewServeMux()
-				registerV1Routes(mux, r.deps, "test-machine", logging.New("test"))
+				registerV1Routes(mux, deps, "test-machine", logging.New("test"))
 				switch row.name {
 				case "registration":
-					subscribeWarnings(t, r.deps, "notifications.team.counter")
+					subscribeWarnings(t, deps, "notifications.team.counter")
 					if r.sessionWrites.writes.Load() == 0 || r.interestWrites.writes.Load() == 0 || r.knownWrites.writes.Load() == 0 {
 						t.Error("registration must send writes to all three wrapped buckets")
 					}
@@ -484,12 +493,14 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 				}
 			}
 			if row.path != "" {
-				want := int64(1)
-				if row.chunked {
+				var want int64
+				switch {
+				case row.chunked && row.path == "InterestReaperDeleted":
+					want = 3 // the head and its two chunks
+				case row.chunked:
 					want = 5 // two chunks, the head, and two replaced or refused-generation deletes
-					if row.path == "InterestReaperDeleted" {
-						want = 3
-					} // the head and its two chunks
+				default:
+					want = 1
 				}
 				if sent != want {
 					t.Errorf("%s sent %d bucket writes; want %d for its layout", row.name, sent, want)
@@ -657,7 +668,7 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				testwait.Receive(t, "the interest collection to abandon its held answer and end", done)
 			default:
 				r.known.StopWatch()
-				for period := testwait.Receive(t, "the known sweep to abandon its held answer and stop its hourly ticker", r.knownClock.stopped); period != time.Hour; period = testwait.Receive(t, "the known sweep's hourly ticker to stop", r.knownClock.stopped) {
+				for testwait.Receive(t, "the known sweep to abandon its held answer and stop its hourly ticker", r.knownClock.stopped) != time.Hour {
 				}
 			}
 			r.requireCounts(t, before, path, probe.writes.Load())

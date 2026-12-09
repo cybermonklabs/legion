@@ -72,8 +72,8 @@ func rowOf(sessionID string) func(value []byte) bool {
 // may still land after this answer, and that is safe: it deletes the one revision it names, so a
 // write that landed since is kept, and the chunks of the record it deleted are left to the
 // reaper's collection. sent counts each delete it sends, the row's inside its bus.BoundedOn call
-// once the handle's own preflight takes the key (bus.KeyValue.RefusesDelete, as kvchunk.Sent
-// counts) and each chunk's: the reaper's delete passes its Deleted counter, and every other
+// once the handle's own preflight takes the key (kvchunk.SentDelete) and each chunk's: the
+// reaper's delete passes its Deleted counter, and every other
 // caller nil.
 //
 // A revision of 0 fences nothing - nats.go sends no expected-last-sequence header for it, so the
@@ -87,9 +87,7 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 	}
 	kv, epoch := r.watcher.Handle()
 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-		if sent != nil && kv.RefusesDelete(sessionID) == nil {
-			sent.Inc()
-		}
+		kvchunk.SentDelete(sent, kv, sessionID)
 		return struct{}{}, kv.Delete(sessionID, nats.LastRevision(revision))
 	})
 	if !answered {
