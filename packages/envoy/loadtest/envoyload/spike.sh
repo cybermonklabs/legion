@@ -554,15 +554,23 @@ check() {
 	echo "MARK check $1: $([ "$4" = 1 ] && echo ok || echo FAIL)$([ "$3" = true ] && echo ' (critical)' || true)"
 }
 
-# expect_frames <id> <category> <critical> <path> <least frames> <check.py tests...>
-expect_frames() {
-	local id=$1 category=$2 critical=$3 rel=$4 least=$5 res n ok=0
-	shift 5
+# scan <path> <check.py tests...>: check.py's JSON line for a capture, or why there is none.
+scan() {
+	local rel=$1 res
+	shift
 	if [ -f "$CAP/$rel" ]; then
 		res=$(python3 "$SPIKE/check.py" "$CAP/$rel" "$@" 2>&1) || res="check.py failed: $res"
 	else
 		res="the file is missing"
 	fi
+	printf '%s\n' "$res"
+}
+
+# expect_frames <id> <category> <critical> <path> <least frames> <check.py tests...>
+expect_frames() {
+	local id=$1 category=$2 critical=$3 rel=$4 least=$5 res n ok=0
+	shift 5
+	res=$(scan "$rel" "$@")
 	n=$(jq -r '.matching // -1' <<<"$res" 2>/dev/null) || n=-1
 	if [ "$n" -ge "$least" ] && [ "$(jq -r '.truncated' <<<"$res" 2>/dev/null)" = false ]; then
 		ok=1
@@ -573,11 +581,7 @@ expect_frames() {
 # expect_refusals <id> <path> <least> <regex>: -ERR lines of a raw capture.
 expect_refusals() {
 	local res n ok=0
-	if [ -f "$CAP/$2" ]; then
-		res=$(python3 "$SPIKE/check.py" "$CAP/$2" --err "$4" 2>&1) || res="check.py failed: $res"
-	else
-		res="the file is missing"
-	fi
+	res=$(scan "$2" --err "$4")
 	n=$(jq -r '.errors // -1' <<<"$res" 2>/dev/null) || n=-1
 	[ "$n" -ge "$3" ] && ok=1
 	check "$1" shape false "$ok" "$2" "at least $3 -ERR lines matching $4: $res"
@@ -604,6 +608,71 @@ cgroup_readable() {
 		  | length == 2 and all(.[]; .exit == 0)' "$CAP/node/nats-$1/manifest.jsonl" >/dev/null 2>&1
 }
 
+# observer_sid <n> <file> <subject>: the SID of <subject> on the observer that wrote <file> in
+# server n's raw block, read from that block's commands.sh as it ran: observe.py sends one SUB for
+# each subject of its comma-separated list, in the list's order, with the SIDs 1, 2 and so on.
+observer_sid() {
+	local line words list subjects i
+	line=$(grep -F "> \"\$RUN/$2\"" "$CAP/taps/server-$1/commands.sh" 2>/dev/null) || return 1
+	read -ra words <<<"$line"
+	[[ ${words[1]:-} == *'/spike/observe.py"' ]] || return 1
+	list=${words[4]:-}
+	IFS=, read -ra subjects <<<"${list//\'/}"
+	for i in "${!subjects[@]}"; do
+		if [ "${subjects[i]}" = "$3" ]; then
+			echo $((i + 1))
+			return 0
+		fi
+	done
+	return 1
+}
+
+# expect_inbox_pull <n>: the inbox observer's copy of capture_pull's delivery. JetStream sends a
+# pull's delivery to the puller's reply inbox, but the frame carries the stored message's own
+# subject (notifications.capture.one) and its $JS.ACK reply, not the inbox, in inbox-copies.wire as
+# in pull-delivery.wire. So the copy is a frame on the SID of the observer's own _INBOX.capture.>
+# SUB whose subject and reply are those of the delivery that pull-delivery.wire's puller got; the
+# reply's counts and time make it that one delivery.
+expect_inbox_pull() {
+	local n=$1 t=taps/server-$1 sid pulled copied ok=0
+	local delivery=(--subject 'notifications\.capture\.one' --reply '\$JS\.ACK\.ENVOY_NOTIFICATIONS\.capture_pull(\.[0-9]+){5}' --list)
+	pulled=$(scan "$t/pull-delivery.wire" "${delivery[@]}")
+	if sid=$(observer_sid "$n" inbox-copies.wire '_INBOX.capture.>'); then
+		copied=$(scan "$t/inbox-copies.wire" --sid "$sid" "${delivery[@]}")
+	else
+		sid=none
+		copied="taps/server-$n/commands.sh names no observer of inbox-copies.wire with a SUB of _INBOX.capture.>"
+	fi
+	if jq -en --argjson copied "$copied" --argjson pulled "$pulled" \
+		'$copied.truncated == false and $pulled.truncated == false
+		 and any($copied.listed[]; . as $c | any($pulled.listed[]; .subject == $c.subject and .reply == $c.reply))' >/dev/null 2>&1; then
+		ok=1
+	fi
+	check "copies.inbox-pull.server-$n" copies true "$ok" "$t/inbox-copies.wire" \
+		"a frame on SID $sid (the _INBOX.capture.> SUB of the observer of inbox-copies.wire in $t/commands.sh) with the subject and reply of a delivery in pull-delivery.wire, each matching $(quote "${delivery[@]}"): inbox-copies.wire $copied; pull-delivery.wire $pulled"
+}
+
+# expect_next_accepted <n>: nats-server sends no reply to a NEXT for a missing consumer, so the
+# check asks for none. The permitted request is the $JS.API observer's copy of it from
+# capture-accepted's inbox, with no permission refusal in next-accepted.wire and no denial of
+# capture-accepted on that subject in the server's log. capture-denied's NEXT on the same subject
+# is denied there on purpose: shape.next-denied holds its refusal.
+expect_next_accepted() {
+	local n=$1 t=taps/server-$1 log=logs/server-$1.log copy refused denied=unreadable ok=0
+	local re='capture-accepted.*Publish Violation.*Subject "\$JS\.API\.CONSUMER\.MSG\.NEXT\.ENVOY_NOTIFICATIONS\.CAPTURE_MISSING"'
+	copy=$(scan "$t/api-copies.wire" --subject '\$JS\.API\.CONSUMER\.MSG\.NEXT\.ENVOY_NOTIFICATIONS\.CAPTURE_MISSING' --reply '_INBOX\.capture\.capture_accepted')
+	refused=$(scan "$t/next-accepted.wire" --err 'Permissions Violation')
+	if [ -r "$CAP/$log" ]; then
+		denied=$(grep -cE "$re" "$CAP/$log" || true)
+	fi
+	if jq -e '.matching >= 1 and .truncated == false' <<<"$copy" >/dev/null 2>&1 &&
+		jq -e '.errors == 0 and .truncated == false' <<<"$refused" >/dev/null 2>&1 && [ "$denied" = 0 ]; then
+		ok=1
+	fi
+	check "shape.next-accepted.server-$n" shape false "$ok" "$t/next-accepted.wire" \
+		"capture-accepted's NEXT copied in api-copies.wire: $copy; no 'Permissions Violation' -ERR line in next-accepted.wire: $refused; no line of $log matching $re: $denied"
+}
+
 # copy_checks <n>: stop conditions for the raw block, evaluated before the next server's block.
 # Finalization also calls it for blocks that did not run, to record their missing evidence.
 copy_checks() {
@@ -616,7 +685,7 @@ copy_checks() {
 	expect_frames "copies.stored.server-$n" copies true "$t/publish-copies.wire" 1 --subject 'notifications\.capture\.one'
 	expect_frames "copies.stored-headers.server-$n" copies true "$t/publish-copies.wire" 2 --subject 'notifications\.capture\.dup' --header 'Nats-Msg-Id: capture-dup-[0-9]+'
 	expect_frames "copies.inbox-answer.server-$n" copies true "$t/inbox-copies.wire" 1 --subject '_INBOX\.capture\.capture_accepted' --payload '"state"'
-	expect_frames "copies.inbox-pull.server-$n" copies true "$t/inbox-copies.wire" 1 --subject '_INBOX\.capture\.capture_accepted' --reply '\$JS\.ACK\..+'
+	expect_inbox_pull "$n"
 	expect_frames "advisory.max-deliveries.server-$n" copies true "$t/consumer-advisories.wire" 1 --subject '\$JS\.EVENT\.ADVISORY\.CONSUMER\.MAX_DELIVERIES\.ENVOY_NOTIFICATIONS\.capture_maxdeliver'
 	expect_frames "advisory.msg-terminated.server-$n" copies true "$t/consumer-advisories.wire" 1 --subject '\$JS\.EVENT\.ADVISORY\.CONSUMER\.MSG_TERMINATED\.ENVOY_NOTIFICATIONS\.capture_term'
 	expect_frames "advisory.last-deleted.server-$n" copies true "$t/consumer-advisories.wire" 1 --subject '\$JS\.EVENT\.ADVISORY\.CONSUMER\.DELETED\.ENVOY_NOTIFICATIONS\.capture_maxdeliver'
@@ -649,9 +718,9 @@ run_checks() {
 		expect_frames "shape.direct-get-body.server-$n" shape false "$t/api-direct-get-json-body.wire" 1 --header 'Nats-Sequence:'
 		expect_frames "shape.direct-get-missing.server-$n" shape false "$t/api-direct-get-missing.wire" 1 --header '^NATS/1\.0 404'
 		expect_frames "shape.consumer-names.server-$n" shape false "$t/api-consumer-names.wire" 1 --payload '"consumers"'
-		expect_frames "shape.next-accepted.server-$n" shape false "$t/next-accepted.wire" 1 --subject '_INBOX\.capture\.capture_accepted'
+		expect_next_accepted "$n"
 		expect_refusals "shape.next-denied.server-$n" "$t/next-denied.wire" 1 'Permissions Violation for Publish'
-		expect_frames "shape.publish-msgid-duplicate.server-$n" shape false "$t/publish-msgid-duplicate.wire" 1 --payload '"duplicate":true'
+		expect_frames "shape.publish-msgid-duplicate.server-$n" shape false "$t/publish-msgid-duplicate.wire" 1 --json 'duplicate=true' --json 'stream="ENVOY_NOTIFICATIONS"'
 		expect_frames "shape.pull-delivery.server-$n" shape false "$t/pull-delivery.wire" 1 --reply '\$JS\.ACK\..+'
 		ok=0
 		[ "$(grep -c 'Publish Violation' "$CAP/logs/server-$n.log" 2>/dev/null || true)" -ge 3 ] && ok=1
@@ -691,9 +760,13 @@ run_checks() {
 	done
 
 	ok=0
-	busy=$(jq -s '[.[] | select((.jetstream.stats.api.inflight // 0) > 0)] | length' "$CAP"/nats/server-*/varz-busy/varz-*.json 2>/dev/null || echo 0)
-	[ "$busy" -ge 1 ] && ok=1
-	check shape.busy-varz shape false "$ok" nats "$busy reads across the three servers with api.inflight above 0"
+	if busy=$(jq -s '[.[] | select((.jetstream.stats.api.inflight // 0) > 0)] | length' "$CAP"/nats/server-*/varz-busy/varz-*.json 2>/dev/null); then
+		[ "$busy" -ge 1 ] && ok=1
+		busy="$busy reads across the three servers with api.inflight above 0"
+	else
+		busy="no count: a busy /varz read under nats/server-*/varz-busy/ is missing or unreadable"
+	fi
+	check shape.busy-varz shape false "$ok" nats "$busy"
 	ok=0
 	jq -es '([.[] | select(.event == "summary") | .dropped] | max // 0) > 0 and any(.[]; .slow_consumer == true)' "$CAP/audit/slow/slow.jsonl" >/dev/null 2>&1 && ok=1
 	check shape.slow-consumer shape false "$ok" audit/slow/slow.jsonl "a dropped count above 0 and an error handler call with nats.ErrSlowConsumer"
