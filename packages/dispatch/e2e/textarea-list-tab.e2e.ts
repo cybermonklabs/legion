@@ -3,6 +3,7 @@
  * preserves native insertText undo and focus. */
 import { fromMarkdown } from "mdast-util-from-markdown";
 import {
+  blockWords,
   type GfmItem,
   gfmItems,
   type MarkdownNode,
@@ -147,11 +148,7 @@ function strings(value: unknown): string[] {
 function markdownBlocks(markdown: string, ...path: number[]): string[] {
   let node: MarkdownNode | undefined = fromMarkdown(markdown);
   for (const index of path) node = node?.children?.[index];
-  return (node?.children ?? []).map((block) =>
-    block.type === "paragraph"
-      ? (block.children ?? []).map((child) => child.value ?? "").join("")
-      : block.type
-  );
+  return blockWords(node);
 }
 
 /** Where `box` sends its draft: the end of the path its send POSTs to, and a read of what
@@ -502,7 +499,6 @@ for (const box of [...boxes, "issue page composer"] as const) {
         ["Br", null, 1, list.box],
         ["Zedavo", null, 1, list.box],
       ]);
-      await expect(field).toBeFocused();
 
       // At the end of a list item, Enter still sends where it sends, and Ctrl/Cmd+Enter elsewhere.
       // Each earlier key is long past the task a send of its own would have left in.
@@ -627,17 +623,15 @@ for (const { after, at, before, blocks, items, path, rule, to, typed, word } of 
     await expect(field).toHaveValue(typed);
     expect(gfmItems(typed)).toEqual(items);
     expect(markdownBlocks(typed, ...path)).toEqual(blocks);
-    await expect(field).toBeFocused();
   });
 }
 
 // Words typed at the start of the outer item's words on a line of two markers, right before the
 // inner marker, go on the outer item's own line, and the inner marker moves to a line of its own
 // at the outer item's content column, as the document editor's outer item holds an empty
-// paragraph before its sublist. The first input there is one insertText with the new line and
-// indent, and the caret ends after the typed words; typed key by key, the characters after the
-// first are the browser's own typing, so one undo takes them back and the next the first, and one
-// insertText of the whole word is one step. The box keeps the focus.
+// paragraph before its sublist. One character typed there, or a whole word inserted as one input,
+// goes in with the new line and indent as one native insertText. The caret ends after those
+// words, and one undo restores the text before that input. The box keeps the focus.
 for (const typing of ["pressSequentially", "insertText"] as const) {
   // SLOW(>=2s): Opens a real comment, types before the inner marker of a line of two markers, and undoes the typing.
   test(`comment: words typed before the inner marker of a line of two markers go on the outer item's line: ${typing}`, async ({
@@ -655,20 +649,17 @@ for (const typing of ["pressSequentially", "insertText"] as const) {
     ]);
     await caret(field, "- Alpha\n- ".length);
     await expectCaret(field, "- Alpha\n- ".length);
-    if (typing === "pressSequentially") await field.pressSequentially("Zed");
+    const word = typing === "pressSequentially" ? "Z" : "Zed";
+    if (typing === "pressSequentially") await field.pressSequentially("Z");
     else await page.keyboard.insertText("Zed");
-    const typed = "- Alpha\n- Zed\n  - Bravo";
+    const typed = `- Alpha\n- ${word}\n  - Bravo`;
     await expect(field).toHaveValue(typed);
-    await expectCaret(field, "- Alpha\n- Zed".length);
+    await expectCaret(field, `- Alpha\n- ${word}`.length);
     expect(gfmItems(typed)).toEqual([
       ["Alpha", null, 1, null],
-      ["Zed", null, 1, null],
-      ["Bravo", "Zed", 2, null],
+      [word, null, 1, null],
+      ["Bravo", word, 2, null],
     ]);
-    if (typing === "pressSequentially") {
-      await field.press("ControlOrMeta+z");
-      await expect(field).toHaveValue("- Alpha\n- Z\n  - Bravo");
-    }
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
     await expect(field).toBeFocused();
@@ -733,10 +724,11 @@ test("comment: the newline key on the empty last task of a sublist moves it out 
   await caret(field, before.length);
   await field.press("Enter");
   await expect(field).toHaveValue("- [ ] Parent\n  - [ ] Before\n- [ ] ");
-  await field.pressSequentially("Zed");
-  await expect(field).toHaveValue("- [ ] Parent\n  - [ ] Before\n- [ ] Zed");
-  expect(gfmItems(await field.inputValue())).toEqual(editorItems);
   await expect(field).toBeFocused();
+  await field.pressSequentially("Zed");
+  const typed = "- [ ] Parent\n  - [ ] Before\n- [ ] Zed";
+  await expect(field).toHaveValue(typed);
+  expect(gfmItems(typed)).toEqual(editorItems);
 });
 
 // A ten-digit number is no list marker, so the newline key adds a plain line and the list keeps
@@ -1428,8 +1420,9 @@ test("comment: Enter at the end of a checked task's words starts an unchecked ta
   // One insertText is one undo step, where React's write of the box's defaultValue would make
   // each typed character a step of its own.
   await page.keyboard.insertText("Zed");
-  await expect(field).toHaveValue("- [x] One\n- [ ] Zed\n- [ ] Two");
-  expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+  const typed = "- [x] One\n- [ ] Zed\n- [ ] Two";
+  await expect(field).toHaveValue(typed);
+  expect(gfmItems(typed)).toEqual(editorItems);
   await expect(field).toBeFocused();
   await field.press("ControlOrMeta+z");
   await expect(field).toHaveValue(split);

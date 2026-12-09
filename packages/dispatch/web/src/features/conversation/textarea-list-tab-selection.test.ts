@@ -3,10 +3,11 @@ import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 import {
+  firstItem,
   itemWords,
   type MarkdownItems,
-  type MarkdownNode,
   markdownItems,
+  paragraphWords,
 } from "../../__tests__/markdown-list-items";
 import { listSelectionTabEdit, listTabEdit, textareaListKey } from "./textarea-list-tab";
 import { applyEdit, itemDepth } from "./textarea-list-tab-fixture";
@@ -129,17 +130,9 @@ for (const [before, after, items] of [
 /** The words of each paragraph right in the list item CommonMark reads whose own words are
  *  `words`, or undefined where no item has them. */
 function itemParagraphs(markdown: string, words: string): readonly string[] | undefined {
-  const find = (node: MarkdownNode): MarkdownNode | undefined => {
-    if (node.type === "listItem" && itemWords(node) === words) return node;
-    for (const child of node.children ?? []) {
-      const found = find(child);
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  };
-  return find(fromMarkdown(markdown))
+  return firstItem(fromMarkdown(markdown), (item) => itemWords(item) === words)
     ?.children?.filter((child) => child.type === "paragraph")
-    .map((paragraph) => (paragraph.children ?? []).map((child) => child.value ?? "").join(""));
+    .map(paragraphWords);
 }
 
 // Shift+Tab lifts an item out of its parent with what follows it there: the later items of its

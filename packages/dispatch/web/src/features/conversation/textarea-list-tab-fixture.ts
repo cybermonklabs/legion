@@ -9,8 +9,9 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { gfmItems, type MarkdownNode } from "../../__tests__/markdown-list-items";
 import { listTabEdit } from "./textarea-list-tab";
 
-/** The helpers the tests of the list keys share: `textarea-list-tab.test.ts`,
- *  `textarea-list-tab-selection.test.ts` and `textarea-list-newline.test.ts`. */
+/** The helpers the tests of the list keys and list typing share: `textarea-list-tab.test.ts`,
+ *  `textarea-list-tab-selection.test.ts`, `textarea-list-newline.test.ts` and
+ *  `textarea-list-typing.test.ts`. */
 
 /** `text` with a list key's `edit` made to it: its `replacement` in place of `start`..`end`. */
 export function applyEdit(
@@ -18,6 +19,36 @@ export function applyEdit(
   edit: { readonly start: number; readonly end: number; readonly replacement: string }
 ): string {
   return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+}
+
+/** Puts in `document.execCommand`, which happy-dom lacks, a stand-in that does to `field` what the
+ *  browser's insertText and delete do. An insertText fires its own `beforeinput` on the field
+ *  first, and a listener that cancels it stops the command. Otherwise the text, none for delete,
+ *  takes the selection's place, and the caret goes after it. Returns the commands it ran and the
+ *  step that takes it out. */
+export function standInExecCommand(field: HTMLTextAreaElement) {
+  const commands: (readonly [string, string | undefined])[] = [];
+  const original = document.execCommand;
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: (command: string, _showUi?: boolean, value?: string) => {
+      commands.push([command, value]);
+      if (command === "insertText") {
+        const input = new InputEvent("beforeinput", {
+          cancelable: true,
+          data: value,
+          inputType: "insertText",
+        });
+        if (!field.dispatchEvent(input)) return false;
+      }
+      field.setRangeText(value ?? "", field.selectionStart, field.selectionEnd, "end");
+      return true;
+    },
+  });
+  const restore = () => {
+    Object.defineProperty(document, "execCommand", { configurable: true, value: original });
+  };
+  return { commands, restore };
 }
 
 /** How many list items GFM puts around the item whose own first line reads `text`, the item

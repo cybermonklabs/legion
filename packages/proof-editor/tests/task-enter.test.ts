@@ -1,30 +1,9 @@
 import { expect, test } from "bun:test";
-import type { Node } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 
+import { itemsOf } from "./list-items";
 import { type MarksEditor, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
-
-/** A list item's words (its first paragraph's text), its box (`checked`, null for no task) and
- *  the words of the item it is nested under (null at the first level), in document order. */
-type Item = [words: string, checked: boolean | null, parent: string | null];
-
-function itemsOf(doc: Node): Item[] {
-  const items: Item[] = [];
-  const walk = (node: Node, parent: string | null): void => {
-    node.forEach((child) => {
-      if (child.type.name !== "list_item") {
-        walk(child, parent);
-        return;
-      }
-      const words = child.firstChild?.textContent ?? "";
-      items.push([words, child.attrs.checked as boolean | null, parent]);
-      walk(child, words);
-    });
-  };
-  walk(doc, null);
-  return items;
-}
 
 /** Where the text node that reads `words` starts. */
 function textStart(view: EditorView, words: string): number {

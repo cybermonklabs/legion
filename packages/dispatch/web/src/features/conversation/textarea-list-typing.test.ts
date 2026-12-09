@@ -4,6 +4,7 @@ import { EditorState } from "@legion/proof-editor/testing";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
 import { listTypingEdit, textareaListInput } from "./textarea-list-tab";
+import { standInExecCommand } from "./textarea-list-tab-fixture";
 
 const engine = createHeadlessProof();
 
@@ -130,33 +131,6 @@ test("after a typed blank the words typed at the start of the outer item's words
     text: "Zed\n   ",
   });
 });
-
-/** Puts in `document.execCommand`, which happy-dom lacks, a stand-in that does to `field` what the
- *  browser's insertText does: it fires the command's own `beforeinput` on the field first, and
- *  unless a listener cancels it the text takes the selection's place and the caret goes after it.
- *  Returns the commands it ran and the step that takes it out. */
-function standInExecCommand(field: HTMLTextAreaElement) {
-  const commands: (readonly [string, string | undefined])[] = [];
-  const original = document.execCommand;
-  Object.defineProperty(document, "execCommand", {
-    configurable: true,
-    value: (command: string, _showUi?: boolean, value?: string) => {
-      commands.push([command, value]);
-      const input = new InputEvent("beforeinput", {
-        cancelable: true,
-        data: value,
-        inputType: "insertText",
-      });
-      if (!field.dispatchEvent(input)) return false;
-      field.setRangeText(value ?? "", field.selectionStart, field.selectionEnd, "end");
-      return true;
-    },
-  });
-  const restore = () => {
-    Object.defineProperty(document, "execCommand", { configurable: true, value: original });
-  };
-  return { commands, restore };
-}
 
 /** A typed character's `beforeinput`, fired on `field` as the browser fires it; returns whether a
  *  listener cancelled it. */

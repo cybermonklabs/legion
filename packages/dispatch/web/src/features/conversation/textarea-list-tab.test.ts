@@ -3,7 +3,13 @@ import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
 import { type GfmItem, gfmItems } from "../../__tests__/markdown-list-items";
 import { listTabEdit, textareaListKey } from "./textarea-list-tab";
-import { applyEdit, applyListKey, itemDepth, itemRuns } from "./textarea-list-tab-fixture";
+import {
+  applyEdit,
+  applyListKey,
+  itemDepth,
+  itemRuns,
+  standInExecCommand,
+} from "./textarea-list-tab-fixture";
 
 for (const [before, after, outdent] of [
   ["- Parent\n  - Child\n- Target", "- Parent\n  - Child\n  - Target", false],
@@ -799,18 +805,7 @@ for (const { before, caret, after, commands, place } of [
     const field = document.createElement("textarea");
     field.value = before;
     field.setSelectionRange(caret, caret);
-    const made: (readonly [string, string])[] = [];
-    const original = document.execCommand;
-    // happy-dom has no execCommand. This one does what the browser's insertText does with the
-    // text: it takes the selection's place, and the caret goes after it.
-    Object.defineProperty(document, "execCommand", {
-      configurable: true,
-      value: (command: string, _showUi: boolean, value: string) => {
-        made.push([command, value]);
-        field.setRangeText(value, field.selectionStart, field.selectionEnd, "end");
-        return true;
-      },
-    });
+    const { commands: made, restore } = standInExecCommand(field);
     try {
       const event = new KeyboardEvent("keydown", { cancelable: true, key: "Tab", keyCode: 9 });
       expect(textareaListKey(event, field)).toBe(true);
@@ -819,7 +814,7 @@ for (const { before, caret, after, commands, place } of [
       expect(field.value).toBe(after);
       expect([field.selectionStart, field.selectionEnd]).toEqual([place, place]);
     } finally {
-      Object.defineProperty(document, "execCommand", { configurable: true, value: original });
+      restore();
     }
   });
 }

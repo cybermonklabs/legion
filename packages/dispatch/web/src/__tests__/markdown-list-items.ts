@@ -9,7 +9,8 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
  * a writing box's text and the Markdown a document stores, the tests of
  * `features/conversation/textarea-list-tab.ts` a writing box's text, and
  * `features/conversation/list-item-writers.test.ts` the textarea's text and the Markdown the Proof
- * engine writes, so each names an item by the same words.
+ * engine writes, so each names an item by the same words. `paragraphWords`, `blockWords` and
+ * `firstItem` read the words and blocks of a tree each test parses with its own options.
  */
 
 /** A node of the tree `fromMarkdown` builds, as far as a list reader looks into it. */
@@ -19,11 +20,37 @@ export interface MarkdownNode {
   readonly children?: readonly MarkdownNode[];
 }
 
+/** A paragraph's words: the value of each node right in it, joined. */
+export function paragraphWords(paragraph: MarkdownNode): string {
+  return (paragraph.children ?? []).map((child) => child.value ?? "").join("");
+}
+
 /** A list item's own words: those of its first paragraph, or "" when it opens with none. */
 export function itemWords(item: MarkdownNode): string {
   const first = item.children?.[0];
-  if (first?.type !== "paragraph") return "";
-  return (first.children ?? []).map((child) => child.value ?? "").join("");
+  return first?.type === "paragraph" ? paragraphWords(first) : "";
+}
+
+/** The blocks right in `node`, in order, none where it is undefined: each paragraph as its words,
+ *  and each other block as its type. */
+export function blockWords(node: MarkdownNode | undefined): string[] {
+  return (node?.children ?? []).map((block) =>
+    block.type === "paragraph" ? paragraphWords(block) : block.type
+  );
+}
+
+/** The first list item in document order in the tree of `node`, `node` itself included, that
+ *  `matches`, any item where none is given, or undefined where none does. */
+export function firstItem(
+  node: MarkdownNode,
+  matches: (item: MarkdownNode) => boolean = () => true
+): MarkdownNode | undefined {
+  if (node.type === "listItem" && matches(node)) return node;
+  for (const child of node.children ?? []) {
+    const found = firstItem(child, matches);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 /** List items in document order, each with its own words and its parent item's words, or null

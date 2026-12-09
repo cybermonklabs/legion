@@ -158,6 +158,12 @@ function markerLine(
   };
 }
 
+/** Where the line that holds `offset` starts. Offset 0 takes a case of its own: `lastIndexOf`
+ *  reads a negative start as 0, so it would find a line break that opens `text`. */
+function lineStart(text: string, offset: number): number {
+  return offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+}
+
 /** Reads an offset of the source as the same offset of `text`, when the two are one string. */
 const sameOffset = (offset: number) => offset;
 
@@ -166,7 +172,7 @@ function marker(text: string, item: Item, quotes: number, original = sameOffset)
   const point = item.position?.start;
   if (point?.offset === undefined) return undefined;
   const offset = original(point.offset);
-  const start = text.lastIndexOf("\n", offset - 1) + 1;
+  const start = lineStart(text, offset);
   const result = markerLine(text, start, quotes);
   return result?.at === offset ? result : undefined;
 }
@@ -187,7 +193,7 @@ function selectionMarker(
   const offset = original(point);
   const head = markerLine(text, offset, 0);
   if (head === undefined || head.at !== offset) return undefined;
-  const start = text.lastIndexOf("\n", offset - 1) + 1;
+  const start = lineStart(text, offset);
   const line = text.slice(start, offset);
   const containers = line.replace(/[^ \t>]/g, " ");
   let prefixEnd = quotePrefixLength(containers, quotes);
@@ -222,6 +228,11 @@ interface ListTabEdit {
   readonly end: number;
   readonly replacement: string;
   readonly map: (position: number) => number;
+}
+
+/** Whether `edit` leaves the text as it was: it puts nothing in place of nothing. */
+function changesNothing(edit: ListTabEdit): boolean {
+  return edit.start === edit.end && edit.replacement === "";
 }
 
 /** Content put after a bare marker, at `at`, so that CommonMark shows the marker's list context. */
@@ -283,10 +294,16 @@ interface LineItem {
   readonly original: (offset: number) => number;
 }
 
-/** The list item whose own line starts at `start`, where `candidate` reads that line's marker. */
-function locateLine(text: string, start: number, candidate: ListMarker): LineItem | undefined {
+/** The list item whose own line starts at `start`, where `candidate` reads that line's marker.
+ *  `tree` is `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
+function locateLine(
+  text: string,
+  start: number,
+  candidate: ListMarker,
+  tree: readonly Block[] = fromMarkdown(text, ITEM_WORDS).children
+): LineItem | undefined {
   const line = text.slice(0, start).split("\n").length;
-  const found = locate(fromMarkdown(text, ITEM_WORDS).children, line);
+  const found = locate(tree, line);
   if (found !== undefined) return { found, original: sameOffset };
   // Probe a bare marker's list context with content, but build the edit only from the original,
   // still-empty source.
@@ -404,6 +421,12 @@ function continuesParagraph(
   );
 }
 
+/** A blank line inside the quotes of the line that starts at `start`, whose marker `head` reads:
+ *  the line's quotes, with no blank after the last, and a line break. */
+function quotedBlankLine(text: string, start: number, head: ListMarker): string {
+  return `${text.slice(start, start + head.prefixEnd).trimEnd()}\n`;
+}
+
 /** Shift+Tab on the items of `list` at the indexes `lifted`, in order: each moves out to the
  *  marker column of `parent`, the item the list stands in, and the items after it, up to the
  *  next one lifted, move with their subtrees to its content column, so they stay at their level
@@ -447,9 +470,12 @@ function liftItems(
       index === last + 1 &&
       continuesParagraph(text, head, endingParagraph(list.children[last], original))
     ) {
-      const lineStart = head.at - head.indentEnd;
-      const prefix = text.slice(lineStart, lineStart + head.prefixEnd).trimEnd();
-      edits.push({ end: lineStart, start: lineStart, text: `${prefix}\n` });
+      const markerLineStart = head.at - head.indentEnd;
+      edits.push({
+        end: markerLineStart,
+        start: markerLineStart,
+        text: quotedBlankLine(text, markerLineStart, head),
+      });
     }
     const moved = moveItem(text, item, head, indent - head.indent, token, quotes, original, edits);
     if (moved === undefined) return undefined;
@@ -468,7 +494,7 @@ function liftItems(
   }
   const start = original(first);
   const blocksEnd = original(lastBlock);
-  shiftLines(text, text.lastIndexOf("\n", start - 1) + 1, blocksEnd, shift, quotes, edits);
+  shiftLines(text, lineStart(text, start), blocksEnd, shift, quotes, edits);
   return blocksEnd;
 }
 
@@ -512,25 +538,22 @@ function joinEdits(
  *  change: a caret before the item's words on its marker line at their start (`itemPlace`), past
  *  the opening delimiters of the marks they open with (`afterOpeners`), as is one inside those
  *  opening delimiters, so the words typed next go into the item with those marks; a caret inside a
- *  construct the list keys keep whole at its nearer edge (`unitEdge`). */
+ *  construct the list keys keep whole at its nearer edge (`unitEdge`). `tree` is `text`'s own,
+ *  read with `ITEM_WORDS`, where the caller has already parsed it. */
 export function listTabEdit(
   text: string,
   caret: number,
-  outdent: boolean
+  outdent: boolean,
+  tree?: readonly Block[]
 ): ListTabEdit | undefined {
-  const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
+  const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;
-  const located = locateLine(text, start, candidate);
-  if (located === undefined) return undefined;
-  // The item starts before the probe `locateLine` may add, where both sources are one.
-  const lineHead = marker(text, located.found.item, located.found.quotes);
-  if (lineHead === undefined) return undefined;
-  const { found, head } = caretItem(text, start, caret, located.found, lineHead);
-  const edit = itemTabEdit(text, start, { found, original: located.original }, outdent);
+  const item = caretLineItem(text, start, caret, candidate, tree);
+  if (item === undefined) return undefined;
+  const edit = itemTabEdit(text, start, item, outdent);
   if (edit === undefined) return undefined;
-  const first = found.item.children[0];
-  const nodes = first?.type === "paragraph" ? first.children : [];
+  const { head, nodes } = item;
   const wordsStart = itemPlace(text, head, start);
   const atWords = itemPlace(text, head, caret);
   const opened = afterOpeners(text, nodes, wordsStart);
@@ -618,7 +641,7 @@ function itemPlace(text: string, head: ListMarker, offset: number): number {
  *  `items` holds the lines an item starts on (`itemLines`), so an end on a line that only looks
  *  like a marker, such as more of a paragraph, stays where it is. */
 function toItemWords(text: string, offset: number, items: ReadonlyMap<number, boolean>): number {
-  const start = offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+  const start = lineStart(text, offset);
   const head = markerLine(text, start);
   if (head === undefined || !items.has(text.slice(0, start).split("\n").length)) return offset;
   return itemPlace(text, head, offset);
@@ -685,7 +708,7 @@ function itemLines(
 function selectionTree(text: string, from: number, to: number, tree: readonly Block[]) {
   const candidates: { readonly line: number; readonly probe: Probe }[] = [];
   let items: Map<number, boolean> | undefined;
-  let start = from === 0 ? 0 : text.lastIndexOf("\n", from - 1) + 1;
+  let start = lineStart(text, from);
   for (let line = text.slice(0, start).split("\n").length; start <= to; line++) {
     const candidate = markerLine(text, start);
     if (candidate?.empty) {
@@ -823,14 +846,14 @@ function selectionTabEdit(
   outdent: boolean,
   plain: readonly Block[]
 ): ListTabEdit | undefined {
-  if (from === to) return listTabEdit(text, from, outdent);
+  if (from === to) return listTabEdit(text, from, outdent, plain);
   // A mapped end stays on its line, so the tree of the ends as given is the tree of the mapped
   // ones.
   const { bare, original, tree } = selectionTree(text, from, to, plain);
   const items = itemLines(tree);
   from = toItemWords(text, from, items);
   to = toItemWords(text, to, items);
-  if (from === to) return listTabEdit(text, from, outdent);
+  if (from === to) return listTabEdit(text, from, outdent, plain);
   const edits: SourceEdit[] = [];
   let touched = false;
   /** Visits only unmoved original branches; their source spans remain disjoint. */
@@ -1006,11 +1029,9 @@ function newItemPlace(text: string, lineEnd: number, end: number, quotes: number
   let place = lineEnd;
   let at = text.indexOf("\n", lineEnd) + 1;
   while (at > 0 && at < end) {
-    const newline = text.indexOf("\n", at);
-    const line = text.slice(at, newline === -1 ? text.length : newline);
-    if (line.slice(indentation(line, quotes).indentEnd).trim() !== "") return place;
-    place = newline;
-    at = newline + 1;
+    if (holdsWords(text, at, quotes)) return place;
+    place = text.indexOf("\n", at);
+    at = place + 1;
   }
   return lineEnd;
 }
@@ -1044,7 +1065,7 @@ function emptyItemEdit(
   const { found, original } = located;
   if (found.parent !== undefined && found.list.children.at(-1) === found.item) {
     const lift = itemTabEdit(text, start, located, true);
-    if (lift !== undefined && (lift.start !== lift.end || lift.replacement !== "")) {
+    if (lift !== undefined && !changesNothing(lift)) {
       // What follows the marker, nothing or a task's box and blanks, ends the moved line as it
       // was: the lift moves only the indent and the marker before it.
       const rest = text.slice(head.at + head.token.length + head.padding.length, head.end);
@@ -1071,10 +1092,9 @@ function emptyItemEdit(
         ? text.slice(from, head.at)
         : " ".repeat(Math.max(0, parent.baseColumn + contentIndent(parent) - head.baseColumn));
   }
-  const blank = `${text.slice(start, from).trimEnd()}\n`;
-  // On the second line the line before is the first, empty one; `lastIndexOf` would find its end.
-  const previous = start < 2 ? 0 : text.lastIndexOf("\n", start - 2) + 1;
-  const above = start > 0 && holdsWords(text, previous, found.quotes);
+  const blank = quotedBlankLine(text, start, head);
+  // The line before is the one that holds the line break before `start`.
+  const above = start > 0 && holdsWords(text, lineStart(text, start - 1), found.quotes);
   const next = text.indexOf("\n", head.end) + 1;
   const edits: SourceEdit[] = above ? [{ end: start, start, text: blank }] : [];
   edits.push({ end: head.end, start: from, text: indent });
@@ -1147,6 +1167,28 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
   return { found: item, head: itemHead, lead };
 }
 
+/** The item whose words the caret at `caret` stands in (`caretItem`), on the line that starts at
+ *  `start`, whose marker `candidate` reads (`locateLine`, in `tree` where given): that item, as
+ *  `LineItem`, with its marker `head`, what goes before a new marker of its list (`lead`), and the
+ *  words of its first paragraph (`nodes`), none where it opens with another block. */
+function caretLineItem(
+  text: string,
+  start: number,
+  caret: number,
+  candidate: ListMarker,
+  tree?: readonly Block[]
+) {
+  const located = locateLine(text, start, candidate, tree);
+  if (located === undefined) return undefined;
+  // The item starts before the probe `locateLine` may add, where both sources are one.
+  const lineHead = marker(text, located.found.item, located.found.quotes);
+  if (lineHead === undefined) return undefined;
+  const { found, head, lead } = caretItem(text, start, caret, located.found, lineHead);
+  const first = found.item.children[0];
+  const nodes = first?.type === "paragraph" ? first.children : [];
+  return { found, head, lead, nodes, original: located.original };
+}
+
 /** What goes before a marker of the list of the item whose marker `head` reads, where that marker
  *  follows other markers on the line that starts at `start` (`innerMarker`): the line's quotes,
  *  and the markers before it as spaces, so a marker after them stands at its column. */
@@ -1211,6 +1253,20 @@ function markOf(text: string, node: Inline): Mark | undefined {
   };
 }
 
+/** The first of the words `nodes` whose source, from `start` to `end`, `holds` reads as holding
+ *  the place its caller looks for, each caller saying whether a node's edges count; undefined
+ *  where none does. */
+function nodeAt(
+  nodes: readonly Inline[],
+  holds: (start: number, end: number) => boolean
+): Inline | undefined {
+  return nodes.find(({ position }) => {
+    const start = position?.start.offset;
+    const end = position?.end.offset;
+    return start !== undefined && end !== undefined && holds(start, end);
+  });
+}
+
 /** Where the newline key splits the words `nodes` of an item's first paragraph for a caret at
  *  `offset`, which stands in no construct the list keys keep whole (`unitEdge`), and the
  *  marks it splits there (`Mark`), outermost first. The editor has no place in a mark's
@@ -1222,10 +1278,7 @@ function splitMarks(text: string, nodes: readonly Inline[], offset: number) {
   let level = nodes;
   const marks: Mark[] = [];
   for (;;) {
-    const node = level.find(({ position }) => {
-      const [from, to] = [position?.start.offset, position?.end.offset];
-      return from !== undefined && to !== undefined && from < place && place < to;
-    });
+    const node = nodeAt(level, (start, end) => start < place && place < end);
     // Text and a line break hold no mark, and a unit no place.
     const mark = node === undefined ? undefined : markOf(text, node);
     if (node === undefined || mark === undefined) return { marks, place };
@@ -1347,10 +1400,7 @@ function afterOpeners(text: string, nodes: readonly Inline[], offset: number): n
   let at = offset;
   let level = nodes;
   for (;;) {
-    const node = level.find(({ position }) => {
-      const [from, to] = [position?.start.offset, position?.end.offset];
-      return from !== undefined && to !== undefined && from <= at && at < to;
-    });
+    const node = nodeAt(level, (start, end) => start <= at && at < end);
     const mark = node === undefined || node.type === "inlineCode" ? undefined : markOf(text, node);
     if (node === undefined || mark === undefined || !("children" in node)) return at;
     if (mark.start === at) at = mark.wordsStart;
@@ -1429,20 +1479,16 @@ function otherBullet(text: string, start: number, head: ListMarker): string | un
  *  the largest number CommonMark reads, and where a split of a mark would leave it nothing but
  *  blanks on one side: there the newline is the browser's own. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
-  const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
+  const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   if (candidate === undefined || caret > candidate.end) return undefined;
-  const located = locateLine(text, start, candidate);
+  const located = caretLineItem(text, start, caret, candidate);
   if (located === undefined) return undefined;
-  const { original } = located;
-  // The item starts before the probe `locateLine` may add, where both sources are one.
-  const lineHead = marker(text, located.found.item, located.found.quotes);
-  if (lineHead === undefined) return undefined;
-  const { found, head, lead } = caretItem(text, start, caret, located.found, lineHead);
+  const { found, head, lead, nodes, original } = located;
   const itemEnd = found.item.position?.end.offset;
   if (itemEnd === undefined) return undefined;
   const end = original(itemEnd);
-  if (head.empty && end <= head.end) return emptyItemEdit(text, start, { found, original }, head);
+  if (head.empty && end <= head.end) return emptyItemEdit(text, start, located, head);
   let token = head.token;
   if (found.list.ordered) {
     const next = Number(head.token.slice(0, -1)) + 1;
@@ -1459,8 +1505,6 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const boxEnd = words + (box?.[0].length ?? 0);
   // A bare marker gets the space after it that typing into the new item needs.
   const padding = head.padding === "" ? " " : head.padding;
-  const first = found.item.children[0];
-  const nodes = first?.type === "paragraph" ? first.children : [];
   const { marks, place } = splitMarks(
     text,
     nodes,
@@ -1509,7 +1553,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       box === null &&
       paragraphEnd !== undefined &&
       text.indexOf("\n", original(paragraphEnd)) + 1 === start
-        ? `${text.slice(start, start + head.prefixEnd).trimEnd()}\n`
+        ? quotedBlankLine(text, start, head)
         : "";
     if (blank !== "") edits.push({ end: start, start, text: blank });
     if (bullet !== undefined) {
@@ -1602,18 +1646,16 @@ function interruptsParagraph(head: ListMarker): boolean {
  *  item's first block. */
 export function listTypingEdit(text: string, caret: number, data: string): NewlineEdit | undefined {
   if (!/^[^ \t\r\n]/.test(data)) return undefined;
-  const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
+  const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   // Every insertion of typing comes here, so the place is read from the line alone before any
   // parse: a marker right at the caret, past the line's first.
   if (candidate === undefined || caret <= candidate.at) return undefined;
   if (markerLine(text, caret, 0)?.at !== caret) return undefined;
-  const located = locateLine(text, start, candidate);
-  if (located === undefined) return undefined;
-  const lineHead = marker(text, located.found.item, located.found.quotes);
-  if (lineHead === undefined) return undefined;
   // The item whose words start at the caret, an inner one where three markers share the line.
-  const { found, head } = caretItem(text, start, caret, located.found, lineHead);
+  const located = caretLineItem(text, start, caret, candidate);
+  if (located === undefined) return undefined;
+  const { found, head } = located;
   const sublist = found.item.children[0];
   if (
     head.at + head.token.length + head.padding.length !== caret ||
@@ -1624,9 +1666,7 @@ export function listTypingEdit(text: string, caret: number, data: string): Newli
   }
   const inner = innerMarker(text, start, caret, found.quotes);
   if (inner === undefined) return undefined;
-  const blank = interruptsParagraph(inner)
-    ? ""
-    : `${text.slice(start, start + inner.prefixEnd).trimEnd()}\n`;
+  const blank = interruptsParagraph(inner) ? "" : quotedBlankLine(text, start, inner);
   return {
     caret: caret + data.length,
     end: caret,
@@ -1671,6 +1711,14 @@ function listCommand(
   }
 }
 
+/** Whether the browser would truncate the whole edit at the box's `maxLength`. */
+function exceedsMaxLength(field: HTMLTextAreaElement, edit: SourceEdit): boolean {
+  const maxLength = field.maxLength;
+  return (
+    maxLength >= 0 && field.value.length - (edit.end - edit.start) + edit.text.length > maxLength
+  );
+}
+
 /** Runs after reference-picker keys. Tab and Shift+Tab move the caret's list item, or every item
  *  a selection touches (`listSelectionTabEdit`). The browser owns both the edit and its undo
  *  history. A key taken with no change only moves the caret, or an end of the selection, to
@@ -1697,7 +1745,7 @@ export function textareaListKey(
   );
   if (edit === undefined) return false;
   const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
-  if (edit.start === edit.end && edit.replacement === "") {
+  if (changesNothing(edit)) {
     // No command, so no undo step: the caret alone moves.
     const [from, to] = [edit.map(selectionStart), edit.map(selectionEnd)];
     if (from !== selectionStart || to !== selectionEnd) {
@@ -1752,9 +1800,7 @@ export function textareaListNewline(
   if (edit === undefined) return false;
   // Native insertText can truncate the new item at maxLength. The browser's own newline then
   // adds what still fits, as it does outside a list.
-  const maxLength = field.maxLength;
-  if (maxLength >= 0 && field.value.length - (edit.end - edit.start) + edit.text.length > maxLength)
-    return false;
+  if (exceedsMaxLength(field, edit)) return false;
   // A collapsed insertText joins the typing before it into one undo step. Selecting, the caret
   // alone included, closes that typing first, so undo restores the words typed before the key.
   field.setSelectionRange(edit.start, edit.end);
@@ -1788,9 +1834,7 @@ export function textareaListInput(event: InputEvent, field: HTMLTextAreaElement)
   if (leftAlone(event, field) || selectionStart !== selectionEnd) return false;
   const edit = listTypingEdit(field.value, selectionStart, event.data);
   if (edit === undefined) return false;
-  const maxLength = field.maxLength;
-  if (maxLength >= 0 && field.value.length - (edit.end - edit.start) + edit.text.length > maxLength)
-    return false;
+  if (exceedsMaxLength(field, edit)) return false;
   // A collapsed insertText joins the typing before it into one undo step. Selecting, the caret
   // alone included, closes that typing first, so undo restores the words typed before.
   field.setSelectionRange(edit.start, edit.end);

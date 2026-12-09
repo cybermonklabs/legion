@@ -3,9 +3,14 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
-import { gfmItems, type MarkdownNode, markdownItems } from "../../__tests__/markdown-list-items";
+import {
+  blockWords,
+  firstItem,
+  gfmItems,
+  markdownItems,
+} from "../../__tests__/markdown-list-items";
 import { listNewlineEdit, textareaListNewline } from "./textarea-list-tab";
-import { applyListKey, itemDepth, itemRuns } from "./textarea-list-tab-fixture";
+import { applyListKey, itemDepth, itemRuns, standInExecCommand } from "./textarea-list-tab-fixture";
 
 /** The text and caret after the newline key with the caret at `caret`, or undefined where the
  *  key is the browser's own newline. */
@@ -29,23 +34,11 @@ function typeZed(text: string, caret: number): string {
 /** The blocks GFM reads in the first list item of `markdown`, in order: each paragraph as its
  *  words, a task's box not among them, and each other block as its type. */
 function firstItemBlocks(markdown: string): readonly string[] {
-  const firstItem = (node: MarkdownNode): MarkdownNode | undefined => {
-    if (node.type === "listItem") return node;
-    for (const child of node.children ?? []) {
-      const found = firstItem(child);
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  };
   const tree = fromMarkdown(markdown, {
     extensions: [gfmTaskListItem()],
     mdastExtensions: [gfmTaskListItemFromMarkdown()],
   });
-  return (firstItem(tree)?.children ?? []).map((block) =>
-    block.type === "paragraph"
-      ? (block.children ?? []).map((child) => child.value ?? "").join("")
-      : block.type
-  );
+  return blockWords(firstItem(tree));
 }
 
 // The newline key at the end of a list item's line starts the next item of the same list, with
@@ -2922,26 +2915,6 @@ for (const [first, nested, next, outdented] of [
     expect(lifted).toBe(`${nested}\n${outdented}`);
     expect(applyNewline(lifted ?? "")).toBe(`${nested}\n\n`);
   });
-}
-
-/** Puts in `document.execCommand`, which happy-dom lacks, a stand-in that does to `field` what the
- *  browser's insertText and delete do: the text, none for delete, takes the selection's place,
- *  and the caret goes after it. Returns the commands it ran and the step that takes it out. */
-function standInExecCommand(field: HTMLTextAreaElement) {
-  const commands: (readonly [string, string | undefined])[] = [];
-  const original = document.execCommand;
-  Object.defineProperty(document, "execCommand", {
-    configurable: true,
-    value: (command: string, _showUi?: boolean, value?: string) => {
-      commands.push([command, value]);
-      field.setRangeText(value ?? "", field.selectionStart, field.selectionEnd, "end");
-      return true;
-    },
-  });
-  const restore = () => {
-    Object.defineProperty(document, "execCommand", { configurable: true, value: original });
-  };
-  return { commands, restore };
 }
 
 // The newline key makes its whole edit, the later lines it moves included, with one native

@@ -3,6 +3,7 @@ import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 
+import { itemsOf } from "./list-items";
 import { pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 import { type Room, SHARED_UNDO, withTwoEditors } from "./two-editors";
@@ -127,21 +128,9 @@ test("Shift+Tab restarts an adopted ordered list and one undo restores the docum
 /** A list item's words, and the words of the item it is nested under (null at the first level). */
 type Item = [words: string, parent: string | null];
 
-function itemsOf(doc: Node): Item[] {
-  const items: Item[] = [];
-  const walk = (node: Node, parent: string | null): void => {
-    node.forEach((child) => {
-      if (child.type.name === "list_item") {
-        const words = child.firstChild?.textContent ?? "";
-        items.push([words, parent]);
-        walk(child, words);
-      } else {
-        walk(child, parent);
-      }
-    });
-  };
-  walk(doc, null);
-  return items;
+/** The list items of `doc`, in document order (`itemsOf`), without their boxes. */
+function itemParents(doc: Node): Item[] {
+  return itemsOf(doc).map(([words, , parent]): Item => [words, parent]);
 }
 
 function placeAfter(view: EditorView, word: string): void {
@@ -164,7 +153,7 @@ function undoTo(
 ): void {
   expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
   sync();
-  for (const view of [alice, bob]) expect(itemsOf(view.state.doc)).toEqual(expected);
+  for (const view of [alice, bob]) expect(itemParents(view.state.doc)).toEqual(expected);
   const { $anchor } = alice.state.selection;
   expect([$anchor.parent.textContent, $anchor.parentOffset]).toEqual(caret);
 }
@@ -189,12 +178,12 @@ for (const spaced of [false, true]) {
         const { alice } = room;
         placeAfter(alice, "D");
         expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
-        expect(itemsOf(alice.state.doc)).toEqual(nested);
+        expect(itemParents(alice.state.doc)).toEqual(nested);
         // Yjs groups the reader's edits within 500 ms into one step unless something closes it.
         if (spaced) setSystemTime(Date.now() + 1000);
         try {
           expect(pressKey(alice, "Shift-Tab").defaultPrevented).toBe(true);
-          expect(itemsOf(alice.state.doc)).toEqual(before);
+          expect(itemParents(alice.state.doc)).toEqual(before);
           undoTo(room, nested, ["D", 1]);
           undoTo(room, before, ["D", 1]);
         } finally {
@@ -214,7 +203,7 @@ test("shared Undo reverses Tab pressed right after typing and keeps the typing",
       placeAfter(alice, "B");
       typeText(alice, "x");
       expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
-      expect(itemsOf(alice.state.doc)).toEqual([
+      expect(itemParents(alice.state.doc)).toEqual([
         ["A", null],
         ["Bx", "A"],
       ]);
@@ -247,7 +236,7 @@ test("shared Undo reverses typing right after Tab before the Tab", async () => {
       placeAfter(alice, "B");
       expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
       typeText(alice, "x");
-      expect(itemsOf(alice.state.doc)).toEqual([
+      expect(itemParents(alice.state.doc)).toEqual([
         ["A", null],
         ["Bx", "A"],
       ]);

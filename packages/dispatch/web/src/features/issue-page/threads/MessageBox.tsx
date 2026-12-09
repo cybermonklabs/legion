@@ -1,5 +1,4 @@
 import type { CreateMessageInput } from "@legion/contracts";
-import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
@@ -13,13 +12,10 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
-import {
-  textareaListInput,
-  textareaListKey,
-  textareaListNewline,
-} from "../../conversation/textarea-list-tab";
+import { textareaListKey, textareaListNewline } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
+import { useTextareaListInput } from "../../conversation/useTextareaListInput";
 import { registeredAgent } from "../../refs/agent-registry";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
@@ -119,18 +115,7 @@ export function MessageBox({
   const name = composerNameOf(sendKey);
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
-  // Typing in a list (`textareaListInput`) reads the box's own `beforeinput`: React's
-  // `onBeforeInput` is the `textInput` event, which carries no input type.
-  useEffect(() => {
-    const node = field.current;
-    if (node === null) return;
-    const listInput = (event: InputEvent) => textareaListInput(event, node);
-    node.addEventListener("beforeinput", listInput);
-    return () => {
-      node.removeEventListener("beforeinput", listInput);
-      cancelListTabExit(node);
-    };
-  }, []);
+  useTextareaListInput(field);
   const { sending } = useSending(sendKey);
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
   const { agents, current } = useAgents(false);
