@@ -768,7 +768,7 @@ LOCK_LOOK_SECONDS=3
 bounded_list() {
   local seconds=$1 found status=0
   shift
-  # declare -f includes printable's escape_bytes dependency in the child shell.
+  # printable calls escape_bytes, and declare -f copies only the functions it is given, so both are named.
   found=$(proc_root=${proc_root:-} timeout -k 1 "$seconds" bash -c "$(declare -f printable escape_bytes "$1"); \"\$@\"" bounded_list "$@") || status=$?
   found=${found//$'\n'/, }
   [ -z "$found" ] || printf '%s\n' "$found"

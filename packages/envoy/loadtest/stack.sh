@@ -462,6 +462,7 @@ stop_one() {
 # the machine, so the look is one `find`, never a program per descriptor, and it is bounded to
 # SECONDS (common.sh's bounded_list): port_holder prints the holders it found and fails with 3
 # when the bound ended it.
+# A find failure prints its complaint and fails with 2 instead.
 #
 # Each table is read by one awk, front to back, as scripts/e2e/lib/rig.sh's listening_holders
 # reads it, never by bash's `read`: on a file it can seek, `read` takes a block and seeks back to
@@ -475,8 +476,10 @@ port_holder() {
 # port_holder_walk PORT: one "pid N (command)" line for each process that holds a socket listening
 # on PORT (port_holder). mapfile collects matching descriptors from find before the loop prints
 # each holder line.
-port_holder_walk() {
+# The subshell keeps the temporary file's cleanup traps out of the caller.
+port_holder_walk() (
   local proc=${proc_root:-/proc} hex file inode link pid cmd
+  local listing err status=0 complaint= line rest
   local tcp_root=$proc
   [ -r "$tcp_root/net/tcp" ] || [ -r "$tcp_root/net/tcp6" ] || tcp_root=/proc
   local -a names=() inodes=()
@@ -489,15 +492,33 @@ port_holder_walk() {
     done
   done
   [ "${#names[@]}" -gt 0 ] || return 0
+  local -a entries=("$proc"/[0-9]*/fd)
+  [ -e "${entries[0]}" ] || return 0
+  err=$(mktemp "${TMPDIR:-/tmp}/port-holder.XXXXXX") || {
+    printf 'port_holder: no file to keep find'\''s complaints in, so %s was not read\n' "$proc" >&2
+    return 2
+  }
+  trap 'rm -f -- "$err"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   local -A seen=()
   local -a links=()
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  mapfile -t links < <(
-    for file in "$proc"/[0-9]*/fd; do
-      [ -d "$file" ] || continue
-      printf '%s\0' "$file"
-    done | find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>/dev/null
-  )
+  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>"$err" || exit "$?") || status=$?
+  # Inline proc_walk_complaint's filter: bounded_list copies only this function and printable's helpers.
+  while IFS= read -r line || [ -n "$line" ]; do
+    rest=${line#*find: \'"$proc"/}
+    [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+(/[^\']*)?\':\ (Permission\ denied|No\ such\ file\ or\ directory)$ ]] || continue
+    complaint=$line
+    break
+  done <"$err"
+  [ "$status" -le 1 ] || complaint=${complaint:-"find ended with status $status and printed nothing"}
+  if [ -n "$complaint" ]; then
+    printf 'port_holder: find exited %s reading %s: %s\n' "$status" "$proc" "$complaint" >&2
+    return 2
+  fi
+  [ -z "$listing" ] || mapfile -t links <<<"$listing"
   for link in "${links[@]}"; do
     pid=${link#"$proc"/}
     pid=${pid%%/*}
@@ -506,7 +527,7 @@ port_holder_walk() {
     cmd=$(tr '\0' ' ' <"$proc/$pid/cmdline" 2>/dev/null) || continue
     printf 'pid %s (%s)\n' "$pid" "$(printable "${cmd% }")"
   done
-}
+)
 
 # PORT_HOLDER_SECONDS: check_port's bound on port_holder, the shortest wait any start gives its
 # service (wait_for 30, the proxies and NATS), so naming a port's holder never takes longer than
