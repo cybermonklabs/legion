@@ -185,16 +185,16 @@ func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 // A failed claim of the one task of a plan of one holds that task, as it holds one task of
 // several, and its issue with it, since no other task runs: task a, `implementer reviewer`, at its
 // review. The claim of its reviewer fails: a is held at its review for the failed claim, and the
-// issue stands held from reviewing. The owner's held notice names no task, since the plan holds no
-// choice of them (heldSummary): its summary is empty, as a run with no plan rows says. The
-// operator's retry of the reviewer's claim releases a at its review and starts its reviewer's agent
-// again, told the issue's pull request #42; after a second failure an escalation holds it for that
-// reason, and its held notice names no task either; and a retry that names no claim releases the
-// one held task.
+// issue stands held from reviewing. The owner's held notice names the task and its step, as for a
+// plan of several tasks, since no reader branches on the plan's count of tasks (heldSummary): its
+// summary reads `task a, step 2`. The operator's retry of the reviewer's claim releases a at its
+// review and starts its reviewer's agent again, told the issue's pull request #42; after a second
+// failure an escalation holds it for that reason, and its held notice names the task too; and a
+// retry that names no claim releases the one held task.
 //
-// The fault it catches is a held notice of a plan of one task that names the task (its control:
-// textNamesTask true for every plan with rows, so each summary reads `task a, step 2`).
-func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesNone(t *testing.T) {
+// The fault it catches is a held notice of a plan of one task that names no task (its control:
+// heldSummary answering "" for a plan of one task, so each summary is empty).
+func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -210,8 +210,8 @@ func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesNone(t *testing.T) {
 		t.Fatalf("%s after a's reviewer failed stands in %s (hold %+v), want held from reviewing: no task runs", root.Key, issue.Phase, issue.Hold)
 	}
 	held := noticesOfKind(t, pool, root.Key, "held")
-	if len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Phase != phase.Reviewing || held[0].Summary != "" || held[0].Reason != "" {
-		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold from reviewing with no summary and no reason", root.Key, held)
+	if len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Phase != phase.Reviewing || held[0].Summary != "task a, step 2" || held[0].Reason != "" {
+		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold from reviewing with the summary %q and no reason", root.Key, held, "task a, step 2")
 	}
 
 	mustTake(t, "the operator's retry of a's reviewer", apply("retry-reviewer",
@@ -229,8 +229,8 @@ func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesNone(t *testing.T) {
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), record.HoldEscalated)
 	held = noticesOfKind(t, pool, root.Key, "held")
 	if last := held[len(held)-1]; len(held) != 3 || last.Phase != phase.Reviewing || last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" ||
-		last.Summary != "" || held[1].Summary != "" {
-		t.Fatalf("the held notices of %s = %+v, want three, the last the escalation from reviewing for %q, and no summary in any", root.Key, held, "a keeps failing")
+		last.Summary != "task a, step 2" || held[1].Summary != "task a, step 2" {
+		t.Fatalf("the held notices of %s = %+v, want three, the last the escalation from reviewing for %q, each naming %q", root.Key, held, "a keeps failing", "task a, step 2")
 	}
 
 	mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
