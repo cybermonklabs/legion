@@ -23,9 +23,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "by-session", Kind: kindReport,
 		Shape: routeShape{
 			Status: http.StatusOK, Response: sessionAskCountsRead{},
-			TaggedAtV1: "The Agents page and a machine page read these counts again on each ask event and on focus, " +
-				"and most reads find them as they were: a read that names the tag of the counts it holds is answered " +
-				"304 with no body (dispatch://INFRA-8052, R1 and R2).",
+			TaggedAtV1: "The Agents page and a machine page read these counts again after events that can move " +
+				"them, which may leave them unchanged: a read that names the tag of unchanged counts is answered " +
+				"304 with no body.",
 		},
 		OAuthScopes: routeScopeSet{model.ScopePerson},
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},

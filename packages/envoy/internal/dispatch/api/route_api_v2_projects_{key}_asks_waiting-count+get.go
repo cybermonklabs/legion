@@ -20,9 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "waiting-count", Kind: kindReport,
 		Shape: routeShape{
 			Status: http.StatusOK, Response: asksWaitingCount{},
-			TaggedAtV1: "The project page reads this count again on each ask event and on focus, and most reads find " +
-				"it as it was: a read that names the tag of the count it holds is answered 304 with no body " +
-				"(dispatch://INFRA-8052, R1 and R2).",
+			TaggedAtV1: "The project page reads this count again after events that can move it, which may leave it " +
+				"unchanged: a read that names the tag of an unchanged count is answered 304 with no body.",
 		},
 		OAuthScopes: routeScopeSet{model.ScopePerson},
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},

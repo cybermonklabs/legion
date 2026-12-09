@@ -31,9 +31,9 @@ var _ = declareRow(func(s *server) routeRow {
 		List:  listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: page[agentStateRow]{},
-			TaggedAtV1: "Every page polls the states of the sessions and roles it draws, and most polls find them as " +
-				"they were: a poll that names the tag of the answer it holds is answered 304 with no body " +
-				"(dispatch://INFRA-8052, R1 and R6).",
+			TaggedAtV1: "A page reads this route in place of a refused scoped agents view, and a read that names the " +
+				"tag of an unchanged answer is answered 304 with no body. A live session's last_seen is null, so a " +
+				"heartbeat changes no answer.",
 		},
 		Refusals: listRefusals(envoyListenerRefusals()...),
 	}

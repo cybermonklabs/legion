@@ -62,10 +62,9 @@ type DeliveryLiveView struct {
 	// reads, held as the frame's raw JSON. The socket's decode is a plain json.Unmarshal (the
 	// server's decodeSocketClientFrame, in internal/dispatch/api), which type-checks every member
 	// its struct declares, so a typed field would refuse a frame whose issue is a number or an
-	// object on any kind, although non-legion_issue kinds ignore it. Raw, the decode accepts an
-	// `issue` member of any JSON type on every kind; only legion_issue's parse reads it, as a
-	// string, and refuses what is not one (the server's parseLegionIssueLiveView), and every other
-	// kind ignores it whatever its type.
+	// object on any kind, before the view reaches its kind's own checks. Raw, the decode accepts an
+	// `issue` member of any JSON type on every kind. Only legion_issue's parse reads it, as a
+	// string, and refuses what is not one (the server's parseLegionIssueLiveView).
 	Issue json.RawMessage `json:"issue,omitempty"`
 }
 
@@ -319,10 +318,11 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 // hub's shared code branches on no kind's name and a new kind is one entry rather than a line in
 // each of its files. What a view names beside its kind is its parse's to read and refuse, but for
 // a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no
-// project's daemon (the timeline, measures and pipeline) before that kind's parse runs. An
-// existing kind's parse ignores an `issue` member of any type, and only
-// legion_issue's reads one. A list view kind's entry (listLiveKinds) declares only how its body
-// is sent, which is all encodeDeliveryBody and diffDeliveryBody read of it.
+// project's daemon (the timeline, measures and pipeline) before that kind's parse runs. Every
+// other delivery kind's parse (the timeline, measures, pipeline and legion) ignores an `issue`
+// member of any type, and only legion_issue's reads one. A list view kind's entry
+// (listLiveKinds) declares only how its body is sent, which is all encodeDeliveryBody and
+// diffDeliveryBody read of it.
 type deliveryLiveClasses struct {
 	// body is the response struct the matching GET route writes.
 	body reflect.Type

@@ -26,7 +26,7 @@ var _ = declareRoute(routeDecl{
 		// 404 FEATURE_OFF, so every page of such a deployment reads this route cleanly.
 		Nullable: true,
 		// The null of a Dispatch with no broker is tagged as any other answer.
-		TaggedAtV1: "A page polls this list while it is visible, and most polls find it as it was: a poll that " +
-			"names the tag of the list it holds is answered 304 with no body (dispatch://INFRA-8052, R1).",
+		TaggedAtV1: "A page reads this list in place of a refused credential_requests view, and a page of an " +
+			"earlier build polls it: a read that names the tag of an unchanged list is answered 304 with no body.",
 	},
 })
