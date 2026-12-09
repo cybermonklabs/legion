@@ -191,7 +191,7 @@ const asOfSearchAtACut = "At a cut the search reads the text that each item had 
 	"and the document leg reads each document's newest version at the cut. " +
 	"The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +
-	"A search at a cut does not broaden a query that matches nothing. " +
+	"Its keyword legs match what websearch_to_tsquery matches, so a hit holds every plain word of the query, and total counts every match, with no cap and no total_capped. " +
 	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +
 	"Its " + contracts.DispatchAsOfFilledThroughHeader + " header names the time that the fill reached, where the fill reached a time."
 

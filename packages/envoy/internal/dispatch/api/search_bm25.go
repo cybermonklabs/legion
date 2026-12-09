@@ -370,19 +370,8 @@ fused as (
 // reaches), so the lift orders the issue and its documents and reorders no other hit.
 const searchIssueAboveItsDocument = 1e-9
 
-// searchBM25Totals is the totals CTE of a search of the present: total is how many items holding a
-// word of the query match under the search's every narrowing, counted through search_items_search
-// up to searchTotalCap + 1 (capped says that count stopped at the cap), and the hits that match no
-// word of it among the fused lists' hits, before the page is cut, so a capped total may exceed the
-// cap; reachable is how many hits the pages can return.
-// An item matches a query with words where its vector holds a lexeme of one of them: the words of
-// `words`, read as their OR. A query of conditions alone has no word, and an item matches it where
-// it meets the conditions, which the narrowing already tests (searchBM25Filters).
-//
-// A hit that matches no word is an issue the query names by key whose own text holds no lexeme of
-// it (the bare number 1042 names SRCH-1042, whose vector holds 'srch-1042'), and, in a meaning
-// statement, a hit the meaning list alone found. Both lists hold only items that match, so these
-// are the hits the count does not count.
+// searchBM25Totals is the totals CTE of a search of the present (model.SearchResponse.Total): the
+// matching items counted to searchTotalCap, capped past it, plus the fused hits that count omits.
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	words, must := searchParam(p.words), searchParam(p.must)
 	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `

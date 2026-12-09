@@ -58,8 +58,6 @@ import (
 //     (searchAsOfProjects). The ask and message arms test each post once for all its windows
 //     (searchAsOfPostWindows).
 //   - Each hit's snippet comes from the text of its item at the cut (searchAsOfTexts).
-//
-// A search at a cut does not broaden (D2): search_term_stats counts the present text only.
 
 // searchAsOfVersions is the members of a past-time statement's WITH list after q, for a search
 // that ranks each post kind's matches first (ranksFirst: one that narrows by no status, author or

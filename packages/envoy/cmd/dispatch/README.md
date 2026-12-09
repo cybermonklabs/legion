@@ -8842,7 +8842,7 @@ Each item below names a path with its method and identity, then its purpose.
   Full-text search over issue titles, latest document text, comments, asks, and messages;
   every match ranked on one list across the kinds by one score (above), with `<mark>` snippets and SPA `href`s.
   One page `{results, total, reachable, limit, offset, took_ms, search_id}`:
-  `limit` 1–50 (default 20), `offset` 0 or more (default 0), `total` how many items match ([Search](#search) says what it counts), up to 1,000 with `total_capped` true where the count stopped there and with no cap at a past time, `reachable` the hits the pages can return (each leg's best 100).
+  `limit` 1–50 (default 20), `offset` 0 or more (default 0), `total` how many items match and `total_capped` true where that count stopped at its cap ([Search](#search) says what it counts, the cap and what it adds after), `reachable` the hits the pages can return (each leg's best 100).
   `search_id` is the id of the search's record, under which the command bar reports a hit the person opens ([Search](#search)); an answer of a build before the record carries none.
   `kind` is repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`) and ranks, counts and pages those kinds alone; with none named every kind is searched, and it is declared on the results route below ([Search](#search)).
   Every `ask` hit carries `ask`, where the ask stands when the search ran:
