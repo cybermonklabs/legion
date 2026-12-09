@@ -295,13 +295,11 @@ export const VIEW_READS: Readonly<Record<Preset, (issue: ViewIssue) => ViewQueri
   spec: (issue) => ({
     ...countsReads(issue),
     asks: wholeAsks(issue.key),
-    coverage: wholeCoverage(issue.key),
     names: "drawn",
   }),
   threads: (issue) => ({ ...countsReads(issue), names: "none" }),
   verification: (issue) => ({
     ...countsReads(issue),
-    coverage: wholeCoverage(issue.key),
     names: "drawn",
     results: narrowedResults(issue.key, { results: "drawn" }),
   }),

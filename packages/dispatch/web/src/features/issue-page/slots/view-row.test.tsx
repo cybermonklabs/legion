@@ -621,9 +621,9 @@ const VIEW_ROW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
   ],
   decisions: ["asks", "coverage?words=none", "results?results=standing&check_words=none"],
   plan: ["asks?words=none", "coverage?words=none", "results?results=standing&check_words=none"],
-  spec: ["asks", "coverage", "results?results=standing&check_words=none"],
+  spec: ["asks", "coverage?words=none", "results?results=standing&check_words=none"],
   threads: ["asks?words=none", "coverage?words=none", "results?results=standing&check_words=none"],
-  verification: ["asks?words=none", "coverage", "results?results=drawn"],
+  verification: ["asks?words=none", "coverage?words=none", "results?results=drawn"],
 };
 
 // Each view's row counts over the tree as that view reads it, so it sends the view's reads of
@@ -721,8 +721,8 @@ function RoutedRow(): ReactNode {
 /** What a press from Plan on each view sends: each read of
  *  that view's first load that Plan's does not hold. */
 const PRESS_FROM_PLAN: readonly (readonly [Preset, readonly string[]])[] = [
-  ["spec", ["asks", "coverage"]],
-  ["verification", ["coverage", "results?results=drawn"]],
+  ["spec", ["asks"]],
+  ["verification", ["results?results=drawn"]],
   ["decisions", ["asks"]],
   [
     "conversation",

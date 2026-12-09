@@ -279,15 +279,7 @@ function transitionNames(
   const asks = [`${root}/ask/${seed.answeredAskId}`, `${root}/ask/${seed.openQuestion.askId}`];
   if (to === "spec")
     return namesPath([root, summary, ...statements, cited, `${root}/ask/${seed.answeredAskId}`]);
-  if (to === "verification")
-    return namesPath([
-      root,
-      ...statements,
-      cited,
-      ...["c1", "c2", "c3", "c4", "c5", "c6"].map(
-        (id) => `${root}/artifact/${seed.verificationSlug}#b-${id}`
-      ),
-    ]);
+  if (to === "verification") return namesPath([root, ...statements, cited]);
   if (to === "decisions")
     return namesPath([
       root,
@@ -330,12 +322,12 @@ function viewAct(
               "comments",
               "messages?outline=true",
               "results?results=standing",
-              ...(from === "plan" ? ["asks?state=all", "coverage"] : []),
+              ...(from === "plan" ? ["asks?state=all", "coverage"] : ["coverage"]),
             ]
           : to === "verification"
-            ? ["results?results=drawn", "coverage"]
+            ? ["results?results=drawn"]
             : to === "spec"
-              ? ["asks?state=all", "coverage"]
+              ? ["asks?state=all"]
               : ["asks?state=all"];
       return {
         key: seed.key,
@@ -366,7 +358,7 @@ function viewAct(
             to === "conversation"
               ? issueReads(seed.key, ["comments"])
               : to === "spec"
-                ? issueReads(seed.key, ["coverage"])
+                ? [transitionNames(seed, to)]
                 : to === "verification"
                   ? issueReads(seed.key, ["results?results=drawn"])
                   : issueReads(seed.key, ["asks?state=all"]);
@@ -380,7 +372,7 @@ function viewAct(
                 ? [
                     framePaint(
                       "[data-spec-body]",
-                      "Which addresses must the new page still answer?",
+                      "Draw the tree from one read",
                       issueReads(seed.key, ["asks?state=all"])
                     ),
                   ]
@@ -397,7 +389,7 @@ function viewAct(
               await expect(page.locator("[data-issue-page]")).toContainText(text);
               if (to === "spec")
                 await expect(page.locator("[data-spec-body]")).toContainText(
-                  "Which addresses must the new page still answer?"
+                  "Draw the tree from one read"
                 );
             },
           };
@@ -798,7 +790,9 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
                   ? openedRecord(page).locator("textarea:visible").first()
                   : composerField(page);
               await expect(field).toBeFocused();
-              await expect(page.locator("[data-issue-page]")).toContainText(source);
+              await expect(
+                place === "history" ? marginShell(page) : page.locator("[data-issue-page]")
+              ).toContainText(source);
               if (place === "conversation")
                 await expect(composerTarget(page)).toContainText("alice");
             },

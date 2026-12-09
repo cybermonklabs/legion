@@ -87,7 +87,7 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
       `${root}/message/${seed.messages.root}`,
     ],
     spec: [root, summary, ...requirements, cited, `${root}/ask/${seed.answeredAskId}`],
-    verification: [root, ...requirements, ...allChecks, cited],
+    verification: [root, ...requirements, cited],
     plan: [root, ...allTasks, ...["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"].map(statement)],
     decisions: [
       root,
@@ -133,12 +133,12 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
     spec: [
       `GET /api/v1/issues/${key}/results?check_words=none&results=standing`,
       `GET /api/v1/issues/${key}/asks?state=all`,
-      `GET /api/v1/issues/${key}/coverage`,
+      `GET /api/v1/issues/${key}/coverage?words=none`,
     ],
     verification: [
       `GET /api/v1/issues/${key}/results?results=drawn`,
       `GET /api/v1/issues/${key}/asks?state=all&words=none`,
-      `GET /api/v1/issues/${key}/coverage`,
+      `GET /api/v1/issues/${key}/coverage?words=none`,
       // Verification's Author uses useAgentText's cached titles, not AgentName's registry read.
     ],
     plan: [
@@ -494,7 +494,6 @@ test("after new-page narrowed answers, today's page sends its defaults and draws
   const paths = traffic.requests.filter(({ method }) => method === "GET").map(({ path }) => path);
   for (const path of [
     `/api/v1/issues/${seed.key}`,
-    `/api/v1/issues/${seed.key}/results`,
     `/api/v1/issues/${seed.key}/coverage`,
     `/api/v1/issues/${seed.key}/asks?state=all`,
     `/api/v1/issues/${seed.key}/comments`,
@@ -506,6 +505,10 @@ test("after new-page narrowed answers, today's page sends its defaults and draws
     "Requirement 2 of the redesign stands on a row of its own."
   );
   await page.getByRole("tab", { name: "Verification", exact: true }).click();
+  await expectLoadSettled(traffic);
+  expect(
+    traffic.requests.filter(({ method }) => method === "GET").map(({ path }) => path)
+  ).toContain(`/api/v1/issues/${seed.key}/results`);
   await expect(page.locator("body")).toContainText(
     "The newest result remains drawn before earlier results open."
   );

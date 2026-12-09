@@ -188,10 +188,16 @@ export function treeDocumentIds(issue: PageIssue): string[] {
  * (`askState`): the server stores a decline as a `resolved` ask whose resolution is of kind
  * `declined`. An ask read without its words holds no note.
  */
-export function nodeReferences(nodes: readonly TreeNode[], declined: readonly ViewAsk[]): string[] {
+export function nodeReferences(
+  nodes: readonly TreeNode[],
+  declined: readonly ViewAsk[],
+  options?: { readonly omitOwnChecks?: boolean }
+): string[] {
   const refs = new Set<string>();
   for (const node of nodes) {
-    if (node.reference !== undefined) addAskedReference(refs, node.reference);
+    const skipSelf =
+      options?.omitOwnChecks === true && node.type === "check" && node.tree !== undefined;
+    if (!skipSelf && node.reference !== undefined) addAskedReference(refs, node.reference);
     for (const chip of [...node.chips, ...node.alsoUnder]) addAskedReference(refs, chip.ref);
     const line = node.parentLine?.reference;
     if (line !== undefined) addAskedReference(refs, line);
@@ -283,7 +289,8 @@ function viewReferences(
       nodes,
       asks.filter((ask) =>
         drawn.has(buildDispatchReference({ id: ask.id, key: root.id, kind: "ask" }))
-      )
+      ),
+      { omitOwnChecks: reads.preset === "verification" }
     )
   );
   if (reads.preset === "spec") {

@@ -4,6 +4,7 @@ import type { Browser, Page } from "@playwright/test";
 import { pinnedItemMarker } from "../web/src/features/issue/pins";
 import type { Preset } from "../web/src/features/issue-page/page-words";
 import {
+  createAsk,
   createComment,
   createMessage,
   editArtifact,
@@ -13,8 +14,6 @@ import {
   getIssueResults,
   putIssueState,
   recordCheckResult,
-  requestApproval,
-  withOpenedAsk,
 } from "./api";
 import { connectedDot, paste, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -90,9 +89,11 @@ export async function seedFirstLoad(): Promise<FirstLoadSeed> {
   });
   const earlier = await recordFixtureResult(seed.key, seed.checks.passed, FIRST_LOAD_WORDS.earlier);
   await recordFixtureResult(seed.key, seed.checks.passed, FIRST_LOAD_WORDS.latest);
-  const ask = withOpenedAsk(
-    await requestApproval(seed.specArtifactId, { summary: FIRST_LOAD_WORDS.pinnedAsk }, asPlanner)
-  ).ask;
+  const ask = await createAsk(
+    seed.key,
+    { question: FIRST_LOAD_WORDS.pinnedAsk, options: [{ label: "Keep" }, { label: "Drop" }] },
+    asPlanner
+  );
   expect(ask.question).toContain(FIRST_LOAD_WORDS.pinnedAsk);
   await createComment(seed.key, { body: FIRST_LOAD_WORDS.history }, asPlanner);
   const message = await createMessage(

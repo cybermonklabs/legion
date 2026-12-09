@@ -241,7 +241,7 @@ const VIEW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
   spec: [
     "asks",
     "comments?artifact=artifact-spec",
-    "coverage",
+    "coverage?words=none",
     "results?results=standing&check_words=none",
   ],
   threads: [
@@ -253,7 +253,7 @@ const VIEW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
   verification: [
     "asks?words=none",
     "comments?artifact=artifact-spec",
-    "coverage",
+    "coverage?words=none",
     "results?results=drawn",
   ],
 };
