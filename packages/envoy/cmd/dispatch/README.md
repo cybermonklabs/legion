@@ -3162,6 +3162,32 @@ A process that finds it held tries again
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 
+- Native GitHub receipts (`githubrate.ReceiptStream`) are a separate stream of `github-native-cost-receipt/v1` JSON records on stderr, enabled before the process's installation-sending clients are constructed.
+  One immutable execution ID survives across the interval; a restart is a new participant even on the same host.
+  The stream emits an opening receipt, contiguous sequences for every attempt and answer, a checkpoint every minute even with no requests, and a close at orderly shutdown.
+  Keep the full stream from opening through its close or its first checkpoint after the approved interval, including boundary-spanning requests and their later prices.
+  HTTP attempts remain counts; answered REST requests are `rest_requests`, including 304 and `/rate_limit`, not charged REST points; GraphQL prices are the explicit received integer `data.rateLimit.cost`, including zero.
+  These units and each caller's and installation's totals stay separate.
+  A GraphQL price is retained before pacing or an early error return, even when a reset change conflicts with the legacy own-call accumulator.
+  Build and invoke the one shared reader from its pinned checkout root:
+
+  ```sh
+  BIN=/absolute/owned/scratch/github-native-cost
+  MANIFEST=/absolute/path/manifest.json
+  go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+  "$BIN" --manifest "$MANIFEST"
+  ```
+
+  The `github-native-cost-manifest/v1` manifest fixes the prospectively approved half-open interval, revision, App, judged caller, repositories, sending installations and separate native budgets.
+  Its independent deployment/process membership includes every eligible execution, zero-request senders, joins and leaves; it must not be inferred from the processes that emitted logs.
+  The reader checks that supplied population against opening/closing coverage, contiguous sequences and attempt pairing, but does not authenticate the census or its approval.
+  Missing evidence, unknown installations, unfinished or unpriced judged-caller attempts and unbounded timeout penalties stay `UNKNOWN`/exit 4, without a passing budget verdict.
+  With complete priced evidence, `PASS`/exit 0 requires every upper amount within budget; `FAIL`/exit 3 requires a lower amount above budget.
+  A boundary range whose upper exceeds but lower does not is UNKNOWN, not an exact exceeded total.
+  Run the binary directly, not `go run`, to preserve those exits.
+  Sampled usage and limits are never caller charges or caller budgets, and old reading-only inputs remain UNKNOWN.
+  `packages/envoy/githubrate/native-cost.md` and its adjacent JSON schemas publish the full contract, result fields and shared behavioral fixtures.
+
 - The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
   Once it has ended the overdue runs, it reads the runs whose `going_requests` row is more than an hour old (`goingRunsPastTheHour`), and the `interaction` nodes of the source `going_requests`, not gone and more than an hour old, whose row a process of the release before deleted (`goingRowlessRuns`, through `graph_nodes_interaction_live`, migration `20261122230407`), each read at most 200 runs a pass (`goingGoneBatch`), and states each run's node gone and removes its rows in a transaction of its own (`goRunGone`).
@@ -5545,7 +5571,8 @@ Migration `0009_project_artifacts` deletes malformed derived artifact references
 It aborts server boot before a migration record or schema change only when an existing artifact has no owning issue.
 On success it backfills each artifact's project and generated `ref_key`.
 
-Migration `20261111210103_projects_default_assignee_not_null` fills every project's `default_assignee` and then makes the column not null, so the last step of the chain that decides who a question reaches — the person the ask was handed to, then the issue's assignee, then the project's default — always lands on a person (INFRA-3090).
+Migration `20261111210103_projects_default_assignee_not_null` fills every project's `default_assignee` and makes the column not null.
+The last step of the chain that decides who a question reaches — its explicit recipient, the issue's assignee, then the project's default — therefore always lands on a person.
 `0116_project_default_assignee` added the column nullable and nothing ever filled it, so an ask on an unassigned issue of a project nobody had set a default on reached nobody's Inbox, which is the defect this change ends.
 The fill reads two sources and takes the first that names somebody who has signed in:
 the login holding most of that project's issues (`issues.project_key`, `issues.assignee`), a tie broken by the most recent issue among the tied logins (`issues.created_at`, then `issues.key`);
@@ -7908,6 +7935,14 @@ Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
 
+`GET /api/v1/issues/{key}/map` and `GET /api/v2/issues/{key}/map` read one issue tree as `lanes`, `arrows` and `outside`.
+The lanes draw the issue's children and grandchildren, with their status, claim, own and resolved priority, the resolved priority's source issue (`priority_from`), subtree done/total counts and newest change.
+Blocked-by links of the whole subtree give the arrows and the outside issues; loops of lifted arrows share a column and name their `group`.
+More than 200 drawn cards answer `too_many.cards` and three empty lists.
+The walk stops after 10,001 descendants: more than its 10,000-issue bound answers `422 MAP_TOO_LARGE` with `found` and `limit`.
+A missing root answers `404 ISSUE_NOT_FOUND`.
+The read serves no `as_of`.
+
 **Stopping an agent turn.**
 `POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route.
 They require a session UUID and `{turn_id}` from the live view.
@@ -8400,7 +8435,7 @@ Each item below names a path with its method and identity, then its purpose.
   An ask on an issue carries `approval_gate`.
   The field lists a root's configured steps in order, or a single line for the issue's primary document when no steps apply.
   Each line gives the `step` if configured, the `artifact_id` and the document's `approval`; a missing document has null for the last two.
-  `assignee=me|unassigned|<email>` filters on the person each ask waits on — whoever it was handed to, the assignee of its issue until somebody hands it on, and the default assignee of its project while the issue holds nobody — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
+  `assignee=me|unassigned|<email>` filters on the person each ask waits on — its explicit recipient, its issue's assignee, or its project's default assignee — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
 
 - `/api/v1/me/answers?limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
@@ -8711,7 +8746,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/projects/{key}/default-assignee` (PUT; cookie, trusted header, or bearer; needs the `person` scope)
 
   Move a project's default assignee to another person, `{assignee}` being the email of a person who has signed in:
-  who an issue created with no assignee, by nobody, under no parent or under a parent with nobody on it, goes to — the last step of the create chain — and who a question on an issue nobody holds reaches.
+  who an issue created without `unassigned: true` or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to — the last step of the create chain — and who a question with no explicit recipient on an issue nobody holds reaches.
   Nothing clears a default, so a body whose `assignee` is absent, null or blank is `400 INVALID_PROJECT`.
   `400 ASSIGNEE_NOT_ALLOWED` for an email nobody has signed in with, `404 NOT_FOUND` for an unknown project.
   It needs the `person` scope too, and no agent moves a default: an agent names a project's first one on `POST /api/v1/projects`.
@@ -8752,6 +8787,14 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/users` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   Everyone who has signed in, as `{users: [{login}]}` sorted by email — the assignee picker's options.
+
+- `/api/v1/people` (GET; cookie, trusted header, or bearer)
+
+  Every authenticated token permitted to read the present may list signed-in people, as `[{name, email}]` sorted by email.
+  `name` is null until a sign-in supplies a name claim.
+  A stored name keeps at most 256 code points (`store.MaxPersonNameRunes`) after control characters and invisible format characters other than the zero-width joiner and non-joiner are removed.
+  A later sign-in without a name keeps the stored name for the same account.
+  A token pinned to a past time receives `403 AS_OF_TOKEN_NOT_SERVED`: this directory has no history.
 
 - `/api/v1/people/{login}/nodes?limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -9093,6 +9136,11 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues` (POST; cookie, trusted header, or bearer)
 
   Create an issue and its primary document.
+
+  - `unassigned: true` leaves no assignee; with a signed-in person's `assignee`, `400 INVALID_ISSUE` creates nothing.
+    A null `assignee` is allowed; an unknown person is `400 ASSIGNEE_NOT_ALLOWED`.
+    Omitting `unassigned` or setting it to false preserves the default-assignee rule.
+
   Omitting or leaving `spec` blank gives an empty primary document at version 1.
   `repo` (`owner/name`) is the issue's own repository, which may be any repository at all:
   `400 INVALID_ISSUE` when it is not `owner/name`.
@@ -9331,6 +9379,10 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/asks` (POST; cookie, trusted header, or bearer)
 
   Create an optionally anchored ask.
+  `asked_of` may name a signed-in person's email, including for a caller without the person scope.
+  An unknown email is `400 ASSIGNEE_NOT_ALLOWED` and creates nothing; absent `asked_of`, the issue assignee or project default receives the ask.
+  An explicitly named recipient remains selected even if they were the issue's assignee at creation and the issue is later reassigned.
+  The create response names the recipient in `waiting_on_person`, and the `ask.opened` event records `asked_of`.
   An anchor is exactly `{artifact, quote, occurrence?}` for a server-written quote mark or `{artifact, mark_id}` for a mark already written by a browser.
   A quote mark carries the ask's id and who asked, which no rendering shows and every load of the document builds:
   the marks a document's comments, suggestions and asks hold on its text carry at most 1 MiB of ids and authors, and a quote anchor that would leave them past it and carrying more is `413 CAP_EXCEEDED`, naming the bound and both sizes.
@@ -9387,7 +9439,8 @@ Each item below names a path with its method and identity, then its purpose.
   Naming the assignee of the ask's own issue stores no person, so the ask follows its issue again.
   Either way the row records who handed it on and when (`asked_of_by`, `asked_of_at`), and one `ask.asked_of` event names the person the ask waited on before and the one it waits on now.
   A login nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`, an ask that is not open `409 ASK_NOT_OPEN`, and an ask whose issue is closed `409 ISSUE_CLOSED`.
-  A credential without the `person` scope is `403 OAUTH_SCOPE_REQUIRED` before the handler runs: handing a question on is one person asking another, and no agent of a deployment may choose who answers.
+  A credential without the `person` scope receives `403 OAUTH_SCOPE_REQUIRED` before the handler runs.
+  An agent cannot hand an existing ask on.
 
 - `/api/v1/asks/{id}/answer` (POST; cookie, trusted header, or bearer; needs the `person` scope, and `approve` besides for an ask of kind `approval`)
 
@@ -10722,6 +10775,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}/asks?state=` (GET, POST; cookie, trusted header, or bearer)
 
   List or create asks on an unlinked document.
+  A create accepts `asked_of`, the email of a signed-in person; absent that field, the project's default receives the ask.
+  An unknown email is `400 ASSIGNEE_NOT_ALLOWED` and creates nothing.
 
 - `/api/v1/artifacts/{id}/comments` (GET, POST; cookie, trusted header, or bearer)
 
@@ -10832,6 +10887,7 @@ Each item below names a path with its method and identity, then its purpose.
 An event's payload says what its write moved, so a reader can refresh only what it shows (the dashboard's rules are `packages/dispatch/web/src/api/event-refresh.ts`).
 `issue.created`, `issue.updated` and `issue.closed` carry `changed`, the fields whose value the write moved (`title`, `status`, `closed_at` for a close or a reopen, `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`, `labels`, `route`, `repo`, `components`, `blocked_by`, `external_links`;
 on `issue.created` every field the new issue holds a value in), and `ancestors`, the issue's parent chain, parent first up to the root (`[]` for a root).
+`issue.claimed` and `issue.released` carry `ancestors` too, read in the transaction of the claim, the release or the close that released the claim, so a reader that shows the issues above an issue knows which of them a claim moved.
 A write that moves what an issue passes down to the issues under it that take their priority from it (a change or a clear of its own priority, a move under another parent, a detach) appends one `issue.updated` on each of them, at any status and in any project, in the write's own transaction, after the write's own events, with the writer as its actor (`api/issue_patch.go`, `queueInheritedPriorityEvents`);
 each step of a status change that unlinks a child appends its own.
 Its payload is the issue whole as the write leaves it, and its `changed` names `resolved_priority`, `priority_from` or both, whichever moved, and nothing else:
@@ -10843,7 +10899,7 @@ A write that a process of the build before serves appends no such event and make
 `thread_logins` is every login whose Inbox the write can have moved: which events carry it, and whom it names on each, is the `ThreadLogins` field of each event payload in `internal/dispatch/model/model.go`.
 On an issue event it is the sorted union of two sets, naming a login in both of them once:
 for a close or a reopen the logins with a row on the issue's open asks, which the Inbox leaves out of their Replies while the issue is open and the ask waits on them, and `[]` for any other status move;
-for an assignee move the assignee the issue was taken from and the one it was given to, whose rows that same rule moves for every ask nobody has handed on, a side where the issue holds nobody being the project's default assignee, whom a question on such an issue reaches (`api/issue_patch.go`, over `movedLogins` in `api/thread_logins.go`).
+for an assignee move the assignee the issue was taken from and the one it was given to, whose rows that same rule moves for every ask without an explicit recipient, a side where the issue holds nobody being the project's default assignee (`api/issue_patch.go`, over `movedLogins` in `api/thread_logins.go`).
 An `ask.asked_of` names two people instead of a thread's readers: the person the ask waited on and the person it waits on now, since a hand-on moves the ask between their lists and changes nothing for a reader of its thread.
 `user_state.updated` carries `changed`, which of `pinned`, `last_read_seq` and `dismissed` the write moved, or `["snoozed"]` for a snooze or an un-snooze of one Inbox row (`PUT` or `DELETE /api/v1/me/asks/{id}/snooze`, which append it only when the row moved).
 A snooze's payload is exactly `{login, changed: ["snoozed"]}`:
