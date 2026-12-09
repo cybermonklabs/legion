@@ -50,6 +50,7 @@ go_test(
         "//:.github/merge-group-cancels.cases.json",  # keep
     ],
     embed = [":cancel"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",

@@ -48,6 +48,7 @@ go_test(
         "rules_test.go",
     ],
     embed = [":reviewer"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/dispatch/model",
