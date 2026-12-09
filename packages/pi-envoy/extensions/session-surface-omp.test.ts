@@ -18,6 +18,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
@@ -1004,6 +1005,77 @@ test.skipIf(skip)(
   }
 );
 
+/** This file as a timing driver names its rows, from the repository's root. The timed case hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-envoy/extensions/session-surface-omp.test.ts";
+
+/** What the case below read of its session, each part where the case reads it: what the case
+ * asserts on, and all it asserts on. */
+interface NoWindowSwitch {
+  /** The newest frame of the context slot once the publisher owed nothing after the first turn,
+   * or none. */
+  readonly reading: Reading | undefined;
+  /** `get_state`'s answer after the switch, read through `RpcStateSchema`: the state, or the
+   * error its parse gave. */
+  readonly state:
+    | { readonly success: true; readonly data: z.infer<typeof RpcStateSchema> }
+    | { readonly success: false; readonly error: unknown };
+  /** The model the request on the model with no window named. */
+  readonly requestModel: unknown;
+  /** The clearing frame. */
+  readonly cleared: Reading;
+  /** Every frame since the switch, read once the publisher owed nothing after the clearing
+   * frame. */
+  readonly sinceSwitch: readonly SeenFrame[];
+  /** What the session answered the replay with, asked right after. */
+  readonly replayed: { readonly frames: readonly Record<string, unknown>[] };
+}
+
+/**
+ * The whole action of the case below: starts a session of its own that can switch to a model with
+ * no window, arms its stream, prompts and answers the first turn, waits for its reading and for
+ * the publisher to owe nothing, switches the model and reads `get_state`, prompts and answers the
+ * turn on the new model, waits for the clearing frame and for the publisher to owe nothing again,
+ * and reads the frames since the switch and the replay. It asserts nothing.
+ */
+async function observeNoWindowSwitch(): Promise<NoWindowSwitch> {
+  const session = await startSession({
+    env: { ENVOY_CONTEXT_FRAME_INTERVAL_MS: String(CONTEXT_INTERVAL_MS) },
+    noWindowModel: true,
+  });
+  await session.arm();
+
+  const from = session.frames.length;
+  await session.command({ type: "prompt", message: "What is the first case?" });
+  (await session.nextTurn("the first model request")).reply([text("The first case.")]);
+  await session.settled();
+  await session.until("the turn's context reading", () =>
+    contextFrames(session.frames.slice(from)).find((each) => each.kind === "context")
+  );
+  // Once the publisher owes nothing and its interval has run out, nothing the turn above was
+  // owed follows the switch, and the next turn's start publishes at once.
+  const reading = await settledReading(session);
+
+  await session.command({ type: "set_model", ...NO_WINDOW_MODEL });
+  const state = RpcStateSchema.safeParse((await session.command({ type: "get_state" })).data);
+
+  const switched = session.frames.length;
+  await session.command({ type: "prompt", message: "What is the second case?" });
+  const turn = await session.nextTurn("the model request on the model with no window");
+  const requestModel = turn.request.body.model;
+  turn.reply([text("The second case.")]);
+  await session.settled();
+  const cleared = await session.until("the clearing frame", () =>
+    contextFrames(session.frames.slice(switched)).find((each) => each.kind === "context-cleared")
+  );
+  await settledReading(session);
+  const sinceSwitch = session.frames.slice(switched);
+
+  const replayed = await session.replay();
+  return { reading, state, requestModel, cleared, sinceSwitch, replayed };
+}
+
 // A switch to a model with no context window takes the ring away (dispatch://INFRA-4325): the
 // next turn's start reads a window of zero (`getContextUsage`), and the publisher sends the
 // clearing frame in the reading's place, so a viewer drawing the earlier reading drops it and a
@@ -1015,43 +1087,34 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a switch to a model with no context window publishes the clearing frame, and the replay keeps no reading",
   async () => {
-    const session = await startSession({
-      env: { ENVOY_CONTEXT_FRAME_INTERVAL_MS: String(CONTEXT_INTERVAL_MS) },
-      noWindowModel: true,
-    });
-    await session.arm();
-
-    const from = session.frames.length;
-    await session.command({ type: "prompt", message: "What is the first case?" });
-    (await session.nextTurn("the first model request")).reply([text("The first case.")]);
-    await session.settled();
-    await session.until("the turn's context reading", () =>
-      contextFrames(session.frames.slice(from)).find((each) => each.kind === "context")
+    const {
+      reading,
+      state: stateRead,
+      requestModel,
+      cleared,
+      sinceSwitch,
+      replayed,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a switch to a model with no context window publishes the clearing frame, and the replay keeps no reading",
+      },
+      observeNoWindowSwitch
     );
-    // Once the publisher owes nothing and its interval has run out, nothing the turn above was
-    // owed follows the switch, and the next turn's start publishes at once.
-    const reading = await settledReading(session);
+
     if (reading === undefined) throw new Error("no context frame was published by the first turn");
     expect(reading.kind).toBe("context");
     expect(reading.contextWindow).toBe(200_000);
 
-    await session.command({ type: "set_model", ...NO_WINDOW_MODEL });
-    const state = RpcStateSchema.parse((await session.command({ type: "get_state" })).data);
+    if (!stateRead.success) throw stateRead.error;
+    const state = stateRead.data;
     expect(state.model).toEqual({
       provider: NO_WINDOW_MODEL.provider,
       id: NO_WINDOW_MODEL.modelId,
       contextWindow: 0,
     });
 
-    const switched = session.frames.length;
-    await session.command({ type: "prompt", message: "What is the second case?" });
-    const turn = await session.nextTurn("the model request on the model with no window");
-    expect(turn.request.body.model).toBe(NO_WINDOW_MODEL.modelId);
-    turn.reply([text("The second case.")]);
-    await session.settled();
-    const cleared = await session.until("the clearing frame", () =>
-      contextFrames(session.frames.slice(switched)).find((each) => each.kind === "context-cleared")
-    );
+    expect(requestModel).toBe(NO_WINDOW_MODEL.modelId);
     expect(cleared.seq).toBeGreaterThan(reading.seq);
     // By the session's own record, the clear went out at once, as the turn's start read it, in an
     // interval after the reading's: the publisher owed nothing and its interval had run out.
@@ -1059,12 +1122,8 @@ test.skipIf(skip)(
     expect(cleared.interval).toBeGreaterThan(reading.interval);
     // Every later read of the turn answers the same window of zero, so the clearing frame is the
     // slot's one frame since the switch, and no reading follows it.
-    await settledReading(session);
-    expect(contextFrames(session.frames.slice(switched)).map((each) => each.kind)).toEqual([
-      "context-cleared",
-    ]);
+    expect(contextFrames(sinceSwitch).map((each) => each.kind)).toEqual(["context-cleared"]);
 
-    const replayed = await session.replay();
     const kinds = replayed.frames.map((frame) => frame.kind);
     expect(kinds.slice(-3)).toEqual(["settings", "context-cleared", "commands"]);
     expect(kinds).not.toContain("context");
