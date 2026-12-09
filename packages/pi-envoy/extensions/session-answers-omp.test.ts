@@ -69,16 +69,17 @@ type OneRoute =
   | { readonly kind: "error"; readonly status: number };
 
 /** One thing the session is told over RPC, in order, or a change in the answers route before the
- *  next one: a prompt, a manual compaction, a `/btw` side question, a handoff, or an Envoy
- *  delivery (`DELIVERER`) that starts a turn or, quiet, only joins the conversation. A restart
- *  ends omp and starts it again over the same session (`--resume`), as a pod's next life resumes
- *  the session its idle release left. */
+ *  next one: a prompt, a manual compaction, a `/btw` side question, a handoff, an Envoy delivery
+ *  (`DELIVERER`) that starts a turn or, quiet, only joins the conversation, or a person's Send
+ *  the session takes (`TAKER`). A restart ends omp and starts it again over the same session
+ *  (`--resume`), as a pod's next life resumes the session its idle release left. */
 type Step =
   | { readonly prompt: string }
   | { readonly compact: true }
   | { readonly btw: string }
   | { readonly handoff: true }
   | { readonly deliver: string; readonly quiet?: true }
+  | { readonly take: { readonly id: string; readonly body: string } }
   | { readonly route: Route }
   | { readonly restart: true };
 
@@ -114,6 +115,26 @@ const DELIVERER = `export default function deliverer(pi) {
       },
     });
   }
+}
+`;
+
+/**
+ * An extension standing in for pi-envoy's take of a person's Send, which the stand-in cannot relay
+ * (pi-envoy reads Sends off NATS): `/take-send {"id","body"}` hands the Send's words to the host's
+ * typed input with its Dispatch id as the tag, once the command has returned, as pi-envoy hands
+ * an accepted Send to it (`runTypedInput`, `pi.sendUserInput`). The host writes that turn with
+ * the tag, which is the take both builds of the plugin read, and the turn is a run of its own.
+ */
+const TAKER = `export default function taker(pi) {
+  pi.registerCommand("take-send", {
+    description: "Take a person's Send as typed input",
+    handler: async (args) => {
+      const { id, body } = JSON.parse(args);
+      setTimeout(() => {
+        Promise.resolve(pi.sendUserInput(body, { tag: id })).catch((error) => console.error(error));
+      }, 0);
+    },
+  });
 }
 `;
 
@@ -563,9 +584,15 @@ async function runSession(
     extensions.push(deliverer);
   }
 
-  // A prompt and a delivery have settled at their terminal agent_end; a compaction, a handoff and
-  // a quiet delivery (an RPC prompt that runs a command) at their RPC response; a /btw once its
-  // side turn was served.
+  if (steps.some((step) => "take" in step)) {
+    const taker = path.join(root, "taker.ts");
+    await writeFile(taker, TAKER);
+    extensions.push(taker);
+  }
+
+  // A prompt, a delivery and a take have settled at their terminal agent_end; a compaction, a
+  // handoff and a quiet delivery (an RPC prompt that runs a command) at their RPC response; a /btw
+  // once its side turn was served.
   let settle: ((frame: object) => boolean) | undefined;
   let stepSettled = Promise.withResolvers<void>();
   /** omp over the session, with `args` after the harness's flags; its cleanup goes on `cleanup`
@@ -653,7 +680,9 @@ async function runSession(
               type: "prompt",
               message: `/${step.quiet === true ? "deliver-quiet" : "deliver"} ${step.deliver}`,
             }
-          : { type: command }
+          : "take" in step
+            ? { type: "prompt", message: `/take-send ${JSON.stringify(step.take)}` }
+            : { type: command }
     );
     await settled("the step to settle in omp", Promise.race([stepSettled.promise, rpc.closed]));
     if (commandError !== undefined) throw new Error(`omp refused the ${command}: ${commandError}`);
@@ -1797,85 +1826,151 @@ async function expectMainListHeld(sessions: string, marker: string): Promise<voi
   ).toBe(true);
 }
 
+/** The steps of a two-build row after its route: a request before the session takes the person's
+ *  Send `send`, a second with the Send still untaken, the take (`TAKER`: a typed turn tagged with
+ *  the Send's id, which the take's own request carries as its new input), and a request after it.
+ *  With `route`, the answers route changes to it before the take. */
+function untilTaken(send: SessionAnswer, route?: Route): Step[] {
+  return [
+    { prompt: "First question." },
+    { prompt: "Second question, the Send still untaken." },
+    ...(route === undefined ? [] : [{ route }]),
+    { take: { id: send.id, body: send.text } },
+    { prompt: "After the take." },
+  ];
+}
+
+/**
+ * Checks a two-build session's four requests (`untilTaken`): the Send's words `marker` are in
+ * neither request before the take, and the take's request carries them as its newest message
+ * that is no answers message; each request's answers messages are `expected`, in order, and no
+ * others, which are the lists main's own rule appends over this build's reads with the gated
+ * messages left out, each where it first went and none twice; and each request begins with every
+ * message of the one before it (`expectPrefixes`).
+ */
+function expectTwoBuildRequests(
+  turns: readonly Request[],
+  marker: string,
+  expected: string[][]
+): void {
+  expect(turns).toHaveLength(4);
+  for (const turn of turns.slice(0, 2)) {
+    expect(JSON.stringify(messagesOf(turn))).not.toContain(marker);
+  }
+  expect(textOf(withoutList(turns[2] as Request).at(-1))).toContain(marker);
+  expect(
+    turns.map((turn) => listsOf(turn).map(({ text }) => text)),
+    "the answers messages of each request, in order"
+  ).toEqual(expected);
+  expectPrefixes(turns);
+}
+
+/** The path this checkout's build logged for each older build's list that ended a request, in
+ *  order: `cache` (LEGACY_FROM_CACHE) or `read` (LEGACY_FROM_READ). */
+async function legacyPaths(home: string): Promise<string[]> {
+  return (await logged(home, "older extension copy's answers list")).map((line) => {
+    if (line.includes(LEGACY_FROM_CACHE)) return "cache";
+    if (line.includes(LEGACY_FROM_READ)) return "read";
+    throw new Error(`a log line names neither path for an older copy's list: ${line}`);
+  });
+}
+
+// In each row below, the build of main places its list on the first request, and the newest list
+// this build records lacks the Send main's read still holds, so main appends its list again on
+// the second request, which this build takes off too; after the take, this build's own list holds
+// the Send, and main appends nothing more.
 test.skipIf(skipped || mainEntry === undefined)(
-  "(t1) two builds: main's list holding an untaken targeted Send is rebuilt from the cache that renders it exactly, the Send left out and every other item kept",
+  "(t1) two builds: main's list holding an untaken targeted Send is rebuilt from the cache that renders it exactly, the Send left out and every other item kept, on each request until the take",
   async () => {
     const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, true);
     const kept = [answer("ask_t1", "Keep this answer.", 2), commentOn("Keep this comment.", 3)];
     const builds = await twoBuilds();
     const session = await runSession(
       binary(),
-      [
-        { route: { kind: "list", items: [sendTo(marker, 1, true), ...kept] } },
-        { prompt: "First question." },
-      ],
+      [{ route: { kind: "list", items: [send, ...kept] } }, ...untilTaken(send)],
       { entries: builds.entries }
     );
-    const [first, ...rest] = session.turns;
-    if (first === undefined) throw new Error("no turn 1");
-    expect(rest).toEqual([]);
     await expectMainListHeld(session.sessions, marker);
-    expect(listOf(first)).toBe(sentList(renderSessionAnswers(kept, { now: Date.now() }).text));
-    expect(JSON.stringify(messagesOf(first))).not.toContain(marker);
-    expect(await logged(session.home, LEGACY_FROM_CACHE)).toHaveLength(1);
-    expect(await logged(session.home, LEGACY_FROM_READ)).toEqual([]);
+    const now = Date.now();
+    const untaken = sentList(renderSessionAnswers(kept, { now }).text);
+    const taken = sentList(renderSessionAnswers([send, ...kept], { now }).text);
+    expectTwoBuildRequests(session.turns, marker, [
+      [untaken],
+      [untaken],
+      [untaken],
+      [untaken, taken],
+    ]);
+    expect(await legacyPaths(session.home)).toEqual(["cache", "cache"]);
   }
 );
 
 test.skipIf(skipped || mainEntry === undefined)(
-  "(t2) two builds: main's list from a cache whose items carry no targeted field keeps main's bytes",
+  "(t2) two builds: main's list from a cache whose items carry no targeted field keeps main's bytes on every request",
   async () => {
     const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, false);
     const items = [
-      sendTo(marker, 1, false),
+      send,
       answer("ask_t2", "Keep this answer.", 2),
       commentOn("Keep this comment.", 3),
     ];
     const builds = await twoBuilds();
     const session = await runSession(
       binary(),
-      [{ route: { kind: "list", items } }, { prompt: "First question." }],
+      [{ route: { kind: "list", items } }, ...untilTaken(send)],
       { entries: builds.entries }
     );
-    const [first, ...rest] = session.turns;
-    if (first === undefined) throw new Error("no turn 1");
-    expect(rest).toEqual([]);
     await expectMainListHeld(session.sessions, marker);
-    expect(listOf(first)).toBe(sentList(renderSessionAnswers(items, { now: Date.now() }).text));
-    expect(await logged(session.home, LEGACY_FROM_CACHE)).toHaveLength(1);
+    const list = sentList(renderSessionAnswers(items, { now: Date.now() }).text);
+    // The item carries no targeted field, so the list holds it, as main's does, before the take
+    // too: only the take's own request, whose turn is no list, is checked for the words.
+    expect(session.turns).toHaveLength(4);
+    expect(textOf(withoutList(session.turns[2] as Request).at(-1))).toContain(marker);
+    expect(session.turns.map((turn) => listsOf(turn).map(({ text }) => text))).toEqual([
+      [list],
+      [list],
+      [list],
+      [list],
+    ]);
+    expectPrefixes(session.turns);
+    expect(await legacyPaths(session.home)).toEqual(["cache"]);
   }
 );
 
 test.skipIf(skipped || mainEntry === undefined)(
-  "(t3) two builds, the cache taken away by an injected fault: this build's own read answers, the Send left out and every other item kept",
+  "(t3) two builds, the cache taken away by an injected fault: this build's own read answers, the Send left out and every other item kept, on each request until the take",
   async () => {
     const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, true);
     const kept = [answer("ask_t3", "Keep this answer.", 2), commentOn("Keep this comment.", 3)];
     const builds = await twoBuilds("none");
     const session = await runSession(
       binary(),
-      [
-        { route: { kind: "list", items: [sendTo(marker, 1, true), ...kept] } },
-        { prompt: "First question." },
-      ],
+      [{ route: { kind: "list", items: [send, ...kept] } }, ...untilTaken(send)],
       { entries: builds.entries, env: builds.env }
     );
-    const [first, ...rest] = session.turns;
-    if (first === undefined) throw new Error("no turn 1");
-    expect(rest).toEqual([]);
     await expectMainListHeld(session.sessions, marker);
     expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "removed" });
-    // The build of main's read, then this build's own, both before the request.
-    expect(session.answers).toHaveLength(2);
+    // The build of main's read, then this build's own, both before the first request.
+    const [first] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
     expect((session.answers[1] as Seen).index).toBeLessThan(first.index);
-    expect(listOf(first)).toBe(sentList(renderSessionAnswers(kept, { now: Date.now() }).text));
-    expect(await logged(session.home, LEGACY_FROM_READ)).toHaveLength(1);
-    expect(await logged(session.home, LEGACY_FROM_CACHE)).toEqual([]);
+    const now = Date.now();
+    const untaken = sentList(renderSessionAnswers(kept, { now }).text);
+    const taken = sentList(renderSessionAnswers([send, ...kept], { now }).text);
+    expectTwoBuildRequests(session.turns, marker, [
+      [untaken],
+      [untaken],
+      [untaken],
+      [untaken, taken],
+    ]);
+    expect(await legacyPaths(session.home)).toEqual(["read", "cache"]);
   }
 );
 
 test.skipIf(skipped || mainEntry === undefined)(
-  "(t4) two builds, a stale cache put in place by an injected fault and this build's read failing: the rule acts on the stale cache's items by id, the Send left out",
+  "(t4) two builds, a stale cache put in place by an injected fault and this build's read failing: the rule acts on the stale cache's items by id, the Send left out, on each request until the take",
   async () => {
     const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
     const send = sendTo(marker, 1, true);
@@ -1893,35 +1988,36 @@ test.skipIf(skipped || mainEntry === undefined)(
       items: [send, answered, staleComment],
     };
     const builds = await twoBuilds(stale);
+    const listed = { kind: "list", items: [send, answered, current] } as const;
     const session = await runSession(
       binary(),
       [
-        {
-          route: {
-            kind: "each",
-            routes: [
-              { kind: "list", items: [send, answered, current] },
-              { kind: "error", status: 503 },
-            ],
-          },
-        },
-        { prompt: "First question." },
+        // Main's read answers, and every read after it fails, until the route answers again
+        // before the take.
+        { route: { kind: "each", routes: [listed, { kind: "error", status: 503 }] } },
+        ...untilTaken(send, listed),
       ],
       { entries: builds.entries, env: builds.env }
     );
-    const [first, ...rest] = session.turns;
-    if (first === undefined) throw new Error("no turn 1");
-    expect(rest).toEqual([]);
     await expectMainListHeld(session.sessions, marker);
     expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "replaced" });
-    const list = listOf(first);
-    const cached = cachedOf(list);
+    const [first] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    const cached = cachedOf(listsOf(first)[0]?.text ?? "");
     expect(cached.readAt).toBe(stale.read_at);
-    expect(list).toBe(
-      sentList(renderSessionAnswers([answered, staleComment], { now: Date.now(), cached }).text)
+    const now = Date.now();
+    const staleList = sentList(
+      renderSessionAnswers([answered, staleComment], { now, cached }).text
     );
-    expect(list).not.toContain(marker);
-    expect(await logged(session.home, LEGACY_FROM_READ)).toHaveLength(1);
+    const untaken = sentList(renderSessionAnswers([answered, current], { now }).text);
+    const taken = sentList(renderSessionAnswers([send, answered, current], { now }).text);
+    expectTwoBuildRequests(session.turns, marker, [
+      [staleList],
+      [staleList],
+      [staleList, untaken],
+      [staleList, untaken, taken],
+    ]);
+    expect(await legacyPaths(session.home)).toEqual(["read", "cache", "cache", "cache"]);
     expect(await logged(session.home, LEGACY_OMITTED)).toEqual([]);
   }
 );
@@ -1930,34 +2026,36 @@ test.skipIf(skipped || mainEntry === undefined)(
   "(t5) two builds, the cache taken away by an injected fault and this build's read failing: the request carries the failure line, not main's list, and the session is told once",
   async () => {
     const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, true);
+    const kept = answer("ask_t5", "Keep this answer.", 2);
+    const listed = { kind: "list", items: [send, kept] } as const;
     const builds = await twoBuilds("none");
     const session = await runSession(
       binary(),
       [
-        {
-          route: {
-            kind: "each",
-            routes: [
-              {
-                kind: "list",
-                items: [sendTo(marker, 1, true), answer("ask_t5", "Keep this answer.", 2)],
-              },
-              { kind: "error", status: 503 },
-            ],
-          },
-        },
-        { prompt: "First question." },
+        // Main's read answers, and every read after it fails, until the route answers again
+        // before the take.
+        { route: { kind: "each", routes: [listed, { kind: "error", status: 503 }] } },
+        ...untilTaken(send, listed),
       ],
       { entries: builds.entries, env: builds.env }
     );
-    const [first, ...rest] = session.turns;
-    if (first === undefined) throw new Error("no turn 1");
-    expect(rest).toEqual([]);
     await expectMainListHeld(session.sessions, marker);
     expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "removed" });
-    expect(listOf(first)).toStartWith(FAILURE_MARKER);
-    expect(JSON.stringify(messagesOf(first))).not.toContain(marker);
-    expect(await logged(session.home, LEGACY_FROM_READ)).toHaveLength(1);
+    const [first] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    const failure = listsOf(first)[0]?.text ?? "";
+    expect(failure).toStartWith(FAILURE_MARKER);
+    const now = Date.now();
+    const untaken = sentList(renderSessionAnswers([kept], { now }).text);
+    const taken = sentList(renderSessionAnswers([send, kept], { now }).text);
+    expectTwoBuildRequests(session.turns, marker, [
+      [failure],
+      [failure],
+      [failure, untaken],
+      [failure, untaken, taken],
+    ]);
+    expect(await legacyPaths(session.home)).toEqual(["read", "cache", "cache"]);
     expect(await logged(session.home, LEGACY_OMITTED)).toHaveLength(1);
   }
 );

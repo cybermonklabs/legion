@@ -483,11 +483,17 @@ test("a comment deleted, or edited, appends a list showing it so with the senten
     expect(placed?.slice(opened.length)).toEqual([listOf(COMMENTED)]);
     // The entry recorded for it holds the read's words, which the next read is compared with.
     expect(recordedFor(session)).toStrictEqual([
-      { after: "user@1", blocks: [COMMENTED, REPLACES], words: sessionAnswersWords([COMMENT]) },
+      {
+        after: "user@1",
+        blocks: [COMMENTED, REPLACES],
+        words: sessionAnswersWords([COMMENT]),
+        taken_rule: true,
+      },
       {
         after: "toolResult@6#call-2",
         blocks: [shown, REPLACES],
         words: sessionAnswersWords([changed]),
+        taken_rule: true,
       },
     ]);
   }
@@ -595,6 +601,7 @@ test('retracting the last item appends the "no item" list, and a later read with
     after: "toolResult@3#call-1",
     blocks: [NO_ITEM, REPLACES],
     words: [],
+    taken_rule: true,
   });
   expect(
     await withSessionAnswers([...turn, grepCall, grepResult], requestOf(read, noBranch, session))
@@ -684,7 +691,7 @@ test("a read with text while the session compacts goes after the last message an
     later,
   ]);
   expect(recordedFor(session)).toStrictEqual([
-    { after: "user@1", blocks: [LIST, REPLACES], words: carry(LIST)?.words },
+    { after: "user@1", blocks: [LIST, REPLACES], words: carry(LIST)?.words, taken_rule: true },
   ]);
   const tools = [...turn, grepCall, grepResult];
   expect(await withSessionAnswers([...tools], requestOf(read, noBranch, session))).toEqual([
@@ -1014,8 +1021,13 @@ test("the entry recorded names the request's last message and holds the blocks s
       after: "toolResult@3#call-1",
       blocks: [LIST, REPLACES],
       words: carry(LIST)?.words,
+      taken_rule: true,
     },
-    { after: "toolResult@6#call-2", blocks: [sessionAnswersFailureLine("database is down")] },
+    {
+      after: "toolResult@6#call-2",
+      blocks: [sessionAnswersFailureLine("database is down")],
+      taken_rule: true,
+    },
   ]);
 });
 
@@ -1059,8 +1071,13 @@ test("two overlapping requests on one shared read: the next request carries the 
   );
   keepsSent(carried, after);
   expect(recordedFor(session)).toStrictEqual([
-    { after: "user@1", blocks: [LIST, REPLACES], words: carry(LIST)?.words },
-    { after: "toolResult@3#call-1", blocks: [LATER, REPLACES], words: carry(LATER)?.words },
+    { after: "user@1", blocks: [LIST, REPLACES], words: carry(LIST)?.words, taken_rule: true },
+    {
+      after: "toolResult@3#call-1",
+      blocks: [LATER, REPLACES],
+      words: carry(LATER)?.words,
+      taken_rule: true,
+    },
   ]);
 });
 
@@ -1095,8 +1112,13 @@ test("two overlapping requests whose reads settle out of order: the earlier requ
   );
   keepsSent(carried, after);
   expect(recordedFor(session)).toStrictEqual([
-    { after: "user@1", blocks: [LIST, REPLACES], words: carry(LIST)?.words },
-    { after: "toolResult@3#call-1", blocks: [LATER, REPLACES], words: carry(LATER)?.words },
+    { after: "user@1", blocks: [LIST, REPLACES], words: carry(LIST)?.words, taken_rule: true },
+    {
+      after: "toolResult@3#call-1",
+      blocks: [LATER, REPLACES],
+      words: carry(LATER)?.words,
+      taken_rule: true,
+    },
   ]);
   expect(carried).toEqual([skill, ask, list, readCall, readResult, later, grepCall]);
 });
@@ -1182,7 +1204,9 @@ test("a request an older copy already gave the list gets no second one and no re
       requestOf(read, noBranch, session)
     )
   ).toEqual([skill, ask, list, readCall, readResult]);
-  expect(recordedFor(session)).toStrictEqual([{ after: "user@1", blocks: [LIST, REPLACES] }]);
+  expect(recordedFor(session)).toStrictEqual([
+    { after: "user@1", blocks: [LIST, REPLACES], taken_rule: true },
+  ]);
   const failure = sent(sessionAnswersFailureLine("database is down"));
   expect(await withSessionAnswers([ask, failure], requestOf(read, noBranch))).toEqual([
     ask,
@@ -2316,26 +2340,134 @@ test("an older copy's v1 decided marker does not bypass take filtering", async (
   expect(result !== undefined && older.has(result)).toBe(true);
 });
 
-test("a main-first handler's interleaved recorded lists are rebuilt once with take filtering; ordinary quoted lists remain conversation", async () => {
-  const earlier = answeredWith(waitingSend, threadComment);
-  const text = listText(waitingSend, threadComment);
-  const recorded = answersSentEntry(
+// Main's build of this extension, loaded before this one, records every list it places
+// (`envoy-answers-sent`, with no `taken_rule`) and rebuilds every record of the session on each
+// request, this copy's included. This copy takes off every answers message an earlier handler
+// placed, rebuilds only the records it wrote itself, and appends its own read by the one rule, so
+// a request carries what this copy alone would carry.
+
+/** Main's record of the list it placed after `after`, its read holding `waitingSend` untaken:
+ *  the entry `pi.appendEntry` writes for it, named `id`. */
+function mainRecord(after: unknown, id: string): unknown {
+  const read = answeredWith(waitingSend, threadComment);
+  return answersSentEntry(
     {
-      after: messageKey(ask),
-      blocks: [text, REPLACES],
-      words: earlier.words,
-      snapshot: earlier.snapshot,
+      after: messageKey(after),
+      blocks: [listText(waitingSend, threadComment), REPLACES],
+      words: read.words,
+      snapshot: read.snapshot,
     },
-    "a-main-first"
+    id
   );
+}
+
+test("a main-first handler's rebuild of its own record is taken off and not rebuilt; ordinary quoted lists remain conversation", async () => {
+  const text = listText(waitingSend, threadComment);
   const quoted = { ...sent(text), timestamp: 3 };
   const result = await withSessionAnswers([skill, ask, listOf(text), quoted, reply], {
     ...requestOf(
       async () => answeredWith(waitingSend, threadComment),
-      branchOf(ask, recorded, quoted, reply)
+      branchOf(ask, mainRecord(ask, "a-main-first"), quoted, reply)
     ),
     takes: () => NO_TAKES,
   });
+  expect(result).toEqual([skill, ask, quoted, reply, listOf(listText(threadComment))]);
+});
+
+test("a list main placed last, with its record in the branch, gives way to this copy's list on the first request, main's rebuilds and its list again on the next, and this copy's list after the take", async () => {
+  const session = {};
+  const paths: string[] = [];
+  const text = listText(waitingSend, threadComment);
   const safe = listOf(listText(threadComment));
-  expect(result).toEqual([skill, ask, safe, quoted, reply, safe]);
+  const request = (takes: SessionTakes, ...entries: unknown[]) => ({
+    ...requestOf(
+      async () => answeredWith(waitingSend, threadComment),
+      branchOf(ask, mainRecord(ask, "a-main-1"), ...entries),
+      session
+    ),
+    takes: () => takes,
+    legacySnapshot: async () => answeredWith(waitingSend, threadComment).snapshot,
+    legacyFallback: (source: "cache" | "read") => paths.push(source),
+  });
+  // The first request: main's list, the Send untaken in it, ends the request.
+  const first = await withSessionAnswers([skill, ask, listOf(text)], request(NO_TAKES));
+  expect(first).toEqual([skill, ask, safe]);
+  expect(recordedFor(session)).toMatchObject([
+    { after: messageKey(ask), blocks: [listText(threadComment), REPLACES], taken_rule: true },
+  ]);
+  // The next request: main rebuilt its record and this copy's after `ask`, and, the newest record
+  // lacking the Send its read holds, placed its list again after the last message and recorded it.
+  const again = mainRecord(readResult, "a-main-2");
+  const second = await withSessionAnswers(
+    [skill, ask, listOf(text), safe, readCall, readResult, listOf(text)],
+    request(NO_TAKES, readCall, readResult, again)
+  );
+  expect(second).toEqual([skill, ask, safe, readCall, readResult]);
+  expect(recordedFor(session)).toHaveLength(1);
+  // Once the session has taken the Send, main's newest record holds what its read gives, so main
+  // appends nothing, and this copy's read shows the Send its own newest list lacks.
+  const third = await withSessionAnswers(
+    [skill, ask, listOf(text), safe, readCall, readResult, listOf(text), grepCall, grepResult],
+    request(takesOf(waitingSend.id), readCall, readResult, again, grepCall, grepResult)
+  );
+  expect(third).toEqual([
+    skill,
+    ask,
+    safe,
+    readCall,
+    readResult,
+    grepCall,
+    grepResult,
+    listOf(text),
+  ]);
+  expect(paths).toEqual(["cache", "cache"]);
+});
+
+test("a list main placed last that no cache rebuilds, with this copy's read failing and nothing cached, gives way to the failure line on every request, and the session is told once", async () => {
+  const session = {};
+  const omitted: string[] = [];
+  const reason = "Dispatch did not answer within 800 ms";
+  const failure = sent(sessionAnswersFailureLine(reason));
+  const text = listText(waitingSend, threadComment);
+  const request = (...entries: unknown[]) => ({
+    ...requestOf(
+      async () => failedRead(reason),
+      branchOf(ask, mainRecord(ask, "a-main-1"), ...entries),
+      session
+    ),
+    takes: () => NO_TAKES,
+    legacySnapshot: async () => undefined,
+    legacyOmitted: (cause: "stop" | "untaken") => omitted.push(cause),
+  });
+  expect(await withSessionAnswers([skill, ask, listOf(text)], request())).toEqual([
+    skill,
+    ask,
+    failure,
+  ]);
+  // The next request: main rebuilt its record and this copy's failure line after `ask`.
+  expect(
+    await withSessionAnswers(
+      [skill, ask, listOf(text), failure, readCall, readResult],
+      request(readCall, readResult)
+    )
+  ).toEqual([skill, ask, failure, readCall, readResult]);
+  expect(omitted).toEqual(["untaken"]);
+});
+
+test("main's rebuild of its own record, taken off on a request this copy's failing read has nothing cached for, leaves the failure line and tells the session once", async () => {
+  const omitted: string[] = [];
+  const reason = "Dispatch did not answer within 800 ms";
+  const text = listText(waitingSend, threadComment);
+  const request = () => ({
+    ...requestOf(
+      async () => failedRead(reason),
+      branchOf(ask, mainRecord(ask, "a-main-1"), readCall, readResult)
+    ),
+    takes: () => NO_TAKES,
+    legacyOmitted: (cause: "stop" | "untaken") => omitted.push(cause),
+  });
+  expect(
+    await withSessionAnswers([skill, ask, listOf(text), readCall, readResult], request())
+  ).toEqual([skill, ask, readCall, readResult, sent(sessionAnswersFailureLine(reason))]);
+  expect(omitted).toEqual(["untaken"]);
 });

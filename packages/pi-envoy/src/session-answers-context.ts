@@ -324,6 +324,20 @@ export interface AnswersSent {
   readonly words?: readonly string[];
   /** Structured source for selective Stop withdrawal. Absent in records from older builds. */
   readonly snapshot?: SessionAnswersSnapshot;
+  /** Set on every record a copy that applies the take rule writes, and absent on an older copy's,
+   *  which reads the record as any other and rebuilds its bytes. A request in which an older copy
+   *  placed answers messages rebuilds only these (`ownRecords`). */
+  readonly taken_rule?: true;
+}
+
+/** `entries` without the answers messages sent (`ANSWERS_SENT_ENTRY`) that a copy applying the
+ *  take rule did not record (`AnswersSent.taken_rule`): the branch as this copy would hold it had
+ *  no older copy run beside it. */
+function ownRecords(entries: readonly unknown[]): unknown[] {
+  return entries.filter((entry) => {
+    const [sent] = customEntries([entry], ANSWERS_SENT_ENTRY);
+    return sent === undefined || (isAnswersSent(sent) && sent.taken_rule === true);
+  });
 }
 
 /** The sentence every list a request appends carries as its second text block, the "no item"
@@ -909,8 +923,10 @@ function addedBlocks(
  * own read with it; the request carries it whether or not the write happened. The read's failure
  * episode is told whether a message is appended (`tellFailure`). Undefined when the request
  * carries no answers message at all. A legacy answers message that cannot be rebuilt safely is
- * left out (`rebuilt`), told once per session (`request.legacyOmitted`), and a read with no text
- * then appends the failure line naming why.
+ * left out (`rebuilt`), and so is an older copy's list this request dropped with no structured
+ * read to stand in for it (`omittedLegacy`, its cause: a Stop withdrawal, or else a targeted
+ * message the list may show untaken): each is told once per session (`request.legacyOmitted`),
+ * and a read with no text then appends the failure line naming why.
  */
 function withAnswersSent(
   messages: readonly unknown[],
@@ -919,11 +935,11 @@ function withAnswersSent(
   request: SessionAnswersRequest,
   withdrawn: ReadonlySet<string>,
   gate: TakeGate,
-  omittedLegacy = false
+  omittedLegacy?: "stop" | "untaken"
 ): unknown[] | undefined {
   const sent = rebuilt(messages, entries, withdrawn, carried, gate);
-  const omitted = omittedLegacy || sent?.omittedLegacy === true;
-  const omittedUntaken = sent?.omittedUntaken === true;
+  const omitted = omittedLegacy === "stop" || sent?.omittedLegacy === true;
+  const omittedUntaken = omittedLegacy === "untaken" || sent?.omittedUntaken === true;
   if (omitted || omittedUntaken) {
     const warned = legacyNotices.get(request.session) ?? new Set<string>();
     legacyNotices.set(request.session, warned);
@@ -952,6 +968,7 @@ function withAnswersSent(
     blocks: added,
     ...(words === undefined ? {} : { words }),
     ...(current?.snapshot === undefined ? {} : { snapshot: current.snapshot }),
+    taken_rule: true,
   });
   return [...(sent?.messages ?? messages), userTextMessage(...added)];
 }
@@ -965,19 +982,26 @@ function withAnswersSent(
  *  without the people's targeted messages the session has not taken or the request carries as
  *  new input (`takenOnly`, `takenSent`); an answers message sent before that shows neither keeps
  *  its bytes. A result is added to `decided`, so no other copy of this extension decides the
- *  request again. */
+ *  request again. With `alongOlder`, or where the request holds answers messages an earlier
+ *  handler placed at their records' anchors (`withoutPlacedLists`), an older copy runs beside this
+ *  one: every answers message it placed is taken off, and the request rebuilds and compares with
+ *  only the records this copy wrote (`ownRecords`), so it sends what this copy alone would send.
+ *  The older copy's own records hold the people's targeted messages its reads gave, and its list
+ *  after one of this copy's differs only by them, so neither is rebuilt. */
 function decide(
   messages: readonly unknown[],
   entries: () => readonly unknown[],
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
   compacting: boolean,
-  omittedLegacy = false
+  omittedLegacy = false,
+  alongOlder = false
 ): unknown[] | undefined {
-  const branch = entries();
-  const stripped = withoutPlacedLists(messages, branch);
+  const all = entries();
+  const stripped = withoutPlacedLists(messages, all);
   const conversation = stripped ?? messages;
-  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? branch);
+  const branch = alongOlder || stripped !== undefined ? ownRecords(all) : all;
+  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? all);
   let current = carried;
   if (
     withdrawn.size > 0 &&
@@ -1003,7 +1027,7 @@ function decide(
         request,
         withdrawn,
         gate,
-        omittedLegacy && withdrawn.size > 0
+        omittedLegacy ? (withdrawn.size > 0 ? "stop" : "untaken") : undefined
       );
   const output = result ?? stripped;
   if (output !== undefined) markDecided(output);
@@ -1172,11 +1196,24 @@ export function withSessionAnswers(
   return withAnswersContext(messages, request, false);
 }
 
-/** The common request path, including an unsafe rendered list removed from an older copy. */
+/** Whether `entries` record an answers message an older copy sent (no `taken_rule`) right after a
+ *  message `messages` holds: one that copy rebuilds there on every request, and this one takes
+ *  off without rebuilding (`decide`). */
+function holdsOlderRecord(messages: readonly unknown[], entries: readonly unknown[]): boolean {
+  const keys = new Set(messages.map(messageKey));
+  return customEntries(entries, ANSWERS_SENT_ENTRY).some(
+    (sent) => isAnswersSent(sent) && sent.taken_rule !== true && keys.has(sent.after)
+  );
+}
+
+/** The common request path, including an unsafe rendered list removed from an older copy. With
+ *  `alongOlder`, an older copy placed answers messages in this request, which are taken off
+ *  (`decide`). */
 async function withAnswersContext(
   messages: readonly unknown[],
   request: SessionAnswersRequest,
-  unsafeLegacy: boolean
+  unsafeLegacy: boolean,
+  alongOlder = false
 ): Promise<unknown[] | undefined> {
   if (decided.has(messages)) return undefined;
   markDecided(messages);
@@ -1190,7 +1227,10 @@ async function withAnswersContext(
   const entries = request.branch() ?? [];
   const stripped = withoutPlacedLists(messages, entries);
   if (stripped !== undefined) {
-    return (await withAnswersContext(stripped, request, unsafeLegacy)) ?? stripped;
+    // A list the older copy rebuilt from a record of its own goes with no list of this copy's in
+    // its place, so a read with no structured source tells the session (`legacyOmitted`).
+    const theirs = holdsOlderRecord(stripped, entries);
+    return (await withAnswersContext(stripped, request, unsafeLegacy || theirs, true)) ?? stripped;
   }
   const position = branchPosition(messages, entries);
   const previous = conversions.get(request.session);
@@ -1213,7 +1253,15 @@ async function withAnswersContext(
     return undefined;
   }
   const earlier = deciding.get(request.session);
-  const decision = decidedInTurn(messages, entries, earlier, previous, request, unsafeLegacy);
+  const decision = decidedInTurn(
+    messages,
+    entries,
+    earlier,
+    previous,
+    request,
+    unsafeLegacy,
+    alongOlder
+  );
   deciding.set(
     request.session,
     decision.then(
@@ -1240,7 +1288,8 @@ async function decidedInTurn(
   earlier: Promise<void> | undefined,
   previous: Conversion | undefined,
   request: SessionAnswersRequest,
-  unsafeLegacy: boolean
+  unsafeLegacy: boolean,
+  alongOlder: boolean
 ): Promise<unknown[] | undefined> {
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
@@ -1251,7 +1300,8 @@ async function decidedInTurn(
     read.value,
     request,
     compacting,
-    unsafeLegacy && !hasStructuredSource(read.value)
+    unsafeLegacy && !hasStructuredSource(read.value),
+    alongOlder
   );
 }
 
@@ -1260,7 +1310,10 @@ async function decidedInTurn(
  * reproduce the entire rendered list before its identities can be filtered. A cache without any
  * targeted metadata retains main's legacy text/comparison behavior. With no matching cache, use
  * the ordinary ordered read and its existing deadline; this mixed-version case is the only
- * extra network-read path. The host logs which recovery ran.
+ * extra network-read path. The host logs which recovery ran. On every path the request is then
+ * decided as one an older copy placed answers messages in (`decide`'s `alongOlder`): the older
+ * copy's list, and every list it rebuilt from its own records, is taken off, and the request
+ * carries this copy's records and its read as this copy alone would send them.
  *
  * Older callers without a cache reader keep the existing Stop re-read path. A failure line
  * names no message and needs no recovery. Its reason and failure-episode behavior remain the
@@ -1289,13 +1342,13 @@ async function placedLegacy(
     }
     request.legacyFallback?.(snapshot === undefined ? "read" : "cache");
     if (snapshot === undefined) {
-      return (await withAnswersContext(clean, request, true)) ?? clean;
+      return (await withAnswersContext(clean, request, true, true)) ?? clean;
     }
   } else if (
     withdrawn.size > 0 ||
     newInputMessages(clean, request.takes?.() ?? NO_TAKES).size > 0
   ) {
-    return (await withAnswersContext(clean, request, unsafeLegacy || isList(text))) ?? clean;
+    return (await withAnswersContext(clean, request, unsafeLegacy || isList(text), true)) ?? clean;
   }
   const recorded = conversions.get(request.session);
   const compacting = (typeof recorded === "object" && recorded.afterCut) || request.compacting();
@@ -1311,5 +1364,5 @@ async function placedLegacy(
       ? { snapshot, ...sessionAnswersWindow(snapshot.items, snapshot.options.now) }
       : {}),
   };
-  return decide(clean, () => request.branch() ?? [], carried, request, compacting);
+  return decide(clean, () => request.branch() ?? [], carried, request, compacting, false, true);
 }
