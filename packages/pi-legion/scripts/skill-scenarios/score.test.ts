@@ -33,9 +33,9 @@ import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 // timed out against Bun's 5 s. pushWork, a small git repository, stays under tmpdir().
 // The transcripts below record bash commands that name paths under it as an agent writes them,
 // unquoted (`cat <run>/home/skills/dispatch/SKILL.md`), and score.ts finds each skill read in that
-// text, so the directory's path holds no blank, `'`, `?` or `\`: where the memory root is tmpdir()
-// and holds one, the work directory is under its closest ancestor that holds none, else this
-// package's .cache/test-tmp (test-paths.ts).
+// text, so the directory's path holds no blank, `'` or `?`: where the memory root is tmpdir() and
+// holds one, the work directory is under its closest ancestor that holds none, else this package's
+// .cache/test-tmp (test-paths.ts).
 const memory = memoryRoot();
 const work = temporaryDirectory("skill-scenarios-score", {
   real: true,
