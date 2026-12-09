@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -86,13 +87,16 @@ func buildLegion(t *testing.T) string {
 }
 
 // compileLegion builds this checkout's ./cmd/legion into binary and answers how long the build
-// ran. It builds with the caches of the process's own homes (goHomes), whatever homes the test
-// that called buildLegion has set since.
+// ran. It builds from the checkout's daemon module (testcheckout), not from the test's working
+// directory: under Bazel that directory is in the runfiles tree, where go finds no module that
+// holds ./cmd/legion. It builds with the caches of the process's own homes (goHomes), whatever
+// homes the test that called buildLegion has set since.
 func compileLegion(binary string) (time.Duration, error) {
-	module, err := filepath.Abs(filepath.Join("..", ".."))
+	pkg, err := testcheckout.Find()
 	if err != nil {
 		return 0, err
 	}
+	module := filepath.Join(pkg, "..", "..")
 	started := time.Now()
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = module
