@@ -50,6 +50,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Image is the NATS server image the daemon's NATS tests use: ghcr.io/cybermonklabs/legion/ci, the
@@ -63,7 +65,7 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b518
 const SkippingImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
 // readinessTimeout bounds the wait for the JetStream API once the container runs. The container
-// start is not bounded by it: how long Docker takes to create a container is the daemon's load.
+// start is not bounded by it: Docker's create follows the caller's test deadline instead.
 const readinessTimeout = 30 * time.Second
 
 // externalURLEnv and externalMonitorEnv name a running NATS server for URL to serve in place of a
@@ -357,7 +359,7 @@ func take(t testing.TB) *server {
 		if len(started)+starting < capacity() {
 			starting++
 			poolMu.Unlock()
-			made, err := newServer()
+			made, err := newServer(testwait.Context(t))
 			poolMu.Lock()
 			starting--
 			if err != nil {
@@ -421,7 +423,7 @@ func capacity() int {
 
 // newServer is a server for the pool: the external one when LEGION_TEST_NATS_URL and
 // LEGION_TEST_NATS_MONITOR_URL name it, and otherwise a container of Image (start).
-func newServer() (*server, error) {
+func newServer(ctx context.Context) (*server, error) {
 	url, monitoring, err := external()
 	if err != nil {
 		return nil, err
@@ -429,7 +431,7 @@ func newServer() (*server, error) {
 	if url != "" {
 		return &server{url: url, monitor: monitoring}, nil
 	}
-	container, err := start(Image, startOptions{})
+	container, err := start(ctx, Image, startOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -713,7 +715,7 @@ func StartNkeyAuthorizedUsers(t testing.TB, image string, users ...NkeyUser) (*C
 		entries = append(entries, entry+" }")
 	}
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", strings.Join(entries, ", "))
-	container, err := start(image, startOptions{config: config})
+	container, err := start(testwait.Context(t), image, startOptions{config: config})
 	if err != nil {
 		t.Fatalf("start nkey-authorized NATS: %v", err)
 	}
@@ -733,7 +735,7 @@ func StartNkeyAuthorizedUsers(t testing.TB, image string, users ...NkeyUser) (*C
 // takes a server of the package's pool through URL.
 func StartImage(t testing.TB, image string) string {
 	t.Helper()
-	container, err := start(image, startOptions{})
+	container, err := start(testwait.Context(t), image, startOptions{})
 	if err != nil {
 		t.Fatalf("start NATS of %s: %v", image, err)
 	}
