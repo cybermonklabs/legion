@@ -279,14 +279,16 @@ func (g *ciResultsRuns) windows(from int) []window {
 }
 
 // afterTheRecentListing is windows, the windows a process's first pass asked the listing of
-// ci-results.yaml for, without the first, which fails the test unless it is the hour before at,
-// the pass's moment: the window of the listing of the runs created in the CIResultsRecentReach
-// before the pass, which a process's first listing makes ahead of its sweep (readRecentRuns), one
-// window where the hour holds at most ciResultsRunsPerWindow runs.
-func afterTheRecentListing(t *testing.T, windows []window, at time.Time) []window {
+// ci-results.yaml for, without the first, which fails the test unless it is the process's recent
+// window as the pass at at opens and ends it: from CIResultsRecentReach and one loop period of r
+// (Reconciler.period, Interval for the harness's Reconciler, whose PassTimeout is zero) before at,
+// to at, the pass's moment (Reconciler.recentSince and recentUntil). A process's first listing
+// makes it ahead of its sweep (readRecentRuns), in one window where it holds at most
+// ciResultsRunsPerWindow runs.
+func afterTheRecentListing(t *testing.T, r *Reconciler, windows []window, at time.Time) []window {
 	t.Helper()
-	if len(windows) == 0 || !windows[0].since.Equal(at.Add(-CIResultsRecentReach)) || !windows[0].until.Equal(at) {
-		t.Fatalf("the process's first pass asked for %v, want the hour before %s first", windows, at)
+	if since := at.Add(-r.period() - CIResultsRecentReach); len(windows) == 0 || !windows[0].since.Equal(since) || !windows[0].until.Equal(at) {
+		t.Fatalf("the process's first pass asked for %v, want the window from %s, CIResultsRecentReach and one loop period before %s, to it first", windows, since, at)
 	}
 	return windows[1:]
 }
@@ -502,7 +504,7 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 
 	h.pass()
 	asked := runs.windows(0)
-	first := afterTheRecentListing(t, asked, start)
+	first := afterTheRecentListing(t, h.reconciler, asked, start)
 	if len(first) < 3 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
 		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
 	}
@@ -620,7 +622,7 @@ func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 		t.Fatalf("the first pass read %d runs and recorded run 8030 %v, want some runs read and 8030 unread", read, found)
 	}
 	asked := runs.windows(0)
-	first := afterTheRecentListing(t, asked, start)
+	first := afterTheRecentListing(t, h.reconciler, asked, start)
 	h.clearLimits()
 
 	advance(Interval)
@@ -659,7 +661,7 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 
 	h.pass()
 	asked := runs.windows(0)
-	first := afterTheRecentListing(t, asked, start)
+	first := afterTheRecentListing(t, h.reconciler, asked, start)
 	if len(first) == 0 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
 		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
 	}
@@ -695,7 +697,7 @@ func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 
 	h.pass()
 	asked := runs.windows(0)
-	first := afterTheRecentListing(t, asked, start)
+	first := afterTheRecentListing(t, h.reconciler, asked, start)
 	if len(first) == 0 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
 		t.Fatalf("the first pass's sweep asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
 	}
@@ -991,9 +993,9 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 			want, from := created, "the run's creation, where the sweep stopped"
 			next := runs.windows(asked)
 			if row.restart {
-				// The restarted process's first listing lists the hour before it first.
+				// The restarted process's first listing lists its recent window first.
 				want, from = now.Add(-CIResultsSweepReach), "CIResultsSweepReach ago: the restarted process's first pass is a sweep"
-				next = afterTheRecentListing(t, next, now)
+				next = afterTheRecentListing(t, h.reconciler, next, now)
 			}
 			if len(next) == 0 || !next[0].since.Equal(want) {
 				t.Errorf("the pass after the attempt completed asked for %v, want windows from %s, %s", next, want, from)

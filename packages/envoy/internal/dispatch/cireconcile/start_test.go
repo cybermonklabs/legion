@@ -101,10 +101,11 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	h.reconciler.Pace = backlogPace
 	h.reconciler.PassTimeout = Interval
 	h.pacedBound()
+	paced := h.bound.Now()
 	// The restarted process's loop first runs a pass one Interval after the restart, as
-	// cmd/dispatch's loop first ticks, on a clock its paced bound moves, so the pass begins its
-	// CI-results runs where the heads' share of its bound ends.
-	h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(harnessStart)) }
+	// cmd/dispatch's loop first ticks, on a clock its paced bound moves from paced on, so the pass
+	// begins its CI-results runs where the heads' share of its bound ends.
+	h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(paced)) }
 
 	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(-time.Hour))
 	h.github.setCheckRuns(gitHubRepository, headSHA,

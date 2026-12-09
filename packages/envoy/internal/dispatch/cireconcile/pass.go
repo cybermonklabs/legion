@@ -196,18 +196,16 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // longest a run can hold a fresh report, resumed from the sweep's own position where a pass cut it
 // short (readRunsOf), whose latest attempt no read is recorded of, at most CIResultsReadsPerPass
 // of them, each read with the reader of CI-results runs (CIResults) under the same bound, pace and
-// limits as the heads. A process's first listing of each workflow of each repository reads the
-// runs created from the CIResultsRecentReach before the process started to its first pass
-// (recentSince, recentUntil) ahead of any sweep's older windows (readRecentRuns), and moves
-// neither a watermark nor a sweep's resume position, so a run created in the hour before the
-// process started is read in its first pass, the listings from the watermark miss no run, the
-// sweep still lists every run of CIResultsSweepReach in later passes, and no pass reads more than
-// CIResultsReadsPerPass runs. A bound pass with a reader of the runs (CIResults) leaves them a
-// share of its bound (CIResultsShare): it stops taking up heads once only that share is left,
-// reads the runs, and takes up the heads it left in what remains, so heads a pass cannot read
-// within its bound, as a new process's first passes hold, never keep the runs from being read. A
-// rate limit ends the heads and the runs alike, and its caller's end and its bound end the pass
-// where it stands. Its counts are on the pass's one line (report).
+// limits as the heads. A process's first listing of each workflow of each repository lists the
+// runs of its recent window (recentSince, recentUntil) ahead of any sweep's older windows
+// (readRecentRuns), and moves neither a watermark nor a sweep's resume position, so the listings
+// from the watermark miss no run, the sweep still lists every run of CIResultsSweepReach in later
+// passes, and no pass reads more than CIResultsReadsPerPass runs. A bound pass with a reader of
+// the runs (CIResults) leaves them a share of its bound (CIResultsShare): it stops taking up heads
+// once only that share is left, reads the runs, and takes up the heads it left in what remains, so
+// heads a pass cannot read within its bound, as a new process's first passes hold, never keep the
+// runs from being read. A rate limit ends the heads and the runs alike, and its caller's end and
+// its bound end the pass where it stands. Its counts are on the pass's one line (report).
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that
@@ -228,7 +226,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.serve(r.clock())
 	// The process's first pass fixes where its recent listings start (recentSince).
 	if r.recentSince.IsZero() {
-		r.recentSince = r.clock().Add(-r.PassTimeout - CIResultsRecentReach)
+		r.recentSince = r.clock().Add(-r.period() - CIResultsRecentReach)
 	}
 	// The context the caller handed this pass, kept before the pass's own bound goes on it. Its
 	// cancellation is the process shutting down, which the row records apart from the bound

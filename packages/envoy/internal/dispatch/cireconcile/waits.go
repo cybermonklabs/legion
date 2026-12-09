@@ -148,14 +148,10 @@ func (r *Reconciler) besideMarks(now time.Time) bool {
 
 // serve records that this process serves the period at now (Pass, before anything can end it). A
 // period goes to one process (Lease), so a pass that comes more than a period and a half after this
-// process's pass before it, the period being the interval the pass's loop runs it on (PassTimeout,
-// else Interval), follows a period another process served, or a restart: servingSince, when this
-// process began to serve each period with no gap, starts again there.
+// process's pass before it (period) follows a period another process served, or a restart:
+// servingSince, when this process began to serve each period with no gap, starts again there.
 func (r *Reconciler) serve(now time.Time) {
-	period := r.PassTimeout
-	if period <= 0 {
-		period = Interval
-	}
+	period := r.period()
 	if r.servedAt.IsZero() || now.Sub(r.servedAt) > period+period/2 {
 		r.servingSince = now
 	}

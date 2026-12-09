@@ -80,11 +80,11 @@
 // sweep from where it stopped. The pass reads each completed run whose latest attempt no read is
 // recorded of with the reader of CI-results runs (delivery.CIResults), at most
 // CIResultsReadsPerPass of them, under the same bound, pace and limits. Ahead of any sweep, a
-// process's first listing of each workflow reads the runs created from the hour before the
-// process started to its first pass (CIResultsRecentReach, readRecentRuns), and moves neither a
-// watermark nor a sweep's position. The heads leave the runs a fifth of the pass's bound
-// (CIResultsShare), and the heads they left are taken up in what the runs leave of it, so heads
-// that outlast a bound never keep the runs from being read.
+// process's first listing of each workflow lists the runs of its recent window
+// (Reconciler.recentSince and recentUntil, readRecentRuns), and moves neither a watermark nor a
+// sweep's position. The heads leave the runs a fifth of the pass's bound (CIResultsShare), and the
+// heads they left are taken up in what the runs leave of it, so heads that outlast a bound never
+// keep the runs from being read.
 //
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
 // before it takes up any, logs what the bucket holds of them, and takes up first the heads with no
@@ -271,18 +271,31 @@ type Reconciler struct {
 	// recent window (recentSince, recentUntil) has finished (readRecentRuns). It is in memory
 	// alone, so a process's first pass sweeps once. Only Pass touches it.
 	ciRuns map[ciRunsKey]ciRunsListing
-	// recentSince and recentUntil are the window of creation times every recent listing of this
-	// process lists, a retry in a later pass included (readRecentRuns). recentSince is
-	// CIResultsRecentReach before one loop period (PassTimeout) before the process's first pass
-	// began, set as that pass begins (Pass): the loop's first tick comes one interval after the
-	// process starts (cmd/dispatch/startup_github_loops.go, duty.TickAfterInterval), so the window
-	// holds every run created in the hour before the start, whatever the heads' share of the first
-	// pass took, and a loop that ticks at start lists a few minutes more, which costs a page or so.
-	// recentUntil is the moment the first pass to reach the recent listings began its CI-results
-	// runs, set then: a run created after it is one this process heard of by its event while it
-	// ran, or one the sweep or the listing from the watermark lists. With both ends fixed, a
-	// listing that keeps failing costs a page a pass and its window never grows. Only Pass touches
-	// them.
+	// recentSince and recentUntil are the window of creation times this process's recent listings
+	// list (readRecentRuns), every one of them, a retry in a later pass included.
+	//
+	// recentSince is CIResultsRecentReach and one loop period (period) before the process's first
+	// leased pass began, the first pass its loop runs (duty.Exclusive), set as that pass begins
+	// (Pass). The loop's first tick comes one period after the loop starts
+	// (cmd/dispatch/startup_github_loops.go, duty.TickAfterInterval), so the window opens about an
+	// hour before the loop started; a loop that ticks at start lists a few minutes more, which
+	// costs a page or so. recentUntil is where the first pass that reaches the recent listings
+	// begins its CI-results runs, once its heads end, set then (readRecentRuns): four fifths into
+	// that pass behind a backlog of heads (CIResultsShare), or in a later pass where the first one
+	// returns early. With both ends fixed, a listing that keeps failing costs a page a pass and
+	// its window never grows.
+	//
+	// The first pass that reaches the recent listings lists the window ahead of the sweep, oldest
+	// first, as far as the runs' share of its bound and CIResultsReadsPerPass allow, and leaves the
+	// rest of it to later passes. A run created before the window opens is the sweep's to list,
+	// and so is one created after it closes that this process did not hear of by its event while
+	// it ran and the listing from the watermark does not list. A run before the window can be a
+	// later attempt of an older run, which keeps that run's creation time, or a scheduled run that
+	// lasted longer than the hour; one created less than an hour before the process itself
+	// started but more than an hour before its loop started, the boot coming between the two;
+	// and, where the lease came to this process after others served its first periods, whose
+	// ticks duty.Exclusive skipped, so that its first pass came many periods after the start, any
+	// run of the hour before it started. Only Pass touches them.
 	recentSince, recentUntil time.Time
 	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
 	// Only Verify touches it.
@@ -383,4 +396,13 @@ func (r *Reconciler) deadlineClock() clock.Clock {
 		return r.passClock
 	}
 	return clock.Real()
+}
+
+// period is the period of the loop the pass runs in, the interval it runs the pass on:
+// PassTimeout, which its caller sets to that interval (cmd/dispatch), else Interval.
+func (r *Reconciler) period() time.Duration {
+	if r.PassTimeout > 0 {
+		return r.PassTimeout
+	}
+	return Interval
 }
