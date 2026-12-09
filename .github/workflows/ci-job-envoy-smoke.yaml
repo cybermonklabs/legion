@@ -70,6 +70,23 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-smoke-{0}-{1}-', runner.os, runner.arch) }}
+      - name: 'Make and print the diagnostic temporary root'
+        run: |
+          root='/var/tmp/b['
+          mkdir -p "$root"
+          printf 'TMPDIR=%q\n' "$root"
+          printf 'TMPDIR bytes:'
+          printf '%s' "$root" | od -An -tx1
+          TMPDIR="$root" go env -json GOTMPDIR GOCACHE GOMODCACHE
+          TMPDIR="$root" python3 - <<'PY'
+          import os
+          import tempfile
+          root = os.environ["TMPDIR"]
+          with tempfile.NamedTemporaryFile(prefix="g2-root-probe-") as probe:
+              if os.path.dirname(probe.name) != root:
+                  raise SystemExit(f"temporary file escaped TMPDIR: {probe.name!r}")
+              print(f"tempfile probe={probe.name!r}")
+          PY
       # Every image the build or the test starts (testnats.HubImage and the smoke image's base
       # images) is pulled first, for the reason .github/actions/pull-test-images gives. Every
       # FROM of docker/Dockerfile names a digest and no ARG, so the substitution below expands
@@ -190,6 +207,7 @@ jobs:
         working-directory: packages/envoy/infra
         env:
           ENVOY_INFRA_DOCKER_PLUGIN: ${{ steps.docker-plugin.outputs.tarball }}
+          TMPDIR: '/var/tmp/b['
       - name: Report what the live tests ran on
         if: always()
         run: .github/scripts/disk_watch.py report --state "$RUNNER_TEMP/disk-watch.json"

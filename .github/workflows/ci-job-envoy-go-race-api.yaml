@@ -97,6 +97,23 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      - name: 'Make and print the diagnostic temporary root'
+        run: |
+          root='/var/tmp/b['
+          mkdir -p "$root"
+          printf 'TMPDIR=%q\n' "$root"
+          printf 'TMPDIR bytes:'
+          printf '%s' "$root" | od -An -tx1
+          TMPDIR="$root" go env -json GOTMPDIR GOCACHE GOMODCACHE
+          TMPDIR="$root" python3 - <<'PY'
+          import os
+          import tempfile
+          root = os.environ["TMPDIR"]
+          with tempfile.NamedTemporaryFile(prefix="g2-root-probe-") as probe:
+              if os.path.dirname(probe.name) != root:
+                  raise SystemExit(f"temporary file escaped TMPDIR: {probe.name!r}")
+              print(f"tempfile probe={probe.name!r}")
+          PY
       # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
       # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and fails without it.
       - uses: ./.github/actions/setup-bun
@@ -188,6 +205,8 @@ jobs:
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-api ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m
         working-directory: packages/envoy
+        env:
+          TMPDIR: '/var/tmp/b['
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to

@@ -97,6 +97,23 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      - name: 'Make and print the diagnostic temporary root'
+        run: |
+          root='/var/tmp/b['
+          mkdir -p "$root"
+          printf 'TMPDIR=%q\n' "$root"
+          printf 'TMPDIR bytes:'
+          printf '%s' "$root" | od -An -tx1
+          TMPDIR="$root" go env -json GOTMPDIR GOCACHE GOMODCACHE
+          TMPDIR="$root" python3 - <<'PY'
+          import os
+          import tempfile
+          root = os.environ["TMPDIR"]
+          with tempfile.NamedTemporaryFile(prefix="g2-root-probe-") as probe:
+              if os.path.dirname(probe.name) != root:
+                  raise SystemExit(f"temporary file escaped TMPDIR: {probe.name!r}")
+              print(f"tempfile probe={probe.name!r}")
+          PY
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -145,6 +162,8 @@ jobs:
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
         working-directory: packages/envoy
+        env:
+          TMPDIR: '/var/tmp/b['
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
