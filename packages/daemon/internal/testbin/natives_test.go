@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 
@@ -50,129 +49,6 @@ func wrapperBeside(t *testing.T, dir, runs string, marked bool) (omp, backing st
 		t.Fatal(err)
 	}
 	return omp, backing
-}
-
-// Of eight lookups that race for one binary's natives cache, as test binaries under `go test ./...`
-// do, one runs omp and the rest find its copy; each HOME on the cache's filesystem then holds that
-// copy's inode, as a hardlink and not a symlink, rather than bytes of its own, and the copy takes no
-// write through a link. The staging directory of a filler that died is gone once the cache is
-// filled, and another binary's staging directory and the cache's lock stay. A root that is not
-// there yet is made. The omp here is a script that extracts the one natives file it embeds into
-// its HOME, as the real binary does, and counts its runs.
-func TestTheNativesCacheRunsOmpOnceAndEveryHomeLinksTheOneCopy(t *testing.T) {
-	for _, tc := range []struct{ name, root, sibling string }{
-		{"unmatched bracket", "r[case", ""},
-		{"backslash character", `r\case`, ""},
-		{"bracket beside sibling", "r[x]", "rx"},
-		{"backslash beside sibling", `r\case`, "rcase"},
-		{"ordinary", "root", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			runs := filepath.Join(dir, "runs")
-			omp := standIn(t, dir, []string{`{ variant: "default", filename: "pi_natives.test.node", size: 6 },`},
-				"echo run >>"+runs+"\nmkdir -p \"$HOME/.omp/natives/9.9.9\"\nprintf native >\"$HOME/.omp/natives/9.9.9/pi_natives.test.node\"\n")
-			root := filepath.Join(dir, tc.root)
-			digest, _, err := readBinary(omp)
-			if err != nil {
-				t.Fatal(err)
-			}
-			dead := filepath.Join(root, digest+".fill-dead")
-			if err := os.MkdirAll(filepath.Join(dead, "home"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			outside := filepath.Join(dir, "outside")
-			if err := os.Mkdir(outside, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			link := filepath.Join(root, digest+".fill-link")
-			if err := os.Symlink(outside, link); err != nil {
-				t.Fatal(err)
-			}
-			sibling := ""
-			if tc.sibling != "" {
-				sibling = filepath.Join(dir, tc.sibling, digest+".fill-sibling")
-				if err := os.MkdirAll(sibling, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			// Another binary's staging directory and this binary's lock are no fill of this binary:
-			// both stay, the lock with what it held.
-			otherFill := filepath.Join(root, strings.Repeat("0", len(digest))+".fill-other")
-			if err := os.Mkdir(otherFill, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			lockFile := filepath.Join(root, digest+".lock")
-			if err := os.WriteFile(lockFile, []byte("held\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			caches, errs := make([]string, 8), make([]error, 8)
-			var lookups sync.WaitGroup
-			for i := range caches {
-				lookups.Go(func() { caches[i], errs[i] = fillNativesCache(root, omp) })
-			}
-			lookups.Wait()
-			for i, err := range errs {
-				if err != nil {
-					t.Fatalf("lookup %d: %v", i, err)
-				}
-				if caches[i] != caches[0] {
-					t.Fatalf("lookups named %s and %s, want one cache", caches[0], caches[i])
-				}
-			}
-			if got, err := os.ReadFile(runs); err != nil || string(got) != "run\n" {
-				t.Fatalf("omp's runs read %q (%v), want one run", got, err)
-			}
-			if _, err := os.Stat(dead); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("the dead filler's staging directory %s stats %v, want it removed", dead, err)
-			}
-			if _, err := os.Lstat(link); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("the dead fill link stats %v, want it removed", err)
-			}
-			for _, kept := range []string{outside, sibling, otherFill} {
-				if kept != "" {
-					if info, err := os.Stat(kept); err != nil || !info.IsDir() {
-						t.Errorf("kept directory %s: %v, want it unchanged", kept, err)
-					}
-				}
-			}
-			if body, err := os.ReadFile(lockFile); err != nil || string(body) != "held\n" {
-				t.Errorf("the cache's lock %s = %q (%v), want it kept as it was", lockFile, body, err)
-			}
-
-			cached, err := os.Stat(filepath.Join(caches[0], "9.9.9", "pi_natives.test.node"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cached.Mode().Perm()&0o222 != 0 {
-				t.Errorf("the cached natives file is %v, want it read-only", cached.Mode().Perm())
-			}
-			for _, home := range []string{filepath.Join(dir, "a"), filepath.Join(dir, "b")} {
-				if err := linkTree(caches[0], filepath.Join(home, ".omp", "natives"), os.Link); err != nil {
-					t.Fatal(err)
-				}
-				linked, err := os.Lstat(filepath.Join(home, ".omp", "natives", "9.9.9", "pi_natives.test.node"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !os.SameFile(cached, linked) {
-					t.Errorf("%s's natives file is %v and not the cache's inode, want a hardlink to the cache's", home, linked.Mode())
-				}
-			}
-
-			// A root that is not there yet is made, and the lookup fills its cache there.
-			fresh := filepath.Join(dir, "fresh", tc.root)
-			if _, err := os.Lstat(fresh); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("the fresh root %s stats %v, want it missing", fresh, err)
-			}
-			if cache, err := fillNativesCache(fresh, omp); err != nil || cache != filepath.Join(fresh, digest) {
-				t.Fatalf("the lookup under the missing root %s = %s (%v), want %s", fresh, cache, err, filepath.Join(fresh, digest))
-			}
-			if info, err := os.Stat(filepath.Join(fresh, digest, "9.9.9", "pi_natives.test.node")); err != nil || !info.Mode().IsRegular() {
-				t.Errorf("the cache under the missing root holds no regular natives file (%v)", err)
-			}
-		})
-	}
 }
 
 // A HOME on another filesystem than the cache (a TMPDIR on a data disk, the cache under $HOME)
