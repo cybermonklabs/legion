@@ -19,7 +19,7 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-pins.sh` | The tailnet leg's reads of the deployed pins and of the build Dispatch serves, for rows pins and pins-end. |
 | `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
 | `outside-path-reach.sh` | The TCP reach check that row P9 runs. |
-| `../__tests__/outside-agent-acceptance.test.ts` | Credential-protection cases against stand-ins: workflow inputs on stdin in private or internal repositories, the full member's helper login revoked on TERM, failed-preparation cleanup, invitation links absent from `workflow-args` (argv) in the owner-command run, and links absent from stdout/stderr in all three browser runs (owner-command, already-listed address and the owner's browser session). |
+| `../__tests__/outside-agent-acceptance.test.ts` | Six credential-protection cases against stand-ins: workflow inputs on stdin in private or internal repositories, the full member's helper login revoked on TERM, failed-preparation cleanup, invitation links absent from `workflow-args` (argv) in the owner-command run, links absent from stdout/stderr in all three browser runs (owner-command, already-listed address and the owner's browser session), and no probe id submitted when every grant names an operator or approver. |
 | `../__tests__/outside-agent-public.test.ts` | The test that the public leg's own judgments (P6, P7, P10 and T5's agent part) hold against stand-ins. |
 | `../__tests__/outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, and read its TSV. |
 | `../__tests__/outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
@@ -512,8 +512,8 @@ agent part passes on refused trades and a 4401 close, fails on a trade answered 
 and reads UNKNOWN for a later trade with no readable answer, a removal before any socket opened
 and a 1006 close.
 
-`bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs the tailnet leg's credential
-protection against stand-ins of the broker's helper, Dispatch, the deployment repository, the
+`bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs six credential-protection cases
+against stand-ins of the broker's helper, Dispatch, the deployment repository, the
 workflow, the sweep and the public leg. The workflow gets only the inputs its file declares,
 `sweep_project` among them, on stdin, and runs only in a private or internal repository: a public
 repository, a visibility that could not be read and a `gh repo view` that exits 1 start no run,
@@ -530,6 +530,8 @@ invite refused `403 BROWSER_SESSION_REQUIRED` starts no run; a remove that takes
 T5 at UNKNOWN; `OUTSIDE_PUBLIC_COMMAND` starts no run; the owner's acts sent another `Origin` are
 refused `403 ORIGIN_REFUSED` and start no run; and with neither a command nor the session the
 owner rows read UNKNOWN naming both.
+The sixth, mixed grants case keeps its six runs, aggregation assertions and controls beside the direct credential-selection assertions.
+When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
 
 ## What the two legs do not prove
 

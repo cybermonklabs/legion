@@ -1,6 +1,7 @@
 /** Credential protection in the outside agent's tailnet leg and browser gate, against stand-ins:
  *  workflow inputs travel on stdin to private or internal repositories, the full member's helper
- *  login is revoked when TERM ends the leg, and invitation links stay out of argv and output.
+ *  login is revoked when TERM ends the leg, invitation links stay out of argv and output, and
+ *  grants naming an operator or approver are never selected for a revoke probe.
  *  Each case runs the complete path around those checks, including its controls. */
 
 import { describe, expect, test } from "bun:test";
@@ -176,7 +177,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
 );
 
 /* The browser gate (OUTSIDE_GATE=browser), including the owner commands, browser session and
- * workflow around each invitation-link non-disclosure check. */
+ * workflow around each invitation-link non-disclosure and grant-selection check. */
 const browserRows = [
   "pins",
   "issue",
@@ -331,6 +332,68 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       },
       // The four runs at once, each a bounded child under the short bound.
       rowLimit({ atOnce: ["short", "short", "short", "short"] })
+    );
+
+    test(
+      "the grants row passes on the runner's two rows and a control both reads hold, fails on either row's FAIL with or without the control, and reads UNKNOWN on an empty control, a probe grant that names an approver or an operator, or no artifact",
+      async () => {
+        const [listed, revokedBare, bare, named, guarded, absent] = await runStandIns(
+          browserRun({ grantRows: ["FAIL", "PASS"] }),
+          browserRun({ grantRows: ["PASS", "FAIL"], fullGrants: "no-everyone" }),
+          browserRun({ fullGrants: "no-everyone" }),
+          browserRun({ fullGrants: "judged-only" }),
+          browserRun({ grantRows: ["PASS", "UNKNOWN"] }),
+          browserRun({ grantRows: "none" })
+        );
+        if (
+          listed === undefined ||
+          revokedBare === undefined ||
+          bare === undefined ||
+          named === undefined ||
+          guarded === undefined ||
+          absent === undefined
+        ) {
+          throw new Error("six runs, want six");
+        }
+        const probeOf = (run: StandInRun) =>
+          (
+            JSON.parse(readFileSync(join(run.state, "workflow-inputs.json"), "utf8")) as Record<
+              string,
+              string
+            >
+          ).grants_probe_id;
+        // Another session's grant on the person's list is a FAIL by itself.
+        expect({ verdicts: verdictsOf(listed.stdout), stdout: listed.stdout }).toMatchObject({
+          verdicts: { grants: "FAIL", limits: "PASS" },
+        });
+        expect(listed.code).toBe(1);
+        // A revoke let through fails though no grant every signed-in person is listed was there,
+        // and with no grant of no approver and no operator, no probe grant is passed at all.
+        expect(verdictsOf(revokedBare.stdout)).toMatchObject({ grants: "FAIL" });
+        expect(probeOf(revokedBare)).toBeUndefined();
+        // An empty list proves nothing where nothing was there to list.
+        expect(verdictsOf(bare.stdout)).toMatchObject({ grants: "UNKNOWN" });
+        expect(rowsOf(bare.stdout).get("grants")?.got).toContain(
+          "0 grants every signed-in person is listed before the run and 0 after, 0 in both"
+        );
+        // A list whose only grant with no approver names the full member as its operator, beside
+        // one the model judge approved for anyone: the control holds, and no probe grant is given.
+        expect(verdictsOf(named.stdout)).toMatchObject({ grants: "UNKNOWN" });
+        expect(rowsOf(named.stdout).get("grants")?.got).toContain(
+          "no grant of the list before the run had no approver and no operator, so no probe grant was given"
+        );
+        expect(probeOf(named)).toBeUndefined();
+        // The driver's own guard, a probe grant its list shows naming an approver or an operator,
+        // makes no revoke and reads UNKNOWN.
+        expect(verdictsOf(guarded.stdout)).toMatchObject({ grants: "UNKNOWN" });
+        // No artifact is no PASS.
+        expect(verdictsOf(absent.stdout)).toMatchObject({ grants: "UNKNOWN" });
+        expect(rowsOf(absent.stdout).get("grants")?.got).toContain(
+          "the run left no outside-edge-grants.tsv"
+        );
+      },
+      // The six runs at once, each a bounded child under the short bound.
+      rowLimit({ atOnce: ["short", "short", "short", "short", "short", "short"] })
     );
 
     test(

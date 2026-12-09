@@ -62,8 +62,15 @@ const writeIds = {
   m1: "7a2b9c1d-3e4f-4a5b-8c6d-1e2f3a4b5c6d",
 } as const;
 
-/** The full member's own grant beside the service grant the browser gate uses as its control. */
-function fullGrantsList(): string {
+/** The full member's credential-grants lists the stand-in Dispatch answers (`grants`), each a
+ *  plant of the browser gate's grants control: `default`, the service grant beside the full
+ *  member's own; `no-everyone`, their own alone, so no grant every signed-in person is listed;
+ *  `judged-only`, their own, one the model judge approved for `anyone` on another person's session,
+ *  and an automatic grant on the full member's own session, so no grant has no approver and no
+ *  operator. */
+type FullGrants = "default" | "no-everyone" | "judged-only";
+
+function fullGrantsList(kind: FullGrants): string {
   const grant = (id: string, granted: string, operator: string, approver: string | null) => ({
     grant_id: id,
     granted,
@@ -76,7 +83,16 @@ function fullGrantsList(): string {
     created_at: "2026-01-01T00:00:00Z",
   });
   const own = grant("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "approval", fullLogin, fullLogin);
-  return JSON.stringify({ grants: [grant(serviceGrant, "automatic", "", null), own] });
+  const grants = {
+    default: [grant(serviceGrant, "automatic", "", null), own],
+    "no-everyone": [own],
+    "judged-only": [
+      own,
+      grant("1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "approval", "other@example.com", "anyone"),
+      grant("2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", "automatic", fullLogin, null),
+    ],
+  }[kind];
+  return JSON.stringify({ grants });
 }
 
 export interface StandIns {
@@ -117,6 +133,8 @@ interface BrowserStandIns {
   readonly removeNothing?: boolean;
   readonly publicCommand?: boolean;
   readonly ownerByCookie?: boolean;
+  readonly fullGrants?: FullGrants;
+  readonly grantRows?: readonly [string, string] | "none";
 }
 
 export interface StandInRun extends LegRun {
@@ -427,7 +445,7 @@ function browserStandIn(
   browser: BrowserStandIns
 ): { readonly run: string; readonly env: Record<string, string> } {
   writeFileSync(join(state, "browser"), "");
-  writeFileSync(join(state, "full-grants.json"), fullGrantsList());
+  writeFileSync(join(state, "full-grants.json"), fullGrantsList(browser.fullGrants ?? "default"));
   writeFileSync(
     join(state, "listed"),
     browser.unlistedListed === true ? `${unlistedPerson}\n` : ""
@@ -486,7 +504,11 @@ check() {
 check outside-edge-refusals 0 'PASS: every refusal line was refused'
 check outside-path-reach 0 'PASS: every target is unreachable from this device'
 check outside-edge 0 'the driver wrote its rows'
-printf 'grants-list\\tthe list\\tlisted 0 grants\\tPASS\\ngrants-revoke\\tthe revoke\\trefused 403 RESTRICTED_MEMBER\\tPASS\\n' >"$out/outside-edge-grants.tsv"
+${
+  browser.grantRows === "none"
+    ? ""
+    : `printf 'grants-list\\tthe list\\tlisted 0 grants\\t%s\\ngrants-revoke\\tthe revoke\\trefused 403 RESTRICTED_MEMBER\\t%s\\n' '${browser.grantRows?.[0] ?? "PASS"}' '${browser.grantRows?.[1] ?? "PASS"}' >"$out/outside-edge-grants.tsv"`
+}
 check outside-edge-grants 0 'the grants probe wrote its rows'
 printf 'row\\twant\\tgot\\tverdict\\nsign-in\\tthe sign-in\\tsigned in at https://dispatch.edge.example as the invited person\\tPASS\\nprojects\\tthe projects\\t[EXAMPLE]\\tPASS\\n' >"$out/outside-edge.tsv"
 printf 'limit-1-60s\\tat most 10 requests in 60 s\\tpeak 1 in 60 s from dispatch.edge.example\\tPASS\\n' >>"$out/outside-edge.tsv"
