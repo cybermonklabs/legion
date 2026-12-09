@@ -952,11 +952,16 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 }
 
 // recordReconciledExcerpts records the excerpts reconciliation cut for document in one transaction
-// under its owner's lock (lockArtifactOwner). A removed document or one whose latest version has
-// moved past document.Version (rule 1 of the record rule) rolls back with nothing written and
-// reports skipped; otherwise refs.RecordExcerpts applies the record rule and commits.
+// under its owner's lock (lockArtifactOwner), held before the transaction begins
+// (artifactOwnerHold). A removed document or one whose latest version has moved past
+// document.Version (rule 1 of the record rule) rolls back with nothing written and reports
+// skipped; otherwise refs.RecordExcerpts applies the record rule and commits.
 func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt) (skipped bool, err error) {
-	tx, err := s.store.Pool.Begin(ctx)
+	held, _, err := s.artifactOwnerHold(ctx, document.FromID)
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, held)
 	if err != nil {
 		return false, err
 	}

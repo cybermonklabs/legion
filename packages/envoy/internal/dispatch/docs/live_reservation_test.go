@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -513,5 +514,76 @@ func TestARefusedReservationLeavesAWarmRoomAsItWas(t *testing.T) {
 	}
 	if after.warmed != warmed {
 		t.Errorf("the refused request cleared the room's warmed mark")
+	}
+}
+
+// The reservations of several documents one transaction writes (LiveWriteReservations) refuse
+// their hold where one document's room gives its slot to no one outside a transaction - reloading,
+// or failed - with the refusal the transaction's write of that document meets, and begin nothing.
+// An ended hold (store.ErrHoldEnds) would begin holding the documents before it alone, and a room
+// that reloads or recovers before the transaction's write reaches it would let the transaction on
+// to the documents after it, to wait for their rooms inside. With the first of two documents'
+// rooms reloading, and then failed, the hold is refused, nothing begins and neither document's
+// writer slot is held; once the room is back the same hold takes both slots.
+func TestSeveralDocumentsReservationsRefuseTheHoldOnARoomThatGivesNoSlot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	first := createDocument(t, database, "Alpha paragraph.\n")
+	second := createDocument(t, database, "Beta paragraph.\n")
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, first, "Alpha paragraph.\n")
+	seedServiceText(t, service, second, "Beta paragraph.\n")
+	ctx := store.WithTransactionTracking(context.Background())
+	held := func(artifactID string) bool {
+		state := service.lockExistingState(artifactID)
+		if state == nil {
+			return false
+		}
+		defer service.unlockState(artifactID, state)
+		return state.liveWriter != nil
+	}
+	begin := func() (pgx.Tx, *LiveWriteReservations, error) {
+		reserved := service.ReserveLiveWrites([]string{first, second})
+		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reserved.Steps()...)...)
+		return tx, reserved, err
+	}
+	for _, unavailable := range []struct {
+		name       string
+		set, clear func(*roomState)
+		refusal    error
+	}{
+		{"reloading", func(state *roomState) { state.reloading = true }, func(state *roomState) { state.reloading = false }, errRoomReloading},
+		{"failed", func(state *roomState) { state.failed = errors.New("the room failed") }, func(state *roomState) { state.failed = nil }, ErrServiceUnavailable},
+	} {
+		t.Run(unavailable.name, func(t *testing.T) {
+			state := service.lockState(first)
+			unavailable.set(state)
+			service.unlockState(first, state)
+			tx, reserved, err := begin()
+			state = service.lockState(first)
+			unavailable.clear(state)
+			service.unlockState(first, state)
+			reserved.Release()
+			if tx != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("the hold of both documents began with the first's room %s", unavailable.name)
+			}
+			if !errors.Is(err, unavailable.refusal) {
+				t.Fatalf("the hold answered %v, want the refusal %v", err, unavailable.refusal)
+			}
+			if held(first) || held(second) {
+				t.Fatalf("a writer slot is held after the refused hold (first %t, second %t)", held(first), held(second))
+			}
+		})
+	}
+	tx, reserved, err := begin()
+	defer reserved.Release()
+	if err != nil {
+		t.Fatalf("hold both documents once the room is back: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if !held(first) || !held(second) {
+		t.Fatalf("the hold holds the first slot %t and the second %t, want both", held(first), held(second))
 	}
 }

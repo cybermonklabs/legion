@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  More writes wait for their first locks before their transaction begins, in tries of at most
+  2 s, rather than inside it: a pointer write that asserts no prevented_by (has_kind,
+  triggered_by, constrained_by, and every retraction) holds its issue's owner; the forms queue's
+  and the whole grammar's re-index of a comment, ask or issue message, a document scope's
+  re-index of one and the block index's index of one hold the item's owner; a closed issue's ask
+  sweep and the ask repair of a closed issue hold the issue's owner and then, for each of the
+  issue's documents in the order the write writes them, its flush, writer slot and room; and the
+  edit notice sweep, the reference excerpt reconciliation's record and the decisions step's
+  catch-up of an ask hold the document's or the ask's owner. A document list or a closed state
+  that moves between the hold's read and its transaction is read and held again. Answers and
+  refusals are unchanged.
+time: 2026-12-09T21:38:29Z
+custom:
+    Issue: LINUX-2878

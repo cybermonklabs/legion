@@ -265,7 +265,8 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // repairIssueAsksOf repairs issueKey's asks (RepairIssueAsks) in a transaction of its own, which
 // it commits through the document ledger before publishing the events it appended. The issue's
 // documents, which its withdrawal, sweep or restoration writes, are prepared before it
-// (issueDocuments).
+// (issueDocuments), and the locks of a closed issue's sweep - the owner's, then each document's
+// writer slot and room - are held before it begins (repairHold).
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repaired IssueAskRepair
 	err := s.deps.Docs.WithPrepared(ctx, s.issueDocuments(ctx, issueKey), func(ctx context.Context) error {
@@ -278,15 +279,16 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 
 func (s *server) repairIssueAsksPrepared(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
-	tx, err := s.beginHolding(ctx, issueOwner(issueKey).hold())
+	tx, reservedCtx, reserved, err := s.beginAskStatesWrite(ctx, issueKey, s.repairHold)
 	if err != nil {
 		return repair, err
 	}
+	defer reserved.Release()
 	defer tx.Rollback(ctx)
 	// Every read and the document work run first, holding no transaction id; the asks' rows, their
 	// events and the document writes are queued on the ledger and run as one batch at its commit,
 	// in the order made (INFRA-636), as the close and the reopen this stands in for run them.
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.deps.Docs.Join(reservedCtx, tx)
 	defer ledger.Discard()
 	var closed, owesSettlement bool
 	var open, withdrawn int

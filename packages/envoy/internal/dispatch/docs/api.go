@@ -76,6 +76,10 @@ type API interface {
 	// ReserveLiveWrite reserves a document's writer slot for one transaction attempt, taken with
 	// the attempt's first locks before it begins (LiveWriteReservation.Steps).
 	ReserveLiveWrite(artifactID string) *LiveWriteReservation
+	// ReserveLiveWrites reserves the writer slots of several documents one transaction attempt
+	// writes in the order given, taken with the attempt's first locks before it begins
+	// (LiveWriteReservations.Steps).
+	ReserveLiveWrites(artifactIDs []string) *LiveWriteReservations
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error

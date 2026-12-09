@@ -110,7 +110,8 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 // route. For an append or a retarget of a prevented_by it takes the issue's owner lock and the
 // owner lock of the document of the check at to before it reads a node (its race with a
 // retirement or an index pass: lockReasoningOwners); any other write takes the issue's owner lock
-// at the write (writeReasoningPointer).
+// at the write (writeReasoningPointer). Either way those owners are held before the transaction
+// begins (store.Pool.BeginHolding), so no write of this route waits for an owner inside it.
 func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	var input pointerInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -146,13 +147,14 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
 	// An append and a retarget assert a prevented_by at to, and take its owners first
-	// (lockReasoningOwners), held before the transaction begins; a retraction asserts nothing.
+	// (lockReasoningOwners); every other write takes the issue's owner lock first
+	// (writeReasoningPointer). Both are held before the transaction begins.
 	var tx pgx.Tx
 	var err error
 	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
 		tx, err = s.beginReasoningWrite(ctx, key, []string{input.To})
 	} else {
-		tx, err = s.beginHolding(ctx)
+		tx, err = s.beginHolding(ctx, issueOwner(key).hold())
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -296,13 +296,15 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the owner of ask %s: %w", askID, err)
 	}
-	tx, err := s.database.Pool.Begin(ctx)
+	owners := events.OwnerRows{}
+	owners.Add(issue, document)
+	// The owner's lock is the transaction's first lock, so it is held before the transaction
+	// begins.
+	tx, err := s.database.Pool.BeginHolding(ctx, pgx.TxOptions{}, owners.Hold())
 	if err != nil {
 		return 0, nil, err
 	}
 	defer tx.Rollback(ctx)
-	owners := events.OwnerRows{}
-	owners.Add(issue, document)
 	if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
 		return 0, nil, err
 	}

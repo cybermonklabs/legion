@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -399,6 +401,84 @@ func testHeldRewriteWrite(t *testing.T, failed bool) {
 }
 
 func testHeldClosedIssueAskSweep(t *testing.T) {
+	heldClosedIssueAskSweep(t, func(fixture itemRowFixture) storetest.HeldWaitLock {
+		return storetest.HeldOwner(store.IssueOwner(fixture.issueKey), store.OwnerHoldStatement)
+	})
+}
+
+// TestUndrivenRoomWaitsStayOutsideTheirTransactions holds, for HeldWaitSpan, the room lock of a
+// document a writer of an issue's ask states writes after it holds the issue's owner
+// (beginAskStatesWrite): the closed issue's final sweep and the repair of a closed issue's asks.
+// Each waits for that room before its transaction begins, and its transaction's own lock of the
+// room, taken with the document's head (readFork), is granted at once.
+func TestUndrivenRoomWaitsStayOutsideTheirTransactions(t *testing.T) {
+	// Not parallel: every row checks HeldWaitTransactionBound over a hold longer than 5 s.
+	t.Run("closed-issue-asks", func(t *testing.T) {
+		heldClosedIssueAskSweep(t, func(fixture itemRowFixture) storetest.HeldWaitLock {
+			return storetest.HeldKey(store.RoomKey(fixture.artifactID))
+		})
+	})
+	t.Run("issue-ask-repair", func(t *testing.T) {
+		heldIssueAskRepair(t, func(_, document string) storetest.HeldWaitLock {
+			return storetest.HeldKey(store.RoomKey(document))
+		})
+	})
+}
+
+// An ask-state write whose hold cannot be read - the issue's documents for the sweep
+// (askStatesHold), its closed state for the repair (repairHold) - answers that read's failure and
+// begins no transaction, rather than beginning without the hold it needs and waiting for its owner
+// or its rooms inside. Each read is made to fail by renaming the table or the column it reads in
+// the test's own database, and the name is given back once the begin has answered.
+func TestAnAskStatesWriteWhoseHoldCannotBeReadBeginsNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		hold         func(*server) askStatesHolder
+		unread, mend string
+		code         string
+	}{
+		{
+			"askStatesHold", func(s *server) askStatesHolder { return s.askStatesHold },
+			`alter table artifact_retirements rename to artifact_retirements_unread`,
+			`alter table artifact_retirements_unread rename to artifact_retirements`, "42P01",
+		},
+		{
+			"repairHold", func(s *server) askStatesHolder { return s.repairHold },
+			`alter table issues rename column closed_at to closed_at_unread`,
+			`alter table issues rename column closed_at_unread to closed_at`, "42703",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "A hold that cannot be read", "A spec.\n")
+			call, _ := oneConnectionServer(t, fixture.deps)
+			ctx := context.Background()
+			if _, err := fixture.database.Pool.Exec(ctx, row.unread); err != nil {
+				t.Fatalf("make the hold's read fail: %v", err)
+			}
+			tx, _, reserved, err := call.beginAskStatesWrite(ctx, fixture.issueKey, row.hold(call))
+			if _, mended := fixture.database.Pool.Exec(ctx, row.mend); mended != nil {
+				t.Fatalf("give the name back: %v", mended)
+			}
+			if tx != nil {
+				_ = tx.Rollback(ctx)
+				reserved.Release()
+				t.Fatal("the write began its transaction although its hold could not be read")
+			}
+			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != row.code {
+				t.Fatalf("the begin answered %v, want the hold's read failing with SQLSTATE %s", err, row.code)
+			}
+		})
+	}
+}
+
+// heldClosedIssueAskSweep runs a closed issue's final sweep (sweepClosedIssueAsksTx) on a
+// connection of its own while another session holds the lock that held picks from the issue's
+// fixture, past HeldWaitSpan, requires the sweep to have waited on that lock's hold statement with
+// no transaction of its own open, and that it wrote the issue's ask block resolved once the lock
+// was given back.
+func heldClosedIssueAskSweep(t *testing.T, held func(itemRowFixture) storetest.HeldWaitLock) {
 	fixture := newItemRowFixture(t, testServerOptions{}, "A closed issue's sweep", closeDecision)
 	registerTwoBuilds(t, fixture.database)
 	awaitIndexedAskBlock(t, fixture.handler, fixture.artifactID, "close-decision", "Ship it?")
@@ -419,10 +499,11 @@ func testHeldClosedIssueAskSweep(t *testing.T) {
 	call, pid := oneConnectionServer(t, fixture.deps)
 	counted := &countedAskStateWrites{API: call.deps.Docs}
 	call.deps.Docs = counted
-	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(fixture.issueKey), store.OwnerHoldStatement), func() error {
+	lock := held(fixture)
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, lock, func() error {
 		return call.sweepClosedIssueAsksTx(ctx, fixture.issueKey, nil, model.Actor{Kind: "user", ID: "alice"})
 	})
-	samples.RequireOutside(t, store.OwnerHoldStatement)
+	samples.RequireOutside(t, lock.Statement)
 	if got != nil {
 		t.Fatal(got)
 	}
@@ -436,6 +517,17 @@ func testHeldClosedIssueAskSweep(t *testing.T) {
 }
 
 func testHeldIssueAskRepair(t *testing.T) {
+	heldIssueAskRepair(t, func(key, _ string) storetest.HeldWaitLock {
+		return storetest.HeldOwner(store.IssueOwner(key), store.OwnerHoldStatement)
+	})
+}
+
+// heldIssueAskRepair runs the ask repair of a closed issue whose close withdrew none of its asks
+// (repairIssueAsksOf) on a connection of its own while another session holds the lock that held
+// picks from the issue's key and its spec's document id, past HeldWaitSpan, requires the repair to
+// have waited on that lock's hold statement with no transaction of its own open, and that it
+// withdrew the issue's ask once the lock was given back.
+func heldIssueAskRepair(t *testing.T, held func(key, document string) storetest.HeldWaitLock) {
 	fixture := newRepairFixture(t)
 	issue := createInteractionIssue(t, fixture.handler, "LOCK", "An older close", "Context.\n")
 	id := createSessionAsk(t, fixture.handler, issue.Key, "Which region?")
@@ -446,11 +538,12 @@ func testHeldIssueAskRepair(t *testing.T) {
 		repaired IssueAskRepair
 		err      error
 	}
-	got, samples := storetest.HoldPastTries(t, fixture.database, pid, storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement), func() answer {
+	lock := held(issue.Key, issue.PrimaryArtifactID)
+	got, samples := storetest.HoldPastTries(t, fixture.database, pid, lock, func() answer {
 		repaired, err := call.repairIssueAsksOf(context.Background(), issue.Key)
 		return answer{repaired, err}
 	})
-	samples.RequireOutside(t, store.OwnerHoldStatement)
+	samples.RequireOutside(t, lock.Statement)
 	if got.err != nil || got.repaired.Withdrawn != 1 {
 		t.Fatalf("repair = %+v, %v", got.repaired, got.err)
 	}

@@ -1177,9 +1177,11 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // IndexOwedItemBlocks indexes one owed comment, message or ask in a transaction of its own and
 // reports whether it indexed it. It takes the item's owner lock (readSourceUnderOwner), the lock
 // every writer of the item takes, and reads the item in the statement after it, so a write
-// committed while it waited is seen; a direct message, whose conversation is no owner, has no
-// such lock and needs none, since nothing ever rewrites a direct message's body: only an issue
-// message is edited or deleted (PATCH and DELETE /api/v1/messages/{id} and
+// committed while it waited is seen; it waits for that lock before its transaction begins
+// (beginUnderSourceOwner), so no transaction of it is open while a writer holds the owner. A
+// direct message, whose conversation is no owner, has no such lock and needs none, since nothing
+// ever rewrites a direct message's body: only an issue message is edited or deleted (PATCH and
+// DELETE /api/v1/messages/{id} and
 // /api/v2/messages/{id}). It takes no item row: a row lock would assign the transaction a
 // transaction id to hold through everything it reads and
 // plans, and what it would exclude beyond the owner lock is a writer of the item row that takes
@@ -1210,7 +1212,7 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := beginUnderSourceOwner(ctx, pool, string(item.Kind), item.ID)
 	if err != nil {
 		return false, err
 	}

@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -417,17 +419,18 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 // has committed. The commit's notification (migration 20261101181500's trigger) closes the issue's
 // rooms on every process, so a room stops taking a browser's ask block within moments of it; the
 // sweep catches the blocks written before then. In a transaction of its own, holding the issue's
-// owner lock, it writes the blocks of withdrawn - the asks the close withdrew - and of every
-// other resolved block ask of the issue, and their copies, again, from their rows as they now
-// stand, writes the copies of every answered block ask of the issue from its row with the answer
-// left out (docs.WriteIssueAskStates), and writes resolved every readable ask block no settlement
-// has indexed: one a browser wrote into the room after the close forked it, or one whose
-// settlement failed before the close. Each such block is logged. An issue reopened in the meantime
-// is left alone. The sweep never fails the close: an error is logged. A block a room stores after
-// the sweep, before its process has heard of the close, leaves its document owing a settlement,
-// which runs on the closed issue: it saves the block resolved and opens no ask for it. The
-// repair's interval pass sweeps a closed issue's document that still owes a settlement when it
-// runs (RunIssueAskRepair).
+// owner lock and each of the issue's documents' writer slot and room from before that transaction
+// begins (beginAskStatesWrite), it writes the blocks of withdrawn - the asks the close withdrew -
+// and of every other resolved block ask of the issue, and their copies, again, from their rows as
+// they now stand, writes the copies of every answered block ask of the issue from its row with the
+// answer left out (docs.WriteIssueAskStates), and writes resolved every readable ask block no
+// settlement has indexed: one a browser wrote into the room after the close forked it, or one
+// whose settlement failed before the close. Each such block is logged. An issue reopened in the
+// meantime is left alone. The sweep never fails the close: an error is logged. A block a room
+// stores after the sweep, before its process has heard of the close, leaves its document owing a
+// settlement, which runs on the closed issue: it saves the block resolved and opens no ask for
+// it. The repair's interval pass sweeps a closed issue's document that still owes a settlement
+// when it runs (RunIssueAskRepair).
 //
 // ctx must not end when the client goes away (outlivingTheClient), and no transaction is open.
 func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
@@ -459,13 +462,127 @@ func (s *server) issueDocuments(ctx context.Context, issueKey string) []string {
 	return documents
 }
 
+// askStatesHoldAttempts is how many times beginAskStatesWrite reads and holds an issue's documents
+// before it answers a hold that moved each time.
+const askStatesHoldAttempts = 3
+
+// askStatesHolder reads the hold of a transaction that writes an issue's ask states into its
+// documents (askStatesHold, repairHold): its steps, and the reservations of the documents' writer
+// slots those steps take, nil for none. A read the hold is made from that fails answers its error,
+// and no transaction begins: the transaction is never begun without the hold it needs.
+type askStatesHolder func(ctx context.Context, issueKey string) ([]store.HoldStep, *docs.LiveWriteReservations, error)
+
+// beginAskStatesWrite begins the transaction of a write of issueKey's ask states into the issue's
+// documents (docs.WriteIssueAskStates), holding before it begins the locks the hold reads, the ones
+// that transaction takes first, in the order it takes them, so the transaction waits for no owner
+// and no room. It answers the transaction, ctx carrying the documents' reservations for the
+// write's document operations, and those reservations, whose Release - of every slot no write
+// took - the caller defers. A hold whose check finds what it was read from moved
+// (store.ErrHoldStale) is read and taken again, at most askStatesHoldAttempts times in all; past
+// that it answers that error, as it answers a read of the hold that fails.
+func (s *server) beginAskStatesWrite(ctx context.Context, issueKey string, hold askStatesHolder) (pgx.Tx, context.Context, *docs.LiveWriteReservations, error) {
+	for attempt := 1; ; attempt++ {
+		steps, reserved, err := hold(ctx, issueKey)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		tx, err := s.beginHolding(ctx, steps...)
+		if err == nil {
+			return tx, reserved.Context(ctx), reserved, nil
+		}
+		reserved.Release()
+		if attempt == askStatesHoldAttempts || !errors.Is(err, store.ErrHoldStale) {
+			return nil, nil, nil, err
+		}
+	}
+}
+
+// askStatesHold is the hold of a write of issueKey's ask states (docs.WriteIssueAskStates), in the
+// order its transaction takes its locks: the issue's owner lock, then for each of the issue's
+// documents, in the order the write writes them (docs.IssueDocuments), the flush of the other
+// processes' rooms of it, its writer slot and its room's lock (docs.LiveWriteReservations). The
+// write writes those documents alone, a copy of an ask among them: it reads a copy's source row
+// and writes the copy's block in the issue's document that holds it. The documents are read on
+// the pool, and again on the held connection once the owner is held: every write that creates,
+// retires or removes a document of the issue holds its owner, so that read is the one the write's
+// own read under the lock makes, and a list that moved since the first answers store.ErrHoldStale.
+// An issue with no documents, or none at all, holds the owner alone, and the transaction answers
+// it as it does with no hold. A document whose room is reloading or failed, or which the service
+// is shutting down, refuses the hold with the refusal the write of it meets in that state
+// (docs.LiveWriteReservations.Steps), which the begin answers before anything begins.
+func (s *server) askStatesHold(ctx context.Context, issueKey string) ([]store.HoldStep, *docs.LiveWriteReservations, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, nil, err
+	}
+	documents, err := docs.IssueDocuments(ctx, pool, issueKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the documents of %s before its transaction: %w", issueKey, err)
+	}
+	steps := []store.HoldStep{issueOwner(issueKey).hold().Then(func(ctx context.Context, q store.Queryer) error {
+		held, err := docs.IssueDocuments(ctx, q, issueKey)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(held, documents) {
+			return fmt.Errorf("%w: the documents of %s are %v, and were %v", store.ErrHoldStale, issueKey, held, documents)
+		}
+		return nil
+	})}
+	reserved := s.deps.Docs.ReserveLiveWrites(documents)
+	return append(steps, reserved.Steps()...), reserved, nil
+}
+
+// repairHold is the hold of a repair of issueKey's asks (repairIssueAsksPrepared), whose
+// transaction writes every document of the issue (sweepIssueAskBlocksTx) only where the issue is
+// closed: askStatesHold where the pool reads the issue closed, and the issue's owner alone where it
+// reads it open, whose restoration takes its documents' locks inside its transaction, as one with
+// no hold does. Once the owner is held the issue's closed state is read again on the held
+// connection - a close and a reopen each hold the issue's owner - and one that moved since the
+// pool's read answers store.ErrHoldStale. An issue the pool finds no row of holds the owner alone,
+// and the transaction's own read answers it as it does with no hold.
+func (s *server) repairHold(ctx context.Context, issueKey string) ([]store.HoldStep, *docs.LiveWriteReservations, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, nil, err
+	}
+	owner := issueOwner(issueKey).hold()
+	const closedRead = `select closed_at is not null from issues where key = $1`
+	var closed bool
+	switch err := pool.QueryRow(ctx, closedRead, issueKey).Scan(&closed); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return []store.HoldStep{owner}, nil, nil
+	case err != nil:
+		return nil, nil, fmt.Errorf("read whether %s is closed before its transaction: %w", issueKey, err)
+	}
+	asRead := func(ctx context.Context, q store.Queryer) error {
+		var held bool
+		if err := q.QueryRow(ctx, closedRead, issueKey).Scan(&held); err != nil {
+			return err
+		}
+		if held != closed {
+			return fmt.Errorf("%w: %s's closed state is %t, and was %t", store.ErrHoldStale, issueKey, held, closed)
+		}
+		return nil
+	}
+	if !closed {
+		return []store.HoldStep{owner.Then(asRead)}, nil, nil
+	}
+	steps, reserved, err := s.askStatesHold(ctx, issueKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.Insert(steps, 1, store.HoldKeys().Then(asRead)), reserved, nil
+}
+
 func (s *server) sweepClosedIssueAsksPrepared(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
-	tx, err := s.beginHolding(ctx, issueOwner(issueKey).hold())
+	tx, reservedCtx, reserved, err := s.beginAskStatesWrite(ctx, issueKey, s.askStatesHold)
 	if err != nil {
 		return err
 	}
+	defer reserved.Release()
 	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.deps.Docs.Join(reservedCtx, tx)
 	defer ledger.Discard()
 	var closed bool
 	// The issue's owner lock, then its read in a statement of its own (store.LockOwnerAndRead). The

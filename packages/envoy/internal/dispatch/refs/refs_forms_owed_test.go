@@ -88,6 +88,17 @@ func formsOwedFixture(t *testing.T) pgx.Tx {
 	return tx
 }
 
+// inFixture is a fixture's open transaction as the Pool a drain begins on (ReindexOwed,
+// IndexOwedItemBlocks): the drain reads its source's owner through the fixture's transaction,
+// which holds what the fixture wrote, and its own transaction is a savepoint of it. A savepoint
+// cannot begin outside the transaction it is part of, so its hold takes nothing first, and the
+// drain takes its owner lock inside, which nothing beside the fixture holds.
+type inFixture struct{ pgx.Tx }
+
+func (f inFixture) BeginHolding(ctx context.Context, _ pgx.TxOptions, _ ...store.HoldStep) (pgx.Tx, error) {
+	return f.Begin(ctx)
+}
+
 // execAll runs each statement with args, as a build's index of a text runs them at the database.
 func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	t.Helper()
@@ -107,7 +118,7 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 	if err != nil || len(listed) != 1 || listed[0].Kind != kind || listed[0].ID != id || listed[0].Queue != queue {
 		t.Fatalf("list what %s owes = %#v (%v), want the %s alone, of that queue", queue.Table(), listed, err, kind)
 	}
-	if indexed, err := ReindexOwed(ctx, tx, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, inFixture{tx}, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("re-index the %s = %v (%v), want it indexed", kind, indexed, err)
 	}
 }
@@ -401,7 +412,7 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].ID != ask.ID {
 		t.Fatalf("list what the forms queue owes = %#v (%v), want the ask", listed, err)
 	}
-	if indexed, err := ReindexOwed(ctx, tx, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, inFixture{tx}, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("drain the ask = %v (%v), want it indexed", indexed, err)
 	}
 	if got := askPartTargets(t, tx, ask.ID); !slices.Equal(got, []Target{cite, cite}) {
@@ -535,7 +546,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
 		}
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, tx, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, inFixture{tx}, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := edgesFrom(t, tx, "ask", ask.ID); !slices.Equal(edges, []string{"issue CORE-2"}) {

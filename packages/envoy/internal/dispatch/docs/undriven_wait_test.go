@@ -2,9 +2,11 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -201,5 +203,128 @@ func testHeldBlockIDs(t *testing.T) {
 	}
 	if checked := assertStoredOrder(t, service, id); checked.UpdatesChecked == 0 {
 		t.Fatal("the stored-order check compared no updates")
+	}
+}
+
+// TestThePassesWaitForTheirDocumentOwnerOutsideTheirTransactions holds the owner a background
+// pass of the serving process takes first - the edit notice sweep's (sendEditNotice), the
+// reference excerpt reconciliation's record (recordReconciledExcerpts) and the decisions step's
+// catch-up of an ask (catchUpAsk) - in another session for HeldWaitSpan once the pass's backend
+// queues behind it. Each pass waits on the hold's statement with no transaction older than
+// HeldWaitTransactionBound, and once the lock is given back writes what it writes.
+func TestThePassesWaitForTheirDocumentOwnerOutsideTheirTransactions(t *testing.T) {
+	// Not parallel: every row checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
+	t.Run("edit-notices/sendEditNotice", testHeldEditNotice)
+	t.Run("reference-excerpts/recordReconciledExcerpts", testHeldExcerptRecord)
+	t.Run("decisions-step/catchUpAsk", testHeldAskCatchUp)
+}
+
+func testHeldEditNotice(t *testing.T) {
+	service, _ := newTestService(t)
+	document := createProjectDocument(t, service.store, "First.")
+	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
+	type answer struct {
+		sent int
+		err  error
+	}
+	got, samples := storetest.HoldPastTries(t, service.store, 0, storetest.HeldOwner(store.ArtifactOwner(document), store.OwnerHoldStatement), func() answer {
+		sent, err := service.sendDueEditNotices(context.Background())
+		return answer{sent, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got.err != nil || got.sent != 1 {
+		t.Fatalf("edit notice sweep after the hold = %+v, want one notice sent", got)
+	}
+	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
+		t.Fatalf("edit notices = %d, want 1", len(edits))
+	}
+}
+
+func testHeldExcerptRecord(t *testing.T) {
+	database, service := blockIndexService(t)
+	id := createOwedDocument(t, database, service, "CORE-1", "", "waited-excerpts", "Version one mentions dispatch://CORE-10.\n", "")
+	settle(t, database, id)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'CORE-10')
+	`, id); err != nil {
+		t.Fatalf("owe the document's mention an excerpt: %v", err)
+	}
+	type answer struct {
+		documents int
+		err       error
+	}
+	got, samples := storetest.HoldPastTries(t, database, 0, storetest.HeldOwner(store.IssueOwner("CORE-1"), store.OwnerHoldStatement), func() answer {
+		documents, _, err := service.ReconcileReferenceExcerpts(context.Background())
+		return answer{documents, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got.err != nil || got.documents != 1 {
+		t.Fatalf("excerpt reconciliation after the hold = %+v, want the document recorded", got)
+	}
+	if freshness := excerptFreshnessOf(t, database, id); freshness == nil || *freshness != 1 {
+		t.Fatalf("the document's excerpt freshness = %v, want 1", freshness)
+	}
+}
+
+func testHeldAskCatchUp(t *testing.T) {
+	database := storetest.Open(t)
+	ask, issue := seedCatchUpAsk(t, database, "HELD")
+	answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
+	runner := storetest.SingleConnection(t, database)
+	step := NewDecisionStep(runner, catchUpCommit, nil)
+	got, samples := storetest.HoldPastTries(t, database, backendOf(t, runner), storetest.HeldOwner(store.IssueOwner(issue), store.OwnerHoldStatement), func() error {
+		failed, err := step.catchUp(context.Background())
+		if err == nil && failed {
+			err = errors.New("the catch-up failed on an ask")
+		}
+		return err
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if got != nil {
+		t.Fatalf("the catch-up after the hold: %v", got)
+	}
+	if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
+		t.Fatalf("the ask's node holds answer_state %q under event %d, want answered under the previous build's ask.answered %d", state, event, answered)
+	}
+}
+
+// A settlement whose read of its document's owner fails before its transaction begins stops short
+// with that failure, for its retry, having written nothing (settlementHold): it never begins
+// without the hold of the owner and the room its transaction then locks. The service runs on a
+// store of its own whose first read of the owner outside a transaction, once armed, fails
+// (storetest.StatementFailure), and whose every other read works. The browser edit the settlement
+// was to save is still unversioned after it, and the retry its outcome asks for saves it. A
+// settlement that began without the hold would read the owner only in its transaction, which the
+// failure never touches, and version the edit at once.
+func TestASettlementWhoseOwnerReadFailsStopsShortForItsRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	id := createDocument(t, database, "First.\n")
+	failure := storetest.NewStatementFailure(artifactOwnerRead)
+	service, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, failure))
+	seedServiceText(t, service, id, "First.\n")
+	editAsConnectedPeer(t, service, id, 1, storedOrderBob, appendBlocks(t, "The edit the failed settlement leaves owed.\n"))
+	waitForLandedAppends(t, service, id)
+	before := latestVersionNumber(t, service, id)
+	state := service.lockState(id)
+	generation := state.roomGeneration
+	service.unlockState(id, state)
+	failure.Arm()
+	got := service.settleRoomWithin(ctx, id, generation, false)
+	if !failure.Fired() {
+		t.Fatalf("the settlement answered %+v with no read of its document's owner before its transaction", got)
+	}
+	if got.next != settleRetry || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("the settlement whose owner read failed answered %+v, want a retry with that read's failure", got)
+	}
+	if after := latestVersionNumber(t, service, id); after != before {
+		t.Fatalf("latest version = %d after the failed settlement, want %d: it wrote a version", after, before)
+	}
+	if retried := service.settleRoomWithin(ctx, id, got.generation, false); retried.err != nil {
+		t.Fatalf("the settlement's retry: %v", retried.err)
+	}
+	if after := latestVersionNumber(t, service, id); after <= before {
+		t.Fatalf("latest version = %d after the retry, want above %d", after, before)
 	}
 }

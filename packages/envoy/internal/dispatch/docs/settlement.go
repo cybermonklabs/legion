@@ -288,7 +288,11 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	if s.hooks != nil {
 		holdCtx = store.WithHoldApplicationName(ctx, SettlementApplicationName)
 	}
-	tx, err := s.store.Pool.BeginHolding(holdCtx, pgx.TxOptions{}, s.settlementHold(ctx, room)...)
+	hold, err := s.settlementHold(ctx, room)
+	if err != nil {
+		return settle.stoppedShort(err)
+	}
+	tx, err := s.store.Pool.BeginHolding(holdCtx, pgx.TxOptions{}, hold...)
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -360,11 +364,12 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 // lockSettlementCursor reads it: a Shutdown that begins while the hold waits for the owner ends the
 // hold there (store.ErrHoldEnds), and the transaction takes the room under that bound. A document
 // the read does not find takes no hold, and the transaction's own read of it stops the settlement
-// short.
-func (s *Service) settlementHold(ctx context.Context, room string) []store.HoldStep {
-	owner, ok := s.artifactOwnerHold(ctx, room)
-	if !ok {
-		return nil
+// short. A read that fails answers its error, and the settlement stops short before its
+// transaction begins, with nothing written, for its retry (settlement.stoppedShort).
+func (s *Service) settlementHold(ctx context.Context, room string) ([]store.HoldStep, error) {
+	owner, ok, err := s.artifactOwnerHold(ctx, room)
+	if err != nil || !ok {
+		return nil, err
 	}
 	return []store.HoldStep{
 		owner.Then(func(context.Context, store.Queryer) error {
@@ -374,22 +379,29 @@ func (s *Service) settlementHold(ctx context.Context, room string) []store.HoldS
 			return nil
 		}),
 		store.HoldKeys(store.RoomKey(room)),
-	}
+	}, nil
 }
+
+// artifactOwnerRead is the read of a document's issue that artifactOwnerHold makes on the pool.
+const artifactOwnerRead = `select issue_key from artifacts where id = $1`
 
 // artifactOwnerHold is the hold of the owner lock lockArtifactOwner takes for the document
 // artifactID names - its issue's, or for a document of no issue its own - read from the artifact
-// row on the pool, since a document never moves to another owner. A read that finds no row, or
-// fails, answers false.
-func (s *Service) artifactOwnerHold(ctx context.Context, artifactID string) (store.HoldStep, bool) {
+// row on the pool (artifactOwnerRead), since a document never moves to another owner. A read that
+// finds no row answers false and no error, and holds nothing: the transaction's own read finds the
+// document gone. A read that fails answers its error.
+func (s *Service) artifactOwnerHold(ctx context.Context, artifactID string) (store.HoldStep, bool, error) {
 	var issue *string
-	if err := s.store.Pool.QueryRow(ctx, `select issue_key from artifacts where id = $1`, artifactID).Scan(&issue); err != nil {
-		return store.HoldStep{}, false
+	switch err := s.store.Pool.QueryRow(ctx, artifactOwnerRead, artifactID).Scan(&issue); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return store.HoldStep{}, false, nil
+	case err != nil:
+		return store.HoldStep{}, false, fmt.Errorf("read the owner of document %s before its transaction: %w", artifactID, err)
 	}
 	if issue != nil {
-		return store.HoldOwners(store.IssueOwner(*issue)), true
+		return store.HoldOwners(store.IssueOwner(*issue)), true, nil
 	}
-	return store.HoldOwners(store.ArtifactOwner(artifactID)), true
+	return store.HoldOwners(store.ArtifactOwner(artifactID)), true, nil
 }
 
 // lockSettlementFence queues the take of the document's document_block_versions row `for no key

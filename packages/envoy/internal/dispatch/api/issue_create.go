@@ -865,7 +865,8 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds
 // with that issue. Nothing was created, so no related-item check is made, and the result says so
-// (and the check is recorded as not made, reason already_exists).
+// (and the check is recorded as not made, reason already_exists). The issue's owner lock, the
+// answer's first lock, is held before its transaction begins.
 func (s *server) respondWithExistingExternalIssue(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -873,7 +874,7 @@ func (s *server) respondWithExistingExternalIssue(
 	project string,
 	actor model.Actor,
 ) {
-	adviceReadTx, err := s.begin(r.Context())
+	adviceReadTx, err := s.beginHolding(r.Context(), issueOwner(existingKey).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

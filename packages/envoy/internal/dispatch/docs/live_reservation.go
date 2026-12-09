@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -16,7 +17,10 @@ import (
 // room, so the transaction waits for none of them. The transaction's first write to the document
 // (joinLiveWrite) then takes over the slot the reservation holds and flushes nothing again. The
 // transaction therefore holds the room from its start rather than from its first write's fork
-// read (readFork), and the slot from before it began.
+// read (readFork), and the slot from before it began. A transaction that writes several documents
+// of one owner reserves them together (LiveWriteReservations), and holds their steps one document
+// after another in the order it writes them (WriteIssueAskStates writes an issue's documents in
+// IssueDocuments' order).
 
 // LiveWriteReservation is one live write's writer slot, taken before its transaction begins, and
 // the flush before it. It is made for one document and one transaction attempt
@@ -29,6 +33,9 @@ import (
 type LiveWriteReservation struct {
 	service    *Service
 	artifactID string
+	// refuses says the reservation is one of several documents' (LiveWriteReservations), which
+	// refuses its hold on a room that gives its slot to no one rather than ending it (unavailable).
+	refuses bool
 
 	mu       sync.Mutex
 	write    *liveWrite
@@ -42,12 +49,80 @@ func (s *Service) ReserveLiveWrite(artifactID string) *LiveWriteReservation {
 	return &LiveWriteReservation{service: s, artifactID: artifactID}
 }
 
+// LiveWriteReservations is one reservation of each of several documents' writer slots for one
+// transaction attempt that writes them in the order given (Service.ReserveLiveWrites). Its context
+// carries all of them under one key, a map built once and never written again, so each document
+// operation of the transaction finds its own reservation in one lookup however many there are.
+type LiveWriteReservations struct {
+	order      []*LiveWriteReservation
+	byDocument map[string]*LiveWriteReservation
+}
+
+// ReserveLiveWrites is a reservation of the writer slot of each of artifactIDs, in their order,
+// for one transaction attempt of the caller's, which holds nothing until its hold steps run
+// (Steps). A document named twice is reserved once, at its first place.
+func (s *Service) ReserveLiveWrites(artifactIDs []string) *LiveWriteReservations {
+	reserved := &LiveWriteReservations{
+		order:      make([]*LiveWriteReservation, 0, len(artifactIDs)),
+		byDocument: make(map[string]*LiveWriteReservation, len(artifactIDs)),
+	}
+	for _, artifactID := range artifactIDs {
+		if _, named := reserved.byDocument[artifactID]; named {
+			continue
+		}
+		reservation := s.ReserveLiveWrite(artifactID)
+		reservation.refuses = true
+		reserved.order = append(reserved.order, reservation)
+		reserved.byDocument[artifactID] = reservation
+	}
+	return reserved
+}
+
+// Steps is each reservation's steps (LiveWriteReservation.Steps), one document after another in
+// the order reserved. A document whose room gives its slot to no one outside a transaction -
+// reloading, failed, or shutting down - refuses the hold with the refusal the transaction's write
+// of it meets in that state, rather than ending the hold there (store.ErrHoldEnds): an ended hold
+// would leave every document after it to be flushed, reserved and locked inside the transaction,
+// and a room that reloads or recovers before the transaction reaches it lets the transaction on
+// to those documents, to wait for their rooms inside it. Nothing begins; the caller answers the
+// refusal, as the write it stands for answers it.
+func (r *LiveWriteReservations) Steps() []store.HoldStep {
+	if r == nil {
+		return nil
+	}
+	steps := make([]store.HoldStep, 0, 2*len(r.order))
+	for _, reservation := range r.order {
+		steps = append(steps, reservation.Steps()...)
+	}
+	return steps
+}
+
+// Context is ctx carrying every reservation of r, for the transaction's document operations
+// (joinLiveWrite, awaitLiveWriter).
+func (r *LiveWriteReservations) Context(ctx context.Context) context.Context {
+	if r == nil || len(r.order) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, liveReservationsKey{}, r)
+}
+
+// Release gives back each reserved slot no ledger took (LiveWriteReservation.Release).
+func (r *LiveWriteReservations) Release() {
+	if r == nil {
+		return
+	}
+	for _, reservation := range r.order {
+		reservation.Release()
+	}
+}
+
 // Steps is the hold steps that follow the document owner's in a live write's order: the flush and
 // the writer slot, then the document room's lock; none for no reservation. A room that is
 // reloading, or failed, or a document the service is shutting down, gives its slot to no one
-// outside a transaction: the reservation then takes nothing and ends the hold at the owner
-// (store.ErrHoldEnds), and the transaction's write flushes, refuses or takes the slot, and locks
-// the room, inside, as one with no reservation does.
+// outside a transaction: a reservation of one document then takes nothing and ends the hold at the
+// owner (store.ErrHoldEnds), and the transaction's write flushes, refuses or takes the slot, and
+// locks the room, inside, as one with no reservation does; one of several documents
+// (LiveWriteReservations) refuses the hold instead (LiveWriteReservations.Steps).
 func (r *LiveWriteReservation) Steps() []store.HoldStep {
 	if r == nil {
 		return nil
@@ -63,15 +138,15 @@ func (r *LiveWriteReservation) Steps() []store.HoldStep {
 // slot, waited for while the owner is held, as a transaction's write waits for it.
 func (r *LiveWriteReservation) flushAndReserve(ctx context.Context, q store.Queryer) error {
 	s := r.service
-	if s.shuttingDown(r.artifactID) || r.roomUnavailable() {
-		return store.ErrHoldEnds
+	if refusal := r.roomUnavailable(); refusal != nil {
+		return r.unavailable(refusal)
 	}
 	if err := s.flushOtherRooms(ctx, q, r.artifactID); err != nil {
 		return err
 	}
 	write, err := s.reserveLiveWrite(ctx, r.artifactID, false)
 	if errors.Is(err, errRoomReloading) {
-		return store.ErrHoldEnds
+		return r.unavailable(err)
 	}
 	if err != nil {
 		return err
@@ -86,16 +161,34 @@ func (r *LiveWriteReservation) flushAndReserve(ctx context.Context, q store.Quer
 	return nil
 }
 
-// roomUnavailable reports whether artifactID's room has failed: its transaction's write refuses it
-// (awaitRoomRecovery), which it does before it takes the slot.
-func (r *LiveWriteReservation) roomUnavailable() bool {
+// unavailable is the reservation's answer for a room that gives its slot to no one outside a
+// transaction, refusal being the refusal the transaction's write meets in that state: the end of
+// the hold (store.ErrHoldEnds) for a reservation of one document, and refusal itself for one of
+// several (refuses, LiveWriteReservations.Steps).
+func (r *LiveWriteReservation) unavailable(refusal error) error {
+	if r.refuses {
+		return refusal
+	}
+	return store.ErrHoldEnds
+}
+
+// roomUnavailable is the refusal the transaction's write of artifactID meets for a document the
+// service is shutting down (allowInject) and for a room that has failed (awaitRoomRecovery,
+// before the write takes the slot), nil for any other.
+func (r *LiveWriteReservation) roomUnavailable() error {
+	if r.service.shuttingDown(r.artifactID) {
+		return ErrServiceUnavailable
+	}
 	state := r.service.lockExistingState(r.artifactID)
 	if state == nil {
-		return false
+		return nil
 	}
-	failed := state.failed != nil
+	failure := state.failed
 	r.service.unlockState(r.artifactID, state)
-	return failed
+	if failure != nil {
+		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
+	}
+	return nil
 }
 
 // Context is ctx carrying the reservation, for the transaction's document operations
@@ -157,11 +250,17 @@ func (r *LiveWriteReservation) Release() {
 
 type liveReservationKey struct{}
 
-// reservationFor is ctx's reservation of artifactID's slot, nil where ctx carries none for it.
+type liveReservationsKey struct{}
+
+// reservationFor is ctx's reservation of artifactID's slot, nil where ctx carries none for it:
+// a single document's (LiveWriteReservation.Context), or one of several documents'
+// (LiveWriteReservations.Context).
 func reservationFor(ctx context.Context, artifactID string) *LiveWriteReservation {
-	reservation, _ := ctx.Value(liveReservationKey{}).(*LiveWriteReservation)
-	if reservation == nil || reservation.artifactID != artifactID {
-		return nil
+	if reservation, _ := ctx.Value(liveReservationKey{}).(*LiveWriteReservation); reservation != nil && reservation.artifactID == artifactID {
+		return reservation
 	}
-	return reservation
+	if reserved, _ := ctx.Value(liveReservationsKey{}).(*LiveWriteReservations); reserved != nil {
+		return reserved.byDocument[artifactID]
+	}
+	return nil
 }
