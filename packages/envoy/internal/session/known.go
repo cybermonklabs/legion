@@ -52,7 +52,7 @@ const knownSessionSweepInterval = time.Hour
 // KnownBucketOpenWait is the default wait for a known-session open attempt's first lookup
 // and for each request used to create a missing bucket.
 // The first lookup's budget includes waiting for nats.go's connection lock. Naming an
-// unanswered lookup can add the existing bus.ConnLockWait floor.
+// unanswered lookup can add the bus.ConnLockWait floor.
 // The store is optional at startup, so its lookup wait is shorter than the serving wait.
 // Creation keeps the original caller context and start guard, not the first lookup's timeout.
 // Serving calls default to knownBucketServeWait instead.
@@ -143,7 +143,8 @@ type knownSessionsOpts struct {
 	retryMax   time.Duration
 	// openWait is both the first lookup's budget and the native wait of each creation request.
 	openWait time.Duration
-	// openClock keeps lookup deadlines separate from retry timers and record ages. Nil uses real time.
+	// openClock keeps lookup deadlines separate from retry timers and record ages.
+	// Nil uses real time.
 	openClock envoyclock.Clock
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).

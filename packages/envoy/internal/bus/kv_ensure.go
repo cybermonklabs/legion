@@ -281,8 +281,8 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 
 // createBucket is the create step of ensureKeyValue: the create of the bucket's stream
 // (createBucketStream) through js, whose requests name their errors (namedJetStream), with the
-// create's own check of the server's version named by conn's state as well (NameRequestError). That check
-// refuses before anything is sent, as nats.go's create does, and a connection that nats.go is
+// create's own check of the server's version named by conn's state as well (NameRequestError). That
+// check refuses before anything is sent, as nats.go's create does, and a connection that nats.go is
 // reconnecting reports no version. So the refusal, "nats: key-value requires at least server
 // version 2.6.2", says nothing true then, and the step answers the ErrReconnecting it is. The check
 // is no request of js, so no method of namedRequests names it. The state is read within ctx, the

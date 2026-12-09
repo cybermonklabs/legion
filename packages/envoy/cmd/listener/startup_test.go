@@ -46,7 +46,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		role      = "bind-window-role"
 	)
 	uri := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		role      = "two-tasks-role"
 		messages  = 64
 	)
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -374,7 +374,7 @@ func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan
 		t.Fatalf("subscribe as %s: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription as %s: %v", sessionID, err)
 	}
 	return frames
@@ -414,7 +414,7 @@ func countRecords(p *listenerProcess, name string, match func(map[string]any) bo
 // keep every listener from starting.
 func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -525,7 +525,8 @@ func ciSettlement(t *testing.T, client *bus.Client) (*natsgo.RawStreamMsg, bool)
 // it creates no consumer on the CI bucket's stream, publishes no settlement, and reports healthy.
 func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	_, uri := testnats.Start(t)
+	client := setupPublishTestClientOn(t, uri)
 	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "no-github-route")
@@ -574,7 +575,8 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 // marked settled. It is the positive control for the test above.
 func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	_, uri := testnats.Start(t)
+	client := setupPublishTestClientOn(t, uri)
 	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
 
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "github-route", githubWebhookEnv...)
@@ -659,7 +661,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	const machineID = "logger-split"
 	const instance = "logger-split-pod"
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -737,7 +739,9 @@ func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[strin
 	return record
 }
 
-// A test that orders two records reads both from one output snapshot.
+// jsonRecordLine returns the first line of output that parses as a JSON object whose msg is name,
+// and that line's index, or nil and -1 when no line does. A test that orders two records reads
+// both from one output snapshot.
 func jsonRecordLine(output, name string) (map[string]any, int) {
 	index := 0
 	for line := range strings.SplitSeq(output, "\n") {
@@ -774,6 +778,8 @@ func grantBeforeKnownSessions() []string {
 	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
 }
 
+// knownBucketNotOpenLine is the words of the WARN the known-session store writes when its bucket
+// does not open at start (session.OpenKnownSessions).
 const knownBucketNotOpenLine = "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket"
 
 // A listener whose NATS user may not open the known-session bucket opens /v1, keeps running, and
@@ -812,8 +818,12 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	if warned["bucket"] != bus.KnownSessionBucket {
 		t.Fatalf("the start's WARN %v names the bucket %v, want %q", warned, warned["bucket"], bus.KnownSessionBucket)
 	}
+	if session.KnownBucketOpenWait >= bus.RequestTimeout {
+		t.Fatalf("session.KnownBucketOpenWait (%s) is not below bus.RequestTimeout (%s), the JetStream wait of the listener's other stores",
+			session.KnownBucketOpenWait, bus.RequestTimeout)
+	}
 	wait, ok := warned["wait"].(float64)
-	if !ok || time.Duration(wait) != session.KnownBucketOpenWait || session.KnownBucketOpenWait >= bus.RequestTimeout {
+	if !ok || time.Duration(wait) != session.KnownBucketOpenWait {
 		t.Fatalf("the start's WARN %v names the configured request budget %v, want session.KnownBucketOpenWait (%d ns, %s), below the %s JetStream wait of the listener's other stores",
 			warned, warned["wait"], session.KnownBucketOpenWait.Nanoseconds(), session.KnownBucketOpenWait, bus.RequestTimeout)
 	}

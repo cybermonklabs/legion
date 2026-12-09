@@ -34,7 +34,7 @@ func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
 	return known
@@ -139,9 +139,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
-		awaitKnown(t, 5*time.Second, "the store's copy held the newer build's record", func() bool {
+		testwait.Until(t, "the store's copy held the newer build's record", func() (KnownSession, bool) {
 			record, ok := known.Get(sessionID)
-			return ok && record.Title == title
+			return record, ok && record.Title == title
 		})
 	}
 	// requireKept reads the record the rewrite stored, from the bucket, and fails unless the
@@ -224,7 +224,7 @@ func observedKnown(t *testing.T, now func() time.Time) (*KnownSessions, *holding
 	known.watcher = replacement
 	known.openMu.Unlock()
 	replacement.Start()
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the replaced watcher's first read did not complete: %v", err)
 	}
 	return known, held
@@ -375,6 +375,8 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	known, err := OpenKnownSessions(t.Context(), client.Conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
+		// The retry clock never moves, so the background repair makes no attempt beside the start's
+		// own, the one the WARN reports.
 		withKnownSessionOpenClock(fake), withKnownSessionTimers(clocktest.New(time.Now())))
 	if err != nil {
 		t.Fatalf("open the store while NATS reconnects: %v", err)
@@ -496,7 +498,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
-	if err := filling.WaitForCacheReady(context.Background()); err != nil {
+	if err := filling.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the filling store's cache did not become ready: %v", err)
 	}
 	if held := len(matchedIDs(filling, topic)); held != records {
@@ -673,7 +675,7 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
 	if !known.Opened() {

@@ -33,6 +33,9 @@ func withKnownSessionRetry(first, longest time.Duration) KnownSessionsOption {
 	}
 }
 
+// withKnownSessionOpenClock sets the clock that arms the deadline of each open attempt's first
+// bucket lookup (openKnownBucket), apart from the repair timers and the record timestamps. It is
+// test-only: no deployment sets it.
 func withKnownSessionOpenClock(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.openClock = c }
 }

@@ -79,7 +79,10 @@ func answerByName(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, r
 func releaseUntilConnected(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn) {
 	t.Helper()
 	hold.Release()
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the connection to reconnect once the hold was released", conn.IsConnected)
+	testwait.Until(t, "the connection to reconnect once the hold was released", func() (bool, bool) {
+		connected := conn.IsConnected()
+		return connected, connected
+	})
 }
 
 // A bucket call that its caller bounds by ctx answers at that bound while nats.go holds its
@@ -192,8 +195,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 	}
 	answers := func(t *testing.T, when string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testnats.Context(t)
 		if err := client.ensureConnWithContext(ctx); err != nil {
 			t.Fatalf("control: the wait for the connection %s answered %v, want nil", when, err)
 		}
@@ -273,8 +275,26 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		{what: "subscriptionsHealthy", read: client.subscriptionsHealthy},
 	}
 	readAnswers := make(chan string, len(reads))
-	for _, r := range reads {
+	var workers sync.WaitGroup
+	t.Cleanup(func() {
+		hold.Release()
+		done := make(chan struct{})
 		go func() {
+			workers.Wait()
+			close(done)
+		}()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, wait); !ok {
+			t.Error("the client's connection-state reads did not return after the hold's release")
+		}
+	})
+	for _, r := range reads {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
 			r.read()
 			readAnswers <- r.what
 		}()
@@ -321,11 +341,11 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 }
 
 // A legacy JetStream request whose nats.Context had ended names its error within that context
-// during a reconnect's handshake. nats.go answers such a request with ctx's error at once, before
-// it takes its connection lock, and the name of that error reads the connection's status (NameRequestError),
-// which waits for that lock. NameRequestError makes that read within the request's context (readWithin). A
-// read made at once on the caller's goroutine would answer the request only when the handshake
-// attempt ends, at the client's connect timeout (connectTimeout, 5 s). A caller whose budget
+// during a reconnect's handshake. namedRead answers such a request with ctx's error (Bounded,
+// endedUnsent) before nats.go executes it. NameRequestError then reads the connection's status
+// within that context and the ConnLockWait floor (readWithin). A read made at once on the caller's
+// goroutine would answer the request only when the handshake attempt ends, at the client's
+// connect timeout (connectTimeout, 5 s). A caller whose budget
 // earlier steps spent makes such a request: the listener's /healthz read of its durable, a
 // durable's bind wait, and the stream ensure under a run's context that the drop ended
 // (requestsUnder). The row makes four at once while one handshake is held, each under a ctx that
@@ -381,8 +401,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 				t.Fatalf("control: %s under a ctx that had ended answered %v %s, want ctx's own error, which names no reconnect", row.what, err, when)
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testnats.Context(t)
 		if _, err := kv.GetFromLeader(ctx, key); !errors.Is(err, nats.ErrKeyNotFound) {
 			t.Fatalf("control: GetFromLeader of a key never written %s answered %v, want nats.ErrKeyNotFound", when, err)
 		}
@@ -425,12 +444,13 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(silent.Close)
 	subject := fmt.Sprintf("held-handshake.silent.%d", time.Now().UnixNano())
 	arrived := make(chan struct{}, 3)
 	if _, err := silent.Subscribe(subject, func(*nats.Msg) { arrived <- struct{}{} }); err != nil {
 		t.Fatalf("subscribe the silent subscriber: %v", err)
 	}
-	if err := silent.Flush(); err != nil {
+	if err := silent.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the silent subscriber: %v", err)
 	}
 	before := conn.NumSubscriptions()
@@ -447,11 +467,32 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	var workers sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		hold.Release()
+		done := make(chan struct{})
+		go func() {
+			workers.Wait()
+			close(done)
+		}()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, wait); !ok {
+			t.Error("the reply-waiting requests did not return after cancellation and the hold's release")
+		}
+	})
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		_, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
 		answers <- answer{what: "RequestCore", err: err, at: time.Now()}
 	}()
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		_, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", err: err, at: time.Now()}
 	}()
@@ -459,7 +500,9 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		_, err := forward.Wait()
 		answers <- answer{what: "PendingForward.Wait", err: err, at: time.Now()}
 	}()
@@ -539,8 +582,10 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	}
 
 	releaseUntilConnected(t, hold, conn)
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "every reply inbox the requests left to unsubscribe to be gone once the hold was released",
-		func() bool { return conn.NumSubscriptions() == before })
+	testwait.Until(t, "every reply inbox the requests left to unsubscribe to be gone once the hold was released", func() (int, bool) {
+		n := conn.NumSubscriptions()
+		return n, n == before
+	})
 }
 
 // doneWatch is ctx, reporting the first call of its Done: a readWithin under it calls Done first,
@@ -589,8 +634,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 	}
 	confirmed := func(t *testing.T, when string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testnats.Context(t)
 		was := published.Load()
 		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil || published.Load() != was+1 {
 			t.Fatalf("control: a publish with a live ctx %s answered %v and published %d time(s), want nil and once", when, err, published.Load()-was)
@@ -604,7 +648,20 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 	defer cancel()
 	watched := &doneWatch{Context: live, asked: make(chan struct{})}
 	answered := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		hold.Release()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, wait); !ok {
+			t.Error("the publish did not return after cancellation and the hold's release")
+		}
+	})
 	go func() {
+		defer close(done)
 		answered <- client.publishConfirmed(watched, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)
 	}()
 	select {
@@ -632,7 +689,10 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 		t.Fatalf("the publish whose ctx ended in its lock wait was called %d time(s), want none", n)
 	}
 
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the connection to reconnect once the hold was released", conn.IsConnected)
+	testwait.Until(t, "the connection to reconnect once the hold was released", func() (bool, bool) {
+		connected := conn.IsConnected()
+		return connected, connected
+	})
 	confirmed(t, "once the hold was released")
 }
 
@@ -661,12 +721,13 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(silent.Close)
 	subject := fmt.Sprintf("held-handshake.window.%d", time.Now().UnixNano())
 	arrived := make(chan *nats.Msg, 4)
 	if _, err := silent.ChanSubscribe(subject, arrived); err != nil {
 		t.Fatalf("subscribe the silent subscriber: %v", err)
 	}
-	if err := silent.Flush(); err != nil {
+	if err := silent.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the silent subscriber: %v", err)
 	}
 	item := contracts.Envelope{EventID: "evt-held-handshake-window", Topic: subject}
@@ -684,8 +745,10 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 	}
 	inboxesGone := func(when string) {
 		t.Helper()
-		testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the requests' inboxes to be gone "+when,
-			func() bool { return conn.NumSubscriptions() == before })
+		testwait.Until(t, "the requests' inboxes to be gone "+when, func() (int, bool) {
+			n := conn.NumSubscriptions()
+			return n, n == before
+		})
 	}
 	inboxesGone("before the hold")
 
@@ -792,8 +855,10 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 	}
 
 	releaseUntilConnected(t, hold, conn)
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the request's inbox to be gone once the hold was released",
-		func() bool { return conn.NumSubscriptions() == before })
+	testwait.Until(t, "the request's inbox to be gone once the hold was released", func() (int, bool) {
+		n := conn.NumSubscriptions()
+		return n, n == before
+	})
 }
 
 // A forward whose stream answers it over a live link as a duplicate with no sequence
@@ -817,13 +882,14 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(responder.Close)
 	subject := fmt.Sprintf("held-write.duplicate.%d", time.Now().UnixNano())
 	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) {
 		_ = msg.Respond([]byte(`{"stream":"ENVOY_NOTIFICATIONS","seq":0,"duplicate":true}`))
 	}); err != nil {
 		t.Fatalf("subscribe the responder: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the responder: %v", err)
 	}
 	item := contracts.Envelope{EventID: "evt-held-write-duplicate", Topic: subject}
@@ -831,15 +897,26 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
-	testwait.WithinPolling(t, 30*time.Second, time.Millisecond, "the responder's duplicate to reach the forward's inbox",
-		func() bool {
-			pending, _, _ := forward.replies.Pending()
-			return pending > 0
-		})
+	testwait.UntilPolling(t, time.Millisecond, "the responder's duplicate to reach the forward's inbox", func() (int, bool) {
+		pending, _, _ := forward.replies.Pending()
+		return pending, pending > 0
+	})
 
 	thaw := hold.HoldWriteLock(t, conn)
 	answers := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		thaw()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, ok := testwait.Within(done, wait); !ok {
+			t.Error("the forward's Wait did not return after the write lock's release")
+		}
+	})
 	go func() {
+		defer close(done)
 		_, err := forward.Wait()
 		answers <- err
 	}()

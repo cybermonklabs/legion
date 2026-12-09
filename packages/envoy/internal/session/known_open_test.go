@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// bucketLookupTraces is the stack traces of goroutine caller and of each goroutine it created, so
+// a row sees where the bucket open waits and whether its abandoned lookups and state reads ended.
 func bucketLookupTraces(caller uint64) []string {
 	header := fmt.Sprintf("goroutine %d ", caller)
 	created := fmt.Sprintf(" in goroutine %d\n", caller)
@@ -30,6 +32,10 @@ func bucketLookupTraces(caller uint64) []string {
 	return found
 }
 
+// startBucketLookup runs call on a goroutine of its own and returns its answer, that goroutine's
+// id and join, which waits for call and each goroutine it created to end (bucketLookupTraces).
+// Its cleanup ends all the lookup can wait on (cancel, release, hold and conn) before it joins,
+// so a row that fails leaves no lookup running.
 func startBucketLookup(t *testing.T, conn *nats.Conn, hold *testnats.HandshakeHold, cancel, release func(), call func() error) (<-chan error, uint64, func()) {
 	t.Helper()
 	answer, started, done := make(chan error, 1), make(chan uint64, 1), make(chan struct{})
@@ -68,6 +74,8 @@ func startBucketLookup(t *testing.T, conn *nats.Conn, hold *testnats.HandshakeHo
 	return answer, caller, join
 }
 
+// awaitBucketLookupLock waits until a goroutine of the lookup on caller (bucketLookupTraces) waits
+// for nats.go's lock in frame, so the row acts only once the lookup is held there.
 func awaitBucketLookupLock(t *testing.T, caller uint64, frame string) {
 	t.Helper()
 	testwait.Until(t, "the raw bucket lookup or its connection wait to reach nats.go's lock", func() (string, bool) {
@@ -81,6 +89,10 @@ func awaitBucketLookupLock(t *testing.T, caller uint64, frame string) {
 	})
 }
 
+// TestAKnownBucketLookupEndsOnItsOpenBudget holds the first bucket lookup at nats.go's lock: it
+// ends when its budget passes on the open clock, naming the deadline and the reconnect, and its
+// late answer creates no bucket. A permitted lookup opens and creates the bucket, and neither
+// keeps a budget timer.
 func TestAKnownBucketLookupEndsOnItsOpenBudget(t *testing.T) {
 	t.Parallel()
 	t.Run("a lookup held before its native timer", func(t *testing.T) {
@@ -276,6 +288,9 @@ func TestDroppedBucketLookupsKeepTheirReconnectName(t *testing.T) {
 	})
 }
 
+// TestAnUnopenedKnownSessionStoreWaitsForNoCache opens the store over a bucket its grant denies
+// and checks WaitForCacheReady returns nil while the repair is held and its context is live: a
+// store with no watcher has no cache to wait for.
 func TestAnUnopenedKnownSessionStoreWaitsForNoCache(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

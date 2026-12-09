@@ -78,7 +78,7 @@ func TestNameRequestErrorPreservesItsRequestError(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := NameRequestError(row.ctx, row.conn, row.err)
-			if got != row.err || errors.Is(got, ErrReconnecting) != errors.Is(row.err, ErrReconnecting) {
+			if got != row.err {
 				t.Fatalf("readable request error changed: got %v, want the original %v with no added reconnect name", got, row.err)
 			}
 		})

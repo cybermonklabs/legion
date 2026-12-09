@@ -26,8 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// createdBucketSendWait matches the known-session bucket's default lookup budget
-// (internal/session/known.go, KnownBucketOpenWait).
+// createdBucketSendWait is the JetStream wait of the row below: the known-session bucket's open
+// wait (internal/session/known.go, KnownBucketOpenWait), the shortest wait a production caller
+// creates a bucket with.
 const createdBucketSendWait = 2 * time.Second
 
 // A start creates a three-copy bucket however long the bucket's first leader election takes. The
@@ -290,7 +291,19 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	send := func() {
 		createCtx, cancel := context.WithCancel(t.Context())
 		abandon, abandoned = cancel, make(chan error, 1)
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			cancel()
+			bound := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				bound = testwait.CleanupShare
+			}
+			if _, ok := testwait.Within(done, bound); !ok {
+				t.Error("the abandoned create did not return after cancellation")
+			}
+		})
 		go func(ended chan<- error) {
+			defer close(done)
 			_, err := other.CreateKeyValue(createCtx, jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.FileStorage, Replicas: 3})
 			ended <- err
 		}(abandoned)
@@ -322,7 +335,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		return read, false
 	})
 	abandon()
-	<-abandoned
+	testwait.Receive(t, "the abandoned create to return", abandoned)
 	testwait.Until(t, "the meta leader to list the other start's stream (the last read is the streams it listed)", func() ([]string, bool) {
 		var listed []string
 		for name := range js.StreamNames() {

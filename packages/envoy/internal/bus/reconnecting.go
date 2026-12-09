@@ -54,9 +54,9 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 //     (internal/session), and the contexts EnsureKeyValue, OpenKeyValue and SetKeyValueMaxAge are
 //     handed;
 //   - a JetStream API request this package builds itself (Client.requestConfirmed), which also
-//     names any error a request returns while the connection reconnects (NameRequestError): every request
-//     SessionConsumers sends - a consumer's info, create, update and delete, the consumer list
-//     and the stream read - and each stored-message read (Client.NextStoredMessage,
+//     names any error a request returns while the connection reconnects (NameRequestError): every
+//     request SessionConsumers sends - a consumer's info, create, update and delete, the consumer
+//     list and the stream read - and each stored-message read (Client.NextStoredMessage,
 //     Client.LastStoredMessage); and a SessionConsumers call that waits for a stream read another
 //     call started (streamRead.wait);
 //   - a session consumer's pull request (SessionPull.pull) and each answer to a message it pulled
@@ -160,7 +160,7 @@ func requestContext[O any](opts []O) context.Context {
 }
 
 // NameRequestError names a request's error as ErrReconnecting when conn is connecting or
-// reconnecting, or its state cannot be read within ctx and the existing ConnLockWait floor
+// reconnecting, or its state cannot be read within ctx and the ConnLockWait floor
 // (100 ms). A stalled write can hold the same lock as a handshake, so the name does not prove a
 // reconnect or that a started request was never sent. The original error stays in the chain.
 //
