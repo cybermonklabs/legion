@@ -5333,8 +5333,7 @@ test("controller workflow schemas read current empty answers and retained entry 
   const secret = fixture("controller-secret.json") as Record<string, unknown>;
   expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([]);
   expect(
-    LegionControllerSecretResponse.parse({ ...secret, watchedWorkflows: [entry] })
-      .watchedWorkflows
+    LegionControllerSecretResponse.parse({ ...secret, watchedWorkflows: [entry] }).watchedWorkflows
   ).toEqual([entry]);
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
