@@ -44,22 +44,24 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		return fmt.Errorf("make the conflict worker's request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	fetchToken := request.fetchToken()
+	scrub := func(text string) string {
+		if fetchToken == "" {
+			return text
+		}
+		return strings.ReplaceAll(text, fetchToken, "[redacted]")
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("call the conflict worker: %w", err)
+		return fmt.Errorf("call the conflict worker: %s", scrub(err.Error()))
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		const reasonBytes = 512
-		fetchToken := request.fetchToken()
-		scrub := func(text string) string {
-			if fetchToken == "" {
-				return text
-			}
-			return strings.ReplaceAll(text, fetchToken, "[redacted]")
-		}
-		// Read enough to finish any token that starts in the first reasonBytes raw bytes.
-		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(len(fetchToken))))
+		// Read past reasonBytes, so that a longer body reaches clip as one to cut and loses the
+		// character the cut splits, and far enough to finish any token that starts in the first
+		// reasonBytes raw bytes.
+		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(max(len(fetchToken), 1))))
 		status := scrub(res.Status)
 		if readErr != nil {
 			return fmt.Errorf("the conflict worker answered %s %s: its error body could not be read", req.URL.Path, status)

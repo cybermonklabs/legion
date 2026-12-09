@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "conflicts_test",
     srcs = [
+        "client_redaction_boundary_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",
         "maintain_test.go",
