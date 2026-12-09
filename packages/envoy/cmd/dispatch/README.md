@@ -3589,13 +3589,16 @@ What the operator does:
   Dispatch's store is held to the statement rule there (`pgmigrate.StatementRule`): a head file that changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted identifier and a dollar-quoted body each one token), or one of its `-- pgmigrate:` directive lines, the whole line byte for byte with each carriage return in it, or the line it stands on, is refused whatever replaces lines it holds, naming the file, the line, and the token or directive line that differs, with the base's where it has one, and the refusal asks for a new migration and offers no replaces line.
   So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`nonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
   The broker's store keeps the replaces rule alone (`pgmigrate.ReplacesRule`), so an edit there passes with its replaces lines as below.
+  The check fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
+  A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
+
+- The pre-merge comparison uses the base that `.github/scripts/edited-migrations-base.sh` selects.
   On a pull request, the base is the first parent of the commit the run tests.
-  In the merge queue, it is the merge base of the group's head with `main`, so it includes every entry ahead of the group.
+  In the merge queue, the base is the merge base of the group's head with `main`, not the head of the entry ahead.
+  The comparison therefore covers every entry included between that base and the group's head.
   On the bypass check's run at `main`'s tip (`main-bypass-check.yaml`, whose push can carry several commits), it is the commit `main` pointed at before that push, passed as `ci.yaml`'s `migration-base` input.
   A dispatch on `main` that names no base fails the check.
-  On a dispatch of another branch that names none, the base is the branch's merge base with `main` (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
-  It fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
-  A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
+  On a dispatch of another branch that names none, the base is the branch's merge base with `main`.
 
 - An edit that changes the schema can take a replaces line only if every later release supports both schema histories.
   In one history the database ran the earlier text, and in the other it ran the edit.
