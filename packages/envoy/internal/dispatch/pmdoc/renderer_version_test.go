@@ -34,8 +34,10 @@ type rendererVersionGolden struct {
 // The counter is reset for each document, so a document's share of the hash is its own: with one
 // counter running across the corpus, a document inserted anywhere shifted every later document's
 // ids, and a build that wrote the same bytes as the build before it still moved both hashes. A
-// corpus addition moves the total through the added document alone now, which is what the two
-// readings of a red result below are told apart by.
+// corpus addition moves the total through the added document alone now. That cannot tell a
+// renderer change from a corpus change: a change to the writer or the parser that alters only
+// documents the same change adds moves the total the same way. So the remedy below follows what
+// the change edits, not what the hashes or a diff of the corpus show.
 func corpusRenderingAndTokenHashes(t *testing.T) (renderings, tokens string) {
 	t.Helper()
 	minted := 0
@@ -92,14 +94,13 @@ func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 		t.Fatalf("%s holds renderer version %d, want RendererVersion %d", path, golden.RendererVersion, RendererVersion)
 	}
 	renderings, tokens := corpusRenderingAndTokenHashes(t)
-	// Two reds live here and the remedies differ, so each message names both: a document whose
-	// own text did not change has moved, which is a renderer change and takes a new
-	// RendererVersion, since a reader must stop serving what this build no longer writes; or the
-	// corpus gained or lost a document, which moves the total through that document alone and
-	// takes the new hash with the version left where it stands. `git diff` of testdata/corpus
-	// says which, and the hashes are written by hand from the numbers below.
-	const remedy = "a document whose text did not change has moved: raise RendererVersion past %d and write the new hash; " +
-		"the corpus gained or lost a document and nothing else: write the new hash and leave RendererVersion at %d"
+	// Two reds live here, and each message names the one rule for both. A change that edits what
+	// pmdoc's writer or parser does takes a new RendererVersion, since a reader must stop serving
+	// what this build no longer writes, even where the same change adds or removes corpus
+	// documents. Only a change that edits testdata/corpus and nothing else takes the new hash with
+	// the version left where it stands. The hashes are written by hand from the numbers below.
+	const remedy = "if the change edits what pmdoc's writer or parser does, raise RendererVersion past %d and write the new hash, " +
+		"even where it also adds or removes corpus documents; leave RendererVersion at %d only if the change edits testdata/corpus and nothing else"
 	if renderings != golden.RenderingsSHA256 {
 		t.Errorf("the corpus renders to %s, and %s holds %s: "+remedy,
 			renderings, path, golden.RenderingsSHA256, RendererVersion, RendererVersion)
