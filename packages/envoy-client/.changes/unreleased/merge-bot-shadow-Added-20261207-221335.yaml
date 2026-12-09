@@ -6,6 +6,7 @@ body: |-
   size N from `DISPATCH_MERGE_BOT_GROUP_SIZES`, and each omitted pull request's reason code.
   Each merge-group run has its members (or unknown), each member's outcome, the proposal in effect
   at its current queue entry and the cause recorded for its run, attempt and merge-group commit.
+  A missing outcome is printed as not recorded; it does not establish that the head has not ended.
   The report lists push and workflow_dispatch staging CI and each reason the day fails.
   The day stands when no approved failure is recorded. Coverage diagnostics remain explicit and imply no agreement.
   `--json` prints the wire answer. `DispatchClient.mergeBotShadow` reads the `/api/v2` route.

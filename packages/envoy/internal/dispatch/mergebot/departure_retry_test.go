@@ -62,6 +62,7 @@ func (g *finalReviewReads) Changes(context.Context, string, int, string) (Member
 // Failure of the outcome write must not let that later-created run cause the
 // already observed removal. The control commits the same original observation.
 func TestFinalRecheckLaterRunCannotBecomeTheCauseAfterARecordRetry(t *testing.T) {
+	t.Parallel()
 	for _, retry := range []bool{false, true} {
 		name := "control original unbound outcome persisted"
 		if retry {

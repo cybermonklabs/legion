@@ -18,6 +18,8 @@ func TestMergeBotGroupSizesParse(t *testing.T) {
 		{name: "blank"},
 		{name: "off needs no size", modes: mergebot.Modes{"acme/widgets": mergebot.ModeOff}},
 		{name: "normalized names and separate sizes", raw: " Acme/Widgets = 4 , acme/gadgets=1 ", modes: mergebot.Modes{"acme/widgets": mergebot.ModePrint}, want: mergebot.GroupSizes{"acme/widgets": 4, "acme/gadgets": 1}},
+		{name: "PostgreSQL integer maximum", raw: "acme/widgets=2147483647", modes: mergebot.Modes{"acme/widgets": mergebot.ModePrint}, want: mergebot.GroupSizes{"acme/widgets": 2147483647}},
+		{name: "above PostgreSQL integer maximum", raw: "acme/widgets=2147483648", modes: mergebot.Modes{"acme/widgets": mergebot.ModePrint}, refusal: `entry "acme/widgets=2147483648": N must be at most 2147483647`},
 		{name: "missing print size", modes: mergebot.Modes{"acme/widgets": mergebot.ModePrint}, refusal: "acme/widgets is in print mode but has no group size N"},
 		{name: "unknown repository", raw: "acme/other=4", refusal: `entry "acme/other=4": acme/other is not one of the merge window's repositories`},
 		{name: "duplicate repository", raw: "acme/widgets=4,ACME/Widgets=5", refusal: `entry "ACME/Widgets=5": acme/widgets is named twice`},

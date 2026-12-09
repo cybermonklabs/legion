@@ -25,3 +25,7 @@ test("the table holds one handler for every command the contract names", () => {
 test("a table missing one command holds one fewer handler, and no type", () => {
   expect(Object.keys(missingOneCommand)).toHaveLength(dispatchToolSpecs.length - 1);
 });
+
+test("the merge-bot shadow report runs on session context", () => {
+  expect(dispatchCommands.dispatch_merge_bot_shadow.origin).toBe("none");
+});

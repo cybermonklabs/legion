@@ -122,7 +122,7 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 		state.failures = map[runKey]RunFailures{}
 		state.changes = map[headKey]cachedMemberChange{}
 	}
-	state.budget = outcomeReadBudget{left: OutcomeReadsPerStep}
+	state.budget = outcomeReadBudget{left: OutcomeReadsPerStep, timeouts: b.TimeoutClock}
 	for key, cached := range state.changes {
 		if now.Sub(cached.usedAt) > OutcomeReach {
 			delete(state.changes, key)
@@ -232,7 +232,7 @@ func (s *outcomeState) walk(next QueueRead) {
 	for i, g := range s.read.Groups {
 		// Unknown entries cannot get their own outcome, but their unread changes
 		// remain part of every named head's tested group and prevent false blame.
-		ahead := slices.Clone(cumulative[i])
+		var ahead []QueueEntry
 		for _, e := range g.Entries {
 			key := headKey{e.Number, e.Head}
 			if e.Number == 0 || e.Head == "" || held[key] {
@@ -240,6 +240,9 @@ func (s *outcomeState) walk(next QueueRead) {
 			}
 			if _, done := s.decided[key]; done || slices.ContainsFunc(s.ended, func(h endedHead) bool { return h.entry.Number == e.Number && h.entry.Head == e.Head }) {
 				continue
+			}
+			if ahead == nil {
+				ahead = slices.Clone(cumulative[i])
 			}
 			s.ended = append(s.ended, endedHead{entry: e, group: g.GroupSHA, members: ahead, gone: next.ReadAt, unobserved: !complete})
 		}

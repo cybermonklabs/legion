@@ -1,5 +1,5 @@
-// Package mergebot is Dispatch's merge bot of cybermonklabs/legion: at each
-// pass of the merge window that judges a repository it chooses the group of ready pull requests it
+// Package mergebot is Dispatch's merge bot: at each pass of the merge window that
+// judges a configured repository it chooses the group of ready pull requests it
 // would build, in the window's admission order, and it records each queue read's entries by merge
 // group, each pull-request head's outcome and each failed run's cause, so the day's groups can be
 // read beside GitHub's merge-group runs. Results are rechecked between judgements too, so a

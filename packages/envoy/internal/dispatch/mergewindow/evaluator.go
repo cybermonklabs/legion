@@ -690,18 +690,9 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	cancel()
 	evaluation := w.evaluate(answers)
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
-		// Bot metadata is optional to the window. Use its lease connection, but
-		// roll back a failed allocation before planning the window's posts.
-		tx, err := lease.Begin(ctx)
-		if err == nil {
-			if err = tx.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err == nil {
-				err = tx.Commit(ctx)
-			}
-			if err != nil {
-				_ = tx.Rollback(ctx)
-			}
-		}
-		if err != nil {
+		// Bot metadata is optional to the window. The single statement uses the already-held
+		// lease connection; its implicit transaction leaves no aborted block on failure.
+		if err := lease.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err != nil {
 			evaluation.Judgement, evaluation.PassAt = 0, time.Time{}
 			log.Warn("dispatch: merge window: bot judgement unavailable; window publication continues", "error", err)
 		}

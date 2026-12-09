@@ -93,7 +93,7 @@ func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error 
 		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
 			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
 		case modes[repo] != "off" && modes[repo] != "print" && modes[repo] != "stage" && modes[repo] != "land":
-			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q] %q must be off, print, stage or land", repo, modes[repo])
+			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q] must be off, print, stage or land", repo)
 		case named[lower]:
 			return core.InputErrorf("mergeBotModes", "mergeBotModes names %s twice", lower)
 		}

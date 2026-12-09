@@ -5,7 +5,7 @@ import type {
   MergeBotShadowRunV2,
   MergeBotShadowV2,
 } from "@legion/contracts/dispatch-api-v2";
-import type { CommandContext, DispatchToolResult } from "./context";
+import type { DispatchToolResult, SessionContext } from "./context";
 import { optionalBoolean, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
 
@@ -55,7 +55,7 @@ function runLines(run: MergeBotShadowRunV2): string[] {
     lines.push("  members unknown: no queue read holds its merge group");
   } else {
     const members = run.members.map((member) => {
-      const outcome = member.outcome === null ? "not ended" : member.outcome.kind;
+      const outcome = member.outcome === null ? "outcome not recorded" : member.outcome.kind;
       return `#${member.number} (${outcome})`;
     });
     lines.push(`  members, read at ${run.members_read_at}: ${members.join(", ") || "none"}`);
@@ -121,13 +121,13 @@ function shadowText(repo: string, day: string, report: MergeBotShadowV2): string
 
 /** `dispatch merge-bot-shadow`: the merge bot's print-only day of a repository beside GitHub's
  *  merge-group runs of it (`GET /api/v2/merge-bot/shadow`). */
-export async function mergeBotShadowCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client } = context;
+export async function mergeBotShadowCommand(context: SessionContext): Promise<DispatchToolResult> {
+  const { args, newClient } = context;
   const repo = stringArg(args, "repo");
   const day = stringArg(args, "day");
   let report: MergeBotShadowV2;
   try {
-    report = await client.mergeBotShadow(repo, day);
+    report = await newClient().mergeBotShadow(repo, day);
   } catch (error) {
     throw refusalWithCode(error);
   }

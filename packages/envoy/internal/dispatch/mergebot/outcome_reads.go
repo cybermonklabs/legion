@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 var errOutcomeReadBudget = errors.New("the outcome step's GitHub read budget is exhausted")
 
 type outcomeReadBudget struct {
-	left int
+	left     int
+	timeouts clock.Timeouts
 }
 
 // readOutcome charges one logical GitHub read, including its pages or artifact
@@ -24,7 +27,11 @@ func readOutcome[T any](ctx context.Context, state *outcomeState, read func(cont
 		return zero, errOutcomeReadBudget
 	}
 	state.budget.left--
-	readCtx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
+	timeouts := state.budget.timeouts
+	if timeouts == nil {
+		timeouts = clock.Real()
+	}
+	readCtx, cancel := timeouts.WithTimeout(ctx, OutcomeReadTimeout)
 	defer cancel()
 	return read(readCtx)
 }

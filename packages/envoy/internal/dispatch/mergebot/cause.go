@@ -8,25 +8,21 @@ import (
 	"strings"
 )
 
-// The failed-target file: what the cause reader reads (FindCause), one for each failed job of a
-// CI run. A job of ci.yaml's shard, browser or lint matrix runs `bazel-shards run` over its entry
-// of the shard plan, one Bazel command for each configuration group. Where one failed, the job's
-// step "Write each failed target and the files it reads" writes this file for the whole entry
-// through `bazel-replay failed-inputs` (tools/bazelci/cmd/bazel-replay/failedinputs.go), and the
-// job uploads it alone, through its identity-out check, as the artifact
-// FailedTargetsArtifactPrefix + "<job id>": the job's `job.check_run_id`, which is the job's id
-// in the run's jobs list (GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs,
-// each job's "id"). So the caller finds each failed job's file by that id, never by counting, and
-// a job with no such artifact wrote none (it failed outside its configuration groups, or before
-// the step could run). The artifact's zip holds the one file FailedTargetsName, so the caller
-// downloads it with delivery.ReadArtifactFile, which reads the one file of a zip. A job that passed
-// writes none.
+// The failed-target format is the cause reader's input contract (FindCause), with
+// one file for each failed job of a CI run. A CI producer step must collect the
+// job's failed targets and their input files, then upload the file as the artifact
+// FailedTargetsArtifactPrefix + "<check run id>". The attempt's jobs list supplies
+// that id in each job's check_run_url (delivery.FetchedJob.CheckRunID). The zip must
+// hold only FailedTargetsName, which delivery.ReadArtifactFile reads.
 //
-// The file covers the targets of the job's configuration groups, which the step FailedTargetsStep
-// runs, and nothing else the job runs (.github/ci-notes/ci.md, "Which pull request a failed target
-// names"). So the caller passes a failed job's file only where the job's one failed step, in the
-// run's jobs list, is FailedTargetsStep; for any other failed job it passes nil, an unexplained
-// failure, whatever artifact the job uploaded.
+// This reader does not supply the producer step. CI may have no producer, in which
+// case missing files leave causes unknown. A missing file can also mean that a job
+// failed outside its configuration groups or before the producer could run.
+//
+// A file may explain only the targets of the configuration-group step identified
+// by FailedTargetsStep, not other work in the job. The caller passes a file only
+// when that step is the job's sole failed step. Every other failed job contributes
+// nil, an unexplained failure, whatever artifact it uploaded.
 //
 // A job GitHub cancelled while another job of the run failed (the matrix's fail-fast) never ran
 // its tests, so it is no failed job: it adds no entry and leaves the run explained, but it forbids
@@ -38,8 +34,8 @@ import (
 const (
 	FailedTargetsArtifactPrefix = "bazel-failed-"
 	FailedTargetsName           = "failed-targets.json"
-	// FailedTargetsStep is the name of the step of ci.yaml's shard, browser and lint jobs that runs
-	// the entry's configuration groups, the one step a failed-target file covers.
+	// FailedTargetsStep identifies the configuration-group step whose failure a
+	// failed-target file may explain.
 	FailedTargetsStep = "Run this entry's configuration groups"
 	// FailedTargetsVersion is the version of the file's format this reader reads. A change to
 	// what a field means takes a new version, and a file of another version names no cause.
@@ -63,9 +59,8 @@ const (
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
-//     rules, macros and module extensions, and the files the module extensions read). It is
-//     globalFile of tools/bazelci/cmd/bazel-replay/graph.go, written out by the writer, so the rule
-//     has one source.
+//     rules, macros and module extensions, and the files the module extensions read).
+//     These match the globalFile rule in tools/bazelci/cmd/bazel-replay/graph.go.
 //   - global_dirs: directories each file under which reaches every target: the workflows, which
 //     set each job's flags, environment and services and are no input of any target.
 //   - packages: every Bazel package of the job's checkout, as the directory, relative to the
@@ -77,9 +72,9 @@ const (
 //     Bazel's build events name it), status (the test summary's overall status: FAILED, TIMEOUT,
 //     REMOTE_FAILURE or FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and
 //     failed to build) and inputs: the repository files the target reads, sorted, relative to the
-//     workspace. They are the walk of tools/bazelci/cmd/bazel-replay/graph.go (Graph.Files) over
-//     `bazel query 'deps(<the group's failed targets>)' --output=streamed_jsonproto` at the job's
-//     checkout: each source file of the main repository in the target's transitive closure, and
+//     workspace. They must cover the walk of tools/bazelci/cmd/bazel-replay/graph.go
+//     (Graph.Files) over `bazel query 'deps(<the group's failed targets>)' --output=streamed_jsonproto`
+//     at the job's checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
 //     the file each ends at, and each file under a directory among them; the group's run_under
 //     wrapper; and the files of the runner of every group (bazel-shards, the wrapper .bazelrc runs

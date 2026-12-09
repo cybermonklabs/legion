@@ -242,12 +242,11 @@ func TestMergeBotRedGroupTheFailedTargetsOfEveryJobCount(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 }
 
-// The file ci.yaml's step "Write each failed target and the files it reads" writes for an entry
-// whose failed group kept tools/bazelci/testdata/bazel/failure/bep.json (one failed target,
-// //:fail_test) and whose other group passed, as tools/bazelci/cmd/bazel-replay's failed-inputs
-// wrote it, with a stand-in file in each target of the job's runner, reads as the format says: a
-// change to fail_test.sh is the cause, and one to pass_test.sh is not; a change to a file of the
-// runner or to a workflow reaches the failed target too.
+// The fixture follows FailedTargetsFile: a complete entry with one failed target,
+// //:fail_test, and stand-in inputs for its runner. It models the file a producer
+// must emit, not evidence that CI has a producer. A change to fail_test.sh is the
+// cause, and one to pass_test.sh is not. A change to a runner file or a workflow
+// reaches the failed target too.
 func TestMergeBotRedGroupReadsTheFileTheStepWrites(t *testing.T) {
 	t.Parallel()
 	written, err := os.ReadFile("testdata/cause-failed-targets.json")

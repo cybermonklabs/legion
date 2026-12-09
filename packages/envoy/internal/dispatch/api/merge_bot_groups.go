@@ -13,7 +13,9 @@ import (
 // day with none. A Dispatch with no merge bot records (Deps.MergeBot nil) answers 404 FEATURE_OFF.
 // It writes nothing.
 func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if s.deps.MergeBot == nil {
@@ -22,11 +24,6 @@ func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	repo, day, ok := parseMergeBotDay(w, r)
 	if !ok {
-		return
-	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	pool, err := s.readyPool()

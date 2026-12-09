@@ -152,7 +152,9 @@ var mergeBotShadowAnswers = []routeAnswer{
 // 503 GITHUB_APP_UNCONFIGURED; and a GitHub read that fails, or a window GitHub lists short, 502
 // GITHUB_UNREADABLE naming the read.
 func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if s.deps.MergeBot == nil {
@@ -163,14 +165,8 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	repo = strings.ToLower(repo)
 	if !slices.Contains(s.deps.MergeWindowRepos, repo) {
 		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
-		return
-	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	pool, err := s.readyPool()
@@ -420,7 +416,9 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 	nonempty := slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool { return len(group.Members) > 0 })
 	known, tested, failedCause := false, false, false
 	for _, run := range runs {
-		known = known || run.Members != nil
+		known = known || (len(run.Members) > 0 && !slices.ContainsFunc(run.Members, func(member mergeBotShadowMemberV2) bool {
+			return member.Number <= 0 || member.Head == ""
+		}))
 		switch run.BotVerdict {
 		case "lands", "leaves", "splits", "runs_again":
 			tested = true
@@ -442,7 +440,7 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 			"GitHub holds no merge-group run of %s created on %s, so no group of GitHub's is compared", repo, date)})
 	case !known:
 		failures = append(failures, mergeBotShadowFailureV2{shadowMembershipsUnknown, fmt.Sprintf(
-			"no queue read holds the merge group of any of the %d merge-group runs of %s on %s, so no run's members are known", len(runs), repo, date)})
+			"no queue read identifies every pull request and head in a nonempty membership for any of the %d merge-group runs of %s on %s", len(runs), repo, date)})
 	}
 	if len(runs) > 0 && !tested {
 		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{shadowGroupsNotTested, fmt.Sprintf(
@@ -501,7 +499,7 @@ func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 				continue
 			}
 			if kept, ok := m.first[group.GroupSHA]; !ok || read.ReadAt.Before(kept.at) {
-				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: slices.Clone(cumulative[i])}
+				m.first[group.GroupSHA] = mergeGroupRead{at: read.ReadAt, entries: cumulative[i]}
 			}
 		}
 	}
