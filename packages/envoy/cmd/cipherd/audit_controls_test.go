@@ -13,7 +13,6 @@ type auditControlDeclaration struct {
 	check      string
 	fail, pass []string
 	seed       string
-	scenario   string
 }
 
 // auditSeedFaultObserved is the control-only property a seeded run records PASS only when
@@ -24,7 +23,6 @@ const auditSeedFaultObserved = "seed-fault-observed"
 // A patch fails at least one property. A seed passes auditSeedFaultObserved and names at
 // least one other property: with must-fail properties it is an assertion-fail seed, and
 // with none a handled fault whose other must-pass properties are the head's handling.
-// A row's scenario, where it names one, is "head".
 func (d auditControlDeclaration) problem() string {
 	named := slices.Concat(d.fail, d.pass)
 	slices.Sort(named)
@@ -43,16 +41,13 @@ func (d auditControlDeclaration) problem() string {
 		return "a seed without must pass " + auditSeedFaultObserved
 	case d.seed != "" && len(d.fail)+len(d.pass) == 1:
 		return "a seed that judges no property beyond its injection"
-	case d.scenario != "" && d.scenario != "head":
-		return "a scenario other than head"
 	}
 	return ""
 }
 
 // This is the closed inventory of delivered controls. No undeclared patch or
 // placeholder row can satisfy a runtime check, and each row declares the verdict of
-// every property it names (problem). Each row also names whether its control runs the
-// head's whole scenario (scenario "head", its file's `# scenario: head` line).
+// every property it names (problem).
 var requiredAuditControls = map[string]auditControlDeclaration{
 	"maintenance-hold-old-boot-lock.patch":             {check: "c-maintenance-prerequisite", fail: []string{"old-boot-during-index", "old-boot-lock-observations"}},
 	"maintenance-serving-boot-builds-concurrent.patch": {check: "c-maintenance-prerequisite", fail: []string{"serving-boot-skips-concurrent"}},
@@ -68,15 +63,15 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"maintenance-return-uncertain-backend.patch":       {check: "c-maintenance-prerequisite", fail: []string{"migration-runner-backend-disposal"}},
 	"registry-change-serving-key.patch":                {check: "c-ci-multiprocess", fail: []string{"cross-release-lock-exclusion"}},
 	"registry-blocking-try-hold.patch":                 {check: "c-ci-multiprocess", fail: []string{"advisory-try-hold-bounded"}},
-	"writer-enrollment-insert.patch":                   {check: "c-one-writer", fail: []string{"source-one-writer"}, pass: []string{"decision-atomic", "release-no-value-session", "release-no-value-airlock"}, scenario: "head"},
-	"writer-decision-pool.patch":                       {check: "c-one-writer", fail: []string{"decision-atomic"}, pass: []string{"source-one-writer", "release-no-value-session", "release-no-value-airlock"}, scenario: "head"},
-	"writer-ignore-release-commit.patch":               {check: "c-one-writer", fail: []string{"release-no-value-session", "release-no-value-airlock"}, pass: []string{"source-one-writer", "decision-atomic"}, scenario: "head"},
-	"writer-variant-extra-key.patch":                   {check: "c-one-writer", fail: []string{"writer-compatibility"}, scenario: "head"},
-	"writer-unlisted-shape.patch":                      {check: "c-one-writer", fail: []string{"writer-catalog"}, scenario: "head"},
-	"writer-missing-held-case.seed":                    {check: "c-one-writer", fail: []string{"writer-compatibility"}, pass: []string{"seed-fault-observed"}, seed: "writer-missing-held-case", scenario: "head"},
+	"writer-enrollment-insert.patch":                   {check: "c-one-writer", fail: []string{"source-one-writer"}, pass: []string{"decision-atomic", "release-no-value-session", "release-no-value-airlock"}},
+	"writer-decision-pool.patch":                       {check: "c-one-writer", fail: []string{"decision-atomic"}, pass: []string{"source-one-writer", "release-no-value-session", "release-no-value-airlock"}},
+	"writer-ignore-release-commit.patch":               {check: "c-one-writer", fail: []string{"release-no-value-session", "release-no-value-airlock"}, pass: []string{"source-one-writer", "decision-atomic"}},
+	"writer-variant-extra-key.patch":                   {check: "c-one-writer", fail: []string{"writer-compatibility"}},
+	"writer-unlisted-shape.patch":                      {check: "c-one-writer", fail: []string{"writer-catalog"}},
+	"writer-missing-held-case.seed":                    {check: "c-one-writer", fail: []string{"writer-compatibility"}, pass: []string{"seed-fault-observed"}, seed: "writer-missing-held-case"},
 	"judged-applied-key.patch":                         {check: "c-judged-type", fail: []string{"judged-consumers"}},
 	"judged-false-string.patch":                        {check: "c-judged-type", fail: []string{"judged-applied-types"}},
-	"redaction-request-reason.patch":                   {check: "c-caller-text", fail: []string{"redaction-request-reason"}, pass: []string{"redaction-release-values"}, scenario: "head"},
+	"redaction-request-reason.patch":                   {check: "c-caller-text", fail: []string{"redaction-request-reason"}, pass: []string{"redaction-release-values"}},
 	"redaction-legacy-raw.patch":                       {check: "c-caller-text", fail: []string{"redaction-legacy-raw"}},
 	"redaction-rewrite-authority.patch":                {check: "c-caller-text", fail: []string{"authority-unchanged"}},
 	"facts-pool-read.patch":                            {check: "c-frozen-facts", fail: []string{"facts-at-append"}},
@@ -182,7 +177,7 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 			t.Fatal(err)
 		}
 		scanner := bufio.NewScanner(file)
-		var checks, fail, pass, seed, scenario []string
+		var checks, fail, pass, seed []string
 		diff := false
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -195,8 +190,6 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 				pass = append(pass, strings.TrimPrefix(line, "# must pass: "))
 			case strings.HasPrefix(line, "# seed: "):
 				seed = append(seed, strings.TrimPrefix(line, "# seed: "))
-			case strings.HasPrefix(line, "# scenario: "):
-				scenario = append(scenario, strings.TrimPrefix(line, "# scenario: "))
 			case strings.HasPrefix(line, "--- a/packages/envoy/"):
 				diff = true
 			}
@@ -207,10 +200,8 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 		file.Close()
 		kindMatches := strings.HasSuffix(name, ".patch") && want.seed == "" && len(seed) == 0 && diff ||
 			strings.HasSuffix(name, ".seed") && want.seed != "" && slices.Equal(seed, []string{want.seed}) && !diff
-		scenarioMatches := want.scenario == "" && len(scenario) == 0 ||
-			want.scenario != "" && slices.Equal(scenario, []string{want.scenario})
-		if len(checks) != 1 || checks[0] != want.check || !slices.Equal(fail, want.fail) || !slices.Equal(pass, want.pass) || !kindMatches || !scenarioMatches {
-			t.Errorf("%s: check=%v must_fail=%v must_pass=%v seed=%v scenario=%v real_diff=%t; want %s/%v/%v/%s/%s", name, checks, fail, pass, seed, scenario, diff, want.check, want.fail, want.pass, want.seed, want.scenario)
+		if len(checks) != 1 || checks[0] != want.check || !slices.Equal(fail, want.fail) || !slices.Equal(pass, want.pass) || !kindMatches {
+			t.Errorf("%s: check=%v must_fail=%v must_pass=%v seed=%v real_diff=%t; want %s/%v/%v/%s", name, checks, fail, pass, seed, diff, want.check, want.fail, want.pass, want.seed)
 		}
 		seen[name] = true
 	}

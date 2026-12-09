@@ -466,9 +466,8 @@ The shared child runner passes that id as test-only `AUDIT_SEED`.
 It clears `AUDIT_SEED` for ordinary head and patch runs.
 A patch or a seed may also declare one `# scenario: head` line: its child then requests every property the head runs beside its declared ones, and so runs the head's whole scenario.
 The build refuses an empty `# scenario: ` value, any value other than `head`, and more than one such line.
-`TestEveryRequiredAuditControlIsDeclared` keeps a literal bidirectional inventory of both file types and checks that each row declares one verdict for each property it names and no scenario but `head`.
-It also checks that each file's header lines, its `# scenario:` lines among them, match its row.
-Add each delivered seed's filename, check, fail/pass lists, seed id and scenario to `requiredAuditControls` with its implementation in the scenario driver.
+`TestEveryRequiredAuditControlIsDeclared` keeps a literal bidirectional inventory of both file types and checks that each row declares one verdict for each property it names.
+Add each delivered seed's filename, check, fail/pass lists and seed id to `requiredAuditControls` with its scenario implementation.
 No wildcard acceptance or future placeholder row is allowed.
 
 Every seed declares `# must pass: seed-fault-observed`, a property only a control run records.
