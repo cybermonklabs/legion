@@ -9,7 +9,7 @@ import (
 
 // A live write's own updates are stored directly after the room state its fork was read at (its
 // read point), and the browser updates the room commits after that read and before it takes the
-// write are stored after the write's. The room's update observer measured each of
+// write are stored after the write's. The room's commit note measured each of
 // those against a room without the write, while its stored prefix holds the write, so each is
 // measured again, as it is stored, against a state that holds the write: the room's shadow. Nothing
 // waits for the write's publish to reach the room instead: the publish's apply can block on ygo's
