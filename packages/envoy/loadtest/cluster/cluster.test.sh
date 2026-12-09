@@ -1251,10 +1251,10 @@ up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --productio
 # The 36-character session id that the retained session-label cases give up.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
 
-# pod_sessions [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
+# pod_sessions: reads the standard input, printing one line for each pod its manifests make
 # -- each Deployment's and StatefulSet's pod template (spec.template.metadata.labels) and each bare
 # Pod (metadata.labels) -- "<kind>/<name> <value>": the theorem.dev/omp-session label's value as
-# the YAML holds it, or "-" where the pod carries none. Documents end at `---` and at a file's end;
+# the YAML holds it, or "-" where the pod carries none. Documents end at `---` and at the input's end;
 # each key's path comes from its indentation, and a block scalar's lines are skipped.
 pod_sessions() {
   awk '
@@ -1265,7 +1265,6 @@ pod_sessions() {
       block = -1
     }
     BEGIN { block = -1 }
-    FNR == 1 { flush() }
     /^---$/ { flush(); next }
     /^[[:space:]]*(#.*)?$/ { next }
     {
@@ -1294,7 +1293,7 @@ pod_sessions() {
       else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/theorem.dev/omp-session") value = v
       if (v ~ /^[|>][-+0-9]*$/) block = indent
     }
-    END { flush() }' "$@"
+    END { flush() }'
 }
 
 # pods_with VALUE: pod_sessions' lines, sorted, for the seven pods of the copy, each with VALUE.

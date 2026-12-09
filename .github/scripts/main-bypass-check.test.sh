@@ -20,8 +20,7 @@ bypassed=3f8a2b4c6d8e0f2a4b6c8d0e2f4a6b8c0d2e4f6a
 
 run_bypass() {
   set +e
-  out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 CI_OK=$4 timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
-  status=$?
+  out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS='[]' CI_OK='[]' timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
   set -e
   err=$(cat "$work/err")
 }
@@ -30,7 +29,7 @@ echo "case: a head whose message carries a skip marker in its subject is passed 
 for marker in '[skip ci]' '[ci skip]' '[no ci]' '[skip actions]' '[actions skip]'; do
   # The marker is a bracket expression to grep -E, so it is escaped once and read twice below.
   escaped=$(sed 's/[][]/\\&/g' <<<"$marker")
-  run_bypass "$bypassed" "chore(release): pi-legion 18.16.0 $marker" '[]' '[]'
+  run_bypass "$bypassed" "chore(release): pi-legion 18.16.0 $marker"
   check "$marker in the subject starts nothing, though the head has no run and no ci-ok" \
     "$(is "$out" "")"
   check "  and the marker is named" \
@@ -39,12 +38,12 @@ done
 
 echo "case: a head whose message carries the skip-checks trailer is passed over"
 for trailer in 'skip-checks:true' 'skip-checks: true'; do
-  run_bypass "$bypassed" "$(printf 'docs: fold the changelog\n\n%s\n' "$trailer")" '[]' '[]'
+  run_bypass "$bypassed" "$(printf 'docs: fold the changelog\n\n%s\n' "$trailer")"
   check "the trailer $trailer starts nothing" "$(is "$out" "")"
   check "  and the subject, not the trailer line, is what the reasoning quotes" \
     "$(contains "$err" "^commit $bypassed (docs: fold the changelog) carries the skip marker $trailer, so no run was ever expected for it: passed over\$")"
 done
-run_bypass "$bypassed" "docs: say what skip-checks: true does" '[]' '[]'
+run_bypass "$bypassed" "docs: say what skip-checks: true does"
 check "the trailer's words inside a subject line are no trailer" "$(is "$out" "dispatch $bypassed")"
 
 echo "case: the skip-checks words on a line no trailer block holds are no trailer"
@@ -53,16 +52,14 @@ echo "case: the skip-checks words on a line no trailer block holds are no traile
 # body got every workflow GitHub starts, so it reached main past the queue like any other commit
 # and must be read here.
 run_bypass "$bypassed" \
-  "$(printf 'docs(ci): write the trailer down\n\nThe trailer is spelled\n\nskip-checks: true\n\nand GitHub reads it only where it is last. This paragraph comes after it.\n')" \
-  '[]' '[]'
+  "$(printf 'docs(ci): write the trailer down\n\nThe trailer is spelled\n\nskip-checks: true\n\nand GitHub reads it only where it is last. This paragraph comes after it.\n')"
 check "the head is read rather than passed over" "$(is "$out" "dispatch $bypassed")"
 
 echo "case: skip-checks last in a trailer block of its own is GitHub's trailer"
 # A trailer block may hold other trailers above skip-checks, which GitHub asks to be last
 # (docs.github.com, "Skipping workflow runs").
 run_bypass "$bypassed" \
-  "$(printf 'plan: record handoff\n\nCo-authored-by: a <a@example.com>\nskip-checks: true\n')" \
-  '[]' '[]'
+  "$(printf 'plan: record handoff\n\nCo-authored-by: a <a@example.com>\nskip-checks: true\n')"
 check "a trailer block ending in skip-checks starts nothing" "$(is "$out" "")"
 
 echo "case: the message shapes the skip-checks rule reads as a trailer, and those it does not"
@@ -74,7 +71,7 @@ echo "case: the message shapes the skip-checks rule reads as a trailer, and thos
 # reads as trailers only when one of them is git-generated; this rule reads it as none, which
 # costs one dispatched run and misses no untested commit.
 shape() {
-  run_bypass "$bypassed" "$2" '[]' '[]'
+  run_bypass "$bypassed" "$2"
   if [ "$3" = "passed over" ]; then
     check "$1: passed over" "$(is "$out" "")"
   else

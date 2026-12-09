@@ -71,8 +71,7 @@ jobs:
           file: docker/Dockerfile
 YAML
   # The stand-in bazel answers the check's queries from files under $STANDIN: `targets`, the image
-  # targets (one label a line, or the word fail), and `data`, the source files of their data; it
-  # keeps each query it was asked in `queries`.
+  # targets (one label a line), and `data`, the source files of their data.
   mkdir -p "$root/.standin"
   cat > "$root/bazel-standin" <<'SH'
 #!/usr/bin/env bash
@@ -84,13 +83,8 @@ for arg in "$@"; do
     --query_file=*) expression=$(cat "${arg#--query_file=}") ;;
   esac
 done
-printf '%s\n' "$expression" >> "$STANDIN/queries"
 case $expression in
   attr\(args,*)
-    if [ "$(cat "$STANDIN/targets")" = fail ]; then
-      echo "ERROR: the stand-in's query of the targets fails" >&2
-      exit 7
-    fi
     cat "$STANDIN/targets" ;;
   *'deps(labels(data,'*) cat "$STANDIN/data" ;;
   *) echo "ERROR: the stand-in does not answer $expression" >&2; exit 2 ;;
@@ -111,14 +105,14 @@ run_check() {
   set -e
 }
 
-# call_modes <root> <docker job if line> <calling job if line> [extra release.yaml on: line]:
+# call_modes <root> <docker job if line>:
 # makes image.yaml a called workflow declaring one workflow_call input, mode, beside a
 # pull_request trigger of its own, whose paths drop the dist the .dockerignore drops so they match
 # only files the build reads, and adds a release.yaml whose push covers everything and calls it
 # twice, the way release.yaml calls worker-image.yaml: build with mode unset, then attest with
-# mode: attest. An empty line argument leaves that if: out.
+# mode: attest.
 call_modes() {
-  local root=$1 docker_if=$2 caller_if=$3 caller_on=${4:-}
+  local root=$1 docker_if=$2
   cat > "$root/.github/workflows/image.yaml" <<YAML
 name: Image
 on:
@@ -153,10 +147,8 @@ on:
     branches: [main]
     paths:
       - "**"
-$caller_on
 jobs:
   build:
-    $caller_if
     uses: ./.github/workflows/image.yaml
   attest:
     needs: build
@@ -227,7 +219,7 @@ check "  and names its source at the line it starts on" "$(contains "$out" "does
 
 echo "case: a workflow_call input is read case-insensitively, as GitHub compares"
 root=$(fixture call-mode-case)
-call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\"" ""
+call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\""
 run_check "$root"
 check "any letter case reads the same, as GitHub compares" "$(is "$status" 0)"
 

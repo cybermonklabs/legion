@@ -135,12 +135,10 @@ stop() {
 }
 
 fetch_as_step() {
-  local limit=$1
-  shift
   status=0
   output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
     GH_TOKEN=test-token DISPATCH_BROWSER_FETCH_SPEED_LIMIT=1000 DISPATCH_BROWSER_FETCH_SPEED_TIME=1 \
-    "$@" timeout "$limit" "$fetch" "$out" "$artifact" 2>&1) || status=$?
+    timeout 30 "$fetch" "$out" "$artifact" 2>&1) || status=$?
 }
 
 same_tree() { diff -r "$work/$kind/new" "$out" > /dev/null 2>&1 && echo true || echo false; }
@@ -151,7 +149,7 @@ cases() {
 
   echo "The $kind: a read that completes: one attempt, this caller's artifact, the token kept to the API's host"
   start "$kind"
-  fetch_as_step 30
+  fetch_as_step
   check "exits 0 ($status)" "$(is "$status" 0)"
   check "unzips its own caller's artifact, byte for byte, and nothing beside it" "$(same_tree)"
   check "reads in one attempt" "$(is "$(grep -c '^attempt ' <<<"$output")" 1)"

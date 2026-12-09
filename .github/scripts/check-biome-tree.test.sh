@@ -38,7 +38,7 @@ fixture() {
   cat > "$root/biome.json" <<JSON
 {
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
-  "files": { "maxSize": ${2:-2000} },
+  "files": { "maxSize": 2000 },
   "formatter": { "indentStyle": "space" }
 }
 JSON
