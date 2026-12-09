@@ -13,12 +13,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -161,49 +158,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("OIDCAudience = %q", boot.OIDCAudience)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}, "DISPATCH_OIDC_AUDIENCE")
-	},
-	// The audience reaches the verifier main hands the router (actionsTokenVerifier), whose
-	// issuer is GitHub Actions' own. With neither audience nor server URL there is no verifier.
-	"DISPATCH_RESULTS_OIDC_AUDIENCE": func(t *testing.T) {
-		audienceOf := func(t *testing.T, values map[string]string) (bootConfig, string) {
-			t.Helper()
-			boot := resolveWith(t, values)
-			envoyConfig, err := loadEnvoyConfig(bootEnvironment(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: t.TempDir()})
-			if err != nil {
-				t.Fatalf("load envoy config: %v", err)
-			}
-			serverURL := ""
-			if envoyConfig.Dispatch != nil {
-				serverURL = envoyConfig.Dispatch.ServerURL
-			}
-			return boot, resultsAudience(boot, serverURL)
-		}
-		const public = "https://dispatch.example.test"
-		boot, audience := audienceOf(t, map[string]string{"DISPATCH_RESULTS_OIDC_AUDIENCE": " dispatch-results ", "DISPATCH_SERVER_URL": public})
-		if boot.ResultsOIDCAudience != "dispatch-results" || audience != "dispatch-results" {
-			t.Errorf("set: ResultsOIDCAudience = %q and the verifier's audience %q, want dispatch-results for both", boot.ResultsOIDCAudience, audience)
-		}
-		verifier := actionsTokenVerifier(audience)
-		if verifier == nil {
-			t.Fatal("DISPATCH_RESULTS_OIDC_AUDIENCE=dispatch-results: actionsTokenVerifier answered no verifier")
-		}
-		issuer := oidctest.New(t)
-		key := issuer.PublishKey(t, "github-actions-key")
-		for iss, picked := range map[string]bool{oidc.GitHubActionsIssuer: true, issuer.URL(): false} {
-			claims := issuer.Claims("repo:example-org/example-repo:pull_request", "dispatch-results")
-			claims["iss"] = iss
-			if got := verifier.Issues(issuer.Mint(t, key, claims)); got != picked {
-				t.Errorf("the verifier of DISPATCH_RESULTS_OIDC_AUDIENCE picks a token naming the issuer %s: %t, want %t", iss, got, picked)
-			}
-		}
-		unset, audience := audienceOf(t, map[string]string{"DISPATCH_SERVER_URL": public, "DISPATCH_OIDC_ISSUER": "https://issuer.example", "DISPATCH_OIDC_AUDIENCE": "dispatch"})
-		if unset.ResultsOIDCAudience != "" || audience != public || actionsTokenVerifier(audience) == nil {
-			t.Errorf("unset beside DISPATCH_SERVER_URL: ResultsOIDCAudience = %q, the verifier's audience %q, verifier %v; want none, %s and a verifier",
-				unset.ResultsOIDCAudience, audience, actionsTokenVerifier(audience), public)
-		}
-		if neither, audience := audienceOf(t, nil); neither.ResultsOIDCAudience != "" || audience != "" || actionsTokenVerifier(audience) != nil {
-			t.Errorf("with neither: ResultsOIDCAudience = %q, the verifier's audience %q, verifier %v; want none of them", neither.ResultsOIDCAudience, audience, actionsTokenVerifier(audience))
-		}
 	},
 	"DISPATCH_AGENT_SECRETS_URL": func(t *testing.T) {
 		tokenFile := writeFile(t, "account-token", "account-token")

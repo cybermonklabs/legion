@@ -83,15 +83,6 @@ filegroup(
 )
 
 filegroup(
-    name = "action_dispatch_results",
-    srcs = [
-        ":action_setup_bun",
-        "//.github/actions/dispatch-results:all_files",
-        "//packages/envoy-client:bin/dispatch.ts",
-    ],
-)
-
-filegroup(
     name = "action_install_changie",
     srcs = [
         ":ci_tools",
