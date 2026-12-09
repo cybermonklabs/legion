@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -81,6 +82,62 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 	}
 }
 
+// The pmdoc default logger reports refusals, not attempted judgements. An accepted edit beside
+// old block HTML emits no refusal warning; direct and recursive refusals emit exactly one.
+func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
+	// Not parallel: it swaps the process-wide default logger with logtest.SetDefault.
+	for _, test := range []struct {
+		name, reason string
+		op           model.EditOp
+		damaged      bool
+		warnings     int
+	}{
+		{"accepted beside old HTML", "", model.EditOp{Op: "replace", Find: "Body.", With: "Changed."}, true, 0},
+		{"direct refusal", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}, false, 1},
+		{"recursive refusal", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}, true, 1},
+	} {
+		for _, conditional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
+				_, serviceLogger := testLogger(slog.LevelWarn)
+				service, artifactID := newTestServiceTo(t, serviceLogger)
+				service.settle = time.Hour
+				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div>x</div> bar\n\nBody.\n\n- [ ] Done\n")
+				if test.damaged {
+					editLiveTree(t, service, artifactID, deleteRun("foo "))
+				}
+				before := documentText(t, service, artifactID)
+				var precondition *model.EditPrecondition
+				if conditional {
+					precondition = liveDocumentToken(t, service, artifactID)
+				}
+				defaults, logger := testLogger(slog.LevelWarn)
+				logtest.SetDefault(t, logger.Handler())
+				outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{test.op}, editingSession, precondition)
+				if test.warnings == 0 {
+					if err != nil || !outcome.Changed {
+						t.Fatalf("the accepted edit returned outcome=%+v error=%v", outcome, err)
+					}
+					if got := documentText(t, service, artifactID); got != strings.Replace(before, "Body.", "Changed.", 1) {
+						t.Fatalf("the accepted edit stored %q, want only Body. changed", got)
+					}
+				} else {
+					var invalid *ErrInvalidOp
+					if !errors.As(err, &invalid) || !strings.Contains(err.Error(), test.reason) {
+						t.Fatalf("the refused edit returned %v, want INVALID_OP with %q", err, test.reason)
+					}
+					if got := documentText(t, service, artifactID); got != before {
+						t.Fatalf("the refused edit left %q, want %q", got, before)
+					}
+				}
+				lines := defaults.Lines("pmdoc: refused a write whose markdown")
+				if got := strings.Count(lines, "\n"); got != test.warnings {
+					t.Fatalf("the pmdoc logger emitted %d refusal warnings, want %d: %s", got, test.warnings, lines)
+				}
+			})
+		}
+	}
+}
+
 const excusedBlockMessage = "dispatch: the stored-text check excused a block that already read back otherwise before the write"
 
 // A browser-set spread on an untouched item is excused, without logging the item's text. The edit
@@ -116,8 +173,7 @@ func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(
 func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// damage is what the browser leaves unreadable besides the paragraph the edit deletes.
+		name   string
 		damage []func(*pmdoc.Node) *pmdoc.Node
 	}{
 		{"the only refused block", []func(*pmdoc.Node) *pmdoc.Node{deleteRun("foo ")}},

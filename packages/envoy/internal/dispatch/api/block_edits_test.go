@@ -260,6 +260,104 @@ func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 	}
 }
 
+// A code language refused by the parser is removed only from the temporary placeholder, so it
+// cannot keep a whole list unjudged and hide a new mismatch in its task item.
+func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) {
+	t.Parallel()
+	for _, language := range []string{`a\*`, "a&#42;"} {
+		for _, conditional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conditional=%v", language, conditional), func(t *testing.T) {
+				documentService, handler, _ := browserDocumentService(t)
+				issue := createInteractionIssue(t, handler, "TEST", "Refused code language", "Intro.\n\n- [ ] Done\n- Code:\n\n  ```go\n  value\n  ```\n")
+				peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+				t.Cleanup(peer.close)
+				peer.edit(t, func(tree *pmdoc.Node) error {
+					found := false
+					pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+						if node.Type == "code_block" {
+							node.Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some(language)}
+							found = true
+							return false
+						}
+						return true
+					})
+					if !found {
+						return fmt.Errorf("the browser's list has no code block")
+					}
+					return nil
+				})
+				peer.barrier(t)
+				before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
+					t.Fatalf("the browser's text %q returned %v, want its refused code language", before, err)
+				}
+				edit := func(with string) *httptest.ResponseRecorder {
+					body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Done", "with": with}}}
+					if conditional {
+						body["precondition"] = map[string]any{"document": token}
+					}
+					return editDocument(t, handler, issue.PrimaryArtifactID, body)
+				}
+				requireRefusal(t, "emptying a task beside a refused code language", edit(""), "INVALID_OP",
+					"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+				if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+					t.Fatalf("the refused task edit left %q, want %q", after, before)
+				}
+				if renamed := edit("Finished"); renamed.Code != http.StatusOK {
+					t.Fatalf("renaming a task beside a refused code language: status=%d body=%s, want 200", renamed.Code, renamed.Body.String())
+				}
+				if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "Done", "Finished", 1) {
+					t.Fatalf("the accepted edit stored %q, want only the task renamed", stored)
+				}
+			})
+		}
+	}
+}
+
+// Cell paragraphs keep their table context while an old block-HTML paragraph in the same list
+// or quote is excused. Inline HTML in either a header or a body cell is a valid edit.
+func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+	}{
+		{"list", "Intro.\n\n- foo <div>x</div> bar\n\n  | Key | Value |\n  | --- | --- |\n  | A | Cell. |\n"},
+		{"quote", "Intro.\n\n> foo <div>x</div> bar\n>\n> | Key | Value |\n> | --- | --- |\n> | A | Cell. |\n"},
+	} {
+		for _, target := range []string{"Key", "Cell."} {
+			for _, conditional := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/conditional=%v", test.name, target, conditional), func(t *testing.T) {
+					documentService, handler, _ := browserDocumentService(t)
+					issue := createInteractionIssue(t, handler, "TEST", "Cell HTML beside an old refusal", test.markdown)
+					replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
+					before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+						t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
+					}
+					const with = "<div>x</div>"
+					body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": target, "with": with}}}
+					if conditional {
+						body["precondition"] = map[string]any{"document": token}
+					}
+					replaced := editDocument(t, handler, issue.PrimaryArtifactID, body)
+					if replaced.Code != http.StatusOK {
+						t.Fatalf("inline HTML in a table cell beside old block HTML: status=%d body=%s, want 200", replaced.Code, replaced.Body.String())
+					}
+					if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, target, with, 1) {
+						t.Fatalf("the cell edit stored %q, want only %q replaced by %q", stored, target, with)
+					}
+				})
+			}
+		}
+	}
+}
+
 // A replace that leaves its block unreadable is refused with advice for its cause: HTML that
 // opens a block keeps to a line. The refusal names no Go type.
 func TestDocumentEditsRefuseBlockHTMLWithAdviceToKeepItInsideALine(t *testing.T) {

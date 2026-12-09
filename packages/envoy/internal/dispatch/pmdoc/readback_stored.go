@@ -99,18 +99,17 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 // refusedBefore), and one of those parts explains the whole refusal. The parser then reads
 // nothing of the text, so the rest is judged as a stored text of its own: after with those parts
 // set aside, rendered, against before and previous, whose refused parts storedMisreadsOf sets
-// aside the same way. A part is the smallest one refusal can be narrowed to: a textblock refused
-// alone inside a document-level block refused alone is set aside in place, so a new difference
-// elsewhere in that block, a task item emptied in a list beside old block HTML among them, is
-// judged; a document-level block that is itself a textblock, or that is still refused alone once
-// the textblocks inside it are set aside, is set aside whole.
+// aside the same way.
 func refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
-	refusal := StoredVerdict{Refusal: refuseMisread("", refused, nil)}
 	if before == nil {
-		return refusal, nil
+		return StoredVerdict{Refusal: refuseMisread("", refused, nil)}, nil
 	}
-	if _, previousRefused, err := storedMisread(before, previous); err != nil || previousRefused == nil {
-		return refusal, err
+	_, previousRefused, err := storedMisread(before, previous)
+	if err != nil {
+		return StoredVerdict{}, err
+	}
+	if previousRefused == nil {
+		return StoredVerdict{Refusal: refuseMisread("", refused, nil)}, nil
 	}
 	rest, parts, blocking, err := setAside(after, refusedBefore(before))
 	if err != nil {
@@ -118,8 +117,7 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	}
 	whole := storedRefusalClass(refused)
 	if blocking != "" || !slices.ContainsFunc(parts, func(part StoredMisread) bool { return part.Kind == whole }) {
-		refusal.Block = blocking
-		return refusal, nil
+		return StoredVerdict{Refusal: refuseMisread("", refused, nil), Block: blocking}, nil
 	}
 	if len(rest.Children) == 0 {
 		return StoredVerdict{Excused: parts}, nil
@@ -141,13 +139,13 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 const setAsideText = "Set aside."
 
 // setAside is doc with each part the parser refuses alone set aside, and those parts, each by its
-// block id and refusal class (storedRefusalClass). Inside each document-level block refused alone
-// (ReadBackBlock) that is no textblock, every textblock refused alone, at any depth, keeps its
-// place and its block id with setAsideText for its content, so the blocks around it, and the
-// blocks holding it, are read back as they stand. A document-level block refused alone that is a
-// textblock, or that is still refused alone once that is done, is taken out whole. excusable says
-// whether a part may be set aside; blocking is the block id of the first part that may not, and
-// then rest and parts say nothing.
+// block id and refusal class (storedRefusalClass). Inside a refused document-level container,
+// textblocks and table cells are checked by setAsideTextblocks; cells keep their table context.
+// An excused textblock keeps its type, block id and safe heading level, but no refused content or
+// code language. An excused cell keeps its place with a safe paragraph. The remaining container is
+// read again, so its other parts are judged. A document-level textblock, or a container still
+// refused after narrowing, is taken out whole only if excusable permits it. blocking is the block
+// id of the first part that may not be excused; then rest and parts say nothing.
 func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)) (rest *Node, parts []StoredMisread, blocking string, err error) {
 	rest = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: make([]*Node, 0, len(doc.Children))}
 	for _, block := range doc.Children {
@@ -184,11 +182,14 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 	return rest, parts, "", nil
 }
 
-// setAsideTextblocks is node with each textblock at any depth inside it that the parser refuses
-// alone, node itself included, written with setAsideText in place of its content, and those
-// textblocks. node is shared where none is; blocking is as setAside's.
+// setAsideTextblocks replaces excusable, refused textblocks at any depth inside node with safe
+// placeholders. A table cell is checked as one cell in a table, not as its paragraph at document
+// level: inline HTML is valid in a cell. No other cell is hidden by setting that cell aside, and
+// the enclosing table and container are read again. node is shared where nothing changes;
+// blocking is as setAside's.
 func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (bool, error)) (*Node, []StoredMisread, string, error) {
-	if isTextblock(node.Type) {
+	cell := node.Type == "table_header" || node.Type == "table_cell"
+	if isTextblock(node.Type) || cell {
 		refusal, err := refusedAlone(node)
 		if err != nil || refusal == nil {
 			return node, nil, "", err
@@ -196,7 +197,19 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 		if ok, err := excusable(node, refusal); err != nil || !ok {
 			return nil, nil, node.ID(), err
 		}
-		setAsideNode := &Node{Type: node.Type, Attrs: node.Attrs, Children: []*Node{{Type: "text", Text: setAsideText}}}
+		attrs := Attrs{BlockID: node.Attrs.BlockID}
+		switch node.Type {
+		case "heading":
+			attrs.Core = HeadingAttrs{Level: Some(float64(HeadingLevel(node)))}
+		case "code_block":
+			attrs.Core = CodeBlockAttrs{Language: Null[string]()}
+		}
+		children := []*Node{{Type: "text", Text: setAsideText}}
+		if cell {
+			attrs = node.Attrs
+			children = []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: node.Children[0].Attrs.BlockID}, Children: children}}
+		}
+		setAsideNode := &Node{Type: node.Type, Attrs: attrs, Children: children}
 		return setAsideNode, []StoredMisread{{Block: node.ID(), Kind: storedRefusalClass(refusal)}}, "", nil
 	}
 	out := node
@@ -222,8 +235,22 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 }
 
 // refusedAlone is the parser's refusal of node read back on its own (ReadBackBlock), nil where it
-// reads; any error other than a refusal (ErrSchema) is the error.
+// reads; any error other than a refusal (ErrSchema) is the error. A table cell is read in a
+// one-column table, retaining whether it is a header or a body cell. Its paragraph cannot stand
+// alone here: refuseBlocks reads a table cell as inline content, not a document-level paragraph.
 func refusedAlone(node *Node) (refusal, err error) {
+	if node.Type == "table_header" || node.Type == "table_cell" {
+		other := &Node{Type: "table_cell", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: setAsideText}}}}}
+		header, body := node, other
+		if node.Type == "table_cell" {
+			other.Type = "table_header"
+			header, body = other, node
+		}
+		node = &Node{Type: "table", Children: []*Node{
+			{Type: "table_header_row", Children: []*Node{header}},
+			{Type: "table_row", Children: []*Node{body}},
+		}}
+	}
 	alone := ReadBackBlock(node).Read
 	if alone == nil || errors.Is(alone, ErrSchema) {
 		return alone, nil
