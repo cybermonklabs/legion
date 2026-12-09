@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Removed wall-clock timing assumptions from the subreaper helper tests:
+  orphans now wait on a release file written after reading `/proc/<pid>/stat`,
+  parked-reaper release order is verified independently of process scheduling,
+  and retry recovery drains pending `SIGCHLD`/`Done` wakes before restoring
+  `/proc` so the orphan reap is proven to come from the retry timer alone.
+time: 2026-12-09T08:33:09Z
+custom:
+  Issue: pr8385
