@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,9 @@ import (
 
 // Entry is one Legion session as the registry stores it, which the listener's wire package
 // declares (listenerwire.LegionAgentEntry). Its role is one of legionclaim.Roles or a role the
-// deployment defines: a name of legionclaim.RolePattern but controller (Validate). Readers ignore
+// deployment defines: a name of legionclaim.RolePattern but controller. Its role token is the claim
+// token of an agent of that role on its issue: the role's first agent, which takes the role's own
+// name, or a later agent, which takes a numbered name of the role (Validate). Readers ignore
 // fields they do not know, so a later writer may add some, and an entry an earlier writer stored
 // with a field since dropped, such as the `released` of an idle-released claim, reads as the entry
 // without it.
@@ -159,9 +162,10 @@ func ValidateRoleToken(token string) error {
 }
 
 // RoleTokenParts reads a role token back to the Legion project token and the issue key
-// legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
-// (legionclaim.CutClaimToken), the role one of Legion's six or a role the deployment defines. A
-// token ValidateRoleToken refuses reads as neither.
+// legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<agent>
+// (legionclaim.CutClaimToken). The agent's name is the role for a role's first agent, one of
+// Legion's six or a role the deployment defines, and a numbered name of the role for a later
+// agent, such as implementer-2 (Validate). A token ValidateRoleToken refuses reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""
@@ -185,8 +189,13 @@ func Validate(entry Entry) error {
 	if !legionclaim.IsRole(entry.Role) {
 		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
-	if want := legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)
+	// The token is legionclaim.RoleToken of the entry's project, its issue and an agent of its
+	// role, which CutClaimToken reads back.
+	if project, issue, agent, ok := legionclaim.CutClaimToken(entry.RoleToken); !ok || project != entry.LegionProject ||
+		issue != entry.Issue || !isAgentOfRole(agent, entry.Role) {
+		return invalid("role_token %q names no agent of role %s on %s: the first agent's is %q, the second's %q, and each later agent's takes the next number",
+			entry.RoleToken, entry.Role, entry.Issue, legionclaim.RoleToken(entry.LegionProject, entry.Issue, entry.Role),
+			legionclaim.RoleToken(entry.LegionProject, entry.Issue, numberedAgentName(entry.Role, firstAgentNumber)))
 	}
 	if len(entry.Title) > maxTitleBytes {
 		return invalid("title is %d bytes, past %d", len(entry.Title), maxTitleBytes)
@@ -198,6 +207,49 @@ func Validate(entry Entry) error {
 		return invalid("started_at %q is not an RFC 3339 UTC time (2026-10-26T03:15:00Z)", entry.StartedAt)
 	}
 	return nil
+}
+
+// firstAgentNumber is the number of a role's second agent, the first agent that takes a numbered
+// name (numberedAgentName): the role's first agent takes the role's own name. It is the daemon's
+// claim.FirstAgentNumber.
+const firstAgentNumber = 2
+
+// numberedAgentName is the name the n-th agent of role takes, from firstAgentNumber, as the daemon
+// names it (claim.NumberedAgentName): numberedRolePrefix of role, then a dash and n. Validate's
+// refusal names the second agent's token with it.
+func numberedAgentName(role string, n int) string {
+	suffix := "-" + strconv.Itoa(n)
+	return numberedRolePrefix(role, len(suffix)) + suffix
+}
+
+// numberedRolePrefix is the part of role a numbered agent name holds before its suffix, a dash and
+// a number together suffixBytes bytes long: the role, cut so that the name holds at most
+// maxRoleBytes bytes. The suffix of a name of the role grammar is shorter than maxRoleBytes, so
+// the cut keeps at least the role's first byte, and the name of a role of the grammar is of the
+// grammar too.
+func numberedRolePrefix(role string, suffixBytes int) string {
+	return role[:min(len(role), maxRoleBytes-suffixBytes)]
+}
+
+// isAgentOfRole reports whether agent, a name of the role grammar (legionclaim.IsRole), is a name
+// an agent of role takes, as the daemon's claim.AgentOfRole reads it: the role's own name, or
+// numberedAgentName of role and the number after agent's last dash. A number below
+// firstAgentNumber, a number with another spelling, such as 02, and a role cut at another length
+// are no agent's name. It compares agent's parts with role in place and builds no name.
+func isAgentOfRole(agent, role string) bool {
+	if agent == role {
+		return true
+	}
+	cut := strings.LastIndexByte(agent, '-')
+	if cut < 0 {
+		return false
+	}
+	// numberedAgentName spells n as strconv.Itoa does, with a first digit other than 0. Atoi also
+	// reads a sign and leading zeros, so the first byte is checked too.
+	number := agent[cut+1:]
+	n, err := strconv.Atoi(number)
+	return err == nil && n >= firstAgentNumber && '1' <= number[0] && number[0] <= '9' &&
+		agent[:cut] == numberedRolePrefix(role, len(agent)-cut)
 }
 
 func isUTCTimestamp(value string) bool {

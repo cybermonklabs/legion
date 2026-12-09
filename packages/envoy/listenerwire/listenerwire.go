@@ -891,8 +891,11 @@ type LegionAgentEntry struct {
 	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
 	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
-	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
-	// claim.NewToken and roleToken build.
+	// RoleToken is the claim token of the session's agent on Issue,
+	// legion-<legion_project>-<issue lower-cased>-<agent>, byte for byte what claim.AgentToken
+	// builds. The agent's name is Role for the role's first agent, whose token claim.NewToken and
+	// roleToken build, and a numbered name of Role for a later agent, such as implementer-2
+	// (claim.NumberedAgentName).
 	RoleToken string `json:"role_token"`
 	// Title is the session's title as stamped (`Legion tester · ACME-71`).
 	Title string `json:"title"`
