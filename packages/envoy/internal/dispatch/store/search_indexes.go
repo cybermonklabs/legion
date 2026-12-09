@@ -17,17 +17,17 @@ import (
 // The indexes a search of the present reads on search_items (api/search_bm25.go) are built here,
 // after the boot's migrations, and not by a migration. Built by the migration runner, they held
 // the boot: at production's volume (3.84 GB of text in 696,000 rows), through store.Migrate with
-// its 1 GB maintenance_work_mem and no parallel maintenance worker, the ten builds took 18 min
-// 22 s on a fast host (the bm25 index over every kind 498.6 s, the documents' 350.0 s, the
-// comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the
-// 10 minutes pulumi-kubernetes waits for the app Deployment's rollout. And pg_textsearch 1.5.1
-// builds a bm25 index serially under one LWLock it holds for the whole scan of the table
-// (src/access/build.c), so Postgres holds every interrupt until the scan ends:
+// its 1 GB maintenance_work_mem and no parallel maintenance worker, the ten builds of the bm25 and
+// GIN indexes took 18 min 22 s on a fast host (the bm25 index over every kind 498.6 s, the
+// documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest
+// seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout. And
+// pg_textsearch 1.5.1 builds a bm25 index serially under one LWLock it holds for the whole scan of
+// the table (src/access/build.c), so Postgres holds every interrupt until the scan ends:
 // pg_cancel_backend and pg_terminate_backend stop nothing, and a pod killed in mid-build leaves
 // its backend building, holding its locks, until the scan is over; the backend then aborts and
 // leaves the index INVALID. So the boot builds them before it serves only where search_items is
 // small, and otherwise a background task of the serving process builds them
-// (cmd/dispatch/startup_search_indexes.go), and a search of the present refuses until all ten
+// (cmd/dispatch/startup_search_indexes.go), and a search of the present refuses until all eleven
 // are valid (SearchIndexesReady, api's searchIndexesReady).
 
 // SearchIndex is one index a search of the present reads on search_items: its name, and the
@@ -37,10 +37,10 @@ type SearchIndex struct {
 	Statement string
 }
 
-// searchIndexes are the ten indexes, in the order BuildSearchIndexes builds them: the partial
+// searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them: the partial
 // indexes the scans read, one a kind, first, so the indexes a search reads most directly are
 // built soonest; then the two over every kind, whose statistics alone the read scores on; then
-// the GIN index the count reads.
+// the GIN index the count reads; and last the btree index of each kind's newest items.
 //
 // The five over the text of one kind (search_items_bm25_<kind>). The body list holds the best
 // contracts.SearchKindDepth matches of each kind the search asks for. One index over every kind
@@ -84,6 +84,18 @@ type SearchIndex struct {
 // to contracts.SearchTotalCap, rather than through a scan of the whole table. fastupdate is off,
 // as on search_text_versions_search (20261120021308): a search never scans a pending list beside
 // the index, and no write of the worker's (DrainSearchItemsQueue) pays to empty one.
+//
+// search_items_kind_written_at, a btree of each item's kind, written time, newest first, and id,
+// which the body list of a query of conditions alone reads (api/search_bm25.go,
+// searchBM25NewestSQL): each asked kind's newest contracts.SearchKindDepth items that meet the
+// query's conditions, newest first and then by id. A query whose words give BM25 no lexeme to rank
+// by (`the -spec`, !'spec') has no bm25 index to read, and the GIN index answers a query of
+// negations alone only by reading every entry of it; this index reads a kind's items in the
+// answer's own order, so the read tests the conditions and the reader's visibility on the items it
+// reads until the kind's depth is met and stops there. Without it the read numbered every item
+// the conditions kept: on production's shape (701,617 items) it tested 399,689 items' visibility,
+// 5.4 to 6.1 s warm, and through it the read tests 500 and takes 12 to 14 ms. Built concurrently
+// on that table with the runner's build settings it took 3.9 s and holds 52 MB.
 //
 // What a build costs. Each is CREATE INDEX CONCURRENTLY: two passes over the table's heap under
 // SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and a wait for every older
@@ -129,6 +141,8 @@ var searchIndexes = []SearchIndex{
     where name <> '';`},
 	{"search_items_search", `create index concurrently if not exists search_items_search
     on search_items using gin (search) with (fastupdate = off);`},
+	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
+    on search_items (kind, written_at desc, id);`},
 }
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test

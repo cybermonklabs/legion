@@ -169,7 +169,8 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // bare number then matched the name of an issue the count did not count. A query whose words hold
 // no lexeme, stop words or none, and that writes conditions ("the -ferry") reads the newest items
 // of each kind that meet its conditions as its body list instead, since BM25 has no word of it to
-// score by. A query of neither reads nothing.
+// score by, each kind's through an index in that order (searchBM25NewestSQL). A query of neither
+// reads nothing.
 //
 // Each scan holds only an item whose vector holds a lexeme of one of the words. The ordered index
 // scan meets that by construction, and readBM25 holds the read to that plan
@@ -220,18 +221,43 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
          cross join lateral (select %[4]s as list, b.score as first, null::float8 as second
                               where c.body
                              union all
-                             select %[5]s, bm25_text_bm25query_score(c.name, to_bm25query(%[8]s, %[3]s)), b.score
-                              where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', %[8]s)) v
+                             select %[5]s, bm25_text_bm25query_score(c.name, to_bm25query(%[7]s, %[3]s)), b.score
+                              where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', %[7]s)) v
         union all
-        (select list, kind, id, written_at, null::float8, null::float8
-           from (select %[4]s as list, s.kind, s.id, s.written_at,
-                        row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
-                   from search_items s
-                  where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[6]s) newest
-          where at <= %[7]d)) lists
+        %[6]s) lists
  order by list, first, second, written_at desc, kind, id`,
 		strings.Join(scans, "\nunion all\n"), store.QuoteLiteral(searchBM25Index), store.QuoteLiteral(searchBM25NameIndex),
-		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), filters, contracts.SearchKindDepth, searchBM25NameQuery(p))
+		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), searchBM25NewestSQL(kinds, filters), searchBM25NameQuery(p))
+}
+
+// searchBM25NewestSQL is the body list of a query of conditions alone (searchBM25ReadSQL): for
+// each kind the search asks for (kinds is the set it leaves out), that kind's newest
+// contracts.SearchKindDepth items that meet the conditions and every narrowing of filters, newest
+// first and then by id, each kind one subquery of the read's union. Each reads
+// search_items_kind_written_at (store's searchIndexes), whose order within a kind is that order,
+// and stops at its limit, so the conditions and the reader's visibility are tested on the items
+// the index answers until the kind's depth is met, not on every item that meets the conditions.
+// On production's shape, 701,617 items, `the -spec` (!'spec', which 399,689 of them meet) read
+// through one numbering of every asked kind's matches, which kept each kind's first ones, tested
+// the visibility of all 399,689 and took 5.4 to 6.1 s warm (4.6 million buffers) and 77 s from a
+// cold cache, where a meaning statement's timeout leaves its keyword fallback 1 s
+// (searchTimeoutFallbackBudget); read so, it reads 1,420 items, tests 500 of them, and takes 12 to
+// 14 ms warm (9,532 buffers) and 1.1 s from a cold cache. A kind whose newest items mostly fail
+// the conditions reads as many more as it takes to meet its depth, and at most every item of the
+// kind.
+func searchBM25NewestSQL(kinds searchKinds, filters string) string {
+	var reads []string
+	for index, kind := range searchIndexedKinds {
+		if kinds&(1<<index) != 0 {
+			continue
+		}
+		reads = append(reads, fmt.Sprintf(`(select %[1]s, s.kind, s.id, s.written_at, null::float8, null::float8
+   from search_items s
+  where s.kind = %[2]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s
+  order by s.written_at desc, s.id
+  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth))
+	}
+	return strings.Join(reads, "\nunion all\n")
 }
 
 // searchBM25Top is the keyword_top CTE of a statement of the present: the bm25 read's answer
@@ -687,9 +713,11 @@ func (s *server) prepareSearchOfThePresent(ctx context.Context) error {
 
 // searchIndexesReady refuses a search of the present while any of the indexes it reads on
 // search_items is missing or not yet valid (store.SearchIndexesReady): a bm25 read that names a
-// kind's index answers an error where that index is not there, and a count without the GIN index
-// scans the whole table. On a large table the boot leaves the build to a background task of the
-// serving process (cmd/dispatch's startup_search_indexes.go): at production's size the ten builds
+// kind's index answers an error where that index is not there, a count without the GIN index
+// scans the whole table, and the body list of a query of conditions alone reads and sorts every
+// match of a kind without the btree index of its newest items (searchBM25NewestSQL). On a large
+// table the boot leaves the build to a background task of the serving process (cmd/dispatch's
+// startup_search_indexes.go): at production's size the ten builds of the bm25 and GIN indexes
 // took 18 min 22 s and 19 min 20 s, so the refusal tells the reader to expect up to about 30
 // minutes after a first rollout. The refusal is 503 SEARCH_ITEMS_NOT_FILLED, the code a search
 // refuses with while the table is not ready to read, and the build goes on meanwhile. A search at

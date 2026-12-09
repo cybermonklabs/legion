@@ -439,7 +439,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 //
 // Negative control: with the build run whatever Migrate says, the first row fails reading
 // search_items' indexes on a database that has no such table (SQLSTATE 42P01), and the second
-// finds the ten indexes the seed built.
+// finds every search index the seed built.
 func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	t.Parallel()
 	names := make([]string, 0, len(store.SearchIndexes()))

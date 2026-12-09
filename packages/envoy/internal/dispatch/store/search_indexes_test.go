@@ -82,10 +82,10 @@ func searchIndexesOnTable(t *testing.T, store *Store) map[string]uint32 {
 }
 
 // On a database that ran every migration and holds none of the search indexes, BuildSearchIndexes
-// builds all ten, in searchIndexes' order, and SearchIndexesReady then answers true; a second call
-// builds none, since each is valid. The head template of this package's tests holds them already
-// (migratedTemplates' atHead), so the test drops them first, and SearchIndexesReady answers false
-// between: a control that the read can say no.
+// builds every one of them, in searchIndexes' order, and SearchIndexesReady then answers true; a
+// second call builds none, since each is valid. The head template of this package's tests holds
+// them already (migratedTemplates' atHead), so the test drops them first, and SearchIndexesReady
+// answers false between: a control that the read can say no.
 func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 	t.Parallel()
 	store := withoutSearchIndexes(t)

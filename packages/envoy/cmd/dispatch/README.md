@@ -3477,16 +3477,16 @@ Migration `20261208053027_pg_textsearch` creates the extension if absent and lea
 If the catalog read fails, Dispatch logs a warning and continues to start.
 
 **The search indexes are built after the migrations, not by one.**
-The ten indexes a search of the present reads on `search_items` (Search, below), the nine `bm25` indexes and the GIN index `search_items_search`, are a list in Go (`internal/dispatch/store/search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+The eleven indexes a search of the present reads on `search_items` (Search, below), the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`internal/dispatch/store/search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
 Built by the migration runner they held the boot:
-at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
+at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
 `pg_cancel_backend` and `pg_terminate_backend` do not stop it, and a pod killed in mid-build leaves its backend building and holding its locks until the scan is over, when the backend aborts and leaves the index `INVALID`.
 
 After the migrations, a boot that finds every index valid builds nothing.
 Otherwise it reads `pg_total_relation_size('search_items')`.
 At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), which every test, development and browser-harness database is, it builds them before it serves, logging `dispatch: built the search indexes before serving`:
-1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
+the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
 Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
 
@@ -3506,7 +3506,7 @@ The search index build's lock watch, which reads what a build waits for from 12 
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
 A watch that gets none within 5 seconds counts that reading as failed and tries again at its next, and the build goes on.
 
-While any of the ten is missing or not valid, a search of the present answers `503 SEARCH_ITEMS_NOT_FILLED`, saying the search indexes are still being built, that the build took 18 to 20 minutes at production's size, and to expect up to about 30 minutes after a first rollout (`searchIndexesReady`, `api/search_bm25.go`), with `keywords_only` too, since its keyword lists read the `bm25` indexes; a search at a past time reads none of them and is not refused.
+While any of the eleven is missing or not valid, a search of the present answers `503 SEARCH_ITEMS_NOT_FILLED`, saying the search indexes are still being built, that the build took 18 to 20 minutes at production's size, and to expect up to about 30 minutes after a first rollout (`searchIndexesReady`, `api/search_bm25.go`), with `keywords_only` too, since its keyword lists read the `bm25` indexes; a search at a past time reads none of them and is not refused.
 Each process reads the catalog on each search of the present until it reads every index built, and then no more, since nothing drops one at run time.
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
 
@@ -6673,7 +6673,9 @@ A question writes an operator where it writes a double quote, `websearch_to_tsqu
 So a word Postgres reads as a phrase of its parts (`search_items`, `well-known`, `INFRA-8556`) is a plain word, and the same word in double quotes is the phrase.
 One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by its own words whose lexeme that tsquery's positive part (`querytree`) holds, since the English stemmer read twice changes a lexeme (`univers` becomes `univ`).
 Postgres's reading ANDs the words beside an operator, so `alpha "beta gamma"` requires alpha as well as the phrase.
-A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them.
+A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them, newest first and then by id.
+Each asked kind's are read in that order through the btree index `search_items_kind_written_at` (kind, written time newest first, id) and the read stops at the kind's `contracts.SearchKindDepth`, so it tests the conditions and the reader's visibility only on the items it reads until then (`searchBM25NewestSQL`):
+on a copy of production's shape, 701,617 items, `the -spec` read 1,420 items and tested 500 of them for visibility in 12 ms to 14 ms warm and 1.1 s from a cold cache, where one numbering of every match of every kind tested all 399,689 matches in 5.4 s to 6.1 s warm.
 The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
 The answer's `total` counts, through the GIN index on `search_items.search` (`search_items_search`) and up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, or, where it ranks by no word (`the -ferry`), those that meet its conditions.
 A question with neither counts no item.

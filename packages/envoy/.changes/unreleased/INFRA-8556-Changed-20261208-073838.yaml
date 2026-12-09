@@ -15,10 +15,13 @@ body: |-
   `websearch_to_tsquery` matches, so its other words are then required too, and ranks by its own
   words that tsquery's positive part holds: search reads operators as Postgres does and has no rule
   of its own for them. A query of conditions alone lists the newest items of each kind that meet
-  them, and one Postgres's parser cannot hold (more than about 30 dashes before a word) is refused
-  `400 INVALID_QUERY`. The keyword lists and the meaning list are fused by reciprocal rank
-  (k = 60); an issue the query names by key leads, in project order. Search no longer runs a
-  second, broadened statement over a query's rarest words, so `query.broadened` is false in every
+  them, read in that order through the btree index `search_items_kind_written_at` and stopped at
+  each kind's 100, so on a copy of production's shape (701,617 items) `the -spec` read its
+  candidates in 12 ms to 14 ms warm and 1.1 s from a cold cache; and one Postgres's parser cannot
+  hold (more than about 30 dashes before a word) is refused `400 INVALID_QUERY`. The keyword lists
+  and the meaning list are fused by reciprocal rank (k = 60); an issue the query names by key
+  leads, in project order. Search no longer runs a second, broadened statement over a query's
+  rarest words, so `query.broadened` is false in every
   answer. `total` counts, through `search_items_search` and up to 1,000, the items that hold a word
   the query ranks by and meet its conditions, or, for a query that ranks by no word (`the -ferry`),
   the items that meet its conditions, and adds the reachable hits that count leaves out (an issue
@@ -45,9 +48,10 @@ body: |-
   segment, and every search that reads such an index then fails with `XX000 Invalid logical page`
   until a `REINDEX` (timescale/pg_textsearch#584, fixed in 1.6.0).
 
-  No migration builds the ten search indexes (the nine bm25 indexes and the GIN index
-  `search_items_search`): at production's volume, 3.84 GB of text in 696,000 rows, their builds
-  through the migration runner took 18 min 22 s, past the 10 minutes the rollout waits, and
+  No migration builds the eleven search indexes (the nine bm25 indexes, the GIN index
+  `search_items_search` and the btree index `search_items_kind_written_at`): at production's
+  volume, 3.84 GB of text in 696,000 rows, the builds of the bm25 and GIN indexes through the
+  migration runner took 18 min 22 s, past the 10 minutes the rollout waits, and
   pg_textsearch 1.5.1 builds a bm25 index under one lock it holds for the whole scan, so neither
   `pg_cancel_backend` nor `pg_terminate_backend` stops a build once it scans. Dispatch builds them
   after its migrations instead (`store.BuildSearchIndexes`), one at a time, concurrently, with the
@@ -55,8 +59,8 @@ body: |-
   before it serves where `search_items` is at most 64 MiB (`pg_total_relation_size`), which holds
   every test, development and browser-harness database, and otherwise in a background task once
   it serves, which tries again each minute while another session holds the lock and stops once all
-  ten are valid. A pod killed in mid-build leaves its backend building and holding the lock, so the
-  next process waits for that backend to end, then drops the INVALID index it left and builds it
+  eleven are valid. A pod killed in mid-build leaves its backend building and holding the lock, so
+  the next process waits for that backend to end, then drops the INVALID index it left and builds it
   again. The build's lock watch, which reads what a build waits for from 12 s into a wait, and a
   holder's diagnosis after a wait that timed out, read on a second connection of the shared pool
   (`pgmigrate.Locking.WatchConn`), so a build that waits long opens no connection beyond
