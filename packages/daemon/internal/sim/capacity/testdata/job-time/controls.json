@@ -1,0 +1,144 @@
+{
+  "synthetic": true,
+  "rows": [
+    {
+      "id": "job_time_window_boundary_short",
+      "owner": "rs-bundle",
+      "test": "TestJobTimeWindowBoundaryShort",
+      "file": "cmd/legion-sim/jobtime_prepare_test.go",
+      "cli_route": ["python3 tools/ci-reading/ci-reading.py count/chunk/assembly entry points", "legion-sim capacity prepare --job-time-bundle B --out-window window.json.gz --out-input input.json.gz (under testnetdeny)"],
+      "mutation": ["99 rather than 100 distinct proved main merges", "truncated boundary proof", "missing B run page", "missing B job page", "missing fallback run page", "missing fallback job page", "capped broad listing", "expired source", "retention-infeasible count"],
+      "expected_result": "Every mutation refuses import or remains explicitly incomplete, never a complete replay. Recompute non-target digests so the refusal proves source completeness rather than stale hashing.",
+      "subtests": ["boundary_proof", "b_run_page", "b_job_page", "fallback_run_page", "fallback_job_page", "capped_broad_listing", "expired_source", "retention_infeasible"],
+      "other_holding_tests": [{"owner":"rs-reader","file":"tools/ci-reading/ci-reading.py","test":"TestRsReaderJobTimeBoundaryShort"}]
+    },
+    {
+      "id": "job_time_window_week_a_borrow",
+      "owner": "rs-jobs",
+      "test": "TestJobTimeWindowWeekABorrow",
+      "file": "cmd/legion-sim/jobtime_run_test.go",
+      "cli_route": ["legion-sim capacity prepare", "legion-sim capacity policies", "legion-sim capacity run --r10-post-change"],
+      "mutation": "Remove one required B key's timing/outcome/cancellation evidence while leaving that key fully observed in A.",
+      "expected_result": "R10 remains incomplete naming the exact missing workflow/event/check key and source class. A supplies no repair; calendar overlap qualifies only through independently bound B fallback. No duration/count/trigger multiplier."
+    },
+    {
+      "id": "job_time_window_prechange_mismatch",
+      "owner": "rs-select",
+      "test": "TestJobTimeWindowPrechangeMismatch",
+      "file": "cmd/legion-sim/jobtime_select_test.go",
+      "cli_route": ["legion-sim capacity prepare", "legion-sim capacity policies", "legion-sim capacity run --mode candidate", "legion-sim-events validate"],
+      "mutation": "Independently change workflow, called workflow, local action and invoked-script blobs in B and fallback; include stale PR head and intervening workflow changes.",
+      "expected_result": "Prepare/policies/run exclude each mismatched source; without another qualifying source the named key is incomplete. Same label or physical SHA alone cannot qualify it. Independent validate refuses excluded timing/outcome even with recomputed non-target hashes."
+    },
+    {
+      "id": "job_time_window_fallback_label",
+      "owner": "rs-jobs",
+      "test": "TestJobTimeWindowFallbackLabel",
+      "file": "cmd/legion-sim/jobtime_run_test.go",
+      "cli_route": ["legion-sim capacity prepare", "legion-sim capacity run --mode candidate", "legion-sim-events validate"],
+      "mutation": "At zero qualifying exact-key B runs, substitute a wrong/missing provenance label or widen the fallback eligibility interval beyond [B.end-14d,B.end].",
+      "expected_result": "Every permitted fallback template, label, fit and cancellation observation is labelled window_b_14d_fallback with exact per-check qualification and bound source identities. Wrong/missing label or bounds cannot produce an independently accepted complete replay."
+    },
+    {
+      "id": "job_time_window_fallback_overreach",
+      "owner": "rs-jobs",
+      "test": "TestJobTimeWindowFallbackOverreach",
+      "file": "cmd/legion-sim/jobtime_run_test.go",
+      "cli_route": ["legion-sim capacity prepare", "legion-sim capacity run --mode candidate", "legion-sim-events validate"],
+      "mutation": "Give a key at least one qualifying B run but unusable duration/label/outcome/cancelling-act evidence; offer usable fallback, including a same-pair sibling check with zero B support.",
+      "expected_result": "Qualification counts precede usability: supported B keys cannot use fallback for any missing class. They remain named incomplete. Only the zero-support check may fall back; sharing its captured workflow/event pair grants no sibling eligibility."
+    },
+    {
+      "id": "job_time_window_identity_collision",
+      "owner": "rs-events",
+      "test": "TestJobTimeWindowIdentityCollision",
+      "file": "cmd/legion-sim/jobtime_identity_test.go",
+      "cli_route": ["legion-sim capacity prepare", "legion-sim capacity run in every mode and valid capacity/full or performance/not_requested purpose"],
+      "mutation": "Change only B bundle/source digest, bounds, boundary proof, fallback digest/bounds/source/job record; also candidate qualification, label/policy and API trace joins.",
+      "expected_result": "A recorded_window_digest is unchanged; full runner_input_digest and run_identity change in every mode. Candidate qualification changes workflow_input_digest; policy changes change their policy digest; trace changes change request_input_digest only for full. not_requested API members stay explicit null. Historical identity equality is not required."
+    },
+    {
+      "id": "job_time_window_historical_isolation",
+      "owner": "rs-jobs",
+      "test": "TestJobTimeWindowHistoricalIsolation",
+      "file": "cmd/legion-sim/jobtime_run_test.go",
+      "cli_route": ["legion-sim capacity run --mode recorded_schedule", "legion-sim capacity run --mode simulated_historical", "legion-sim capacity run --mode candidate (automatic historical baseline)"],
+      "mutation": "Supply A+B with deliberately different B populations, times, outcomes, waits, labels and cancels; vary supplementary data independently.",
+      "expected_result": "Recorded playback, simulated historical and automatic historical baseline retain A-only behavior and original-event fits. Supplementary bytes remain hash-bound, so identities may change without changing A behavior."
+    },
+    {
+      "id": "job_time_window_post_cutover_refusal",
+      "owner": "rs-select",
+      "test": "TestJobTimeWindowPostCutoverRefusal",
+      "file": "cmd/legion-sim/jobtime_select_test.go",
+      "cli_route": ["legion-sim capacity prepare", "legion-sim capacity run --mode candidate", "legion-sim-events validate"],
+      "mutation": "Remove merge_group from candidate workload or B runs; include a labelled synthetic source-backed staging workload.",
+      "expected_result": "Each post-cutover variant is explicitly incomplete and names the missing cutover prerequisite. Independent validate refuses a claimed pass. A complete pre-cutover control remains eligible; staging is not represented as a real cutover capture."
+    },
+    {
+      "id": "final_head_missing_group_run",
+      "owner": "rs-reader/rs-bundle",
+      "test": "TestFinalHeadCapturePreparation",
+      "file": "cmd/legion-sim/finalhead_prepare_test.go",
+      "cli_route": ["python3 tools/ci-reading/ci-reading.py existing count/source/parser/materialization and assembler routes", "legion-sim capacity prepare --final-head-needs-out needs.json", "legion-sim capacity prepare --final-head-bundle FH"],
+      "mutation": "Offer only pull_request run evidence for a merge_group key.",
+      "expected_result": "PR-only evidence never establishes merge_group completeness. Actual merge_group attempts/jobs/revisions qualify; missing same-event evidence refuses or remains incomplete with paid lower bounds.",
+      "other_holding_tests": [{"owner":"rs-reader","file":"tools/ci-reading/ci-reading.py","test":"TestRsReaderFinalHeadCapture"}]
+    },
+    {
+      "id": "final_head_broken_binding",
+      "owner": "rs-bundle",
+      "test": "TestFinalHeadCapturePreparation",
+      "file": "cmd/legion-sim/finalhead_prepare_test.go",
+      "cli_route": ["legion-sim capacity prepare --final-head-needs-out needs.json", "legion-sim capacity prepare --final-head-bundle FH"],
+      "mutation": "Separately corrupt repository, workflow, original event, run, attempt, numeric job, revisions, file/artifact hashes, A/workload/needs bindings, count/retention completeness or created_at bounds.",
+      "expected_result": "Each broken binding refuses preparation or stays explicitly incomplete; no out-of-bounds run is read. Missing pages/attempts and forged/unknown counts cannot prove completeness. Empty-scope overhead and fit_sources codecs remain represented."
+    },
+    {
+      "id": "final_head_missing_observation",
+      "owner": "rs-jobs",
+      "test": "TestFinalHeadCandidateSourcePolicy",
+      "file": "cmd/legion-sim/finalhead_run_test.go",
+      "cli_route": ["legion-sim capacity prepare --final-head-bundle FH", "legion-sim capacity policies", "legion-sim capacity run --mode candidate"],
+      "mutation": "Independently omit timing, outcome, cancellation, trace, wait, runner-label and required-act observations for a changed key.",
+      "expected_result": "Every absent required class remains incomplete with its full workflow/event/check/source key and paid lower bounds. No fabricated draw or not_requested capacity pass. Eligible unchanged A and actual changed FH controls remain positive."
+    },
+    {
+      "id": "final_head_wrong_event",
+      "owner": "rs-select",
+      "test": "TestFinalHeadContentAndEventQualification",
+      "file": "cmd/legion-sim/finalhead_select_test.go",
+      "cli_route": ["legion-sim capacity prepare --final-head-bundle FH", "legion-sim capacity run --mode candidate", "legion-sim-events validate"],
+      "mutation": "Substitute PR observations for a same-name merge_group key, including reusable jobs.",
+      "expected_result": "Wrong original event never qualifies. Same-event equal-blob evidence at a different physical SHA qualifies; zero own-event support remains incomplete."
+    },
+    {
+      "id": "final_head_blob_mismatch",
+      "owner": "rs-select",
+      "test": "TestFinalHeadContentAndEventQualification",
+      "file": "cmd/legion-sim/finalhead_select_test.go",
+      "cli_route": ["legion-sim capacity prepare --final-head-bundle FH", "legion-sim capacity run --mode candidate", "legion-sim-events validate"],
+      "mutation": "Separately change or withhold workflow, called-workflow, local-action and invoked-script blobs; include unknown baseline/dynamic expansion and sample-driven reclassification.",
+      "expected_result": "Different, unknown or unresolved content does not qualify; new keys require proven baseline absence. No physical-SHA or sample-count shortcut. Equal content with actual same-event sources remains valid."
+    },
+    {
+      "id": "final_head_stale_week_substitute",
+      "owner": "rs-jobs",
+      "test": "TestFinalHeadCandidateSourcePolicy",
+      "file": "cmd/legion-sim/finalhead_run_test.go",
+      "cli_route": ["legion-sim capacity prepare --final-head-bundle FH", "legion-sim capacity policies", "legion-sim capacity run --mode candidate"],
+      "mutation": "Repair a changed key with stale A or targeted_14_day records, or relabel them as final_head_capture.",
+      "expected_result": "Both stale_A and targeted_14_day substitutes are rejected as FH evidence, even with calendar overlap or fresh hashes. Eligible unchanged A and counted actual FH remain distinct positives."
+    },
+    {
+      "id": "final_head_incomplete_as_pass",
+      "owner": "rs-requests/rs-compare",
+      "test": "TestFinalHeadCandidateTraceBinding",
+      "file": "cmd/legion-sim/finalhead_trace_test.go",
+      "cli_route": ["legion-sim capacity prepare --final-head-bundle FH", "legion-sim capacity run --mode candidate", "legion-sim-events validate", "legion-sim-events accounting --events-dir EVENTS --accounting ACCOUNTING"],
+      "mutation": "Omit timing/outcome/cancel/trace separately, or corrupt numeric job/attempt/event/artifact/script joins, then claim a complete pass.",
+      "expected_result": "Product and independent comparison refuse the pass, preserve source gaps and paid lower bounds, and never turn capacity into not_requested. Equal-content different-SHA physical joins remain valid.",
+      "other_holding_tests": [{"owner":"rs-compare","file":"cmd/legion-sim-events/accounting/finalhead_test.go","test":"TestCompareFinalHeadProof"}]
+    }
+  ]
+}

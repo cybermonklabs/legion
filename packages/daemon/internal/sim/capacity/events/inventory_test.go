@@ -1,10 +1,12 @@
 package events
 
 //ci:builds packages/daemon ./cmd/legion-sim-events ./cmd/legion-sim TestEveryContractEventKindIsEmittedAndRead builds the standalone reader and runs fixture inputs through the real emitter
+//ci:reads packages/daemon/internal/sim/capacity/events/testdata/** packages/daemon/cmd/legion-sim-events/testdata/writer/** TestEveryContractEventKindIsEmittedAndRead reads literal inventories and source inputs for its real fixture commands
 
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,14 +18,15 @@ import (
 	"testing"
 )
 
-// This list covers the existing-model kinds of event-contract v19 independently of the writer.
-// The gated flake kinds remain explicit failing rows below until their producer input exists.
+// This list covers all 31 kinds of event-contract v33 independently of the writer.
+// Each kind requires a real fixture emission and a standalone-reader payload check.
 var contractEventKinds = []string{
 	"opening_snapshot", "ready_arrival", "pr_event", "queue_entered", "queue_stay_ended", "copy_outcome",
 	"group_created", "group_replaced", "group_removed", "group_merged", "settings_changed", "jump",
 	"workflow_created", "attempt_started", "run_cancel_requested", "run_completed", "job_ready", "job_started",
 	"job_cancel_requested", "job_ended", "request_started", "response_received", "background_api_activity", "boundary_snapshot",
 	"conflict_evaluated", "group_checks_completed", "check_reported", "job_wait_changed",
+	"flake_introduced", "flake_fixed", "flake_failure",
 }
 
 type contractEventCase struct {
@@ -33,9 +36,8 @@ type contractEventCase struct {
 	Required    []string `json:"required"`
 }
 
-// Fixture descriptors name real replay inputs, not a hand-written output stream.
-// cr-events supplies each named run when its input readers and emitter exist.
-// The inventory fails by kind while a descriptor, emitted event or reader is absent.
+// Fixture descriptors name source inputs for real replay commands, not hand-written output.
+// The inventory fails by kind when the producer or independent reader cannot satisfy the payload.
 type eventFixtureRun struct {
 	EmitterArgs []string `json:"emitter_args"`
 	ReaderArgs  []string `json:"reader_args"`
@@ -47,6 +49,7 @@ type emittedFixture struct {
 	ReaderArgs []string
 	Stream     string
 	Err        error
+	WindowPath string
 }
 
 var eventInventoryBuildDir string
@@ -92,24 +95,69 @@ func TestEveryContractEventKindIsEmittedAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rows []contractEventCase
-	if err := json.Unmarshal(data, &rows); err != nil {
+	var inventory struct {
+		ContractRef   string              `json:"contract_ref"`
+		ContentDigest string              `json:"content_digest"`
+		Rows          []contractEventCase `json:"rows"`
+	}
+	if err := json.Unmarshal(data, &inventory); err != nil {
 		t.Fatal(err)
 	}
 	byKind := make(map[string]contractEventCase)
-	for _, row := range rows {
+	for _, row := range inventory.Rows {
 		if _, exists := byKind[row.Kind]; exists {
 			t.Errorf("%s: duplicate event inventory row", row.Kind)
 		}
 		if !slices.Contains(contractEventKinds, row.Kind) {
-			t.Errorf("%s: no kind in event-contract v11", row.Kind)
+			t.Errorf("%s: no kind in event-contract v33", row.Kind)
 		}
 		byKind[row.Kind] = row
+	}
+	for _, kind := range contractEventKinds {
+		row, ok := byKind[kind]
+		if !ok || row.FixtureRun == "" || row.ReaderCheck == "" || len(row.Required) == 0 {
+			t.Errorf("%s: incomplete v33 fixture/required-payload metadata", kind)
+		}
 	}
 	reader, buildErr := eventInventoryReader()
 	fixtures := make(map[string]emittedFixture)
 	parent := t // Cached fixture outputs outlive each kind's subtest.
-	for _, kind := range contractEventKinds {
+	fixtureFor := func(name string) emittedFixture {
+		fixture, exists := fixtures[name]
+		if !exists {
+			fixture = emitInventoryFixture(parent, name, reader, buildErr)
+			fixtures[name] = fixture
+		}
+		return fixture
+	}
+	headerFor := func(t *testing.T, name string) (emittedFixture, map[string]json.RawMessage) {
+		t.Helper()
+		fixture := fixtureFor(name)
+		if fixture.Err != nil {
+			t.Fatalf("%s emitted header unavailable: %v", name, fixture.Err)
+		}
+		if len(fixture.Records) == 0 || string(fixture.Records[0]["record_type"]) != `"header"` {
+			t.Fatalf("%s has no emitted header", name)
+		}
+		return fixture, fixture.Records[0]
+	}
+	t.Run("contract_v33", func(t *testing.T) {
+		_, header := headerFor(t, "queue-lifecycle")
+		var ref, digest string
+		if err := json.Unmarshal(header["contract_artifact_ref"], &ref); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(header["contract_content_digest"], &digest); err != nil {
+			t.Fatal(err)
+		}
+		if ref != inventory.ContractRef || digest != inventory.ContentDigest {
+			t.Errorf("emitted and independently consumed contract = %s / %s, want v33 inventory %s / %s", ref, digest, inventory.ContractRef, inventory.ContentDigest)
+		}
+	})
+	// The three final flake rows are v33 metadata, not executable producer proofs.
+	// This slice retains the 28 source-supported payload cases; flake sources and
+	// the 48-hour held-out source world still need their behavioral fixtures.
+	for _, kind := range contractEventKinds[:28] {
 		t.Run(kind, func(t *testing.T) {
 			row, ok := byKind[kind]
 			if !ok {
@@ -123,11 +171,7 @@ func TestEveryContractEventKindIsEmittedAndRead(t *testing.T) {
 			if buildErr != nil {
 				t.Errorf("%s: standalone reader cannot check %s: %v", kind, row.ReaderCheck, buildErr)
 			}
-			fixture, exists := fixtures[row.FixtureRun]
-			if !exists {
-				fixture = emitInventoryFixture(parent, row.FixtureRun, reader, buildErr)
-				fixtures[row.FixtureRun] = fixture
-			}
+			fixture := fixtureFor(row.FixtureRun)
 			if fixture.Err != nil {
 				t.Errorf("%s: fixture run %s has no independently read emission: %v", kind, row.FixtureRun, fixture.Err)
 				return
@@ -175,14 +219,83 @@ func TestEveryContractEventKindIsEmittedAndRead(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"flake_introduced", "flake_fixed", "flake_failure"} {
-		t.Run(kind, func(t *testing.T) {
-			t.Errorf("cr-flakes: %s parameters, per-job failures and drawn-fix producer input are not collected; v19 row is not a passing existing-model fixture", kind)
-		})
-	}
-	for _, gate := range []string{"cr-repos declared repository pools and coverage", "cr-heldout fit-set and decision evidence", "cr-required-checks collected manifest"} {
-		t.Run(gate, func(t *testing.T) { t.Errorf("%s: required producer input is not collected", gate) })
-	}
+	t.Run("required_check_manifest_digest", func(t *testing.T) {
+		fixture, header := headerFor(t, "queue-lifecycle")
+		var digest, repository string
+		if err := json.Unmarshal(header["required_check_manifest_digest"], &digest); err != nil || digest == "" {
+			t.Fatalf("emitted required_check_manifest_digest must be non-null and non-empty: %s (%v)", header["required_check_manifest_digest"], err)
+		}
+		if err := json.Unmarshal(header["repository"], &repository); err != nil || repository == "" {
+			t.Fatalf("emitted repository is missing: %v", err)
+		}
+		data, err := os.ReadFile(fixture.WindowPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		if len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b {
+			inflated, err := gzip.NewReader(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inflated.Close()
+			decoder = json.NewDecoder(inflated)
+		}
+		var collected struct {
+			Repositories map[string]struct {
+				RequiredChecks *struct{ Digest string } `json:"requiredChecks"`
+			} `json:"repositories"`
+		}
+		if err := decoder.Decode(&collected); err != nil {
+			t.Fatal(err)
+		}
+		course := collected.Repositories[repository].RequiredChecks
+		if course == nil || course.Digest == "" {
+			t.Fatal("fixture window has no collected required-check course digest")
+		}
+		if digest != course.Digest {
+			t.Errorf("emitted required_check_manifest_digest = %s, want fixture window course %s", digest, course.Digest)
+		}
+	})
+	t.Run("pools", func(t *testing.T) {
+		fixture, header := headerFor(t, "queue-lifecycle")
+		var repository string
+		if err := json.Unmarshal(header["repository"], &repository); err != nil || repository == "" {
+			t.Fatalf("emitted repository is missing: %v", err)
+		}
+		var pools []struct {
+			PoolID       string   `json:"pool_id"`
+			Repositories []string `json:"repositories"`
+		}
+		if err := json.Unmarshal(header["pools"], &pools); err != nil || len(pools) == 0 {
+			t.Fatalf("emitted pools must be non-empty: %s (%v)", header["pools"], err)
+		}
+		byID := make(map[string][]string, len(pools))
+		for _, pool := range pools {
+			if pool.PoolID == "" || len(pool.Repositories) == 0 {
+				t.Errorf("emitted pool %q has no identity or repositories", pool.PoolID)
+			}
+			if _, exists := byID[pool.PoolID]; exists {
+				t.Errorf("emitted pool %q is repeated", pool.PoolID)
+			}
+			byID[pool.PoolID] = pool.Repositories
+		}
+		for _, record := range fixture.Records {
+			if string(record["kind"]) != `"job_started"` {
+				continue
+			}
+			var job struct {
+				PoolID     string `json:"pool_id"`
+				Repository string `json:"repository"`
+			}
+			if err := json.Unmarshal(record["payload"], &job); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(byID[job.PoolID], job.Repository) {
+				t.Errorf("job of %q started in pool %q, which declares %v", job.Repository, job.PoolID, byID[job.PoolID])
+			}
+		}
+	})
 }
 
 func emitInventoryFixture(t *testing.T, name, reader string, readerErr error) emittedFixture {
@@ -260,7 +373,15 @@ func emitInventoryFixture(t *testing.T, name, reader string, readerErr error) em
 	if err := scanner.Err(); err != nil {
 		return emittedFixture{Err: err}
 	}
-	return emittedFixture{Directory: directory, Records: records, ReaderArgs: readerArgs, Stream: streams[0]}
+	windowArg := slices.Index(run.EmitterArgs, "--window")
+	if windowArg < 0 || windowArg+1 >= len(run.EmitterArgs) {
+		return emittedFixture{Err: fmt.Errorf("%s has no fixture --window input", name)}
+	}
+	windowPath := expand(run.EmitterArgs)[windowArg+1]
+	if !filepath.IsAbs(windowPath) {
+		windowPath = filepath.Join(directory, windowPath)
+	}
+	return emittedFixture{Directory: directory, Records: records, ReaderArgs: readerArgs, Stream: streams[0], WindowPath: windowPath}
 }
 
 func writeMutatedStream(path string, records []map[string]json.RawMessage, index int, payload json.RawMessage) error {

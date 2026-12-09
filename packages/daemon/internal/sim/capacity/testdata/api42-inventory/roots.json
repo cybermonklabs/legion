@@ -1,0 +1,67 @@
+{
+  "synthetic": true,
+  "contract_ref": "dispatch://ACME-2/artifact/api-record-contract-md@v42",
+  "content_digest": "006fd79595f124529a32c3b3116f81b8b5ce094d7a391039e183deef5971bc6e",
+  "holding_tests": ["internal/sim/capacity/inventory/TestInventoryCanonicalKeys","cmd/legion-sim-events/inventory/TestIndependentInventoryCanonicalKeys"],
+  "canonicalizer": "encoding/json/jsontext.Value.Canonicalize in default mode, after each side's own raw-number round-trip guard; this standard-library primitive is the only shared implementation.",
+  "rows": [
+    {"kind":"range","uses":["creation_ranges","clipped ranges","internal discovery bisection probes"],"r_template":["range","repository_id","start","end","bounds"],"r":["range","9007199254740993","2026-12-14T00:00:00.000000Z","2026-12-16T00:00:00.000000Z","half_open"],"canonical_bytes":"[\"range\",\"9007199254740993\",\"2026-12-14T00:00:00.000000Z\",\"2026-12-16T00:00:00.000000Z\",\"half_open\"]","product_test":"TestInventoryCanonicalKeys","independent_test":"TestIndependentInventoryCanonicalKeys"},
+    {"kind":"run","uses":["frontier_roots","job_roots/run","run_metadata"],"r_template":["run","repository_id","run_id"],"r":["run","9007199254740993","9007199254740995"],"canonical_bytes":"[\"run\",\"9007199254740993\",\"9007199254740995\"]","product_test":"TestInventoryCanonicalKeys","independent_test":"TestIndependentInventoryCanonicalKeys"},
+    {"kind":"attempt","uses":["job_roots/attempt","attempt_metadata"],"r_template":["attempt","repository_id","run_id","attempt"],"r":["attempt","9007199254740993","9007199254740995","2"],"canonical_bytes":"[\"attempt\",\"9007199254740993\",\"9007199254740995\",\"2\"]","product_test":"TestInventoryCanonicalKeys","independent_test":"TestIndependentInventoryCanonicalKeys"},
+    {"kind":"check_suite","uses":["job_roots/check_suite"],"r_template":["check_suite","repository_id","run_id","suite_slot"],"r":["check_suite","9007199254740993","9007199254740995","0"],"canonical_bytes":"[\"check_suite\",\"9007199254740993\",\"9007199254740995\",\"0\"]","product_test":"TestInventoryCanonicalKeys","independent_test":"TestIndependentInventoryCanonicalKeys"},
+    {"kind":"job","uses":["job_metadata"],"r_template":["job","repository_id","run_id","attempt","job_key","matrix","ordinal"],"r":["job","9007199254740993","9007199254740995","1","build",{"os":"linux","arch":"x64"},"0"],"canonical_bytes":"[\"job\",\"9007199254740993\",\"9007199254740995\",\"1\",\"build\",{\"arch\":\"x64\",\"os\":\"linux\"},\"0\"]","product_test":"TestInventoryCanonicalKeys","independent_test":"TestIndependentInventoryCanonicalKeys"},
+    {"kind":"invocation","uses":["reader_invocations"],"r_template":["invocation","repository_id","invocation_key"],"r":["invocation","9007199254740993","cron:0 * * * *:2026-12-14T00:00:00Z"],"canonical_bytes":"[\"invocation\",\"9007199254740993\",\"cron:0 * * * *:2026-12-14T00:00:00Z\"]","product_test":"TestInventoryCanonicalKeys","independent_test":"TestIndependentInventoryCanonicalKeys"},
+    {"kind":"recovery","uses":["recovery"],"r_template":null,"r":null,"canonical_bytes":null,"rule":"No independent root: use the proven base page family and units.","product_test":"TestInventoryCanonicalKeys","independent_test":"TestIndependentInventoryCanonicalKeys"}
+  ],
+  "canonicalizer_vectors": [
+    {"id":"utf16_object_key_order","input_json":"{\"｡\":1,\"😀\":2}","canonical_bytes":"{\"😀\":2,\"｡\":1}","accepted":true},
+    {"id":"utf8_family_root_order","input":["｡","😀"],"utf8_order":["｡","😀"],"utf16_order":["😀","｡"],"utf8_hex":{"｡":"efbda1","😀":"f09f9880"},"accepted":true},
+    {"id":"ecmascript_positive_exponent","input_json":"1e21","canonical_bytes":"1e+21","accepted":true},
+    {"id":"ecmascript_negative_exponent","input_json":"1e-7","canonical_bytes":"1e-7","accepted":true},
+    {"id":"ecmascript_integral_decimal","input_json":"100.0","canonical_bytes":"100","accepted":true},
+    {"id":"ecmascript_negative_zero","input_json":"-0","canonical_bytes":"0","accepted":true},
+    {"id":"numeric_matrix_value","input_json":"{\"n\":3}","canonical_bytes":"{\"n\":3}","accepted":true,"differs_from":"string_matrix_value"},
+    {"id":"string_matrix_value","input_json":"{\"n\":\"3\"}","canonical_bytes":"{\"n\":\"3\"}","accepted":true,"differs_from":"numeric_matrix_value"},
+    {"id":"nested_matrix_sort","input_json":"{\"z\":{\"b\":2,\"a\":1},\"a\":[{\"z\":0,\"a\":3}]}","canonical_bytes":"{\"a\":[{\"a\":3,\"z\":0}],\"z\":{\"a\":1,\"b\":2}}","accepted":true},
+    {"id":"exact_large_matrix_number","input_json":"{\"n\":9007199254740994}","canonical_bytes":"{\"n\":9007199254740994}","accepted":true,"rule":"Exactly representable; never refuse by size alone."},
+    {"id":"inexact_large_matrix_number","input_json":"{\"n\":9007199254740993}","canonical_bytes":null,"accepted":false,"reason":"demand_invalid","rule":"Raw-number round-trip guard refuses the value before default JCS changes it."}
+  ],
+  "root_edge_vectors": [
+    {"id":"multi_digit_ordinal","r":["job","9007199254740993","9007199254740995","1","build",{"arch":"x64","os":"linux"},"10"],"canonical_bytes":"[\"job\",\"9007199254740993\",\"9007199254740995\",\"1\",\"build\",{\"arch\":\"x64\",\"os\":\"linux\"},\"10\"]"},
+    {"id":"clipped_six_fractional_digits","r":["range","9007199254740993","2026-12-14T00:00:00.123456Z","2026-12-14T00:00:01.000000Z","half_open"],"canonical_bytes":"[\"range\",\"9007199254740993\",\"2026-12-14T00:00:00.123456Z\",\"2026-12-14T00:00:01.000000Z\",\"half_open\"]"},
+    {"id":"integer_second_bisection_probe","r":["range","9007199254740993","2026-12-14T00:00:00.000000Z","2026-12-14T00:00:01.000000Z","closed"],"canonical_bytes":"[\"range\",\"9007199254740993\",\"2026-12-14T00:00:00.000000Z\",\"2026-12-14T00:00:01.000000Z\",\"closed\"]","rule":"Internal probes remain paid connections."},
+    {"id":"null_suite_mapping","suite_slot":null,"canonical_bytes":null,"reason":"source_coverage","rule":"Do not infer a check-suite identity from a run/attempt ID."},
+    {"id":"ambiguous_suite_mapping","suite_slots":["0","1"],"canonical_bytes":null,"reason":"source_coverage","rule":"Ambiguous mapping is not an arbitrary chosen slot."},
+    {"id":"nested_matrix_root","r":["job","9007199254740993","9007199254740995","1","build",{"z":{"b":2,"a":1},"a":[{"z":0,"a":3}]},"0"],"canonical_bytes":"[\"job\",\"9007199254740993\",\"9007199254740995\",\"1\",\"build\",{\"a\":[{\"a\":3,\"z\":0}],\"z\":{\"a\":1,\"b\":2}},\"0\"]"},
+    {"id":"production_not_replay_scope","production_repository_id":"9007199254740993","production_run_id":"9007199254740995","replay_repository_id":"9007199254741003","replay_run_id":"9007199254741005","rule":"Never substitute replay target IDs for production source IDs."}
+  ],
+  "ordering_rules": ["Object keys sort by UTF-16 code units under JCS.","Family IDs and J(R) roots sort by unsigned UTF-8 bytes.","Pages and units sort by family, root and numeric index: 2 before 10.","Connection entries sort by J([family_id,R]); the same R in two families remains two entries."],
+  "connections_vector": {
+    "entries": [
+      ["family-1",["range","9007199254740993","2026-12-14T00:00:00.000000Z","2026-12-16T00:00:00.000000Z","half_open"]],
+      ["family-1",["run","9007199254740993","9007199254740995"]],
+      ["family-2",["run","9007199254740993","9007199254740995"]],
+      ["family-3",["attempt","9007199254740993","9007199254740995","2"]],
+      ["family-3",["job","9007199254740993","9007199254740995","1","build",{"arch":"x64","os":"linux"},"0"]]
+    ],
+    "canonical_bytes": "[[\"family-1\",[\"range\",\"9007199254740993\",\"2026-12-14T00:00:00.000000Z\",\"2026-12-16T00:00:00.000000Z\",\"half_open\"]],[\"family-1\",[\"run\",\"9007199254740993\",\"9007199254740995\"]],[\"family-2\",[\"run\",\"9007199254740993\",\"9007199254740995\"]],[\"family-3\",[\"attempt\",\"9007199254740993\",\"9007199254740995\",\"2\"]],[\"family-3\",[\"job\",\"9007199254740993\",\"9007199254740995\",\"1\",\"build\",{\"arch\":\"x64\",\"os\":\"linux\"},\"0\"]]]",
+    "connections_digest": "sha256:bebe3c0b70c1cd46a0a45bf522038ce777f5b45d3be548525a5a22be346799c2"
+  },
+  "known_empty_set": {"entries":[],"canonical_bytes":"[]","connections_digest":"sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"},
+  "unknown_set": {"entries":null,"connections_digest":null},
+  "result_vector": {
+    "repository_id": "9007199254740993",
+    "read_day": {"start":"2026-12-02T00:00:00Z","end":"2026-12-03T00:00:00Z"},
+    "capture_at": "2026-12-04T00:00:00Z",
+    "query_profile_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "connections_digest": "sha256:bebe3c0b70c1cd46a0a45bf522038ce777f5b45d3be548525a5a22be346799c2",
+    "pages": [
+      {"family":"family-1","connection":["run","9007199254740993","9007199254740995"],"index":2,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      {"family":"family-1","connection":["run","9007199254740993","9007199254740995"],"index":10,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    ],
+    "result_digest": "sha256:26cf0536b2a0644aed351c8b8518753e3ecd8f311e39bcfaf81f56df63208926",
+    "reversed_page_order_result_digest": "sha256:786773e66fa73e850ab63e19bc832f7b9282a8b6bdfce32036343a0b7e8d0f8c",
+    "locator_only_mutation": {"before":{"run_id":"700","run_attempt":"1","member":"inventory/item-1/page-2.json"},"after":{"run_id":"701","run_attempt":"2","member":"retained/page-2.json"},"expected_result_digest":"sha256:26cf0536b2a0644aed351c8b8518753e3ecd8f311e39bcfaf81f56df63208926"},
+    "evidence_limit": "Independently computed synthetic protocol vectors, not source-capture evidence."
+  }
+}

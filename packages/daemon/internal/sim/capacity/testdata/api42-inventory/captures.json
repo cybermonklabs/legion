@@ -1,0 +1,107 @@
+{
+  "synthetic": true,
+  "contract_ref": "dispatch://ACME-2/artifact/api-record-contract-md@v42",
+  "content_digest": "006fd79595f124529a32c3b3116f81b8b5ce094d7a391039e183deef5971bc6e",
+  "evidence_policy": ["This is a synthetic protocol input inventory, not fabricated capture evidence.","Resolve capture variables from the pinned compatible producer result, never an arbitrary newest artifact.","The pod sends only the four listed GET templates: artifact ZIP, name-filtered run artifacts, named run and named attempt.","Record every expanded command, raw-byte hash and capture time in the existing CAPTURED.md; charge GETs through accepted-api/journal.jsonl to the pod's actual App.","Read no job log or run/job population; validate census targets offline.","Private demand/assignment/evidence stays outside public fixtures; use labelled synthetic copies for private shapes.","Post-merge cron advancement is not a new pre-merge replay gate.","Null publication identities below mean no compatible source publication has been supplied; they are explicit dependencies, not passing reader evidence."],
+  "rows": [
+    {
+      "id":"seeded_inventory_report",
+      "producer":"shared own-token inventory reader",
+      "capture_commands":["python3 tools/ci-reading/ci-reading.py --accepted-api-targets \"$TMPDIR/api-targets.json\" --accepted-api-out \"$TMPDIR/accepted-api\"","gh api --method GET \"repos/cybermonklabs/legion/actions/artifacts/$ARTIFACT_ID/zip\""],
+      "members":["seeded reading-run-report","inventory/<item_id>/index.json","retained payload members"],
+      "run_id":null,"run_attempt":null,"source_revision":null,"artifact_digest":null,"member_digests":null,
+      "source_check":"c-inventory-protocol","source_result_id":null,"source_artifact_ref":null,
+      "product_reader_tests":["internal/sim/capacity/inventory/TestInventoryHistoryViews","internal/sim/capacity/inventory/TestInventoryFrontierClosure"],
+      "independent_reader_tests":["cmd/legion-sim-events/inventory/TestIndependentInventoryHistoryViews","cmd/legion-sim-events/inventory/TestIndependentInventoryFrontierClosure","cmd/legion-sim-events/inventory/TestInventoryReadersConsumeCapturedProducerArtifacts"],
+      "status":"pending_producer_publication"
+    },
+    {
+      "id":"operational_report_and_day_index",
+      "producer":"shared operational inventory reader",
+      "capture_commands":["gh api --method GET --paginate --slurp \"repos/cybermonklabs/legion/actions/runs/$RUN_ID/artifacts?name=$ARTIFACT_NAME&per_page=100\"","python3 tools/ci-reading/ci-reading.py --accepted-api-targets \"$TMPDIR/api-targets.json\" --accepted-api-out \"$TMPDIR/accepted-api\"","gh api --method GET \"repos/cybermonklabs/legion/actions/artifacts/$ARTIFACT_ID/zip\""],
+      "members":["operational reading-run-report","paired per-day index","retained page/proof parts"],
+      "run_id":null,"run_attempt":null,"source_revision":null,"artifact_digest":null,"member_digests":null,
+      "source_check":"c-inventory","source_result_id":null,"source_artifact_ref":null,
+      "product_reader_tests":["internal/sim/capacity/inventory/TestInventoryHistoryViews","internal/sim/capacity/inventory/TestInventoryJournalBoundary","internal/sim/capacity/inventory/TestInventoryOperationalBoundary"],
+      "independent_reader_tests":["cmd/legion-sim-events/inventory/TestIndependentInventoryHistoryViews","cmd/legion-sim-events/inventory/TestIndependentInventoryJournalBoundary","cmd/legion-sim-events/inventory/TestIndependentInventoryOperationalBoundary","cmd/legion-sim-events/inventory/TestInventoryReadersConsumeCapturedProducerArtifacts"],
+      "evidence_limit":"Push-branch proof establishes protocol behavior, not default-branch scheduled credit.",
+      "status":"pending_producer_publication"
+    },
+    {
+      "id":"run_provenance_or_missing_run",
+      "producer":"named-run GitHub API response",
+      "capture_commands":["gh api --method GET \"repos/cybermonklabs/legion/actions/runs/$RUN_ID\"","gh api --method GET --include \"repos/cybermonklabs/legion/actions/runs/$RUN_ID\""],
+      "members":["raw named-run response or status-bearing 404"],
+      "run_id":null,"run_attempt":null,"source_revision":null,"artifact_digest":null,"member_digests":null,
+      "source_check":"c-inventory-protocol","source_result_id":null,"source_artifact_ref":null,
+      "product_reader_tests":["internal/sim/capacity/inventory/TestInventoryOperationalBoundary"],
+      "independent_reader_tests":["cmd/legion-sim-events/inventory/TestIndependentInventoryOperationalBoundary"],
+      "evidence_limit":"Named-run GET only, never population discovery; --include retains a missing-run 404.",
+      "status":"pending_producer_publication"
+    },
+    {
+      "id":"attempt_provenance",
+      "producer":"named-attempt GitHub API response",
+      "capture_commands":["gh api --method GET \"repos/cybermonklabs/legion/actions/runs/$RUN_ID/attempts/$ATTEMPT\""],
+      "members":["attempt responses for 1..run_attempt, including rerun attempt2"],
+      "run_id":null,"run_attempt":null,"source_revision":null,"artifact_digest":null,"member_digests":null,
+      "source_check":"c-inventory-protocol","source_result_id":null,"source_artifact_ref":null,
+      "product_reader_tests":["internal/sim/capacity/inventory/TestInventoryNotReleased","internal/sim/capacity/inventory/TestInventoryOperationalBoundary"],
+      "independent_reader_tests":["cmd/legion-sim-events/inventory/TestIndependentInventoryNotReleased","cmd/legion-sim-events/inventory/TestIndependentInventoryOperationalBoundary"],
+      "evidence_limit":"Catalogue proven/self_only/conflict membership; run created_at is not attempt-scoped run_started_at.",
+      "status":"pending_producer_publication"
+    },
+    {
+      "id":"raw_inventory_graphql_rest_comparison",
+      "producer":"pinned inventory evidence publisher",
+      "capture_commands":["dispatch doc-read --ref \"$ARTIFACT_REF\""],
+      "expanded_source_commands":null,
+      "members":["unchanged raw source member bytes","producer-recorded expanded gh api commands and template files"],
+      "run_id":null,"run_attempt":null,"source_revision":null,"artifact_digest":null,"member_digests":null,
+      "source_check":"c-inventory","source_result_id":null,"source_artifact_ref":null,
+      "product_reader_tests":["internal/sim/capacity/inventory/TestInventoryFullPopulation","internal/sim/capacity/inventory/TestInventoryDiscoveryScope","internal/sim/capacity/inventory/TestInventoryPageWaves"],
+      "independent_reader_tests":["cmd/legion-sim-events/inventory/TestIndependentInventoryFullPopulation","cmd/legion-sim-events/inventory/TestIndependentInventoryDiscoveryScope","cmd/legion-sim-events/inventory/TestIndependentInventoryPageWaves"],
+      "evidence_limit":"Do not recapture population from the accepting pod. Exact original expanded commands are required before any real-capture parser row passes.",
+      "status":"pending_producer_publication"
+    },
+    {
+      "id":"compatible_inventory_result",
+      "producer":"inventory source/price proof publisher",
+      "capture_commands":["dispatch results --issue ACME-2 --json","dispatch read --ref \"$EVIDENCE_REF\"","dispatch doc-read --ref \"$ARTIFACT_REF\""],
+      "members":["compatible fixed-version pre-merge result","source evidence","price evidence"],
+      "run_id":null,"run_attempt":null,"source_revision":null,"artifact_digest":null,"member_digests":null,
+      "source_check":"c-inventory","source_result_id":null,"source_artifact_ref":null,
+      "product_reader_tests":["internal/sim/capacity/inventory/TestInventoryFileBranch","internal/sim/capacity/inventory/TestInventoryUnknownPrice"],
+      "independent_reader_tests":["cmd/legion-sim-events/inventory/TestIndependentInventoryFileBranch","cmd/legion-sim-events/inventory/TestIndependentInventoryUnknownPrice"],
+      "holding_proof_steps":["P1","P4"],
+      "evidence_limit":"Select c-inventory's compatible pinned result; none was recorded at drafting.",
+      "status":"pending_producer_publication"
+    },
+    {
+      "id":"compatible_protocol_boundary_result",
+      "producer":"inventory protocol/owner/verifier proof publisher",
+      "capture_commands":["dispatch results --issue ACME-2 --json","dispatch read --ref \"$EVIDENCE_REF\"","dispatch doc-read --ref \"$ARTIFACT_REF\""],
+      "members":["compatible fixed-version pre-merge protocol result","boundary/owner evidence","actual verifier execution evidence"],
+      "run_id":null,"run_attempt":null,"source_revision":null,"artifact_digest":null,"member_digests":null,
+      "source_check":"c-inventory-protocol","source_result_id":null,"source_artifact_ref":null,
+      "product_reader_tests":["internal/sim/capacity/inventory/TestInventoryProductionAuthority","internal/sim/capacity/inventory/TestInventoryNotReleased","internal/sim/capacity/inventory/TestInventoryJournalBoundary"],
+      "independent_reader_tests":["cmd/legion-sim-events/inventory/TestIndependentInventoryProductionAuthority","cmd/legion-sim-events/inventory/TestIndependentInventoryNotReleased","cmd/legion-sim-events/inventory/TestIndependentInventoryJournalBoundary"],
+      "holding_proof_steps":["P1","P3"],
+      "evidence_limit":"Select c-inventory-protocol; actual source-to-attempt/no-call and verifier execution remain producer/pod proof, not consumer declarations.",
+      "status":"pending_producer_publication"
+    },
+    {
+      "id":"expanded_items_service_result",
+      "producer":"joint own-token reading service proof publisher",
+      "capture_commands":["dispatch results --issue ACME-2 --json","dispatch read --ref \"$EVIDENCE_REF\"","dispatch doc-read --ref \"$ARTIFACT_REF\""],
+      "members":["compatible fixed-version expanded-items service result","exact expanded-items digest","own-token run set","joint measurement"],
+      "run_id":null,"run_attempt":null,"source_revision":null,"artifact_digest":null,"member_digests":null,
+      "source_check":"c-reading","source_result_id":null,"source_artifact_ref":null,
+      "product_reader_tests":["internal/sim/capacity/inventory/TestInventoryServiceScope"],
+      "independent_reader_tests":["cmd/legion-sim-events/inventory/TestIndependentInventoryServiceScope"],
+      "holding_proof_steps":["P1","P4"],
+      "evidence_limit":"Select c-reading and pin expanded items, own-token runs and joint measurement; report-only digest is insufficient.",
+      "status":"pending_producer_publication"
+    }
+  ]
+}
