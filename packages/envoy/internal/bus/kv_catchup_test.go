@@ -257,55 +257,92 @@ func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
 	}
 }
 
-// The start resends a dropped create when its own RequestTimeout ends and returns a usable bucket.
-// The relay drops the first create, so the server never sees it. The client is one a row needs
-// answered (answered): a create on its request wait would wait to the test's give-up.
-// After the relay drops the create, the row moves the start's fake clock to the earliest pending
-// deadline, the create's own RequestTimeout. If the create waits on the JetStream context instead,
-// the earliest deadline is the start's hang guard. Then the row waits for the stream to serve.
-// It advances fake once before the guard to retry any pending reads the group may have left
+// The start resends a dropped create after its own wait and returns a usable bucket on both a
+// moved fake clock and a held clock. The relay drops the first create, so the server never sees it.
+// The client is one a row needs answered (answered): a create on its request wait would wait to
+// the test's give-up.
+// After the relay drops the create, the fake-clock row moves the start's clock to the earliest
+// pending deadline, the create's own RequestTimeout. If the create waits on the JetStream context
+// instead, the earliest deadline is the start's hang guard. Then the row waits for the stream to
+// serve. It advances fake once before the guard to retry any pending reads the group may have left
 // unanswered during its election (retryReadsOnceServing). No verdict reads how long anything took.
 // The move fires every wait pending before the guard, including the second create's wait if
 // it is still pending when the stream first serves. Firing it makes a third create, which is
 // allowed by the verdict below. If a later change of leader loses a read, the start does not
 // resend it and the row fails at the test's give-up.
 //
+// The held-clock row leaves its clock still and sets WithResentWriteWait to 100 ms, so the
+// real-clock bound triggers a resend. If the test gives up, movedAtTheGiveUp fails the row before
+// moving the held clock.
+//
 // The relay must see the dropped create and at least one more. It cannot tell which sends got an
 // answer.
 func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
-	const bucket = catchupBucket + "_dropped"
-	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), createSubject(bucket))
-	fake := clocktest.New(time.Unix(0, 0))
-	client := relayedClient(t, relay, WithClock(fake))
-	relay.Arm(1)
+	t.Run("on a fake clock", func(t *testing.T) {
+		t.Parallel()
+		const bucket = catchupBucket + "_dropped"
+		relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), createSubject(bucket))
+		fake := clocktest.New(time.Unix(0, 0))
+		client := relayedClient(t, relay, WithClock(fake))
+		relay.Arm(1)
 
-	cfg := &nats.KeyValueConfig{
-		Bucket:   bucket,
-		Storage:  nats.FileStorage,
-		Replicas: 3,
-	}
-	ensured := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
+		cfg := &nats.KeyValueConfig{
+			Bucket:   bucket,
+			Storage:  nats.FileStorage,
+			Replicas: 3,
+		}
+		ensured := runCall(func() (KeyValue, error) {
+			return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
+		})
+		awaitSent(t, relay, 1, "the start's first create, which the relay drops")
+		moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first create")
+		guard := time.Unix(0, 0).Add(startHangGuard)
+		retryReadsOnceServing(t, fake, guard, ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
+
+		kv, err := ensured.await(t, "the start to return after the dropped create")
+		if err != nil {
+			t.Fatalf("the start whose first create was dropped could not create the bucket: %v", err)
+		}
+		if sends := relay.Sent(); sends < 2 {
+			t.Fatalf("creates sent = %d, want the dropped create and at least one more", sends)
+		}
+		if _, err := kv.Put("key", []byte("value")); err != nil {
+			t.Fatalf("put after the resend: %v", err)
+		}
+		entry, err := kv.Get("key")
+		if err != nil || string(entry.Value()) != "value" {
+			t.Fatalf("get after the resend = %v, %v; want value", entry, err)
+		}
 	})
-	awaitSent(t, relay, 1, "the start's first create, which the relay drops")
-	moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first create")
-	guard := time.Unix(0, 0).Add(startHangGuard)
-	retryReadsOnceServing(t, fake, guard, ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
+	t.Run("on a held clock", func(t *testing.T) {
+		t.Parallel()
+		const bucket = catchupBucket + "_dropped_held"
+		relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), createSubject(bucket))
+		held := movedAtTheGiveUp(t, clocktest.Held())
+		client := relayedClient(t, relay, WithClock(held), WithPullClock(clocktest.New(time.Now())))
+		relay.Arm(1)
+		ctx := WithResentWriteWait(t.Context(), 100*time.Millisecond)
 
-	kv, err := ensured.await(t, "the start to return after the dropped create")
-	if err != nil {
-		t.Fatalf("the start whose first create was dropped could not create the bucket: %v", err)
-	}
-	if sends := relay.Sent(); sends < 2 {
-		t.Fatalf("creates sent = %d, want the dropped create and at least one more", sends)
-	}
-	if _, err := kv.Put("key", []byte("value")); err != nil {
-		t.Fatalf("put after the resend: %v", err)
-	}
-	entry, err := kv.Get("key")
-	if err != nil || string(entry.Value()) != "value" {
-		t.Fatalf("get after the resend = %v, %v; want value", entry, err)
-	}
+		cfg := &nats.KeyValueConfig{
+			Bucket:   bucket,
+			Storage:  nats.FileStorage,
+			Replicas: 3,
+		}
+		kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), cfg)
+		if err != nil {
+			t.Fatalf("the start whose first create was dropped could not create the bucket: %v", err)
+		}
+		if sends := relay.Sent(); sends < 2 {
+			t.Fatalf("creates sent = %d, want the dropped create and at least one more", sends)
+		}
+		if _, err := kv.Put("key", []byte("value")); err != nil {
+			t.Fatalf("put after the resend: %v", err)
+		}
+		entry, err := kv.Get("key")
+		if err != nil || string(entry.Value()) != "value" {
+			t.Fatalf("get after the resend = %v, %v; want value", entry, err)
+		}
+	})
 }
 
 // The start resends a dropped raise when its own RequestTimeout ends and returns a usable bucket.

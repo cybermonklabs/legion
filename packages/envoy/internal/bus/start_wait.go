@@ -380,18 +380,31 @@ func WithResentWriteWait(ctx context.Context, d time.Duration) context.Context {
 // RequestTimeout, or RequestTimeout if the caller set no positive wait. A longer wait gives way
 // to RequestTimeout so the bus still sends the write again.
 //
-// The wait runs on the clock ctx carries (waitClockOf) and ends with ctx too. nats.go gets it as
-// the send's own context (nats.Context), in place of the JetStream context's wait or the client's
-// WithRequestWait. The wait ends one try, not the step. The bus sends a write with no answer again.
-// The server answers an equal create as the same assignment, and an equal update changes nothing
-// when it lands twice. updateStream reads the stream again before it sends a raise again.
+// Each send ends when the wait passes on ctx's clock (waitClockOf) or on the real clock,
+// whichever comes first, and ends with ctx too. A real-clock client keeps RequestTimeout and
+// any shorter WithResentWriteWait, without an extra timer or goroutine. A fake-clock test can
+// trigger the resend by moving its fake; a held-clock test still resends on the real clock.
+// nats.go gets this as the send's own context (nats.Context), in place of the JetStream context's
+// wait or the client's WithRequestWait. The bound ends one try, not the step or test row.
+// The bus sends a write with no answer again. The server answers an equal create as the same
+// assignment, and an equal update changes nothing when it lands twice. updateStream reads the
+// stream again before it sends a raise again.
 func resentWriteWait(ctx context.Context) (nats.JSOpt, context.CancelFunc) {
 	wait := RequestTimeout
 	if d, _ := ctx.Value(resentWriteWaitKey{}).(time.Duration); d > 0 {
 		wait = min(d, RequestTimeout)
 	}
-	sendCtx, cancel := clock.WithShownTimeout(waitClockOf(ctx), ctx, wait)
-	return nats.Context(sendCtx), cancel
+	// Bound this try on the real clock too, so holding ctx's clock cannot stop resends.
+	realCtx, cancelReal := context.WithTimeout(ctx, wait)
+	waitClock := waitClockOf(ctx)
+	if waitClock == clock.Real() {
+		return nats.Context(realCtx), cancelReal
+	}
+	sendCtx, cancelClock := clock.WithShownTimeout(waitClock, realCtx, wait)
+	return nats.Context(sendCtx), func() {
+		cancelClock()
+		cancelReal()
+	}
 }
 
 // unansweredUntil is sentAgain's error once ended, its context's cause, stopped it: the sends it
