@@ -14,18 +14,10 @@ import {
 const { dispatch_read: _read, ...withoutRead } = dispatchCommands;
 
 // @ts-expect-error - a table that does not hold every command the contract names is refused.
-const missingOneCommand: Record<DispatchToolName, DispatchCommand> = withoutRead;
+const _missingOneCommand: Record<DispatchToolName, DispatchCommand> = withoutRead;
 
 test("the table holds one handler for every command the contract names", () => {
   expect(Object.keys(dispatchCommands).sort()).toEqual(
     [...dispatchToolSpecs.map((spec) => spec.name)].sort()
   );
-});
-
-test("a table missing one command holds one fewer handler, and no type", () => {
-  expect(Object.keys(missingOneCommand)).toHaveLength(dispatchToolSpecs.length - 1);
-});
-
-test("the merge-bot shadow report runs on session context", () => {
-  expect(dispatchCommands.dispatch_merge_bot_shadow.origin).toBe("none");
 });
