@@ -48,7 +48,7 @@ function viewAddress(view: ListView): string {
 
 /** Holds that each read of the list since `from` names a page bound at most the server's maximum
  *  and answers fewer than every issue the deployment holds, and that the reads of `list` cover
- *  every page of its `rows` rows. */
+ *  every page of its `rows` rows, each by its place in the list's chain of pages. */
 function expectPagesRead(reads: ListReads, from: number, rows: number, everyIssue: number): void {
   const sent = reads.all.slice(from);
   expect(sent.length, "the list read its rows").toBeGreaterThan(0);
@@ -65,13 +65,11 @@ function expectPagesRead(reads: ListReads, from: number, rows: number, everyIssu
     ).toBeLessThan(everyIssue);
   }
   const list = sent[0]?.list;
-  const offsets = [
-    ...new Set(sent.filter((read) => read.list === list).map((read) => read.offset)),
-  ];
+  const places = [...new Set(sent.filter((read) => read.list === list).map((read) => read.place))];
   expect(
-    offsets.sort((left, right) => left - right),
+    places.sort((left, right) => (left ?? -1) - (right ?? -1)),
     "the list read each of its pages"
-  ).toEqual(Array.from({ length: Math.ceil(rows / LIST_PAGE) }, (_, page) => page * LIST_PAGE));
+  ).toEqual(Array.from({ length: Math.ceil(rows / LIST_PAGE) }, (_, place) => place));
 }
 
 /** Holds that the address names the label exclusion and the grouping, and the default view and
@@ -152,13 +150,12 @@ test("R reads each view of /issues to its end a page at a time, and the view all
     expectStepTwoAddress(page);
     expect(await readList(page, reads), "the rows after the reload").toEqual(expected);
     expect(
-      [...new Set(reads.since(reloadedAt).map((read) => read.offset))].sort((a, b) => a - b),
+      [...new Set(reads.since(reloadedAt).map((read) => read.place))].sort(
+        (a, b) => (a ?? -1) - (b ?? -1)
+      ),
       "the reload read every page again"
     ).toEqual(
-      Array.from(
-        { length: Math.ceil(rowKeys(expected).length / LIST_PAGE) },
-        (_, at) => at * LIST_PAGE
-      )
+      Array.from({ length: Math.ceil(rowKeys(expected).length / LIST_PAGE) }, (_, at) => at)
     );
 
     // Back and forward: out of the list to the issue of its first row, back to the list,

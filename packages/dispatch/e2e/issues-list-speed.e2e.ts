@@ -15,8 +15,10 @@
  *
  * - "pages at depth": the page reads of c-fast, with no writer and no list mounted, at each width:
  *   the 16 lists of the view all with no filter, each list's first page, deepest full page and
- *   terminal page 50 times each. These measurements send direct requests without mounting
- *   the list, so list rendering cannot affect them.
+ *   terminal page 50 times each, each read as the list sends it: the first page from the start,
+ *   and each later page a row more after the position of the row at its depth less 2, which one
+ *   untimed read by offset finds before the timed reads. These measurements send direct requests
+ *   without mounting the list, so list rendering cannot affect them.
  * - "loads and presses": 20 first-visit and 20 later-visit loads of bare /issues at each width,
  *   with the live events of `e2e/issues-list-writer.ts`, and the four presses after each load.
  * - "work at today's size and at ten times": the same loads with the scroll of the view all and no
@@ -36,6 +38,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import {
+  defaultListAddress,
+  type ListAddress,
+} from "../web/src/features/issues-list/list-declaration";
+import {
+  afterPosition,
+  answeredRows,
   appDuration,
   LIST_LIMIT,
   type ListKey,
@@ -159,10 +167,12 @@ function expectScratchCopy(control: SpeedControl): void {
 /** The page reads of one width, each read of one measured page of one list. */
 type ReadMode = "head" | "b-server" | "b-browser" | "c-validator" | "index-removed";
 
-/** One measured page of one list, as the summary keeps it. */
+/** One measured page of one list, as the summary keeps it: its depth, the rows of the list
+ *  before it, the position it was read after (none for the first page) and its own rows. */
 interface PositionSummary {
   readonly position: PagePosition;
-  readonly offset: number;
+  readonly depth: number;
+  readonly after: string | null;
   readonly rows: number;
   /** The reads that were a 200 with their whole body and both times: the readings. */
   readonly readings: number;
@@ -188,13 +198,16 @@ interface PagesSummary {
 }
 
 /** What keeps a read from being a reading, or undefined for a 200 with its whole body, its row
- *  count, the shape's total and every visible project, and both times tied to this request. */
+ *  count (a later page's own rows after the row it overlaps), the shape's total, offset 0, which
+ *  every answer of the list's reads carries, and every visible project, and both times tied to
+ *  this request. */
 function readingProblem(read: PageRead, page: MeasuredPage, counts: ShapeCounts) {
   if (read.problem !== undefined) return read.problem;
   if (read.status !== 200) return `answered ${read.status}`;
-  if (read.rows !== page.rows) return `held ${read.rows} rows, not ${page.rows}`;
+  const rows = answeredRows(page);
+  if (read.rows !== rows) return `held ${read.rows} rows, not ${rows}`;
   if (read.total !== counts.issues) return `counted ${read.total} issues, not ${counts.issues}`;
-  if (read.offset !== page.offset) return `answered offset ${read.offset}, not ${page.offset}`;
+  if (read.offset !== 0) return `answered offset ${read.offset}, not 0`;
   if (read.visibleProjects !== counts.projects) {
     return `named ${read.visibleProjects} visible projects, not ${counts.projects}`;
   }
@@ -216,13 +229,13 @@ function positionOf(summary: PagesSummary, list: string, position: PagePosition)
   return found;
 }
 
-/** Holds each measured deep page's answer where Chromium has its headers and before the page
+/** Holds each measured later page's answer where Chromium has its headers and before the page
  *  sees a byte of it, for twice its list's first-page browser p95 at the head: control (b)'s
  *  browser fault. The server's timer has stopped by then, since the server writes its headers
- *  with its last write (`withServerTiming`), and the first page is never intercepted. */
+ *  with its last write (`withServerTiming`). A later page is read after a position, and the
+ *  first page, read from the start, is never intercepted. */
 async function holdDeepAnswers(
   page: Page,
-  pages: readonly MeasuredPage[],
   lists: readonly ListKey[],
   head: PagesSummary
 ): Promise<string[]> {
@@ -244,12 +257,7 @@ async function holdDeepAnswers(
     }
   });
   await cdp.send("Fetch.enable", {
-    patterns: pages
-      .filter((measured) => measured.position !== "first")
-      .map((measured) => ({
-        requestStage: "Response" as const,
-        urlPattern: `*/api/v2/issues*offset=${measured.offset}*`,
-      })),
+    patterns: [{ requestStage: "Response", urlPattern: "*/api/v2/issues*after=*" }],
   });
   return errors;
 }
@@ -288,13 +296,24 @@ async function readPagesAtDepth(
         })
       );
     });
-    const holdErrors = head === undefined ? [] : await holdDeepAnswers(page, pages, lists, head);
+    const holdErrors = head === undefined ? [] : await holdDeepAnswers(page, lists, head);
 
     await page.goto(READ_PAGE);
     const validators = new Map<string, string>();
     let reads = 0;
     const summaries: ListSummary[] = [];
     for (const list of lists) {
+      const address: ListAddress = { ...defaultListAddress, ...list };
+      // Where the list reads each later page from: one untimed read by offset for each, before
+      // the timed reads, through the context's request client, apart from the page's reads.
+      const afters: (string | undefined)[] = [];
+      for (const measured of pages) {
+        afters.push(
+          measured.depth === 0
+            ? undefined
+            : await afterPosition(context.request, address, measured.depth)
+        );
+      }
       const taken = pages.map(() => ({
         browser: [] as number[],
         server: [] as number[],
@@ -302,7 +321,8 @@ async function readPagesAtDepth(
       }));
       for (let round = 0; round < READS; round += 1) {
         for (const [at, measured] of pages.entries()) {
-          const path = listPath(list, measured.offset);
+          const after = afters[at];
+          const path = listPath(address, after);
           const validator = mode === "c-validator" ? validators.get(path) : undefined;
           reads += 1;
           // One timed read: its answer is the reading, which is recorded whatever it holds.
@@ -313,11 +333,12 @@ async function readPagesAtDepth(
           const problem = readingProblem(read, measured, counts);
           const serverMs = appDuration(read.serverTiming);
           log.line({
+            after: after ?? null,
             browserMs: read.browserMs,
             bytes: read.bytes,
+            depth: measured.depth,
             kind: "page-read",
             list: listName(list),
-            offset: measured.offset,
             position: measured.position,
             problem,
             round,
@@ -337,8 +358,9 @@ async function readPagesAtDepth(
       summaries.push({
         list: listName(list),
         positions: pages.map((measured, at) => ({
+          after: afters[at] ?? null,
           browserP95: nearestRank(taken[at].browser, 0.95),
-          offset: measured.offset,
+          depth: measured.depth,
           position: measured.position,
           readings: taken[at].server.length,
           rows: measured.rows,
@@ -365,7 +387,7 @@ async function readPagesAtDepth(
     for (const { list, positions } of summaries) {
       const first = positionOf(summary, list, "first");
       for (const at of positions) {
-        const where = `${list} at ${width.name}, the ${at.position} page (offset ${at.offset})`;
+        const where = `${list} at ${width.name}, the ${at.position} page (depth ${at.depth})`;
         if (mode === "c-validator") {
           const others = Object.keys(at.statuses).filter(
             (status) => status !== "200" && status !== "304"

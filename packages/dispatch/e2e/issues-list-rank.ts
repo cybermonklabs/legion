@@ -17,7 +17,13 @@ import {
 import type { DeliveryRankAnswer } from "../web/src/features/issues-list/list-rank";
 import { agentsQuery } from "../web/src/features/refs/agent-registry";
 import { dashboardOrigin } from "./api";
-import { type ListRead, type ListReads, listIdentity, scrollListToTop } from "./issues-list-seed";
+import {
+  isPageReadOf,
+  type ListRead,
+  type ListReads,
+  listIdentity,
+  scrollListToTop,
+} from "./issues-list-seed";
 import { SHELL_QUERIES } from "./issues-list-shell-queries";
 import { settledValue } from "./settled";
 import { expect, type Page } from "./test";
@@ -59,11 +65,14 @@ export interface RankRead {
   answer?: RankAnswer;
   endedAt?: number;
   networkTiming?: BrowserTiming;
-  page?: { list: string; offset: number; keys: string[]; networkTiming: BrowserTiming };
+  /** The page GET this POST names the keys of, by its place in the list's chain of pages. */
+  page?: { list: string; place: number; keys: string[]; networkTiming: BrowserTiming };
   failure?: string;
 }
 
-/** Every browser fetch/XHR, including shell reads, with its source-backed query key. */
+/** Every browser fetch/XHR, including shell reads, with its source-backed query key. A page
+ *  read's key is its place's (`issuesListQueryKey`), known once the page it reads after has
+ *  answered (`ListRead.place`). */
 export interface BrowserQueryRead {
   readonly step: string;
   readonly sentAt: number;
@@ -75,8 +84,8 @@ export interface BrowserQueryRead {
   answer?: unknown;
   endedAt?: number;
   networkTiming?: BrowserTiming;
+  /** The list a page read reads; nothing for any other request. */
   list?: string;
-  offset?: number;
   /** The answer of this exact Request, installed by watchListReads before this watcher. */
   pageAnswer?: ListRead;
   failure?: string;
@@ -84,7 +93,11 @@ export interface BrowserQueryRead {
 
 export interface RankReads {
   readonly all: readonly RankRead[];
-  readonly listQueries: readonly { step: string; url: string; queryKey: readonly unknown[] }[];
+  readonly listQueries: readonly {
+    step: string;
+    url: string;
+    readonly queryKey: readonly unknown[] | undefined;
+  }[];
   readonly queryRequests: readonly BrowserQueryRead[];
   step(name: string): void;
   settled(): Promise<void>;
@@ -101,26 +114,12 @@ export function rankListIdentity(pageUrl: string): string {
   return listIdentity(url);
 }
 
-/** Accept only the declaration's exact page parameters or the exact rank body. */
+/** Accept only the declaration's exact page parameters (`isPageReadOf`) or the exact rank body. */
 function listRequest(url: URL, method: string, body: string | null, pageUrl: string) {
   if (method === "GET" && url.pathname === "/api/v2/issues" && body === null) {
-    const value = url.searchParams.get("offset");
-    if (value === null || !/^(0|[1-9]\d*)$/.test(value)) return undefined;
-    const offset = Number(value);
-    if (!Number.isSafeInteger(offset) || url.searchParams.getAll("offset").length !== 1)
-      return undefined;
     const address = listAddressGrammar.read(new URL(pageUrl).searchParams);
-    const expected = new URL(url);
-    expected.search = new URLSearchParams(
-      listPageParameters(address, offset).map(([name, parameter]) => [name, parameter])
-    ).toString();
-    if (listIdentity(url) !== listIdentity(expected)) return undefined;
-    return {
-      kind: "page" as const,
-      list: listIdentity(url),
-      offset,
-      key: issuesListQueryKey(address, offset),
-    };
+    if (!isPageReadOf(url, address)) return undefined;
+    return { address, kind: "page" as const, list: listIdentity(url) };
   }
   if (method !== "POST" || url.pathname !== "/api/v2/delivery-rank" || url.search !== "")
     return undefined;
@@ -152,21 +151,48 @@ function listRequest(url: URL, method: string, body: string | null, pageUrl: str
 export function watchRankReads(page: Page, lists: ListReads): RankReads {
   let step = "setup";
   const all: RankRead[] = [];
-  const listQueries: { step: string; url: string; queryKey: readonly unknown[] }[] = [];
+  const listQueries: {
+    step: string;
+    url: string;
+    readonly queryKey: readonly unknown[] | undefined;
+  }[] = [];
   const queryRequests: BrowserQueryRead[] = [];
   const pending = new Map<Request, { trace: BrowserQueryRead; rank?: RankRead }>();
   page.on("request", (request) => {
     if (request.resourceType() !== "fetch" && request.resourceType() !== "xhr") return;
     const url = new URL(request.url());
     const method = request.method();
-    const trace: BrowserQueryRead = {
-      step,
-      sentAt: Date.now(),
-      method,
-      url: request.url(),
-      body: request.postData(),
-    };
-    const read = listRequest(url, method, trace.body, page.url());
+    const body = request.postData();
+    const read = listRequest(url, method, body, page.url());
+    const sent = { body, method, sentAt: Date.now(), step, url: request.url() };
+    if (read?.kind === "page") {
+      const answer = lists.all.at(-1);
+      // A page's key waits for its place: watchListReads places this GET's answer once the page
+      // it reads after has answered, and the ledger is read after that.
+      const pageKey = () => {
+        const place = answer?.place;
+        return place === undefined ? undefined : issuesListQueryKey(read.address, place);
+      };
+      const trace: BrowserQueryRead = {
+        ...sent,
+        list: read.list,
+        pageAnswer: answer,
+        get queryKey() {
+          return pageKey();
+        },
+      };
+      listQueries.push({
+        step,
+        url: request.url(),
+        get queryKey() {
+          return pageKey();
+        },
+      });
+      queryRequests.push(trace);
+      pending.set(request, { trace });
+      return;
+    }
+    const trace: BrowserQueryRead = sent;
     const query =
       method === "GET" && trace.body === null
         ? SHELL_QUERIES.find((query) => query.sends(url))
@@ -191,13 +217,6 @@ export function watchRankReads(page: Page, lists: ListReads): RankReads {
           trace.queryKey = referenceTargetsQuery(url.searchParams.getAll("ref")).queryKey;
           break;
       }
-    }
-    if (read?.kind === "page") {
-      trace.queryKey = read.key;
-      trace.list = read.list;
-      trace.offset = read.offset;
-      trace.pageAnswer = lists.all.at(-1);
-      listQueries.push({ step, url: request.url(), queryKey: read.key });
     }
     let rank: RankRead | undefined;
     if (read?.kind === "rank") {
@@ -256,8 +275,9 @@ export function watchRankReads(page: Page, lists: ListReads): RankReads {
   };
 }
 
-/** Use each page's latest completed GET available at the POST's browser start. A pending
- *  refetch leaves the previous answer loaded. Node body observation timing is irrelevant. */
+/** Use each page's latest completed GET available at the POST's browser start, each page named
+ *  by its place. A pending refetch leaves the previous answer loaded. Node body observation
+ *  timing is irrelevant. A page's keys are its own rows, after the row it overlaps. */
 export function completedRankPages(
   rank: RankRead,
   pages: readonly BrowserQueryRead[]
@@ -267,9 +287,10 @@ export function completedRankPages(
   const latest = new Map<number, BrowserQueryRead>();
   for (const page of pages) {
     const timing = page.networkTiming;
+    const place = page.pageAnswer?.place;
     if (
       page.list !== rank.list ||
-      page.offset === undefined ||
+      place === undefined ||
       timing === undefined ||
       timing.startTime <= 0 ||
       timing.responseEnd < 0 ||
@@ -278,9 +299,9 @@ export function completedRankPages(
       continue;
     const completedAt = timing.startTime + timing.responseEnd;
     if (completedAt > startedAt) continue;
-    const previous = latest.get(page.offset)?.networkTiming;
+    const previous = latest.get(place)?.networkTiming;
     if (previous === undefined || completedAt >= previous.startTime + previous.responseEnd) {
-      latest.set(page.offset, page);
+      latest.set(place, page);
     }
   }
   return [...latest.values()].filter(
@@ -302,10 +323,13 @@ export function expectRankReadPages(reads: RankReads) {
       read.endedAt,
       `${read.method} ${read.url}: the response or failure was recorded`
     ).toBeDefined();
-    if (read.offset !== undefined) {
+    if (read.list !== undefined) {
       expect(read.pageAnswer?.url.href, "the page answer belongs to this exact GET").toBe(read.url);
       expect(read.pageAnswer?.list).toBe(read.list);
-      expect(read.pageAnswer?.offset).toBe(read.offset);
+      expect(
+        read.pageAnswer?.place,
+        `${read.url}: the page GET follows an answered page of its list`
+      ).toBeDefined();
     }
   }
   for (const read of reads.all) {
@@ -319,7 +343,7 @@ export function expectRankReadPages(reads: RankReads) {
     const match = matches[0]!;
     read.page = {
       list: match.list!,
-      offset: match.offset!,
+      place: match.pageAnswer!.place!,
       keys: (match.pageAnswer!.page!.items ?? []).map((issue) => issue.key),
       networkTiming: match.networkTiming!,
     };
@@ -329,7 +353,8 @@ export function expectRankReadPages(reads: RankReads) {
 
 export interface RankPageOracle {
   readonly list: string;
-  readonly offset: number;
+  /** Its place in the list's chain of pages. */
+  readonly place: number;
   readonly keys: string[];
   readonly answer: ReadRank;
   readonly comparedKeys: string[];
@@ -345,6 +370,10 @@ export async function expectHeldRankPages(
   settle: () => Promise<void>
 ) {
   const keys = pages.flatMap((one) => one.keys);
+  // Each page's first row in the list: the rows of the pages before it, in place order.
+  const firsts = pages.map((_one, at) =>
+    pages.slice(0, at).reduce((count, one) => count + one.keys.length, 0)
+  );
   expect(new Set(keys).size, "the held pages have no repeated key").toBe(keys.length);
   expect(keys.length, "the held snapshot is not empty").toBeGreaterThan(0);
   await expect
@@ -384,14 +413,15 @@ export async function expectHeldRankPages(
       "every rendered snapshot row keeps its own server place"
     ).toEqual(snapshotRows.map((row) => keys[row.index]));
     const before = compared;
-    for (const one of pages) {
+    for (const [at, one] of pages.entries()) {
+      const from = firsts[at]!;
       const shown = drawn
         .filter(
           (row) =>
             row.index >= compared &&
             row.index < keys.length &&
-            row.index >= one.offset &&
-            row.index < one.offset + one.keys.length
+            row.index >= from &&
+            row.index < from + one.keys.length
         )
         .map((row) => row.key!);
       await expectRankMarks(page, one.answer, shown);
@@ -412,7 +442,7 @@ export async function expectHeldRankPages(
   for (const one of pages) {
     expect(
       one.comparedKeys,
-      `every captured key at offset ${one.offset} was compared in own order`
+      `every captured key of the page at place ${one.place} was compared in own order`
     ).toEqual(one.keys);
     expect(one.comparedCount).toBe(one.keys.length);
   }

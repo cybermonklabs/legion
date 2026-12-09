@@ -210,12 +210,15 @@ test("c-effective: own board places, complete inherited sources and chains, date
     );
     expect(Number.isSafeInteger(count) && count > 0, "the current list holds rows").toBe(true);
     const pages: string[][] = [];
-    for (let offset = 0; offset < count; offset += LIST_PAGE) {
-      const read = lists.newest(identity, offset);
-      if (!read?.page) throw new Error(`the current list's loaded page ${offset} never answered`);
+    for (let place = 0; place * LIST_PAGE < count; place += 1) {
+      const read = lists.newest(identity, place);
+      if (!read?.page) {
+        throw new Error(`the current list's loaded page at place ${place} never answered`);
+      }
+      // The page's own rows: a later page's answer begins with the row it overlaps.
       const keys = (read.page.items ?? []).map((issue) => issue.key);
       expect(keys.length, "the table and exact held page sizes agree").toBe(
-        Math.min(LIST_PAGE, count - offset)
+        Math.min(LIST_PAGE, count - place * LIST_PAGE)
       );
       pages.push(keys);
     }
@@ -225,7 +228,7 @@ test("c-effective: own board places, complete inherited sources and chains, date
     const violations: {
       readIndex: number;
       list: string;
-      offset?: number;
+      place?: number;
       step?: string;
       issue: string;
       field: "keys" | "rank_inputs" | "done_boundary";
@@ -233,13 +236,17 @@ test("c-effective: own board places, complete inherited sources and chains, date
     }[] = [];
     for (const [readIndex, read] of lists.all.entries()) {
       if (!read.page) continue;
-      const keys = (read.page.items ?? []).map((issue) => issue.key);
+      // Every row the answer held: its own rows and the row a later page overlaps.
+      const keys = [
+        ...(read.page.overlap === null ? [] : [read.page.overlap]),
+        ...(read.page.items ?? []),
+      ].map((issue) => issue.key);
       for (const key of [v, v2]) {
         if (keys.includes(key))
           violations.push({
             readIndex,
             list: read.list,
-            offset: read.offset,
+            place: read.place,
             issue: key,
             field: "keys",
             prohibitedKey: key,
@@ -282,7 +289,7 @@ test("c-effective: own board places, complete inherited sources and chains, date
     for (const [at, keys] of snapshot.entries()) {
       pages.push({
         list: identity,
-        offset: at * LIST_PAGE,
+        place: at,
         keys,
         answer: await readRank(r, keys),
         comparedKeys: [],
@@ -300,17 +307,17 @@ test("c-effective: own board places, complete inherited sources and chains, date
     const violations: {
       pageIndex: number;
       list: string;
-      offset: number;
+      place: number;
       issue: string | null;
       field: "answer" | "rank_inputs" | "done_boundary";
       prohibitedKey: string;
     }[] = [];
-    for (const [pageIndex, { list, offset, answer }] of pages.entries()) {
+    for (const [pageIndex, { list, place, answer }] of pages.entries()) {
       if (JSON.stringify(answer).includes(s))
         violations.push({
           pageIndex,
           list,
-          offset,
+          place,
           issue: null,
           field: "answer",
           prohibitedKey: s,
@@ -322,7 +329,7 @@ test("c-effective: own board places, complete inherited sources and chains, date
               violations.push({
                 pageIndex,
                 list,
-                offset,
+                place,
                 issue: entry.issue,
                 field,
                 prohibitedKey: key,
@@ -568,7 +575,7 @@ test("c-effective: own board places, complete inherited sources and chains, date
     const hiddenPages: RankPageOracle[] = await Promise.all(
       (await held()).map(async (keys, at) => ({
         list: rankListIdentity(page.url()),
-        offset: at * LIST_PAGE,
+        place: at,
         keys,
         answer: await readRank(r, keys),
         comparedKeys: [],

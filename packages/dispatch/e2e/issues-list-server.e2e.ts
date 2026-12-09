@@ -1,10 +1,12 @@
 /** Check c-server of the Issues list across projects at /issues: R
  *  reads `GET /api/v2/issues`, the route the list reads, through R's own signed-in browser context
  *  (`context.request`, which carries that context's session), with the assignee filter `me`, the
- *  label exclusion of L, and each order with and without each grouping, each to its last page;
- *  then the same with C named as the project filter. Each read is compared with what the client
- *  computes from the reference read, `GET /api/v1/issues` with no page bound as alice, who sees
- *  every project (`referenceIssues`, `expectedEntries` in `e2e/issues-list-seed.ts`).
+ *  label exclusion of L, and each order with and without each grouping, each to its last page as
+ *  the list reads its pages: the first from the start, each later one after the position of the
+ *  next-to-last row read before it (`readListPages`); then the same with C named as the project
+ *  filter. Each read is compared with what the client computes from the reference read,
+ *  `GET /api/v1/issues` with no page bound as alice, who sees every project (`referenceIssues`,
+ *  `expectedEntries` in `e2e/issues-list-seed.ts`).
  *
  *  It runs on the harness, and on the local instance `bun run dispatch:local` starts, with the
  *  command that instance prints to run a spec (`DISPATCH_E2E_REUSE_SERVERS=1` and its ports),
@@ -26,7 +28,7 @@ import {
   LIST_READER,
   type ListShape,
   listQuery,
-  readAllPages,
+  readListPages,
   referenceIssues,
   rowKeys,
   SHOWN_PROJECTS,
@@ -82,7 +84,7 @@ test("each read of R through its signed-in context, joined over its pages, is th
       `${name}: C holds issues the list would show were C seen`
     ).toBeGreaterThan(0);
 
-    const { items, pages } = await readAllPages(listQuery(shape), context.request);
+    const { items, pages } = await readListPages(shape, context.request);
     const keys = items.map((issue) => issue.key);
     expect(new Set(keys).size, `${name}: each issue once`).toBe(keys.length);
     expect(keys, `${name}: the pages joined, in order`).toEqual(expected);
@@ -100,17 +102,16 @@ test("R's reads with C named as the project filter answer no issue of C and coun
   const seed = await seedIssuesList();
   const reference = await referenceIssues(seed);
   for (const { name, shape } of LISTS) {
-    const hidden = await listIssuesV2(
-      { ...listQuery({ ...shape, project: [LIST_PROJECTS.c] }), offset: 0 },
-      { via: context.request }
-    );
+    const hidden = await listIssuesV2(listQuery({ ...shape, project: [LIST_PROJECTS.c] }), {
+      via: context.request,
+    });
     expect(hidden.items ?? [], `${name}, project=C: no issue of C`).toEqual([]);
     expect(hidden.total, `${name}, project=C: a total of none`).toBe(0);
     expect(hidden.visible_projects, `${name}, project=C: the projects R sees`).toEqual([
       ...SHOWN_PROJECTS,
     ]);
 
-    const shown = await listIssuesV2({ ...listQuery(shape), offset: 0 }, { via: context.request });
+    const shown = await listIssuesV2(listQuery(shape), { via: context.request });
     expect(shown.total, `${name}: the total counts none of C`).toBe(
       expectedIssues(reference, shape, seed).length
     );

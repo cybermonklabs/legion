@@ -49,11 +49,14 @@ import {
 
 import type { IssueSummary, UpdateIssueInput } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
-import type {
-  ListGrouping,
-  ListSort,
-  ListView,
+import {
+  type ListAddress,
+  type ListGrouping,
+  type ListSort,
+  type ListView,
+  listPageParameters,
 } from "../web/src/features/issues-list/list-declaration";
+import { listPosition } from "../web/src/features/issues-list/list-order";
 import { statusLabel } from "../web/src/features/project/board-model";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
@@ -421,8 +424,11 @@ export function listQuery(shape: ListShape): IssueListV2Query {
   };
 }
 
-/** Every page of `query`, read through `via` (a signed-in context's request client) from offset
- *  0 until the pages reach the answer's `total`: the joined items, and each page as it answered. */
+/** Every page of `query`, read through `via` (a signed-in context's request client) by offset from
+ *  0, until the pages reach the answer's `total`: the joined items, and each page as it answered.
+ *  The server still answers a read by offset, so this is an oracle apart from the list's own reads,
+ *  which read each later page after a position (`readListPages`); its page p holds the rows from
+ *  offset p * `LIST_PAGE`, the rows the list's page at place p holds after its overlap row. */
 export async function readAllPages(
   query: IssueListV2Query,
   via: APIRequestContext
@@ -436,6 +442,50 @@ export async function readAllPages(
     if (items.length === 0 || offset >= page.total) break;
   }
   return { items: pages.flatMap((page) => page.items ?? []), pages };
+}
+
+/** Every page of `shape` as the list reads them (`listPageParameters`), through `via`: the first
+ *  from the start, and each later one a row more than a page holds, after the position of the
+ *  next-to-last row read before it, until the rows reach the answers' `total`. Each later answer
+ *  must begin with the last row read before it, in its complete position, as the list checks it
+ *  (`list-pages.ts`). Answers the rows joined, each page's own after the row it overlaps, and each
+ *  page as it answered, its overlap row first. */
+export async function readListPages(
+  shape: ListShape,
+  via: APIRequestContext
+): Promise<{ items: IssueListV2Item[]; pages: IssueListV2Page[] }> {
+  const order: Pick<ListAddress, "group" | "sort"> = {
+    group: shape.group ?? "none",
+    sort: shape.sort ?? "rank",
+  };
+  const items: IssueListV2Item[] = [];
+  const pages: IssueListV2Page[] = [];
+  for (;;) {
+    const later = pages.length > 0;
+    // With fewer than two rows read before it, a later page reads from the start, as the list's.
+    const position = items.at(-2);
+    const page = await listIssuesV2(
+      {
+        ...listQuery(shape),
+        ...(later ? { limit: LIST_PAGE + 1 } : {}),
+        ...(later && position !== undefined ? { after: listPosition(position, order) } : {}),
+      },
+      { via }
+    );
+    pages.push(page);
+    const [overlap, ...rest] = page.items ?? [];
+    const last = items.at(-1);
+    if (later && last !== undefined) {
+      expect(
+        overlap === undefined ? undefined : listPosition(overlap, order),
+        `page ${pages.length - 1} begins with the last row read before it`
+      ).toBe(listPosition(last, order));
+    }
+    const own = later ? rest : (page.items ?? []);
+    items.push(...own);
+    if (own.length === 0 || items.length >= page.total) break;
+  }
+  return { items, pages };
 }
 
 /** What the reference order reads of an issue: the fields the server orders and groups by. */
@@ -656,25 +706,43 @@ export async function expectRowShows(row: Locator, issue: SeededIssue): Promise<
   await expect(row.locator(`time[datetime="${issue.createdAt}"]`)).toHaveCount(1);
 }
 
+/** A page as the list holds it (`ListPage`, `list-pages.ts`): the answer, its `items` the page's
+ *  own rows, and `overlap` the row a later page's answer begins with, the last row the list held
+ *  before the page; null for a read from the start. */
+export type HeldListPage = IssueListV2Page & { readonly overlap: IssueListV2Item | null };
+
 /** One read of the list, `GET /api/v2/issues`, as the page sent it. */
 export interface ListRead {
   readonly url: URL;
-  /** Which list it reads: its parameters but `offset`, sorted, so two reads of one list's pages
-   *  name one list whatever order the page wrote its parameters in. */
+  /** Which list it reads (`listIdentity`), so the reads of one list's pages name one list whatever
+   *  their place and whatever order the page wrote its parameters in. */
   readonly list: string;
-  readonly offset: number;
+  /** The position it reads after, the next-to-last row the list held before the page
+   *  (`listPageParameters`); none for a read from the start. */
+  readonly after: string | undefined;
+  /** Its place in the list's chain of pages, the place `issuesListQueryKey` keys it by
+   *  (`placeOf`); undefined while no answered read leads to the position it reads after. */
+  readonly place: number | undefined;
+  /** The position the list reads the page after this one after, once this read has answered
+   *  (`nextPosition`). */
+  next?: string;
   readonly sentAt: number;
   answeredAt?: number;
   status?: number;
-  /** The page it answered, where it answered 200. */
-  page?: IssueListV2Page;
+  /** The page it answered, where it answered 200, as the list holds it. */
+  page?: HeldListPage;
 }
 
-/** Which list a read of `GET /api/v2/issues` reads (`ListRead.list`). */
+/** Which list a read of `GET /api/v2/issues` reads (`ListRead.list`): its parameters, sorted, as
+ *  the list's own identity names them (`listParameters`), with the page bound in place of the one
+ *  row more a read after a position asks for, and without that position. */
 export function listIdentity(url: URL): string {
+  const later = url.searchParams.has("after");
   return [...url.searchParams]
-    .filter(([name]) => name !== "offset")
-    .map(([name, value]) => `${name}=${value}`)
+    .filter(([name]) => name !== "after")
+    .map(([name, value]) =>
+      name === "limit" && later ? `${name}=${Number(value) - 1}` : `${name}=${value}`
+    )
     .sort()
     .join("&");
 }
@@ -684,13 +752,65 @@ export function isListRead(url: URL, method: string): boolean {
   return method === "GET" && url.pathname === "/api/v2/issues";
 }
 
+/** Whether `url` is exactly a page read the list at `address` sends (`listPageParameters`): its
+ *  first page's, from the start, or a later page's, a row more than a page holds after the one
+ *  position it names. No page read sends an offset. */
+export function isPageReadOf(url: URL, address: ListAddress): boolean {
+  const after = url.searchParams.getAll("after");
+  if (after.length > 1) return false;
+  const expected = listPageParameters(address, after.length === 0 ? 0 : 1, after[0]);
+  const sorted = (pairs: readonly (readonly [string, string])[]) =>
+    JSON.stringify(pairs.map(([name, value]) => `${name}=${value}`).sort());
+  return sorted([...url.searchParams]) === sorted(expected);
+}
+
+/** The position the list reads the page after the one `items` answered after, once it holds that
+ *  page: the next-to-last row of the list through it, which is the answer's own next-to-last row,
+ *  since a later page's answer begins with the last row the list held before it. Undefined for an
+ *  answer of fewer than two rows. A position is written in the read's own grouping and sort, as
+ *  `listPosition` writes it. */
+export function nextPosition(url: URL, items: readonly IssueListV2Item[]): string | undefined {
+  const row = items.at(-2);
+  if (row === undefined) return undefined;
+  return listPosition(row, {
+    group: (url.searchParams.get("group") ?? "none") as ListGrouping,
+    sort: (url.searchParams.get("sort") ?? "rank") as ListSort,
+  });
+}
+
+/** What placing a read of the list takes: which list it reads, the position it reads after, and
+ *  the position the read of the page after it is sent after, once it has answered. */
+export interface PageLink {
+  readonly list: string;
+  readonly after: string | undefined;
+  readonly next?: string;
+}
+
+/** The place of `links[at]` in its list's chain of pages, `links` being the list's reads in the
+ *  order the page sent them: 0 for a read from the start; for a read after a position, one more
+ *  than the place of the newest read of the same list before it whose answer leads to that
+ *  position (`nextPosition`), since the list reads a page only once it holds the page before it.
+ *  Undefined while no read before it that has answered leads there. */
+export function placeOf(links: readonly PageLink[], at: number): number | undefined {
+  const read = links[at];
+  if (read === undefined) return undefined;
+  if (read.after === undefined) return 0;
+  for (let before = at - 1; before >= 0; before -= 1) {
+    const link = links[before] as PageLink;
+    if (link.list !== read.list || link.next !== read.after) continue;
+    const place = placeOf(links, before);
+    return place === undefined ? undefined : place + 1;
+  }
+  return undefined;
+}
+
 /** Every read of the list a page sends, with its answer. */
 export interface ListReads {
   readonly all: readonly ListRead[];
   /** The reads sent at or after `at` (`Date.now()`). */
   since(at: number): ListRead[];
-  /** The newest answered read of page `offset` of `list`: the page as the list holds it. */
-  newest(list: string, offset: number): ListRead | undefined;
+  /** The newest answered read of the page at `place` of `list`: the page as the list holds it. */
+  newest(list: string, place: number): ListRead | undefined;
   /** Whether no read is out and none has ended for `ms`. */
   quietFor(ms: number): boolean;
   /** Waits until `quietFor(300)`: the list has read what the last scroll or event asked. */
@@ -705,9 +825,13 @@ export function watchListReads(page: Page): ListReads {
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!isListRead(url, request.method())) return;
+    const at = all.length;
     const read: ListRead = {
+      after: url.searchParams.get("after") ?? undefined,
       list: listIdentity(url),
-      offset: Number(url.searchParams.get("offset") ?? "0"),
+      get place() {
+        return placeOf(all, at);
+      },
       sentAt: Date.now(),
       url,
     };
@@ -720,7 +844,15 @@ export function watchListReads(page: Page): ListReads {
     try {
       const response = answered ? await request.response() : null;
       read.status = response?.status() ?? 0;
-      if (response?.ok()) read.page = (await response.json()) as IssueListV2Page;
+      if (response?.ok()) {
+        const answer = (await response.json()) as IssueListV2Page;
+        const items = answer.items ?? [];
+        read.next = nextPosition(read.url, items);
+        read.page =
+          read.after === undefined
+            ? { ...answer, overlap: null }
+            : { ...answer, items: items.slice(1), overlap: items[0] ?? null };
+      }
     } catch {
       // The document that sent it is gone, and its body with it.
     } finally {
@@ -734,10 +866,10 @@ export function watchListReads(page: Page): ListReads {
   const quietFor = (ms: number) => out.size === 0 && Date.now() - lastEndedAt >= ms;
   return {
     all,
-    newest: (list, offset) =>
+    newest: (list, place) =>
       [...all]
         .reverse()
-        .find((read) => read.list === list && read.offset === offset && read.page !== undefined),
+        .find((read) => read.list === list && read.place === place && read.page !== undefined),
     quietFor,
     settled: () =>
       expect

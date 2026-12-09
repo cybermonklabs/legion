@@ -118,7 +118,7 @@ function expectPageRead(
     .find(
       (sent) =>
         sent.page !== undefined &&
-        sent.offset === 0 &&
+        sent.place === 0 &&
         (sent.url.searchParams.get("roots") === "true") === roots
     );
   expect(read?.url.searchParams.get("sort"), `${what}: the page reads the board order`).toBe(
@@ -375,8 +375,9 @@ test("c-hidden-order: in Roots only, Shift+K and a drag put rb between r0 and ra
       body: JSON.stringify(
         {
           reads: reads.all.map((read) => ({
+            after: read.after ?? null,
             keys: read.page?.items?.map((issue) => issue.key),
-            offset: read.offset,
+            place: read.place ?? null,
             search: read.url.search,
             status: read.status,
             total: read.page?.total,

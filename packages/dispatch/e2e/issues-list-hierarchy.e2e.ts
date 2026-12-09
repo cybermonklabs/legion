@@ -112,7 +112,8 @@ async function expectControls(page: Page, shape: ListShape): Promise<void> {
 }
 
 /** Every page sent in a measured control window has the hierarchy in its request and the
- *  complete filtered total. Joining the final answer at each offset must hold every key once. */
+ *  complete filtered total, and asks for a page's rows, one more after a position for a later
+ *  page's overlap row. Joining the final answer at each place must hold every key once. */
 function expectPageWindow(
   sent: readonly ListRead[],
   shape: ListShape,
@@ -122,7 +123,10 @@ function expectPageWindow(
   const pages = new Map<number, IssueListV2Page>();
   for (const read of sent) {
     expect(read.status, read.url.search).toBe(200);
-    expect(read.url.searchParams.get("limit")).toBe(String(LIST_PAGE));
+    expect(read.url.searchParams.get("limit"), "a later page reads its overlap row too").toBe(
+      String(read.after === undefined ? LIST_PAGE : LIST_PAGE + 1)
+    );
+    expect(read.place, `${read.url.search} follows the page before it`).toBeDefined();
     for (const name of ["roots", "parent", "ancestor"] as const) {
       const value = shape[name];
       expect(read.url.searchParams.get(name), `${name} is sent only when selected`).toBe(
@@ -133,7 +137,7 @@ function expectPageWindow(
     expect(read.url.searchParams.get("sort")).toBe(shape.sort ?? "rank");
     expect(read.page?.total, "each count is the full filtered count").toBe(expected.length);
     expect(read.page?.items?.length ?? 0).toBeLessThanOrEqual(LIST_PAGE);
-    if (read.page !== undefined) pages.set(read.offset, read.page);
+    if (read.page !== undefined && read.place !== undefined) pages.set(read.place, read.page);
   }
   const joined = [...pages]
     .sort(([a], [b]) => a - b)
@@ -198,7 +202,7 @@ test("c-hierarchy steps 1–6: the hierarchy controls, addresses and every page 
       const shown = await record(subtree, from);
       expect(shown).toEqual(expectedSubtree);
       for (const key of [tree.p, tree.c3, tree.g2]) expect(shown).not.toContain(key);
-      expect(new Set(reads.all.slice(from).map((read) => read.offset)).size).toBeGreaterThanOrEqual(
+      expect(new Set(reads.all.slice(from).map((read) => read.place)).size).toBeGreaterThanOrEqual(
         2
       );
     });
@@ -393,35 +397,39 @@ async function eventBarrier(
     .toBe(true);
 }
 
-/** No event may read an unheld page, or a held page more than once in its delivery window. */
+/** No event may read an unheld page, or a held page more than once in its delivery window. Each
+ *  page is named by its place in the list's chain of pages. */
 function expectRefreshWindow(
   sent: readonly ListRead[],
-  offsets: readonly number[],
+  places: readonly number[],
   unchanged = false
 ): void {
   if (unchanged) expect(sent).toHaveLength(0);
-  for (const read of sent) expect(offsets).toContain(read.offset);
-  for (const offset of offsets) {
+  for (const read of sent) expect(places).toContain(read.place);
+  for (const place of places) {
     expect(
-      sent.filter((read) => read.offset === offset).length,
-      `the page at ${offset} reads at most once`
+      sent.filter((read) => read.place === place).length,
+      `the page at place ${place} reads at most once`
     ).toBeLessThanOrEqual(1);
   }
 }
 
+/** Holds that each held page at `places` has the rows of a fresh server read of that page, by
+ *  offset (page p holds the rows from offset p * `LIST_PAGE`), its own rows without the row it
+ *  overlaps, and that the drawn rows are the server's first rows. */
 async function expectHeldPages(
   page: Page,
   reads: ListReads,
   shape: ListShape,
   identity: string,
-  offsets: readonly number[]
+  places: readonly number[]
 ): Promise<void> {
-  for (const offset of offsets) {
+  for (const place of places) {
     const fresh = await listIssuesV2(
-      { ...listQuery(shape), offset },
+      { ...listQuery(shape), offset: place * LIST_PAGE },
       { via: page.context().request }
     );
-    expect((reads.newest(identity, offset)?.page?.items ?? []).map((row) => row.key)).toEqual(
+    expect((reads.newest(identity, place)?.page?.items ?? []).map((row) => row.key)).toEqual(
       (fresh.items ?? []).map((row) => row.key)
     );
   }
@@ -470,10 +478,10 @@ test("c-hierarchy step 7: only changed hierarchy pages refresh, and live, listed
     await readList(page, reads, LIST_PAGE + 1);
     await reads.settled();
     const identity = reads.all.at(-1)!.list;
-    expect([...new Set(reads.all.map((read) => read.offset))].sort((a, b) => a - b)).toEqual([
-      0, 100,
-    ]);
-    expect(reads.newest(identity, 100)?.page?.items?.map((row) => row.key)).toContain(tree.k);
+    expect(
+      [...new Set(reads.all.map((read) => read.place))].sort((a, b) => (a ?? -1) - (b ?? -1))
+    ).toEqual([0, 1]);
+    expect(reads.newest(identity, 1)?.page?.items?.map((row) => row.key)).toContain(tree.k);
 
     await test.step("step 7a: an outside comment cannot change p's subtree", async () => {
       const from = reads.all.length;
@@ -482,8 +490,8 @@ test("c-hierarchy step 7: only changed hierarchy pages refresh, and live, listed
         (event) => event.type === "comment.created" && event.payload.id === comment.id
       );
       await eventBarrier(traffic, events, ++barrier);
-      expectRefreshWindow(reads.all.slice(from), [0, 100], true);
-      await expectHeldPages(page, reads, shape, identity, [0, 100]);
+      expectRefreshWindow(reads.all.slice(from), [0, 1], true);
+      await expectHeldPages(page, reads, shape, identity, [0, 1]);
     });
     await test.step("step 7b: g2's live, listed, replayed and page hierarchy is reader-cut", async () => {
       const from = reads.all.length;
@@ -514,13 +522,11 @@ test("c-hierarchy step 7: only changed hierarchy pages refresh, and live, listed
         expectHierarchy(row!, parent, ancestors);
       }
       await eventBarrier(traffic, events, ++barrier);
-      expectRefreshWindow(reads.all.slice(from), [0, 100], true);
-      await expectHeldPages(page, reads, shape, identity, [0, 100]);
+      expectRefreshWindow(reads.all.slice(from), [0, 1], true);
+      await expectHeldPages(page, reads, shape, identity, [0, 1]);
     });
     await test.step("step 7c: k's complete chain moves it from page two to page one", async () => {
-      const before = reads
-        .newest(identity, 100)
-        ?.page?.items?.find((issue) => issue.key === tree.k);
+      const before = reads.newest(identity, 1)?.page?.items?.find((issue) => issue.key === tree.k);
       expectHierarchy(before!, tree.g1, [tree.g1, tree.c1, tree.p]);
       const from = reads.all.length;
       const comment = await createComment(tree.k, {
@@ -531,14 +537,14 @@ test("c-hierarchy step 7: only changed hierarchy pages refresh, and live, listed
       );
       expectHierarchy(event.issue_list!, tree.g1, [tree.g1, tree.c1, tree.p]);
       await eventBarrier(traffic, events, ++barrier);
-      expectRefreshWindow(reads.all.slice(from), [0, 100]);
+      expectRefreshWindow(reads.all.slice(from), [0, 1]);
       expect(reads.newest(identity, 0)?.page?.items?.[0]?.key).toBe(tree.k);
       expectHierarchy(reads.newest(identity, 0)!.page!.items![0]!, tree.g1, [
         tree.g1,
         tree.c1,
         tree.p,
       ]);
-      await expectHeldPages(page, reads, shape, identity, [0, 100]);
+      await expectHeldPages(page, reads, shape, identity, [0, 1]);
     });
     await test.step("step 7d: reparenting c2 removes and restores the entire branch", async () => {
       for (const parent of [tree.q, tree.p]) {
@@ -553,8 +559,8 @@ test("c-hierarchy step 7: only changed hierarchy pages refresh, and live, listed
           )
           .toBe(true);
         await eventBarrier(traffic, events, ++barrier);
-        expectRefreshWindow(reads.all.slice(from), [0, 100]);
-        await expectHeldPages(page, reads, shape, identity, [0, 100]);
+        expectRefreshWindow(reads.all.slice(from), [0, 1]);
+        await expectHeldPages(page, reads, shape, identity, [0, 1]);
         const keys = rowKeys(await readList(page, reads));
         const answer = await readAllPages(listQuery(shape), page.context().request);
         expect(keys).toEqual(answer.items.map((row) => row.key));
@@ -567,10 +573,13 @@ test("c-hierarchy step 7: only changed hierarchy pages refresh, and live, listed
       await page.goto("/issues?roots=true");
       await readList(page, reads);
       const rootsIdentity = reads.all.at(-1)!.list;
+      const rootsReads = reads.all.filter((read) => read.list === rootsIdentity);
+      expect(
+        rootsReads.map((read) => read.place),
+        "each read of Roots only follows the page before it"
+      ).not.toContain(undefined);
       const held = [
-        ...new Set(
-          reads.all.filter((read) => read.list === rootsIdentity).map((read) => read.offset)
-        ),
+        ...new Set(rootsReads.flatMap((read) => (read.place === undefined ? [] : [read.place]))),
       ];
       for (const parent of [tree.q, null]) {
         const from = reads.all.length;

@@ -26,7 +26,10 @@
  *  Every request a page sends is recorded with the query that sent it. The shell's queries are a
  *  closed list (`SHELL_QUERIES`): the queries `features/sidebar/Sidebar.tsx` starts and the
  *  deployment health read of `features/shell/DeploymentResilience.tsx`, each with its query key and
- *  the route and parameters it sends. Requests carry no query key on the wire here. On `/issues` a
+ *  the route and parameters it sends. Requests carry no query key on the wire here. A page read
+ *  is keyed by its place in the list's chain of pages (`issuesListQueryKey`): the first page reads
+ *  from the start, and each later one after the position of the next-to-last row the list held
+ *  before it, which names the page it follows (`ListRead.place`). On `/issues` a
  *  closed-list request counts as the shell's up to the same step's count on `/`, each one beyond
  *  it counts as a read of the list, and so does every request of any other query, whatever its
  *  route or parameters. Only the shell's timer, below, is left out of both counts.
@@ -70,7 +73,7 @@ import { listAddressGrammar } from "../web/src/features/issues-list/list-address
 import {
   issuesListQueryKey,
   issuesListRankQueryKey,
-  listPageParameters,
+  type ListAddress,
 } from "../web/src/features/issues-list/list-declaration";
 import {
   createComment,
@@ -86,6 +89,7 @@ import {
   entriesOf,
   type IssuesListSeed,
   isListRead,
+  isPageReadOf,
   LIST_LABEL,
   LIST_PAGE,
   LIST_PROJECTS,
@@ -144,17 +148,19 @@ const LABELLED_BY_UPDATE: ListShape = { label: [LIST_LABEL], sort: "-updated" };
 /** Where a step runs: the home page, whose counts are the shell's, or the list. */
 type Surface = "/" | "/issues";
 
-/** One page's ordered keys, from the list's real answered reads at the start of a label. */
+/** One page's ordered keys, from the list's real answered reads at the start of a label: its own
+ *  rows, after the row it overlaps. */
 interface HeldPage {
   readonly list: string;
-  readonly offset: number;
+  readonly place: number;
   readonly keys: readonly string[];
 }
 
 /** The list's two reads, identified with their shared query-key builders. Unrecognized
- *  requests have neither kind, but still count in `countStep`. */
+ *  requests have neither kind, but still count in `countStep`. A page read's place, and so its
+ *  query key, is its answer's (`queryKeyOf`). */
 type ListRequest =
-  | { readonly kind: "page"; readonly key: string; readonly list: string; readonly offset: number }
+  | { readonly kind: "page"; readonly address: ListAddress; readonly list: string }
   | { readonly kind: "rank"; readonly key: string; readonly issues: readonly string[] };
 
 /** One request a page sent, on the surface and under the label it was sent under: a step, or a
@@ -163,13 +169,14 @@ interface Sent {
   readonly at: number;
   /** Keep the Request: Playwright fills its browser timing on response and requestfinished. */
   readonly request: Request;
-  /** This GET's mutable answer from watchListReads, never a later read of the same offset. */
+  /** This GET's mutable answer from watchListReads, never a later read of the same page. */
   readonly answer: ListRead | undefined;
   readonly surface: Surface;
   readonly step: string;
   readonly method: string;
   readonly url: URL;
   readonly body: string | null;
+  /** The query key of a shell query or a rank read, as sent; a page read's is `queryKeyOf`'s. */
   readonly queryKey: string | undefined;
   readonly read: ListRequest | undefined;
   readonly held: readonly HeldPage[];
@@ -261,8 +268,9 @@ interface SurfaceRun {
   write(step: string, write: TimedWrite): Promise<string>;
 }
 
-/** Recognizes only the exact parameters/body the list's shared queries send. Keep the raw
- *  request too: a malformed page/rank read must count, not become an exemption. */
+/** Recognizes only the exact parameters/body the list's shared queries send: a page read's are
+ *  the first page's from the start or a later page's after a position (`isPageReadOf`). Keep the
+ *  raw request too: a malformed page/rank read must count, not become an exemption. */
 function listRequest(
   url: URL,
   method: string,
@@ -271,23 +279,8 @@ function listRequest(
 ): ListRequest | undefined {
   if (isListRead(url, method) && body === null) {
     const address = listAddressGrammar.read(new URL(pageUrl).searchParams);
-    const value = url.searchParams.get("offset");
-    if (value === null || !/^(0|[1-9]\d*)$/.test(value)) return undefined;
-    const offset = Number(value);
-    if (!Number.isSafeInteger(offset) || url.searchParams.getAll("offset").length !== 1) {
-      return undefined;
-    }
-    const expected = new URL(url);
-    expected.search = new URLSearchParams(
-      listPageParameters(address, offset).map(([name, parameter]) => [name, parameter])
-    ).toString();
-    if (listIdentity(url) !== listIdentity(expected)) return undefined;
-    return {
-      key: JSON.stringify(issuesListQueryKey(address, offset)),
-      kind: "page",
-      list: listIdentity(url),
-      offset,
-    };
+    if (!isPageReadOf(url, address)) return undefined;
+    return { address, kind: "page", list: listIdentity(url) };
   }
   if (method !== "POST" || url.pathname !== "/api/v2/delivery-rank" || url.search !== "") {
     return undefined;
@@ -321,14 +314,26 @@ function listRequest(
 function heldPages(reads: ListReads | undefined): HeldPage[] {
   const held = new Map<string, HeldPage>();
   for (const read of reads?.all ?? []) {
-    if (read.page === undefined) continue;
-    held.set(JSON.stringify([read.list, read.offset]), {
+    const place = read.place;
+    if (read.page === undefined || place === undefined) continue;
+    held.set(JSON.stringify([read.list, place]), {
       keys: keysOf(read.page),
       list: read.list,
-      offset: read.offset,
+      place,
     });
   }
   return [...held.values()];
+}
+
+/** The query key of `one`: a page read's by its place, which its answer is placed at once the
+ *  page it reads after has answered (`ListRead.place`); a shell query's or a rank read's as it was
+ *  sent. */
+function queryKeyOf(one: Sent): string | undefined {
+  if (one.read?.kind !== "page") return one.queryKey;
+  const place = one.answer?.place;
+  return place === undefined
+    ? undefined
+    : JSON.stringify(issuesListQueryKey(one.read.address, place));
 }
 
 function watchSurface(page: Page, surface: Surface, ledger: Ledger, reads?: ListReads): SurfaceRun {
@@ -345,11 +350,13 @@ function watchSurface(page: Page, surface: Surface, ledger: Ledger, reads?: List
     const url = new URL(request.url());
     const body = request.postData();
     const read = listRequest(url, method, body, page.url());
+    // A page read's key waits for its place (`queryKeyOf`).
     const queryKey =
-      read?.key ??
-      (method === "GET" && body === null
-        ? SHELL_QUERIES.find((query) => query.sends(url))?.key
-        : undefined);
+      read?.kind === "rank"
+        ? read.key
+        : read === undefined && method === "GET" && body === null
+          ? SHELL_QUERIES.find((query) => query.sends(url))?.key
+          : undefined;
     let credentialGap: number | undefined;
     if (method === "GET" && body === null && CREDENTIAL_READ.sends(url)) {
       credentialGap = lastCredentialRead === undefined ? undefined : at - lastCredentialRead;
@@ -607,7 +614,7 @@ function countStep(ledger: Ledger, step: string): StepCount {
 
 /** Unknown queries retain their full route, parameters and body in assertion failures. */
 function describeSent(one: Sent): string {
-  return `${one.method} ${one.url.pathname}${one.url.search}; query key: ${one.queryKey ?? "unrecognized"}; body: ${one.body ?? "none"}`;
+  return `${one.method} ${one.url.pathname}${one.url.search}; query key: ${queryKeyOf(one) ?? "unrecognized"}; body: ${one.body ?? "none"}`;
 }
 
 /** Each closed-list query `/issues` sent more often in a step than `/` did, with how many. */
@@ -626,22 +633,25 @@ function expectNoListRead(ledger: Ledger, step: string): void {
   ).toBe(0);
 }
 
-/** Each page GET keeps its own bound. A separate rank POST may name only the refreshed,
- *  ordered keys of one changed held page whose response completed before the POST started in
- *  browser time, once; retitling permits no rank read. On show, changed page keys need their new
- *  rank read, but unchanged keys create no rank debt. */
+/** Each page GET keeps its own bound, the page named by its place in the list's chain of pages.
+ *  A separate rank POST may name only the refreshed, ordered keys of one changed held page whose
+ *  response completed before the POST started in browser time, once; retitling permits no rank
+ *  read. On show, changed page keys need their new rank read, but unchanged keys create no rank
+ *  debt. */
 function expectReadsOf(
   ledger: Ledger,
   step: string,
   list: string,
-  offsets: readonly number[],
+  places: readonly number[],
   each: "at most once" | "exactly once",
   rank: "none" | "changed keys"
 ): void {
   const counted = countStep(ledger, step);
   expect(beyondShell(counted), `step ${step}: no closed-list query beyond /`).toEqual([]);
   const sent = stepSent(ledger, "/issues", step);
-  const pages = sent.flatMap((one) => (one.read?.kind === "page" ? [{ one, read: one.read }] : []));
+  const pages = sent.flatMap((one) =>
+    one.read?.kind === "page" ? [{ one, place: one.answer?.place, read: one.read }] : []
+  );
   const ranks = sent.flatMap((one) => (one.read?.kind === "rank" ? [{ one, read: one.read }] : []));
   expect(
     counted.others.length,
@@ -651,18 +661,21 @@ function expectReadsOf(
     pages.filter(({ read }) => read.list !== list),
     `step ${step}: no read of another list`
   ).toEqual([]);
-  const times = new Map<number, number>();
-  for (const { read } of pages) times.set(read.offset, (times.get(read.offset) ?? 0) + 1);
+  const times = new Map<number | undefined, number>();
+  for (const { place } of pages) times.set(place, (times.get(place) ?? 0) + 1);
   expect(
-    [...times.keys()].filter((offset) => !offsets.includes(offset)),
+    [...times.keys()].filter((place) => place === undefined || !places.includes(place)),
     `step ${step}: no read of a page it does not change`
   ).toEqual([]);
-  for (const offset of offsets) {
-    const read = times.get(offset) ?? 0;
+  for (const place of places) {
+    const read = times.get(place) ?? 0;
     if (each === "exactly once") {
-      expect(read, `step ${step}: the page at ${offset} read exactly once`).toBe(1);
+      expect(read, `step ${step}: the page at place ${place} read exactly once`).toBe(1);
     } else {
-      expect(read, `step ${step}: the page at ${offset} read at most once`).toBeLessThanOrEqual(1);
+      expect(
+        read,
+        `step ${step}: the page at place ${place} read at most once`
+      ).toBeLessThanOrEqual(1);
     }
   }
   if (rank === "none") {
@@ -671,7 +684,7 @@ function expectReadsOf(
       `step ${step}: no rank read`
     ).toEqual([]);
   }
-  const rankTimes = new Map<number, number>();
+  const rankTimes = new Map<number | undefined, number>();
   for (const { one, read } of ranks) {
     // Bodies arrive asynchronously in Node. Attribute the exact GET's eventual answer using
     // browser startTime + responseEnd, not that observer's answeredAt or the newest page now.
@@ -691,32 +704,38 @@ function expectReadsOf(
       matches,
       `step ${step}: rank keys name exactly one refreshed held page: ${describeSent(one)}`
     ).toHaveLength(1);
-    const offset = (matches[0] as (typeof pages)[number]).read.offset;
-    const before = one.held.find((page) => page.list === list && page.offset === offset);
-    expect(before, `step ${step}: rank page at ${offset} was held before the write`).toBeDefined();
+    const place = (matches[0] as (typeof pages)[number]).place;
+    const before = one.held.find((page) => page.list === list && page.place === place);
+    expect(
+      before,
+      `step ${step}: rank page at place ${place} was held before the write`
+    ).toBeDefined();
     expect(
       read.issues,
-      `step ${step}: unchanged keys at ${offset} do not reread rank metadata`
+      `step ${step}: unchanged keys at place ${place} do not reread rank metadata`
     ).not.toEqual(before?.keys);
-    rankTimes.set(offset, (rankTimes.get(offset) ?? 0) + 1);
+    rankTimes.set(place, (rankTimes.get(place) ?? 0) + 1);
   }
-  for (const offset of offsets) {
-    const rankRead = rankTimes.get(offset) ?? 0;
+  for (const place of places) {
+    const rankRead = rankTimes.get(place) ?? 0;
     if (each === "exactly once") {
-      const before = sent[0]?.held.find((page) => page.list === list && page.offset === offset);
-      expect(before, `step ${step}: the page at ${offset} was held while hidden`).toBeDefined();
-      const answered = pages.find(({ read }) => read.offset === offset)?.one.answer?.page;
+      const before = sent[0]?.held.find((page) => page.list === list && page.place === place);
+      expect(
+        before,
+        `step ${step}: the page at place ${place} was held while hidden`
+      ).toBeDefined();
+      const answered = pages.find((page) => page.place === place)?.one.answer?.page;
       const changed =
         rank === "changed keys" &&
         before !== undefined &&
         JSON.stringify(before.keys) !== JSON.stringify(keysOf(answered));
-      expect(rankRead, `step ${step}: changed keys at ${offset} read rank once`).toBe(
+      expect(rankRead, `step ${step}: changed keys at place ${place} read rank once`).toBe(
         changed ? 1 : 0
       );
     }
     expect(
       rankRead,
-      `step ${step}: the rank of the page at ${offset} read at most once`
+      `step ${step}: the rank of the page at place ${place} read at most once`
     ).toBeLessThanOrEqual(1);
   }
 }
@@ -739,14 +758,15 @@ async function attachCounts(ledger: Ledger, testInfo: TestInfo): Promise<void> {
             one.answer === undefined
               ? null
               : {
+                  after: one.answer.after ?? null,
                   keys: keysOf(one.answer.page),
                   list: one.answer.list,
                   observedAt: one.answer.answeredAt ?? null,
-                  offset: one.answer.offset,
+                  place: one.answer.place ?? null,
                   status: one.answer.status ?? null,
                 },
           held: one.held,
-          queryKey: one.queryKey ?? null,
+          queryKey: queryKeyOf(one) ?? null,
           rankIssues: one.read?.kind === "rank" ? one.read.issues : null,
           request: describeSent(one),
           step: one.step,
@@ -789,7 +809,7 @@ async function setVisibility(page: Page, state: "hidden" | "visible"): Promise<v
   }, state);
 }
 
-/** The keys of the issues `page` holds, in order. */
+/** The keys of the rows `page` holds, in order: a held page's own rows, after its overlap row. */
 function keysOf(page: IssueListV2Page | undefined): string[] {
   return (page?.items ?? []).map((issue) => issue.key);
 }
@@ -799,14 +819,15 @@ async function drawnTop(page: Page, count: number): Promise<string[]> {
   return rowKeys(await drawnEntries(page)).slice(0, count);
 }
 
-/** The keys of page `offset` of `shape`, read by R through `via`: the server's own read of a page,
- *  made outside the list. */
+/** The keys of the page at `place` of `shape`, read by R through `via` by offset (page p holds the
+ *  rows from offset p * `LIST_PAGE`): the server's own read of a page, made outside the list, which
+ *  holds the same rows as the list's page at that place without the row it overlaps. */
 async function freshKeys(
   via: APIRequestContext,
   shape: ListShape,
-  offset: number
+  place: number
 ): Promise<string[]> {
-  return keysOf(await listIssuesV2({ ...listQuery(shape), offset }, { via }));
+  return keysOf(await listIssuesV2({ ...listQuery(shape), offset: place * LIST_PAGE }, { via }));
 }
 
 /** The first shown issue a session claims, which the list draws among its first rows. */
@@ -1074,7 +1095,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
         });
 
         await test.step("baseline step 2: a retitle in the second page", async () => {
-          const second = await freshKeys(context.request, {}, LIST_PAGE);
+          const second = await freshKeys(context.request, {}, 1);
           await home.enter("2");
           await home.write(
             "2",
@@ -1119,8 +1140,8 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
         await test.step("baseline step 5: two retitles and a move while hidden, then shown", async () => {
           const pages = [
             await freshKeys(context.request, {}, 0),
-            await freshKeys(context.request, {}, LIST_PAGE),
-            await freshKeys(context.request, {}, 2 * LIST_PAGE),
+            await freshKeys(context.request, {}, 1),
+            await freshKeys(context.request, {}, 2),
           ];
           const whileHidden = hiddenWrites(pages, seed);
           await home.enter("5 hidden");
@@ -1143,7 +1164,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
               async () =>
                 unloadedWithLabel(seed, [
                   ...(await freshKeys(context.request, LABELLED_BY_UPDATE, 0)),
-                  ...(await freshKeys(context.request, LABELLED_BY_UPDATE, LIST_PAGE)),
+                  ...(await freshKeys(context.request, LABELLED_BY_UPDATE, 1)),
                 ]),
               "A word on the issue with L no page holds.",
               saved
@@ -1174,8 +1195,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
         await page.setViewportSize({ height: 1800, width: 1440 });
         const reads = watchListReads(page);
         const list = watchSurface(page, "/issues", ledger, reads);
-        const fresh = (shape: ListShape, offset: number) =>
-          freshKeys(context.request, shape, offset);
+        const fresh = (shape: ListShape, place: number) => freshKeys(context.request, shape, place);
         await list.open();
         await expect(listRow(page, seed.a1)).toBeVisible();
         const all = reads.all[0]?.list;
@@ -1196,7 +1216,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
         });
 
         await test.step("step 2: a retitle in the second loaded page", async () => {
-          const second = keysOf(reads.newest(all, LIST_PAGE)?.page);
+          const second = keysOf(reads.newest(all, 1)?.page);
           const drawn = rowKeys(await drawnEntries(page));
           await list.enter("2");
           const target = await list.write(
@@ -1208,7 +1228,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           );
           await list.eventsDelivered();
           await list.enter("3a");
-          expectReadsOf(ledger, "2", all, [LIST_PAGE], "at most once", "none");
+          expectReadsOf(ledger, "2", all, [1], "at most once", "none");
         });
 
         let triage = "";
@@ -1283,7 +1303,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
 
         await test.step("step 5: two retitles and a move while hidden, read once each when shown", async () => {
           const whileHidden = hiddenWrites(
-            [0, LIST_PAGE, 2 * LIST_PAGE].map((offset) => keysOf(reads.newest(all, offset)?.page)),
+            [0, 1, 2].map((place) => keysOf(reads.newest(all, place)?.page)),
             seed
           );
           await setVisibility(page, "hidden");
@@ -1299,12 +1319,12 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           await expect
             .poll(
               () =>
-                [0, LIST_PAGE, 2 * LIST_PAGE].every((offset) =>
+                [0, 1, 2].every((place) =>
                   reads
                     .since(shownAt)
                     .some(
                       (read) =>
-                        read.list === all && read.offset === offset && read.answeredAt !== undefined
+                        read.list === all && read.place === place && read.answeredAt !== undefined
                     )
                 ),
               { message: "the list read each marked page once shown" }
@@ -1313,19 +1333,12 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           await reads.settled();
           await list.eventsDelivered();
           await list.enter("6 opens the filtered view");
-          expectReadsOf(
-            ledger,
-            "5 shown",
-            all,
-            [0, LIST_PAGE, 2 * LIST_PAGE],
-            "exactly once",
-            "changed keys"
-          );
-          for (const offset of [0, LIST_PAGE, 2 * LIST_PAGE]) {
+          expectReadsOf(ledger, "5 shown", all, [0, 1, 2], "exactly once", "changed keys");
+          for (const place of [0, 1, 2]) {
             expect(
-              keysOf(reads.newest(all, offset)?.page),
-              `the page at ${offset} as the server reads it`
-            ).toEqual(await fresh({}, offset));
+              keysOf(reads.newest(all, place)?.page),
+              `the page at place ${place} as the server reads it`
+            ).toEqual(await fresh({}, place));
           }
           await scrollListToTop(page);
           const drawn = rowKeys(await drawnEntries(page));
@@ -1344,11 +1357,11 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           expect(
             [
               ...new Set(
-                reads.all.filter((read) => read.list === labelled).map((read) => read.offset)
+                reads.all.filter((read) => read.list === labelled).map((read) => read.place)
               ),
-            ].sort((left, right) => left - right),
+            ].sort((left, right) => (left ?? -1) - (right ?? -1)),
             "two pages loaded, and no third"
-          ).toEqual([0, LIST_PAGE]);
+          ).toEqual([0, 1]);
 
           await list.enter("6a");
           const unloaded = await list.write(
@@ -1357,7 +1370,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
               () =>
                 unloadedWithLabel(seed, [
                   ...keysOf(reads.newest(labelled, 0)?.page),
-                  ...keysOf(reads.newest(labelled, LIST_PAGE)?.page),
+                  ...keysOf(reads.newest(labelled, 1)?.page),
                 ]),
               "A word on the issue with L no page holds."
             )
@@ -1369,12 +1382,12 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           await reads.settled();
           await list.eventsDelivered();
           await list.enter("6b");
-          expectReadsOf(ledger, "6a", labelled, [0, LIST_PAGE], "at most once", "changed keys");
-          for (const offset of [0, LIST_PAGE]) {
+          expectReadsOf(ledger, "6a", labelled, [0, 1], "at most once", "changed keys");
+          for (const place of [0, 1]) {
             expect(
-              keysOf(reads.newest(labelled, offset)?.page),
-              `the loaded page at ${offset} equals the server's`
-            ).toEqual(await fresh(LABELLED_BY_UPDATE, offset));
+              keysOf(reads.newest(labelled, place)?.page),
+              `the loaded page at place ${place} equals the server's`
+            ).toEqual(await fresh(LABELLED_BY_UPDATE, place));
           }
           const drawn = rowKeys(await drawnEntries(page));
           expect(drawn, "the rows the list shows").toEqual(

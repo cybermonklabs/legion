@@ -549,8 +549,9 @@ export async function listIssues(project: string | undefined, options: ApiOption
 const ISSUE_LIST_V2 = "/api/v2/issues" satisfies keyof PathsV2;
 type IssueListV2 = PathsV2[typeof ISSUE_LIST_V2]["get"];
 
-/** What one read of `GET /api/v2/issues` asks: its filters, `sort`, `group`, `limit` and
- *  `offset`, under the names the route reads. */
+/** What one read of `GET /api/v2/issues` asks: its filters, `sort`, `group`, `limit`, and where
+ *  the page starts, `after` a row's position (as the Issues list reads a later page) or `offset`,
+ *  under the names the route reads. */
 export type IssueListV2Query = QueryParams<IssueListV2>;
 
 /** One page of `GET /api/v2/issues`: `items`, `total`, `limit`, `offset` and

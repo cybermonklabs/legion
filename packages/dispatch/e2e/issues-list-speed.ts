@@ -1,7 +1,12 @@
 /** What check c-fast of the Issues list contract measures with, beside its spec
  *  (`e2e/issues-list-speed.e2e.ts`): the run's inputs, the R2 machine and network contract, the
- *  16 lists of the view all, one timed read of one page of one of them, the readings' files and
- *  the percentiles the bounds are read at.
+ *  16 lists of the view all, the read the list sends for one page of one of them (the first page
+ *  from the start, a later one after a position) and the untimed read that finds that position,
+ *  one timed read of one page, the readings' files and the percentiles the bounds are read at.
+ *
+ *  Every reading names its list, its width, its answer's status, the page's depth (the rows of
+ *  the list before it), the position it was read after (none for a first page), its rows, bytes,
+ *  server time and browser time.
  *
  *  Every reading is one JSON line, appended to a file under the row's `testInfo.outputPath()`,
  *  to the same file under `DISPATCH_E2E_SPEED_OUT` where the Job names a directory it keeps, and
@@ -30,6 +35,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path";
 
 import {
+  type APIRequestContext,
   type Browser,
   type BrowserContext,
   type BrowserContextOptions,
@@ -41,9 +47,14 @@ import {
 
 import {
   controlSet,
+  defaultListAddress,
+  type ListAddress,
   type ListGrouping,
   type ListSort,
+  listPageParameters,
 } from "../web/src/features/issues-list/list-declaration";
+import { listPosition } from "../web/src/features/issues-list/list-order";
+import type { IssueListV2Page } from "./api";
 import { signIn } from "./users";
 
 /** The controls of c-fast v12 (verification.md, its `negative_control`), each a run of its own,
@@ -252,14 +263,36 @@ export function listName(list: ListKey): string {
   return `sort=${list.sort} group=${list.group}`;
 }
 
-/** The read of one page of `list`, as the list sends it: its sort, its grouping where it has
- *  one, its limit and the page's offset. */
-export function listPath(list: ListKey, offset: number, limit = LIST_LIMIT): string {
-  const query = new URLSearchParams({ sort: list.sort });
-  if (list.group !== "none") query.set("group", list.group);
-  query.set("limit", String(limit));
-  query.set("offset", String(offset));
-  return `/api/v2/issues?${query}`;
+/** The read the list at `address` sends for one page (`listPageParameters`): its filters, order
+ *  and grouping; for the first page its limit, from the start; for a later page one row more,
+ *  after `after`, the position of the next-to-last row the list holds before the page, so the
+ *  answer begins with the last row the list holds before it. No page read sends an offset. */
+export function listPath(address: ListAddress, after?: string): string {
+  const parameters = listPageParameters(address, after === undefined ? 0 : 1, after);
+  return `/api/v2/issues?${new URLSearchParams(parameters.map(([name, value]) => [name, value]))}`;
+}
+
+/** The position the list reads the page `depth` rows into the list at `address` after: the
+ *  position (`listPosition`) of the row at `depth - 2`, the next-to-last row the list holds
+ *  before the page. It is found by one untimed read by offset of the same filters and order with
+ *  limit 1, through `via`, the reader's own request client, so it reaches none of the page's
+ *  timings, answer counts or held answers. */
+export async function afterPosition(
+  via: APIRequestContext,
+  address: ListAddress,
+  depth: number
+): Promise<string> {
+  const query = new URLSearchParams(
+    listPageParameters(address, 0).map(([name, value]) => [name, name === "limit" ? "1" : value])
+  );
+  query.set("offset", String(depth - 2));
+  const response = await via.get(`/api/v2/issues?${query}`);
+  if (!response.ok()) {
+    throw new Error(`the position read ${query} answered ${response.status()}`);
+  }
+  const row = ((await response.json()) as IssueListV2Page).items?.[0];
+  if (row === undefined) throw new Error(`the position read ${query} answered no row`);
+  return listPosition(row, address);
 }
 
 /** The list a read of `url` belongs to, for a reading of a request the page made. */
@@ -271,10 +304,12 @@ export function listOfUrl(url: URL): ListKey | undefined {
 
 export type PagePosition = "first" | "deep" | "terminal";
 
-/** One page c-fast reads 50 times: the first, the deepest full one and the terminal one. */
+/** One page c-fast reads 50 times: the first, the deepest full one and the terminal one, each
+ *  with its depth, the rows of the list before it, and its own rows, which a later page's answer
+ *  holds after the row it overlaps. */
 export interface MeasuredPage {
   readonly position: PagePosition;
-  readonly offset: number;
+  readonly depth: number;
   readonly rows: number;
 }
 
@@ -289,12 +324,18 @@ export function measuredPages(total: number): MeasuredPage[] {
     throw new Error(`a list of ${total} rows has no full page below its first to measure`);
   }
   const pages: MeasuredPage[] = [
-    { offset: 0, position: "first", rows: LIST_LIMIT },
-    { offset: deepest, position: "deep", rows: LIST_LIMIT },
+    { depth: 0, position: "first", rows: LIST_LIMIT },
+    { depth: deepest, position: "deep", rows: LIST_LIMIT },
   ];
   if (terminalRows < LIST_LIMIT)
-    pages.push({ offset: last, position: "terminal", rows: terminalRows });
+    pages.push({ depth: last, position: "terminal", rows: terminalRows });
   return pages;
+}
+
+/** The rows the read the list sends for `page` answers: its own rows, and for a later page first
+ *  the row it overlaps, the last row the list holds before it. */
+export function answeredRows(page: MeasuredPage): number {
+  return page.depth === 0 ? page.rows : page.rows + 1;
 }
 
 /** The `app` duration of a `Server-Timing` header (`app;dur=12.345`), or undefined. */

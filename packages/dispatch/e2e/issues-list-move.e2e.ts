@@ -367,7 +367,8 @@ test("Shift+J on the last row of a page places the row first in the next page", 
   const list = reads.all[0]?.list;
   if (list === undefined) throw new Error("the list read nothing");
   const pageOne = reads.newest(list, 0)?.page?.items ?? [];
-  const pageTwo = reads.newest(list, 100)?.page?.items ?? [];
+  // The second page's own rows: its answer's first row, the last row of the first, is apart.
+  const pageTwo = reads.newest(list, 1)?.page?.items ?? [];
   const last = pageOne[99]?.key;
   const next = pageTwo[0]?.key;
   const after = pageTwo[1]?.key;
@@ -391,9 +392,10 @@ test("Shift+J on the last row of a page places the row first in the next page", 
       return lastAt !== -1 && nextAt !== -1 ? lastAt - nextAt : undefined;
     })
     .toBe(1);
-  // After the answer the second page, read again, starts with the row, as the server's does.
+  // After the answer the second page, read again, starts with the row after the row it
+  // overlaps, as the server's page by offset does.
   await expect
-    .poll(() => reads.newest(list, 100)?.page?.items?.[0]?.key, {
+    .poll(() => reads.newest(list, 1)?.page?.items?.[0]?.key, {
       message: "the list's second page read again after the move",
     })
     .toBe(last);

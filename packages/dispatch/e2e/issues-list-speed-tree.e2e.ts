@@ -1,18 +1,33 @@
 /** c-fast-tree: Roots only and Whole subtree of t0 at both R2 widths.
  *  The builds Job writes the database and manifest before Playwright starts. Without both
  *  inputs every describe skips, so the ordinary browser lane takes no performance readings.
+ *  Each page is read as the list reads it: the first from the start, each later one a row more
+ *  after the position of the next-to-last row before it, its first row the row it overlaps.
  *  @stack real list pages, delivery-rank explanations and live events come from the server */
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { listAddressGrammar } from "../web/src/features/issues-list/list-address";
-import { listPageParameters, rankWords } from "../web/src/features/issues-list/list-declaration";
-import { listIdentity } from "./issues-list-seed";
 import {
+  type ListAddress,
+  listPageParameters,
+  rankWords,
+} from "../web/src/features/issues-list/list-declaration";
+import {
+  isPageReadOf,
+  listIdentity,
+  nextPosition,
+  type PageLink,
+  placeOf,
+} from "./issues-list-seed";
+import {
+  afterPosition,
+  answeredRows,
   appDuration,
   type DeliveryRankRead,
   LIST_LIMIT,
+  listPath,
   type MeasuredPage,
   measuredPages,
   nearestRank,
@@ -154,7 +169,9 @@ interface Target {
   readonly name: ListName;
   readonly route: string;
   readonly total: number;
-  path(offset: number): string;
+  /** The list's address in board order with no grouping, whose page reads
+   *  (`listPageParameters`) the list sends. */
+  readonly address: ListAddress;
 }
 
 function target(name: ListName, tree: SpeedTreeManifest): Target {
@@ -162,12 +179,10 @@ function target(name: ListName, tree: SpeedTreeManifest): Target {
     name === "roots" ? { roots: "true" } : { ancestor: tree.rootKey }
   );
   return {
+    address: listAddressGrammar.read(query),
     name,
     route: `/issues?${query}`,
     total: name === "roots" ? tree.rootsTotal : tree.subtreeTotal,
-    path(offset: number) {
-      return `/api/v2/issues?${query}&sort=rank&limit=${LIST_LIMIT}&offset=${offset}`;
-    },
   };
 }
 
@@ -189,13 +204,18 @@ interface BrowserTiming {
   readonly responseEnd: number;
 }
 
-interface AnsweredPage {
+interface AnsweredPage extends PageLink {
   readonly url: string;
   readonly list: string;
-  readonly offset: number;
+  readonly after: string | undefined;
+  /** Its place in the list's chain of pages (`placeOf`); undefined for a page the depth rows
+   *  read alone, after the position of the row at its depth less 2. */
+  readonly place: number | undefined;
   readonly triage: boolean;
   status?: number;
+  /** Its own ordered keys: a later page's answer less the row it overlaps. */
   keys?: readonly string[];
+  next?: string;
   networkTiming?: BrowserTiming;
 }
 interface RankRequest {
@@ -230,24 +250,18 @@ function watchPageKeys(page: Page, list: Target, projects: number) {
     pending.add(request);
     try {
       if (url.pathname === "/api/v2/issues") {
-        const offset = Number(url.searchParams.get("offset"));
         const triage = url.searchParams.get("status") === "triage";
-        const expected = new URL(list.path(offset), url.origin);
-        if (triage) expected.searchParams.set("status", "triage");
-        if (
-          request.method() !== "GET" ||
-          !Number.isSafeInteger(offset) ||
-          offset < 0 ||
-          offset % LIST_LIMIT !== 0 ||
-          url.searchParams.get("offset") === null ||
-          JSON.stringify([...url.searchParams.entries()].sort()) !==
-            JSON.stringify([...expected.searchParams.entries()].sort())
-        ) {
+        const address: ListAddress = triage ? { ...list.address, view: "triage" } : list.address;
+        if (request.method() !== "GET" || !isPageReadOf(url, address)) {
           throw new Error(`not one board-ordered, ungrouped page: ${url}`);
         }
+        const at = pages.length;
         const record: AnsweredPage = {
+          after: url.searchParams.get("after") ?? undefined,
           list: listIdentity(url),
-          offset,
+          get place() {
+            return placeOf(pages, at);
+          },
           triage,
           url: request.url(),
         };
@@ -257,7 +271,7 @@ function watchPageKeys(page: Page, list: Target, projects: number) {
         const pageUrl = new URL(page.url());
         // Depth rows mount only this icon; their explicit target is their sole list identity.
         // Mounted app rows instead use the current address, including cached view returns.
-        const current = new URL(list.path(0), pageUrl);
+        const current = new URL(listPath(list.address), pageUrl);
         if (pageUrl.pathname !== "/favicon.svg") {
           current.search = new URLSearchParams(
             listPageParameters(listAddressGrammar.read(pageUrl.searchParams), 0).map(
@@ -299,23 +313,24 @@ function watchPageKeys(page: Page, list: Target, projects: number) {
       (async () => {
         if (response.status() !== 200) throw new Error(`${response.status()} ${response.url()}`);
         const body = await response.json();
-        if ("offset" in record) {
-          const keys = issueKeys(
-            Array.isArray(body.items)
-              ? body.items.map((item: { key: unknown }) => item?.key)
-              : undefined
-          );
+        if ("triage" in record) {
+          const items = Array.isArray(body.items) ? body.items : undefined;
+          const keys = issueKeys(items?.map((item: { key: unknown }) => item?.key));
+          // A later page's answer begins with the row it overlaps, the last row before it.
+          const later = record.after !== undefined;
+          const own = later ? keys.slice(1) : keys;
           if (
-            body.offset !== record.offset ||
-            body.limit !== LIST_LIMIT ||
-            keys.length > LIST_LIMIT ||
+            body.offset !== 0 ||
+            body.limit !== (later ? LIST_LIMIT + 1 : LIST_LIMIT) ||
+            own.length > LIST_LIMIT ||
             !Array.isArray(body.visible_projects) ||
             body.visible_projects.length !== projects ||
             (!record.triage && body.total !== list.total)
           ) {
             throw new Error(`the page envelope does not match its request: ${response.url()}`);
           }
-          record.keys = keys;
+          record.keys = own;
+          record.next = nextPosition(new URL(record.url), items);
         } else {
           if (
             typeof body.read_at !== "string" ||
@@ -381,12 +396,13 @@ function watchPageKeys(page: Page, list: Target, projects: number) {
   };
 }
 
-/** Each offset keeps its latest completed GET in this POST's canonical list. A refetch that
- *  was still pending at POST start leaves the previous completed page available. */
+/** Each page keeps its latest completed GET in this POST's canonical list: a page of the list's
+ *  chain by its place, and a page the depth rows read alone by the position it is read after. A
+ *  refetch that was still pending at POST start leaves the previous completed page available. */
 function completedRankPages(rank: RankRequest, pages: readonly AnsweredPage[]): AnsweredPage[] {
   const startedAt = rank.networkTiming?.startTime ?? -1;
   if (startedAt <= 0) return [];
-  const latest = new Map<number, AnsweredPage>();
+  const latest = new Map<string, AnsweredPage>();
   for (const page of pages) {
     const timing = page.networkTiming;
     if (
@@ -401,9 +417,11 @@ function completedRankPages(rank: RankRequest, pages: readonly AnsweredPage[]): 
     }
     const completedAt = timing.startTime + timing.responseEnd;
     if (completedAt > startedAt) continue;
-    const previous = latest.get(page.offset)?.networkTiming;
+    const place = page.place;
+    const slot = place === undefined ? `after=${page.after}` : `place=${place}`;
+    const previous = latest.get(slot)?.networkTiming;
     if (previous === undefined || completedAt >= previous.startTime + previous.responseEnd) {
-      latest.set(page.offset, page);
+      latest.set(slot, page);
     }
   }
   return [...latest.values()];
@@ -477,16 +495,20 @@ function timingProblem(read: DeliveryRankRead): string | undefined {
   return undefined;
 }
 
+/** What keeps a read from being a reading of `position`: its rows and keys (a later page's own
+ *  rows after the row it overlaps), its limit (a row more for a later page), offset 0, which every
+ *  answer of the list's reads carries, and the list's total. */
 function pageProblem(read: PageRead, position: MeasuredPage, list: Target): string | undefined {
   const timing = timingProblem(read);
   if (timing !== undefined) return timing;
+  const rows = answeredRows(position);
   if (
-    read.rows !== position.rows ||
-    read.offset !== position.offset ||
-    read.limit !== LIST_LIMIT ||
+    read.rows !== rows ||
+    read.offset !== 0 ||
+    read.limit !== (position.depth === 0 ? LIST_LIMIT : LIST_LIMIT + 1) ||
     read.total !== list.total ||
-    read.keys?.length !== position.rows ||
-    new Set(read.keys).size !== position.rows
+    read.keys?.length !== rows ||
+    new Set(read.keys).size !== rows
   ) {
     return "the page's rows, keys or envelope differ from the measured position";
   }
@@ -551,6 +573,16 @@ async function pagesAtDepth(
       );
     });
     await page.goto("/favicon.svg");
+    // Where the list reads each later page from: one untimed read by offset for each, before the
+    // timed reads, through the context's request client, apart from the page's reads.
+    const afters: (string | undefined)[] = [];
+    for (const position of positions) {
+      afters.push(
+        position.depth === 0
+          ? undefined
+          : await afterPosition(context.request, list.address, position.depth)
+      );
+    }
     const samples = positions.map(() => ({
       listServer: [] as number[],
       listBrowser: [] as number[],
@@ -562,32 +594,40 @@ async function pagesAtDepth(
     }));
     for (let round = 0; round < READS; round += 1) {
       for (const [index, position] of positions.entries()) {
+        const after = afters[index];
         // This completed HTTP read measures one response, not an instantaneous DOM state.
-        const read = await readListPage(page, list.path(position.offset));
+        const read = await readListPage(page, listPath(list.address, after));
         const problem = pageProblem(read, position, list);
         const into = samples[index]!;
         into.statuses.push(read.status);
-        log.line({ kind: "page-read", round, ...position, ...read, problem });
+        log.line({ kind: "page-read", round, ...position, after: after ?? null, ...read, problem });
         if (problem !== undefined) into.problems.push(problem);
         else {
           into.listServer.push(appDuration(read.serverTiming)!);
           into.listBrowser.push(read.browserMs!);
         }
+        // The page's own keys, which the list's rank read names: a later page's answer begins
+        // with the row it overlaps.
+        const own = read.keys?.slice(position.depth === 0 ? 0 : 1);
         // The wire capture below checks this POST's body against this exact page, not just
         // any page of the run. A missing list body cannot become an empty-rank reading.
-        expect(
-          read.keys,
-          "each measured list read supplies the next rank POST's keys"
-        ).toBeDefined();
+        expect(own, "each measured list read supplies the next rank POST's keys").toBeDefined();
         const before = traffic.ranks.length;
         // This completed POST measures one response, not an instantaneous DOM state.
-        const rank = await readDeliveryRankPage(page, read.keys!);
+        const rank = await readDeliveryRankPage(page, own!);
         const rankProblem =
           timingProblem(rank) ??
-          (sameKeys([...(rank.keys ?? [])].sort(), [...read.keys!].sort())
+          (sameKeys([...(rank.keys ?? [])].sort(), [...own!].sort())
             ? undefined
             : "rank answer named another set of keys");
-        log.line({ kind: "rank-read", round, ...position, ...rank, problem: rankProblem });
+        log.line({
+          kind: "rank-read",
+          round,
+          ...position,
+          after: after ?? null,
+          ...rank,
+          problem: rankProblem,
+        });
         into.rankStatuses.push(rank.status);
         if (rankProblem !== undefined) into.problems.push(rankProblem);
         else {
@@ -600,7 +640,7 @@ async function pagesAtDepth(
         expect(
           traffic.ranks[before]?.keys,
           "this POST names exactly this read's ordered page keys"
-        ).toEqual(read.keys);
+        ).toEqual(own);
       }
     }
     const captured = await traffic.finish();
@@ -610,6 +650,7 @@ async function pagesAtDepth(
       const taken = samples[index]!;
       return {
         ...position,
+        after: afters[index] ?? null,
         problems: taken.problems,
         statuses: taken.statuses,
         rankStatuses: taken.rankStatuses,
@@ -637,7 +678,7 @@ async function pagesAtDepth(
     expect(rankTimed, "the server timed every rank answer").toBe(reads);
     const first = summary[0]!;
     for (const at of summary) {
-      const where = `${name} ${width.name} ${at.position} offset=${at.offset}`;
+      const where = `${name} ${width.name} ${at.position} depth=${at.depth}`;
       expect.soft(at.problems, where).toEqual([]);
       expect.soft(at.readings, `${where}: 50 valid list readings`).toBe(READS);
       expect
@@ -965,8 +1006,9 @@ async function workAtSize(
       const done = await work();
       log.line({ kind: "work", index, visit, ...done, traffic });
       expectPageKeys(traffic);
+      const placed = traffic.pages.filter((page) => page.place !== undefined);
       expect(
-        new Set(traffic.pages.map((page) => page.offset)).size,
+        new Set(placed.map((page) => page.place)).size,
         "the scroll loaded at least three pages"
       ).toBeGreaterThanOrEqual(3);
       for (const field of ["requests", "apiRequests", "listReads", "bytes", "busyMs"] as const) {
@@ -1041,7 +1083,8 @@ async function joinedKeysControl(
     await expectLoadSettled(requests);
     const traffic = await pages.finish();
     log.line({ kind: "joined-keys-control", ...traffic });
-    expect(new Set(traffic.pages.map((page) => page.offset)).size).toBeGreaterThanOrEqual(2);
+    const placed = traffic.pages.filter((page) => page.place !== undefined);
+    expect(new Set(placed.map((page) => page.place)).size).toBeGreaterThanOrEqual(2);
     expectPageKeys(traffic, true);
   } finally {
     await context.close();

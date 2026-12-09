@@ -642,6 +642,9 @@ DISPATCH_E2E_SPEED_SHAPE=seed-24x221230 \
 ```
 
 `pages at depth` needs no page of the list, so it runs before the list's paging is built.
+It reads each measured page as the list sends it (`listPageParameters`): the first page from the start with `limit=100`, and the deep and terminal pages with `limit=101` after the position of the row at the page's depth less 2, so each such answer begins with the row it overlaps.
+Before the timed reads, one untimed read by `offset` with `limit=1`, of the same filters and order through the reader's request client, finds that row for each later page, and the web list's `listPosition` writes its position; that read reaches none of the page's timings or answer counts.
+Each reading records its list, width, status, depth (the rows of the list before the page), the `after` position it was read from (`null` for a first page), rows, bytes, server time and browser time.
 The other describes are `loads and presses` and `work at today's size and at ten times`.
 Every work row requires `DISPATCH_E2E_SPEED_WORK_MODE=baseline` or `compare`; an unset or unknown mode fails.
 Run `baseline` on the second database (today's size), with `DISPATCH_E2E_SPEED_WORK_BASE` unset, to write `work-<width>.json` without claiming a comparison.
@@ -668,6 +671,7 @@ row's output, to `DISPATCH_E2E_SPEED_OUT` and to stdout as it is taken.
 `bun e2e/capture-list-model.ts --server-commit <sha>` captures the fixture of the Issues list model's unit tests: a real server's answers to each sort, grouping and filter of the list, and, for each row of the list's refresh rule, the event a write appends with the pages before and after it.
 It writes only through the API, into a fresh harness stack on loopback with test hooks on, such as one `e2e/harness-up.ts` starts, once a `--capture-retained` run against a server from before events carried `issue_list` has written `retained-event.json`.
 What it writes, `web/src/features/issues-list/testdata/list-model.json.gz` and that `retained-event.json`, is what `list-order.test.ts`, `list-pages.test.ts` and `list-refresh.test.ts` of that directory read, through `list-test-capture.ts`.
+It reads every page by `offset`, which the server still answers for a read without `after`: each order as one page of `MAX_ISSUE_PAGE_LIMIT` rows, and each filter and refresh case in pages of 100, each refresh case naming its selected pages by offset (`expectedOffsets`); those tests turn each captured page into the page the list holds at its place, after the row it overlaps, and send their reads by position.
 
 ### Roots and whole-subtree speed
 
@@ -719,8 +723,9 @@ DISPATCH_E2E_SPEED_SHAPE=seed-24x221230 \
 `DISPATCH_E2E_SPEED_COUNTS` still describes dispatch-seed's original database, not the API addition.
 The tree spec checks that count against the manifest and gives the live writer the augmented total.
 The other head describes are `c-fast-tree loads and presses` and `c-fast-tree work at today's size and at ten times`.
-The page-depth rows read each position 50 times with `cache: "no-store"` and require 200 bodies without stored validators.
-Every list read has its own delivery-rank POST naming exactly that page's ordered keys, with browser and `Server-Timing: app;dur=` readings of both requests.
+The page-depth rows read each position 50 times with `cache: "no-store"` and require 200 bodies without stored validators, each read as c-fast's are: the first page from the start, each later one after the position one untimed `offset` read finds.
+Every list read has its own delivery-rank POST naming exactly that page's ordered keys, its own rows without the row it overlaps, with browser and `Server-Timing: app;dur=` readings of both requests.
+Each recorded reading also names the page's depth and the `after` position it was read from.
 Deep and terminal list server p95 must be at most 300 ms and browser p95 at most 1.25 times that list's first-page p95.
 Delivery-rank server p95 must be at most 300 ms at every measured position, including the first.
 Timed answer counts must equal read counts for both endpoints.
