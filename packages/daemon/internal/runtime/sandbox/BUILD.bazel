@@ -194,7 +194,7 @@ go_test(
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
-        "review_clone_test.go",
+        "reviewer_launch_test.go",
         "rig_test.go",
         "roleconfig_test.go",
         "schema_test.go",

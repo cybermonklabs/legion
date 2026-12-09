@@ -393,7 +393,7 @@ go_test(
         "working_copy_at_send_test.go",
         "working_copy_directory_full_stop_test.go",
         "working_copy_line_break_test.go",
-        "working_copy_role_test.go",
+        "working_copy_name_test.go",
         "workspace_after_release_test.go",
     ],
     data = [

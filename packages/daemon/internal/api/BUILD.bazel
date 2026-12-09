@@ -39,6 +39,7 @@ go_library(
         "contract_20261130013039_reviewer-own-clone.go",
         "contract_20261130093045_owner-acts-task.go",
         "contract_20261130235917_verifying.go",
+        "contract_20261201103851_review-shared-workspace.go",
         "contract_20261201105125_retro-beside-merge.go",
         "contract_20261201150105_start-waits-for-pod.go",
         "contract_20261202015637_task-branch-adoption.go",
