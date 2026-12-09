@@ -29,6 +29,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
