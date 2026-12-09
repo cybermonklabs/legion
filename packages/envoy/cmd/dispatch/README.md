@@ -6424,15 +6424,9 @@ Its release follows `legion-envoy-v35.69.0` for the same reason as `202612010759
 Migration `20261205050631` requires `20261201193844` and `20261203111020` to be applied first, for the order of the versions: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes those two left on it but the values it moves, in the same bounded shape, so `ask` keeps the `waits_on_person: true` that `20261203111020` added.
 Version 16 makes `check`'s `ci_repo` creatable, so it leaves the `check/ci_repo` attribute node as `20261201193844` left it, read from version 14 and created from version 16, and it leaves the `decision` group at the `creatable_since` 15 that `20261201193844` left it at.
 It moves `creatable_since` from 16 to 17 on `plan_role`, and leaves its `since` as it was, so a build at version 16 does not create it, by the same rule: this change does not write it.
-Some earlier pending migrations make the census refuse this migration above the table limit.
-A pending `create sequence` takes the census's size exemptions from every later pending migration.
-Pending migrations that create triggers on `graph_nodes` or `graph_tuples` prevent admission for later bounded writes of that table.
-Pending migrations that create functions or triggers prevent the proof that the question triggers cannot fire.
-Apply the prerequisite release named in the header of `20261205050631` before this release.
-That header lists the earlier migrations and their first releases.
-It also lists every lower migration missing from the prerequisite release, with the commands that give those facts.
-`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs the census after the listed deployment steps.
-The `graph_tuples` insert is admitted beside `20261203165025`'s three question-map triggers under the non-firing proof described in "Pre-deploy census": each row gives `kind` as `version` or `creatable_since` and `to_kind` as `value`, so the insert trigger cannot fire.
+Apply the prerequisite release described in the `appliedBeforeLaterMigrations` comment in `supertag_nodes_test.go` before this release.
+That comment holds the release inventory and census reasoning.
+`deploySteps` computes the deployment steps that `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` exercises.
 
 ### The view over the store
 
@@ -7843,15 +7837,15 @@ each mounted `/api/v2` route, sorted by path then method.
 `GET /api/v1` answers every mounted `/api/v1` route with its `method`, `path`, `auth`, `scopes` (left out for none) and `description`, sorted by path then method.
 `envoy-dispatch routes` prints `GET /api/v1`'s body and `envoy-dispatch routes --version 2` prints `GET /api/v2`'s, from the table alone, with no database or listener and never a test hook;
 the docs site's HTTP API reference is generated from both, one page per version, the `/api/v1` page marked deprecated.
-`envoy-dispatch openapi` writes the OpenAPI 3.1 document of each version of the API where the repository commits it, each with that version's test hooks in and each hook's operation marked `x-test-hook`, from the table and the Go types its rows declare and nothing else:
-`packages/contracts/schemas/dispatch-openapi.json` for `/api/v1`, from the Shape each route's declaration states (`routeDecl.Shape`, in the Go types of `internal/dispatch/api/routes_shapes.go`),
-and `packages/contracts/schemas/dispatch-openapi-v2.json` for `/api/v2`, from each `/api/v2` row's declared query, body and answer types.
-`--check` writes nothing: it compares both committed documents with a fresh render, printing a unified diff for each that differs and exiting 1.
+`envoy-dispatch openapi` reflects the OpenAPI 3.1 documents from the route table and its Go types, including each version's marked test hooks.
+It commits neither aggregate: it writes one file per path and component under `packages/contracts/schemas/dispatch-openapi/` for `/api/v1` and `dispatch-openapi-v2/` for `/api/v2`, with fixed metadata apart.
+It also writes the ignored aggregates `dispatch-openapi.json` and `dispatch-openapi-v2.json`; every root `bun install` assembles these from the committed entries before generating TypeScript.
+`--check` writes nothing and exits 1 for a changed, missing or extra entry, naming the entry.
 `--version 1` or `--version 2` takes that version's document alone, and `--out <path>`, which needs `--version`, writes it to that file instead (`-` for standard output), or with `--check` compares that file.
 The `/api/v2` document lists, for the operation of a `/api/v2` row, the refusal codes it can answer with their statuses (`x-refusal-codes`), but those that no layer of the mount writes, and every code `/api/v2` can answer, once, under `components.x-refusal-codes`; the operations of the test hooks (`/api/v2/_test/…`) list none.
 The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their `/api/v1` shape, so their operations list no refusal codes, a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The test hooks keep their `/api/v1` rules the same way: a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
-The clients' TypeScript types are rendered from the committed documents (`@legion/contracts` from the `/api/v1` one, `@legion/contracts/dispatch-api-v2` from the `/api/v2` one), so a route added to the table reaches them with no type hand-written for it.
+The clients' TypeScript types are rendered from the assembled documents (`@legion/contracts` for `/api/v1`, `@legion/contracts/dispatch-api-v2` for `/api/v2`), so a route added to the table reaches them with no type hand-written for it.
 Each route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go` (`internal/dispatch/routefile` names it): each `/api/v1` route but the INFRA-979 tree's holds one `declareRoute(routeDecl{...})` that states every fact of the route (`routeDecl` in `routes_table.go`), the `/api/v2` route that answers it among them (`Successor`), and each `/api/v2` route but a test hook's holds one `declareRow(func(s *server) routeRow { ... })`, whose named columns state every fact of it (`routes_versions.go`).
 A row of the INFRA-979 tree serves both versions from the one `declareRow` of its `route_api_v2_<path>+<method>.go` file, and a test hook's `/api/v2/_test` route comes from its `/api/v1` declaration, which names no `Successor`: `testHookRoutes` makes that route the successor of the hook's `/api/v1` path.
 A `/api/v1` route a merge on main added after `/api/v2`'s freeze names no `Successor` until its `/api/v2` route lands, and `internal/dispatch/api/testdata/v1-awaiting-v2-routes.txt` lists each such route, exactly (`TestAwaitingV2RoutesMatchTheAwaitingList`).
@@ -8549,7 +8543,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `CALL_NOT_MAINS`: a push run's referenced workflows name no call of its own repository's `ci-results.yaml` at `refs/heads/main` at a commit, the commit Dispatch reads the run's jobs at.
 
-  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape Dispatch takes (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`; rule 27 (p) of `check-ci-filters.sh` holds main's own caller to that shape with no `with:`.
+  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape Dispatch takes (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`; rule 19 (p) of `check-workflow-files.sh` holds main's own caller to that shape with no `with:`.
 
   - `SPEC_FILES_REFUSED`: the graph logic refuses the spec files at the run's commit.
 

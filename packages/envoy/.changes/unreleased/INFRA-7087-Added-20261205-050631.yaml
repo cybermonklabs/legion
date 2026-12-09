@@ -19,15 +19,9 @@ body: |-
     `20261201193844_graph_supertags_version_15`, which moves every block type to 15, and
     `20261203111020_graph_supertags_ask_waits_on_person`, which marks `ask` as waiting on a person.
 
-    Before this release, apply the prerequisite release named in the header of
-    `20261205050631_graph_supertags_check_ci_repo_creatable.up.sql`.
-    Follow that release's prerequisites too.
-    Pending migrations can make the pre-deploy census refuse this type migration above its
-    table limit. The header lists those migrations, their first releases, and every lower
-    migration missing from the prerequisite release, with the commands that give those facts.
-    A build of that prerequisite release reads a `ci_repo` this release writes.
-    The census admits this migration's literal tuples above 1 GiB by proving that they cannot
-    fire the installed question-map triggers.
+    Before this release, apply the prerequisite release described in the
+    `appliedBeforeLaterMigrations` comment in `cmd/dispatch/supertag_nodes_test.go`;
+    that comment holds the release inventory and census reasoning.
 time: 2026-12-05T05:06:31Z
 custom:
     Issue: INFRA-7087
