@@ -1309,6 +1309,9 @@ import ci_router_outputs as expressions
 STEPS = (("prepare", "row"), ("prepare", "decide"), ("publish", "record"))
 REFUSED = ("shell", "if", "working-directory", "continue-on-error")
 IMAGE_CONTEXT = re.compile(r"needs\.(?:prepare|build)\.(?:result|outputs\.[\w-]+)", re.IGNORECASE)
+# The status functions GitHub reads in a job's `if:`. One that calls none holds an implied
+# success(): the job runs only when every job it needs succeeded, which `admission` applies.
+STATUS_FUNCTION = re.compile(r"\b(?:success|always|failure|cancelled)\s*\(", re.IGNORECASE)
 
 
 class ImageEvaluator(expressions.Evaluator):
@@ -1465,7 +1468,7 @@ def admission(steps: str, case: str, prepare_result: str) -> None:
         dependencies = job.get("needs", [])
         if isinstance(dependencies, str):
             dependencies = [dependencies]
-        if not expressions.STATUS_FUNCTION.search(str(job.get("if", ""))):
+        if not STATUS_FUNCTION.search(str(job.get("if", ""))):
             wants = wants and all(needed[dependency]["result"] == "success" for dependency in dependencies)
         return wants
 
