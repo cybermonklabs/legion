@@ -6,17 +6,24 @@
 // onepasswordtest's fake client, which the rig's broker reads and the CLI's 1Password writer
 // writes, or, under -tags onepasswordlive, the test vault (secret_e2e_onepassword*_test.go). They
 // skip without BROKER_TEST_DATABASE_URL, as every rig test does, except on the test vault, where a
-// skip would count as a failed live run.
+// skip would count as a failed live run. Every form runs through runE2E: in-process, or, with
+// CIPHER_E2E_AGENT_SECRETS_BIN, as that binary in a child process.
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"maps"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +31,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	smtypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -76,9 +84,16 @@ type e2eStore struct {
 
 // e2eRig is a ciphertest rig whose broker reads store ("aws", "memory" or "onepassword"), holding
 // the rig's two fixtures, with the CLI's writer of that store pointed at the same secrets, and the
-// store as a writer other than the CLI reaches it.
+// store as a writer other than the CLI reaches it. Where the forms run as a child process
+// (formsBinaryVariable), only a store the child reaches as the test does is given: the memory
+// file, and the 1Password test vault under -tags onepasswordlive. The other stores' fakes live in
+// this process, and a child would reach the real cloud or the person's own op instead, so they
+// fail t before any form runs.
 func e2eRig(t *testing.T, store string, options ...ciphertest.Option) (rig *ciphertest.Rig, held e2eStore, stores *testStores) {
 	t.Helper()
+	if bin := formsBinary(t); bin != "" && store != "memory" && (store != "onepassword" || !onePasswordE2ELive) {
+		t.Fatalf("%s=%s runs the forms as a child process, which cannot reach this test's in-process fake of the %s store and would reach a real store instead; run it on the memory store, or on the 1Password test vault under -tags onepasswordlive", formsBinaryVariable, bin, store)
+	}
 	stores = newTestStores(t)
 	switch store {
 	case "aws":
@@ -168,11 +183,86 @@ func useRigSession(t *testing.T, rig *ciphertest.Rig) {
 	t.Setenv("AGENT_SECRETS_KEY_DIR", writeKeyDir(t, key, enrollmentID))
 }
 
-// runE2E runs `agent-secrets secret <args>` as an e2e form: in-process, with the fakes stores
-// holds (runSecretOn).
+// formsBinaryVariable names the agent-secrets binary every e2e form runs as a child process, in
+// place of the in-process CLI: c-op-live runs a binary built from this tree, and c-op-released the
+// released one.
+const formsBinaryVariable = "CIPHER_E2E_AGENT_SECRETS_BIN"
+
+// formsBinary is the file formsBinaryVariable names, or "" where it is unset. A path that is no
+// executable regular file fails t.
+func formsBinary(t *testing.T) string {
+	t.Helper()
+	path := os.Getenv(formsBinaryVariable)
+	if path == "" {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("%s=%s is no executable file (%v): every e2e form runs that file in place of the in-process CLI", formsBinaryVariable, path, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("%s=%s is no executable file (mode %s): every e2e form runs that file in place of the in-process CLI", formsBinaryVariable, path, info.Mode())
+	}
+	return path
+}
+
+// formsLogged holds each test whose forms' binary has been logged (logFormsBinary).
+var formsLogged sync.Map
+
+// logFormsBinary logs, once for t, what runs t's forms: version, the agent-secrets --version of
+// file, and the sha256 of file, the file executed: formsBinaryVariable's, or the test binary,
+// which runs them in-process.
+func logFormsBinary(t *testing.T, file string, version func() string) {
+	t.Helper()
+	if _, done := formsLogged.LoadOrStore(t, true); done {
+		return
+	}
+	t.Cleanup(func() { formsLogged.Delete(t) })
+	content, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s to hash it: %v", file, err)
+	}
+	t.Logf("the forms run %s: %s, sha256 %x", file, version(), sha256.Sum256(content))
+}
+
+// runE2E runs `agent-secrets secret <args>` as an e2e form. Where formsBinaryVariable names a
+// file, it executes that file as a child process with the same arguments, this process's
+// environment and the forms' standard input (secretStdin), and logs, once for t, the file's
+// --version and sha256. Otherwise it runs the form in-process with the fakes stores holds
+// (runSecretOn), and logs the test binary.
 func runE2E(t *testing.T, stores *testStores, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
-	return runSecretOn(t, stores, args...)
+	bin := formsBinary(t)
+	if bin == "" {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatalf("find the test binary: %v", err)
+		}
+		logFormsBinary(t, self, func() string { return "agent-secrets " + buildversion.String() + " (in-process: the test binary)" })
+		return runSecretOn(t, stores, args...)
+	}
+	logFormsBinary(t, bin, func() string {
+		out, err := exec.CommandContext(testwait.Context(t), bin, "--version").Output()
+		if err != nil {
+			t.Fatalf("%s --version: %v", bin, err)
+		}
+		return strings.TrimSpace(string(out))
+	})
+	cmd := exec.CommandContext(testwait.Context(t), bin, append([]string{"secret"}, args...)...)
+	cmd.Env = os.Environ()
+	cmd.Stdin = secretStdin
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exit):
+		code = exit.ExitCode()
+	default:
+		t.Fatalf("run %s secret %s: %v", bin, strings.Join(args, " "), err)
+	}
+	return out.String(), errOut.String(), code
 }
 
 // e2eWrite runs the write form args (runE2E) and fails t unless it exits 0 and prints answer, the
