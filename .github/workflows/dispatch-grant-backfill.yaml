@@ -65,10 +65,20 @@ jobs:
           FIRST: ${{ inputs.first }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          # why: .github/ci-notes/dispatch-grant-backfill.md#the-inline-stop-commands-block
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
           pattern='^legion-envoy-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if [[ ! $FIRST =~ $pattern ]] || ! git rev-parse --verify --quiet "refs/tags/$FIRST^{commit}" >/dev/null; then
             printf -v shown '%q' "$FIRST"
-            echo "::error::first must be a legion-envoy-vX.Y.Z tag of this repository, and $shown is not"
+            echo "::error::first must be a legion-envoy-vX.Y.Z tag of this repository, and $shown is not" >&2
             exit 1
           fi
           git tag --list 'legion-envoy-v*' | grep -E "$pattern" | sort -V |
@@ -83,7 +93,7 @@ jobs:
                 echo "$tag has no published release"
                 continue
               fi
-              cat "$RUNNER_TEMP/gh-error" >&2
+              ci_log_guard_stderr cat "$RUNNER_TEMP/gh-error" >&2
               exit 1
             fi
             if [ "$has" = true ]; then
@@ -93,7 +103,7 @@ jobs:
             count=$((count + 1))
             # The bound, at the 51st: no later tag is asked about.
             if [ "$count" -gt 50 ]; then
-              echo "::error::$tag is the 51st release from $FIRST on that lacks dispatch-grant.json, more than the 50 one run renders; run this workflow naming a later first release, then this one again"
+              echo "::error::$tag is the 51st release from $FIRST on that lacks dispatch-grant.json, more than the 50 one run renders; run this workflow naming a later first release, then this one again" >&2
               exit 1
             fi
             echo "$tag" >> "$RUNNER_TEMP/releases"
@@ -112,11 +122,20 @@ jobs:
       - name: Render each release's document at its own commit
         if: steps.list.outputs.count != '0'
         run: |
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
           renderer=packages/envoy/cmd/dispatch-grant
           tree="$RUNNER_TEMP/release"
           while IFS= read -r tag; do
             commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
-            echo "::group::$tag, commit $commit"
+            echo "::group::$tag, commit $commit" >&2
             git worktree add --quiet --detach "$tree" "$commit"
             # A release older than the renderer gets main's copy of it, beside the release's own natsgrant.
             if [ ! -f "$tree/$renderer/main.go" ]; then
@@ -125,10 +144,10 @@ jobs:
               echo "$tag holds no renderer: rendering with main's"
             fi
             mkdir -p "$RUNNER_TEMP/grants/$tag"
-            (cd "$tree/packages/envoy" && go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json")
+            (cd "$tree/packages/envoy" && ci_log_guard_stderr go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json" >&2)
             sha256sum "$RUNNER_TEMP/grants/$tag/dispatch-grant.json"
             git worktree remove --force "$tree"
-            echo "::endgroup::"
+            echo "::endgroup::" >&2
           done < "$RUNNER_TEMP/releases"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.list.outputs.count != '0'
@@ -176,10 +195,19 @@ jobs:
             all(.[]; type == "object" and keys == ["allow", "deny"] and
             all(.[]; type == "array" and all(.[]; type == "string")))
         run: |
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
           shopt -s nullglob dotglob
           dirs=("$RUNNER_TEMP"/grants/*)
           if [ "${#dirs[@]}" -eq 0 ]; then
-            echo "::error::render handed over no document"
+            echo "::error::render handed over no document" >&2
             exit 1
           fi
           # render ran the module's code: every entry it handed over is checked before any is put on
@@ -189,21 +217,21 @@ jobs:
             file=$dir/dispatch-grant.json
             printf -v shown '%q' "$tag"
             if ! handed=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed legion-envoy-v "${tag#legion-envoy-v}" "$dir" dispatch-grant.json); then
-              echo "::error::render handed over $shown, which release-push.sh handed refused above; nothing was put on any release"
+              echo "::error::render handed over $shown, which release-push.sh handed refused above; nothing was put on any release" >&2
               exit 1
             fi
             if [ "$handed" != "$tag" ]; then
-              echo "::error::render handed over $shown, which is not named legion-envoy-vX.Y.Z; nothing was put on any release"
+              echo "::error::render handed over $shown, which is not named legion-envoy-vX.Y.Z; nothing was put on any release" >&2
               exit 1
             fi
             if [ "$(printf '%s\n' "$FIRST" "$tag" | sort -V | head -n 1)" != "$FIRST" ]; then
-              echo "::error::render handed over $shown, a release before $FIRST; nothing was put on any release"
+              echo "::error::render handed over $shown, a release before $FIRST; nothing was put on any release" >&2
               exit 1
             fi
             # 65536 bytes, about ten times the document of 2026-12-06, before jq or the leak guard reads it.
             if [ "$(stat -c %s "$file")" -gt 65536 ] ||
               ! jq -s -e "length == 1 and (.[0] | $SHAPE)" "$file" > /dev/null 2>&1; then
-              echo "::error::render handed over a dispatch-grant.json for $shown that is not one JSON document of at most 65536 bytes in the document's shape; nothing was put on any release"
+              echo "::error::render handed over a dispatch-grant.json for $shown that is not one JSON document of at most 65536 bytes in the document's shape; nothing was put on any release" >&2
               exit 1
             fi
           done
@@ -212,11 +240,11 @@ jobs:
             tag=${dir##*/}
             file=$dir/dispatch-grant.json
             if ! names=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[].name' 2> "$RUNNER_TEMP/gh-error"); then
-              cat "$RUNNER_TEMP/gh-error" >&2
+              ci_log_guard_stderr cat "$RUNNER_TEMP/gh-error" >&2
               if grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"; then
-                echo "::error::$tag is no published release now, so nothing was put on it"
+                echo "::error::$tag is no published release now, so nothing was put on it" >&2
               else
-                echo "::error::GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
+                echo "::error::GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it" >&2
               fi
               status=1
               continue
@@ -231,11 +259,11 @@ jobs:
               esac
             fi
             rm -rf "$RUNNER_TEMP/carried"
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
+            ci_log_guard_stderr gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried" >&2
             if cmp -s "$file" "$RUNNER_TEMP/carried/dispatch-grant.json"; then
               echo "$tag carries these bytes already"
             else
-              echo "::error::$tag carries a dispatch-grant.json whose bytes differ from the one rendered at its commit, and it is left as it is"
+              echo "::error::$tag carries a dispatch-grant.json whose bytes differ from the one rendered at its commit, and it is left as it is" >&2
               status=1
             fi
           done

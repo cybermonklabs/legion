@@ -53,7 +53,9 @@ registry_test=tools/moves/registry/registry_test.go
 
 head=$(git rev-parse --verify 'HEAD^{commit}')
 unknown="so whether the change is a move, or changes $config or $list, is unknown"
-if ! "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$head" >&2; then
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$script_dir/ci-log-guard.sh"
+if ! ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$head"; then
   echo "::error file=.github/scripts/dispatch-modules-mode.sh::the fetch of $head, the commit this pull_request run checked out, with its first parent failed, $unknown" >&2
   exit 2
 fi

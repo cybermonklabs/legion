@@ -123,7 +123,9 @@ jobs:
       # beside rows that read real clocks; each suite then links what it builds from this run's
       # build cache. A go build of more than one main package links each and writes no binary.
       - name: Build once the Go commands the suites below build
-        run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
       # Link natsd and the listener once before the suites start. The four Envoy-stack suites, the
       # newer-subject delivery suite, the role topics suite and the role takeover smoke start both
@@ -133,7 +135,9 @@ jobs:
       - name: Build natsd and the listener the Envoy stacks start
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
-        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
         working-directory: packages/envoy
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel

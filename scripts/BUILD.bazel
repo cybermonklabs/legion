@@ -14,6 +14,7 @@ harness_test(
     src = "e2e/stage1-skeleton.sh",
     checkout = True,
     data = [
+        "//.github/scripts:ci-log-guard.sh",
         "daemon-contract.sh",
         ":stage1_go_srcs",
         "//:bun_install_inputs",

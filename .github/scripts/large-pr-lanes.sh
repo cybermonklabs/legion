@@ -120,7 +120,7 @@ label() {
   if [ "$additions" = - ] || [ "$deletions" = - ] || [ "$changed" = - ]; then
     if ! fields=$(gh_read gh api "repos/$GITHUB_REPOSITORY/pulls/$number" \
       --jq '[.additions, .deletions, .changed_files] | @tsv'); then
-      echo "::error::the event left out the size of #$number and GitHub refused the pull request at every attempt gh-read.sh made, so this step cannot tell whether an approval of it must run the slow suites"
+      echo "::error::the event left out the size of #$number and GitHub refused the pull request at every attempt gh-read.sh made, so this step cannot tell whether an approval of it must run the slow suites" >&2
       exit 1
     fi
     IFS=$'\t' read -r additions deletions changed <<<"$fields"
@@ -128,7 +128,7 @@ label() {
   local value
   for value in "$additions" "$deletions" "$changed"; do
     if ! [[ $value =~ ^[0-9]+$ ]]; then
-      echo "::error::the size of #$number reads '$additions' additions, '$deletions' deletions and '$changed' changed files, which are not all whole numbers"
+      echo "::error::the size of #$number reads '$additions' additions, '$deletions' deletions and '$changed' changed files, which are not all whole numbers" >&2
       exit 1
     fi
   done
@@ -144,8 +144,8 @@ label() {
       # A large pull request without the label gets no approval-time run, so a write GitHub
       # refused at every attempt fails the step: the rule would otherwise lapse unseen.
       if ! gh_read gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$number/labels" \
-        -f "labels[]=$LABEL" --silent; then
-        echo "::error::GitHub refused the label $LABEL on #$number at every attempt gh-read.sh made, so an approval of it would run no slow suite before the merge queue; it has $size"
+        -f "labels[]=$LABEL" --silent >&2; then
+        echo "::error::GitHub refused the label $LABEL on #$number at every attempt gh-read.sh made, so an approval of it would run no slow suite before the merge queue; it has $size" >&2
         exit 1
       fi
       echo "#$number is large, $size: labelled $LABEL, so an approval runs the slow suites Bazel's selection picks for it"
@@ -153,8 +153,8 @@ label() {
     false/true)
       # A label left on costs one approval-time run and blocks nothing, so a refusal only warns.
       if ! gh_read gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$number/labels/$LABEL" \
-        --silent; then
-        echo "::warning::GitHub refused to take $LABEL off #$number at every attempt gh-read.sh made, so its next approval runs the slow suites although it has $size"
+        --silent >&2; then
+        echo "::warning::GitHub refused to take $LABEL off #$number at every attempt gh-read.sh made, so its next approval runs the slow suites although it has $size" >&2
         return 0
       fi
       echo "#$number is not large, $size: took $LABEL off"
@@ -228,7 +228,7 @@ lead() {
       printf '%s\n' "$(remedy -)" >&2
       return "$status"
     fi
-    echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt gh-read.sh made, so this approval runs the suites itself. If another approval-time run is testing this head, this run's call of ci.yaml waits behind it in ci.yaml's concurrency group (ci-<merge commit>), which keeps it waiting rather than cancelling it (cancel-in-progress is false), lists no job meanwhile, and runs every suite once that run ends; this run's ci-ok then fails $HOLD_START_LIMIT s after this job ends. $(remedy -)"
+    echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt gh-read.sh made, so this approval runs the suites itself. If another approval-time run is testing this head, this run's call of ci.yaml waits behind it in ci.yaml's concurrency group (ci-<merge commit>), which keeps it waiting rather than cancelling it (cancel-in-progress is false), lists no job meanwhile, and runs every suite once that run ends; this run's ci-ok then fails $HOLD_START_LIMIT s after this job ends. $(remedy -)" >&2
     echo "run=true" >>"$GITHUB_OUTPUT"
     return 0
   fi
@@ -260,8 +260,12 @@ conclude() {
 # 2026-11-28 this route at 100 to a page answered HTTP 502 after 11 s on both tries for the 122
 # jobs of run 46179591750, where each of its five pages at 30 answered in 0.9 to 4.9 s.
 read_jobs() {
-  gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
-    --jq '.jobs[] | [.name, .status, (.conclusion // "-"), (.run_attempt | tostring), .html_url] | @tsv' && return 0
+  local jobs
+  if jobs=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=30" \
+    --jq '.jobs[] | [.name, .status, (.conclusion // "-"), (.run_attempt | tostring), .html_url] | @tsv'); then
+    [ -z "$jobs" ] || printf '%s\n' "$jobs"
+    return 0
+  fi
   echo "::warning::GitHub refused run $1's jobs at every attempt gh-read.sh made; reading again in $HOLD_POLL s" >&2
   return 1
 }
@@ -323,12 +327,12 @@ hold_follow() {
       printf '%s\n' "$(remedy -)" >&2
       return "$read_status"
     fi
-    echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt gh-read.sh made; reading again in $HOLD_POLL s"
+    echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt gh-read.sh made; reading again in $HOLD_POLL s" >&2
     sleep "$HOLD_POLL"
   done
   followed=$(to_follow "$rows")
   if [ -z "$followed" ]; then
-    echo "::error::$CALLER is skipped, so this approval follows the approval-time run at $HEAD_SHA, and none of that head's runs is open or passed now: the one it followed failed or was cancelled. $(remedy "$rows")"
+    echo "::error::$CALLER is skipped, so this approval follows the approval-time run at $HEAD_SHA, and none of that head's runs is open or passed now: the one it followed failed or was cancelled. $(remedy "$rows")" >&2
     return 1
   fi
   echo "following run $followed, the approval-time run at $HEAD_SHA"

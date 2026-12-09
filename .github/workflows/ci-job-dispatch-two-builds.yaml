@@ -269,7 +269,9 @@ jobs:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -321,20 +323,25 @@ jobs:
         working-directory: packages/dispatch
       - name: Build the Dispatch server
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         timeout-minutes: 4
-        run: bunx playwright install chromium
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Read the connections the two-build stack's Postgres must allow
         id: connections
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         timeout-minutes: 2
         run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          . ../../.github/scripts/ci-log-guard.sh
+          connections=$(ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$(ci_log_first_line <<<"$connections")', not a positive whole number" >&2; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # The Chromium the install step above put under the runner's HOME, which the test reads with
@@ -489,7 +496,9 @@ jobs:
         env:
           PREVIOUS_COMMIT: HEAD
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
-        run: bazel test --config=ci --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel test --config=ci --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back

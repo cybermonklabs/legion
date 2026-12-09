@@ -242,7 +242,9 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
       - name: Ensure patch and jq are installed
-        run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          command -v patch >/dev/null && command -v jq >/dev/null || { ci_log_guard sudo apt-get update && ci_log_guard sudo apt-get install -y --no-install-recommends patch jq; }
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -527,12 +529,15 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Install tmux
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard sudo apt-get update && ci_log_guard sudo apt-get install -y --no-install-recommends tmux
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-postgresql-installer-avoids-the-llvm-dependency-chain
       - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         timeout-minutes: 5
         run: |
+          . .github/scripts/ci-log-guard.sh
           dockerfile=packages/daemon/docker/worker.Dockerfile
           sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
           if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
@@ -545,23 +550,23 @@ jobs:
             exit 1
           fi
           sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
-          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          ci_log_guard sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
             echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
             exit 1
           fi
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector libpq-dev build-essential
+          ci_log_guard sudo apt-get update
+          ci_log_guard sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector libpq-dev build-essential
           source_dir=$(mktemp -d)
           trap 'rm -rf -- "$source_dir"' EXIT
           (
             cd "$source_dir"
-            apt-get download "postgresql-server-dev-18=$(dpkg-query -W -f='${Version}' postgresql-18)"
+            ci_log_guard apt-get download "postgresql-server-dev-18=$(dpkg-query -W -f='${Version}' postgresql-18)"
             dpkg-deb --extract postgresql-server-dev-18_*.deb "$source_dir/headers"
             git init
-            git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$textsearch_commit"
+            ci_log_guard git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$textsearch_commit"
             git checkout --detach FETCH_HEAD
             make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
               includedir_server="$source_dir/headers/usr/include/postgresql/18/server"
@@ -622,8 +627,9 @@ jobs:
         timeout-minutes: 3
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
           head=$(git rev-parse HEAD)
-          git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+          ci_log_guard git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
       - name: Test the shape gate in main's merge order
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
         timeout-minutes: 8

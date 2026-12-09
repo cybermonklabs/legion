@@ -161,6 +161,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || steps.base.outputs.sha }}
         run: |
+          . .github/scripts/ci-log-guard.sh
           shas=()
           if [[ -n $BASE ]]; then shas+=("$BASE"); fi
           if [[ $GITHUB_EVENT_NAME != merge_group ]]; then
@@ -178,7 +179,7 @@ jobs:
             if [[ " ${fetch[*]} " != *" $sha "* ]]; then fetch+=("$sha"); fi
           done
           if ((${#fetch[@]} == 0)); then echo "The checkout holds every base commit, so nothing is fetched"; exit 0; fi
-          git fetch --no-tags --depth=1 --filter=blob:none origin "${fetch[@]}"
+          ci_log_guard git fetch --no-tags --depth=1 --filter=blob:none origin "${fetch[@]}"
 
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others (longest first), and "Wait for
@@ -225,7 +226,9 @@ jobs:
             git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"; echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
             : > "$RUNNER_TEMP/alone"; : > "$RUNNER_TEMP/together"; while IFS=$'\t' read -r -d '' size f; do printf '%s\0' "$f" >> "$RUNNER_TEMP/$( [ "$size" -ge 409600 ] && echo alone || echo together )"; done < <(du -0b --files0-from="$RUNNER_TEMP/shell-files")
             read -r jobs cap < <(awk '/^MemAvailable:/ {j = int($2 / 4194304); c = int($2 / 1048576) - 1; print (j < 1 ? 1 : j), (c < 4 ? 4 : c)}' /proc/meminfo); jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
-            sc=(docker run --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
+            . .github/scripts/ci-log-guard.sh || return $?
+            ci_log_guard docker pull "$IMAGE" || return $?
+            sc=(docker run --pull=never --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
             a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
             xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
           }
@@ -521,17 +524,18 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         working-directory: packages/envoy
         run: |
+          . ../../.github/scripts/ci-log-guard.sh
           version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
           [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
           golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version"
-          GOBIN="$golangci_dir" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+          GOBIN="$golangci_dir" ci_log_guard go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
           golangci="$golangci_dir/golangci-lint"
           mode=$(../../.github/scripts/dispatch-modules-mode.sh)
           status=0
-          go run ./cmd/dispatch-modules $mode || status=1
-          go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
-          patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
-          if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+          ci_log_guard go run ./cmd/dispatch-modules $mode || status=1
+          ci_log_guard go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
+          patterns=$(ci_log_guard_stderr go run ./cmd/dispatch-modules patterns) || status=1
+          if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing" >&2; status=1; fi
           exit "$status"
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
@@ -541,7 +545,9 @@ jobs:
         name: Build the quality report
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
-        run: go -C tools/quality/cmd/quality build .
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard go -C tools/quality/cmd/quality build .
 
       # why: .github/ci-notes/ci-job-lint.md#why-the-quality-report-reads-a-worktree-of-head
       # It writes the worktree and .git/worktrees/quality-head, which no pooled command reads.
@@ -609,7 +615,8 @@ jobs:
       - name: Check every Go package's BUILD.bazel is the one Gazelle writes
         timeout-minutes: 4
         run: |
-          bazel run --config=ci //:gazelle -- -mode=diff ||
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel run --config=ci //:gazelle -- -mode=diff ||
             { echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the repository root and commit what it changes" >&2; exit 1; }
 
       - name: Check every test file is in a Bazel test target

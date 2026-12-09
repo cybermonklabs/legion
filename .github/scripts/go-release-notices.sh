@@ -41,6 +41,8 @@ notices=${1:-}
 mkdir -p "$notices"
 notices=$(cd "$notices" && pwd)
 cd "$(dirname "$0")/../.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 # One subshell per release target, rather than one around each command: the GOOS, GOARCH and
 # CGO_ENABLED it exports, and the cd below, end with it, so no target's build reaches the next.
@@ -59,7 +61,7 @@ for target in "${legion[@]}"; do
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     .github/scripts/release-build-legion.sh link "$target"
     cd packages/daemon
-    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
+    ci_log_guard ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
   )
 done
 arches=$(jq -r '.envoy[]' .github/go-release-targets.json) ||
@@ -77,9 +79,9 @@ for arch in $arches; do
     # CGO_ENABLED 0 and 1 for each of amd64 and arm64, while amd64's and arm64's differ. The
     # listener itself is compiled in the release's own mode by ci.yaml's envoy-go-build, which
     # runs on ubuntu-24.04 for that reason.
-    ../../scripts/go-third-party-notices.sh "$notices/legion-envoy-$arch" ./cmd/listener
+    ci_log_guard ../../scripts/go-third-party-notices.sh "$notices/legion-envoy-$arch" ./cmd/listener
     export CGO_ENABLED=0
-    ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-$arch" ./cmd/cipher ./cmd/cipher-helper
+    ci_log_guard ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-$arch" ./cmd/cipher ./cmd/cipher-helper
   )
 done
 client_targets=$(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-client-targets.json) ||
@@ -87,9 +89,9 @@ client_targets=$(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-clien
 for target in $client_targets; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    go -C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher
+    ci_log_guard go -C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher
     cd packages/envoy
-    ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
+    ci_log_guard ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
   )
 done
 infra_targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json) ||
@@ -97,10 +99,10 @@ infra_targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json) ||
 for target in $infra_targets; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    go -C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...
+    ci_log_guard go -C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...
     cd packages/envoy/infra
-    ../../../scripts/go-third-party-notices.sh "$notices/pulumi-resource-envoy-infra-${target%/*}-${target#*/}" ./cmd/pulumi-resource-envoy-infra
-    ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
+    ci_log_guard ../../../scripts/go-third-party-notices.sh "$notices/pulumi-resource-envoy-infra-${target%/*}-${target#*/}" ./cmd/pulumi-resource-envoy-infra
+    ci_log_guard ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
   )
 done
 wc -l "$notices"/*

@@ -157,7 +157,9 @@ jobs:
         # the image already. With the apt call goes this step's removal of the runner image's
         # chrome-stable apt source, which it carried only because that source's index
         # intermittently failed `apt-get update` and took `--with-deps` down with it.
-        run: bunx playwright install chromium
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard bunx playwright install chromium
         working-directory: docs/site
       # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
       # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
@@ -206,7 +208,9 @@ jobs:
       # runs both targets whole.
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
         if: inputs.ci-ok-changes == ''
-        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the

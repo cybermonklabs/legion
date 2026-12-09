@@ -146,6 +146,7 @@ bun_script_test(
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",
     ],
     data = _TEST_DATA + [
+        "//.github/scripts:ci-log-guard.sh",
         "//:go_work",
         "//packages/claude-envoy:channel_server",
         "//packages/envoy:envoy_stack_go_srcs",

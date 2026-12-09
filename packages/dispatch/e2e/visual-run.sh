@@ -64,6 +64,8 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$root/.github/scripts/ci-log-guard.sh"
 
 # WHY ONE STACK IS ENOUGH, AND WHY NO SECOND ONE CAN ARISE. The seed below runs on the host,
 # outside any Playwright worker, so `TEST_PARALLEL_INDEX` is unset and `e2e/visual-seed.ts`
@@ -169,9 +171,17 @@ done
 # would otherwise be the container's 64 MB /dev/shm. `--user` keeps every file the run writes -
 # a new baseline, a diff, a trace - owned by the person who ran it, and `HOME=/tmp` gives that
 # uid, which the image has no home for, a writable one.
+# Marker writes must not kill this shell before its EXIT cleanup. Generate the token separately:
+# an entropy failure stays closed, while an unavailable log stream can be replaced by /dev/null
+# before any client runs. Test the real open, not a probe whose reader could disappear afterwards.
+# A caught PIPE handler survives a gone reader without changing docker's signal disposition.
+trap : PIPE
+log_token=$(ci_log_token) || exit 1
+_ci_log_token_ok "$log_token" || exit 1
+ci_log_block_open "$log_token" || exec 2>/dev/null
 status=0
 # shellcheck disable=SC2086
-docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
+env --default-signal=PIPE docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 4g \
   -v "$root:$root" \
   -v "$seed_json:$seed_in_container:ro" \
@@ -181,7 +191,9 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   -e "DISPATCH_E2E_VISUAL_SEED=$seed_in_container" \
   ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
   node node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
-  --project=visual --project=visual-phone "$@" || status=$?
+  --project=visual --project=visual-phone "$@" >&2 || status=$?
+# Closing a log that lost its reader must not replace the container's status.
+ci_log_block_close "$log_token" || :
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the
 # script cannot tell that a row ran.
@@ -204,15 +216,12 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
 # next word always, and those written with `[value]`, which take it only when it starts with no
 # dash, so never an `--output`, and which end a cluster of short options. A short option that
 # takes a value takes the rest of its cluster where there is one (`-Gx`), else the next word.
-# e2e/__tests__/visual-run.test.ts reads both lists against that help and fails when they differ.
-# The status stays the container's however the lines go: a write to a closed stderr fails and is
-# ignored, and a write to a pipe whose reader has gone would raise SIGPIPE and end this shell
-# before the EXIT trap stopped the stack, so the signal is ignored from here on - after `docker`
-# has returned, so neither the container nor the stack inherits that.
+# The status stays the container's even if the reader leaves during the run or the final note.
+# The caught PIPE handler also protects EXIT cleanup. env resets PIPE for docker even when this
+# shell itself entered with PIPE ignored, as the harness pool resets signals for its children.
 playwright_value_options=" --add-reporter --browser -c --config -g --grep -G --grep-invert --global-timeout -j --workers --last-failed-file --max-failures --output --project --repeat-each --reporter --retries --run-agents --shard --test-list --test-list-invert --timeout --trace --tsconfig --ui-host --ui-port --update-source-method "
 playwright_optional_options=" --debug --only-changed --shuffle -u --update-snapshots "
 if [ "$status" -ne 0 ]; then
-  trap '' PIPE
   output=""
   next=""
   for arg in "$@"; do

@@ -93,7 +93,9 @@ jobs:
 
       # Both legs: typecheck is this family's one arm64 reader. Its darwin vet is left out.
       - name: Build what typecheck builds of the daemon module
-        run: go vet -tags e2e ./...
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go vet -tags e2e ./...
         working-directory: packages/daemon
 
       # The x86_64 leg alone; the test binaries are compiled, never run. The race build's one
@@ -108,8 +110,9 @@ jobs:
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
-          go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go test -c -o /dev/null ./...
+          ci_log_guard go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
         working-directory: packages/daemon
 
       # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
@@ -240,7 +243,9 @@ jobs:
       # The two binaries envoy-e2e-local and envoy-session-stall build. envoy-go-build's darwin vet
       # has a family of its own, go-envoy-darwin-vet.
       - name: Build the listener and natsd of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
       # No go vet in this fill, on purpose (PR #5289): it more than doubled the saved entry.
@@ -308,7 +313,9 @@ jobs:
 
       # The envoy job's build of the same name, so this entry holds those objects too.
       - name: Build the listener and natsd of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
       # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
@@ -324,7 +331,10 @@ jobs:
       # (--config=natslive), and no reader's host go builds under that tag.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
-        run: go test -count=1 -run '^$' ./...
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go test -count=1 -run '^$' ./...
+          ci_log_guard go test -count=1 -run '^$' -tags natslive ./internal/testnats/ ./internal/bus/ ./internal/cipher/natscallout/ ./natsgrant/ ./cmd/listener/
         working-directory: packages/envoy
 
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
@@ -337,13 +347,14 @@ jobs:
       - name: Build agent-secrets as cmd/cipher's tests build it
         if: runner.arch == 'ARM64'
         run: |
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -buildvcs=false -o /dev/null ./cmd/cipher
-          CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o /dev/null ./cmd/cipher
+          . ../../.github/scripts/ci-log-guard.sh
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=linux ci_log_guard go build -buildvcs=false -o /dev/null ./cmd/cipher
           stores=$(sed -n 's|^//go:build !cipher_no_\(.*\)$|\1|p' internal/cipher/secretstore/backends/*.go)
           for store in $stores; do
-            CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
+            CGO_ENABLED=0 GOOS=linux ci_log_guard go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
           done
         working-directory: packages/envoy
 
@@ -411,8 +422,10 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
       - name: Build the systemroots probe and the envoy-infra plugin
         run: |
-          (cd packages/envoy && CGO_ENABLED=0 go build -buildvcs=false -o "$RUNNER_TEMP/systemroots" ./internal/smoke/systemroots)
-          (cd packages/envoy/infra && go build -o "$RUNNER_TEMP/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra)
+          . .github/scripts/ci-log-guard.sh
+          (cd packages/envoy && ci_log_guard go test -count=1 -run '^$' -tags smoke ./internal/smoke/)
+          (cd packages/envoy/infra && ci_log_guard go test -count=1 -run '^$' -tags pulumilive ./host/)
+          (cd packages/envoy/infra && ci_log_guard go build -o "$RUNNER_TEMP/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra)
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-smoke-working-set"
@@ -479,8 +492,9 @@ jobs:
       # measured, so the fill is the lane's race build.
       - name: Build what the envoy race lane builds
         run: |
-          go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
-          go run ./internal/dispatch/store/cmd/connections
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
+          ci_log_guard go run ./internal/dispatch/store/cmd/connections
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
@@ -555,10 +569,11 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: |
+          . ../../.github/scripts/ci-log-guard.sh
           flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
           while IFS= read -r flag; do
             echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
+            GOOS=darwin GOARCH=arm64 ci_log_guard go vet "$flag" ./...
           done <<< "$flags"
         working-directory: packages/envoy
 
@@ -623,15 +638,17 @@ jobs:
       # holds both sides to the texts ci_workflow_rules.py's BINARIES_FILLS gives).
       - name: Build the binaries the browser suite runs, as the binaries job does
         run: |
+          . ../../.github/scripts/ci-log-guard.sh
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
+          CGO_ENABLED=0 ci_log_guard go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=0 ci_log_guard go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
 
       - name: Read the connections each stack's Postgres must allow, as the binaries job does
         run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          . ../../.github/scripts/ci-log-guard.sh
+          connections=$(ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$(ci_log_first_line <<<"$connections")', not a positive whole number" >&2; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
 
@@ -787,14 +804,16 @@ jobs:
       - name: Build what envoy-infra-build and envoy-infra-go build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         run: |
+          . ../../../.github/scripts/ci-log-guard.sh
           flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
-          go vet -tags pulumilive,natslive ./...
+          ci_log_guard go vet -tags pulumilive,natslive ./...
           while IFS= read -r flag; do
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
+            GOOS=darwin GOARCH=arm64 ci_log_guard go vet "$flag" ./...
           done <<< "$flags"
           if [ "$RUNNER_ARCH" = X64 ]; then
-            go test -c -o /dev/null ./...
+            ci_log_guard go test -c -o /dev/null ./...
           fi
+          ci_log_guard go test -c -o /dev/null -tags natslive ./core/ ./seed/ ./gcp/
         working-directory: packages/envoy/infra
 
       # This fill builds from nothing, so it runs no `begin`/`end` pair, only the zips half of `end`.
@@ -998,7 +1017,9 @@ jobs:
       # formal-models will find rather than elan alone.
       - name: Build the airlock Lean model
         if: steps.elan-cache.outputs.cache-hit != 'true'
-        run: lake build
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard lake build
         working-directory: packages/envoy/internal/cipher/proxyrules/lean
 
       # Under the key the lookup computed, as every hashed key of this workflow is saved.

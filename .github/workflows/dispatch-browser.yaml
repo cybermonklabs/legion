@@ -80,15 +80,17 @@ jobs:
       - name: Build the binaries the browser suite runs
         run: |
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
+          . ../../.github/scripts/ci-log-guard.sh
+          CGO_ENABLED=0 ci_log_guard go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=0 ci_log_guard go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#postgres-connections
       - name: Read the connections each stack's Postgres must allow
         id: connections
         run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          . ../../.github/scripts/ci-log-guard.sh
+          connections=$(ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$(ci_log_first_line <<<"$connections")', not a positive whole number" >&2; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#binaries-artifact
@@ -231,7 +233,9 @@ jobs:
           job: ${{ inputs.job }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#shard-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
@@ -295,12 +299,9 @@ jobs:
           DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
           LANE: ${{ inputs.lane }}
           SHARD: ${{ matrix.shard }}
-        run: >-
-          bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS
-          --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT --test_env=DISPATCH_E2E_FILE_STORE_BUCKET
-          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
-          --test_env=LC_ALL --test_env=LANG
-          "//packages/dispatch:e2e_${LANE//-/_}_shard_${SHARD}"
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG "//packages/dispatch:e2e_${LANE//-/_}_shard_${SHARD}"
       # why: .github/ci-notes/dispatch-browser.md#shard-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -461,7 +462,9 @@ jobs:
           job: ${{ inputs.job }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
@@ -486,10 +489,9 @@ jobs:
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           PROJECT: ${{ matrix.project }}
-        run: >-
-          bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-          "//packages/dispatch:e2e_${PROJECT//-/_}"
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG "//packages/dispatch:e2e_${PROJECT//-/_}"
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -610,24 +612,31 @@ jobs:
           echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
         working-directory: packages/dispatch
       - name: Build the Dispatch server
-        # why: .github/ci-notes/dispatch-browser.md#multiprocess-server
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-builds-the-dispatch-server-itself
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
         timeout-minutes: 4
-        run: bunx playwright install chromium
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the multiprocess stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
       - name: Read the connections the multiprocess stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
         run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          . ../../.github/scripts/ci-log-guard.sh
+          connections=$(ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$(ci_log_first_line <<<"$connections")', not a positive whole number" >&2; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -637,7 +646,9 @@ jobs:
           job: ${{ inputs.job }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         if: inputs.ci-ok-changes != ''
@@ -664,12 +675,9 @@ jobs:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
-        run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
-          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_PG_STALL_DIR
-          --test_env=DISPATCH_E2E_RETENTION_BUILD --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG
-          //packages/dispatch:e2e_multiprocess
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_PG_STALL_DIR --test_env=DISPATCH_E2E_RETENTION_BUILD --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -742,24 +750,31 @@ jobs:
           fi
           mv "$from" packages/dispatch/web/dist
       - name: Build the Dispatch server for the embedder lane
-        # why: .github/ci-notes/dispatch-browser.md#embedder-server
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        # why: .github/ci-notes/dispatch-browser.md#why-the-embedder-jobs-server-build-carries-the-lane-in-its-name
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
         timeout-minutes: 4
-        run: bunx playwright install chromium
+        run: |
+          . ../../.github/scripts/ci-log-guard.sh
+          ci_log_guard bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the embedder stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
       - name: Read the connections the embedder stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
         run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          . ../../.github/scripts/ci-log-guard.sh
+          connections=$(ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$(ci_log_first_line <<<"$connections")', not a positive whole number" >&2; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -769,7 +784,9 @@ jobs:
           job: ${{ inputs.job }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
         if: inputs.ci-ok-changes != ''
@@ -791,10 +808,9 @@ jobs:
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
-        run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
-          --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
       # why: .github/ci-notes/dispatch-browser.md#embedder
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -858,23 +874,30 @@ jobs:
           mv "$from" packages/dispatch/web/dist
       - name: Build the Dispatch server for the ask-card lane
         # why: .github/ci-notes/dispatch-browser.md#ask-card-server
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
         timeout-minutes: 4
-        run: bunx playwright install chromium
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the ask-card stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
       - name: Read the connections the ask-card stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
         run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          connections=$(ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$(ci_log_first_line <<<"$connections")', not a positive whole number" >&2; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       - name: Browser-test the ask card against the stand-in model
@@ -953,17 +976,22 @@ jobs:
           mv "$from" packages/dispatch/web/dist
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
-        # why: .github/ci-notes/dispatch-browser.md#visual-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+        # why: .github/ci-notes/dispatch-browser.md#why-the-visual-job-pulls-the-pinned-playwright-copy-first
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#visual-postgres
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
       # why: .github/ci-notes/dispatch-browser.md#postgres-connections
       - name: Read the connections the visual stack's Postgres must allow
         id: connections
         run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          . ../../.github/scripts/ci-log-guard.sh
+          connections=$(ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$(ci_log_first_line <<<"$connections")', not a positive whole number" >&2; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -973,7 +1001,9 @@ jobs:
           job: ${{ inputs.job }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
         if: inputs.ci-ok-changes != ''
@@ -993,10 +1023,9 @@ jobs:
         timeout-minutes: 4
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
-        run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS
-          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
-          //packages/dispatch:e2e_visual
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_visual
       # why: .github/ci-notes/dispatch-browser.md#visual-uploads
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

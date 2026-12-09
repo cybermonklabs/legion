@@ -111,6 +111,7 @@ jobs:
       - name: Determine next version
         id: version
         run: |
+          . .github/scripts/ci-log-guard.sh
           # The paths a version is cut from, as the build defines them: every directory of the
           # workspace's own modules (the main modules of the root go.work) that the plugin or the
           # command compiles in (every command under ./cmd/), for each target
@@ -138,13 +139,13 @@ jobs:
           targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)
           [ -n "$targets" ] || { echo "::error::.github/envoy-infra-targets.json lists no envoy-infra target"; exit 1; }
           for target in $targets; do
-            dirs=$(CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go -C "$infra" list -deps \
+            dirs=$(CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" ci_log_guard_stderr go -C "$infra" list -deps \
               -f '{{with .Module}}{{if .Main}}{{$.Dir}}{{end}}{{end}}' ./cmd/...)
             while IFS= read -r dir; do
               [ -z "$dir" ] || add "$dir/"
             done <<< "$dirs"
           done
-          gomods=$(go -C "$infra" list -m -f '{{.GoMod}}')
+          gomods=$(ci_log_guard_stderr go -C "$infra" list -m -f '{{.GoMod}}')
           while IFS= read -r gomod; do
             add "$gomod"
             [ ! -f "${gomod%.mod}.sum" ] || add "${gomod%.mod}.sum"
@@ -176,10 +177,14 @@ jobs:
       # start no container, so this job needs no Docker.
       - name: Vet envoy-infra, its live-test tags included
         if: steps.version.outputs.skip != 'true'
-        run: go -C packages/envoy/infra vet -tags pulumilive,natslive ./...
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard go -C packages/envoy/infra vet -tags pulumilive,natslive ./...
       - name: Unit test envoy-infra
         if: steps.version.outputs.skip != 'true'
-        run: go -C packages/envoy/infra test ./...
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard go -C packages/envoy/infra test ./...
       # The address the plugin's schema names as its download URL, derived from the repository
       # this run is in (.github/scripts/repo-paths.sh plugin_download_url), so a renamed or
       # transferred repository releases a plugin that points at its own releases instead of a
@@ -218,27 +223,28 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          . .github/scripts/ci-log-guard.sh
           mkdir -p out assets
           for target in $(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json); do
             os=${target%/*}
             arch=${target#*/}
             dir="out/$os-$arch"
             mkdir -p "$dir"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go -C packages/envoy/infra build -trimpath -buildvcs=false \
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" ci_log_guard go -C packages/envoy/infra build -trimpath -buildvcs=false \
               -ldflags "-X main.version=$VERSION -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$PLUGIN_DOWNLOAD_URL'" \
               -o "$GITHUB_WORKSPACE/$dir/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra
             (cd packages/envoy/infra && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-              ../../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/$dir/THIRD_PARTY_NOTICES" \
+              ci_log_guard ../../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/$dir/THIRD_PARTY_NOTICES" \
               ./cmd/pulumi-resource-envoy-infra)
             tar czf "assets/pulumi-resource-envoy-infra-v$VERSION-$os-$arch.tar.gz" -C "$dir" \
               pulumi-resource-envoy-infra THIRD_PARTY_NOTICES
             cli="envoy-infra-$os-$arch"
             mkdir -p "out/$cli"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go -C packages/envoy/infra build -trimpath -buildvcs=false \
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" ci_log_guard go -C packages/envoy/infra build -trimpath -buildvcs=false \
               -ldflags "-X main.version=$VERSION" \
               -o "$GITHUB_WORKSPACE/out/$cli/envoy-infra" ./cmd/envoy-infra
             (cd packages/envoy/infra && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-              ../../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$cli/THIRD_PARTY_NOTICES" \
+              ci_log_guard ../../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$cli/THIRD_PARTY_NOTICES" \
               ./cmd/envoy-infra)
             tar czf "assets/$cli.tar.gz" -C out "$cli/envoy-infra" "$cli/THIRD_PARTY_NOTICES"
           done

@@ -130,7 +130,9 @@ jobs:
       # module the workspace's graph names into the GOMODCACHE that setup-bazel exported, which
       # .bazelrc passes to the tests (`test:ci --test_env=GOMODCACHE`).
       - name: Download the Go workspace's modules for legion-carry's offline build
-        run: go mod download
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          ci_log_guard go mod download
         working-directory: tools
       # legion-carry's adapter and carry tests (//tools/moves/...) run jj checkouts, and on GitHub
       # Actions fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`),

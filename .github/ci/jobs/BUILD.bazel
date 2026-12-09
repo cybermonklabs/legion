@@ -36,6 +36,7 @@ filegroup(
     name = "action_architecture_check",
     srcs = [
         "//.github/actions/architecture-check:all_files",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:build-envoy-command.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
@@ -46,6 +47,7 @@ filegroup(
     name = "action_bazel_test",
     srcs = [
         "//.github/actions/bazel-test:all_files",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:ci_router_outputs.py",
@@ -58,6 +60,7 @@ filegroup(
     name = "action_ci_ok_report",
     srcs = [
         "//.github/actions/ci-ok-report:all_files",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:ci-ok.jq",
         "//.github/scripts:ci-ok.sh",
         "//.github/scripts:ci-ok-classes.jq",
@@ -243,6 +246,7 @@ filegroup(
     name = "action_spec_check",
     srcs = [
         "//.github/actions/spec-check:all_files",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:build-envoy-command.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
@@ -396,6 +400,7 @@ filegroup(
     name = "release_push",
     srcs = [
         "//:.github/changelog-packages",
+        "//.github/scripts:ci-log-guard.sh",
         "//:.github/go-release-targets.json",
         "//:.github/private-names.toml",
         "//:.github/workflows/private-names.yaml",

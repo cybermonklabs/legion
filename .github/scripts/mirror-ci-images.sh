@@ -66,6 +66,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 if ! command -v crane >/dev/null 2>&1; then
   echo "::error file=.github/scripts/mirror-ci-images.sh::crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first." >&2
@@ -130,7 +132,9 @@ fi
 # image_go <reference>: the GOLANG_VERSION of that image's config, which library/golang's own
 # build writes there. Prints nothing where the config carries no such entry.
 image_go() {
-  crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
+  local config
+  config=$(ci_log_guard_stderr crane config --platform linux/amd64 "$1") || return
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json
 import sys
 
@@ -138,16 +142,17 @@ for entry in (json.load(sys.stdin).get("config") or {}).get("Env") or []:
     name, separator, value = entry.partition("=")
     if separator and name == "GOLANG_VERSION":
         print(value)
-'
+' <<<"$config"
 }
 
 check_go() {
   local reference=$1 claimed_go=$2 upstream=$3 carried_go carries
   carried_go=$(image_go "$reference")
   if [ "$carried_go" != "$claimed_go" ]; then
+    ci_log_guard printf '%s\n' "$carried_go"
     carries="Go $carried_go"
     [ -n "$carried_go" ] || carries="no GOLANG_VERSION, which every library/golang image declares"
-    echo "::error file=.github/ci-images.yaml::$reference carries $carries, and this row's upstream tag names Go $claimed_go. The row's label and its bytes disagree, and every other gate reads the label: it is the row's upstream text that says which Go this image is. That read named $reference, which holds this row's digest. Write the digest $upstream names now, or label this row with the version its digest carries." >&2
+    echo "::error file=.github/ci-images.yaml::$reference carries $(ci_log_first_line <<<"$carries"), and this row's upstream tag names Go $claimed_go. The row's label and its bytes disagree, and every other gate reads the label: it is the row's upstream text that says which Go this image is. That read named $reference, which holds this row's digest. Write the digest $upstream names now, or label this row with the version its digest carries." >&2
     exit 1
   fi
   echo "go     $reference carries Go $carried_go, the version its upstream tag names"
@@ -184,10 +189,11 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
     check_go "$source" "$claimed_go" "${source%@*}"
   fi
   echo "copy   $source -> $registry:$tag"
-  crane copy "$source" "$registry:$tag"
-  have=$(crane digest "$registry:$tag")
+  ci_log_guard crane copy "$source" "$registry:$tag"
+  have=$(ci_log_guard_stderr crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
-    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
+    ci_log_guard printf '%s\n' "$have"
+    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $(ci_log_first_line <<<"$have"), and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
     exit 1
   fi
   echo "copied $registry:$tag $digest"

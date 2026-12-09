@@ -25,11 +25,9 @@ kilobytes, so it runs whatever ci.yaml weighs, and it reports the reason in word
 It is not a required check and nothing adds it to a ruleset: it reports, and a person reads the
 failure and acts on it. The verdict main requires is still `ci-ok`.
 
-A pull request touching .github/workflows runs it, draft or not. The trigger names no `types:`,
-so it is GitHub's default of `opened, synchronize, reopened`, which a draft's own pushes arrive
-as; and no job or step here reads `github.event.pull_request.draft`, because a draft is exactly
-where an oversized ci.yaml is written, and a draft whose CI has otherwise gone quiet is the head
-this check has to speak on.
+A pull request touching the workflows, composite actions, guard TSVs, shell readers or any shell script runs it, draft or not.
+The trigger names no `types:`, so GitHub's default `opened, synchronize, reopened` includes a draft's pushes.
+No step excludes a draft: it must report while an oversized ci.yaml is being written.
 
 No `merge_group` trigger. .github/scripts/ci_workflow_rules.py's
 check_one_merge_group_workflow holds ci.yaml to be the only workflow of this repository that
@@ -58,5 +56,26 @@ A pull request's merge ref is this run's checkout, so a pull request that change
 check is measured by its own copy of it, as `.github/workflows/ci.yaml#ci-filters` job is. The script
 reports every fault of every file in one run; its header says what each fault is.
 
-The checker also reads Bazel's selector and cache-matrix helpers and the program checks in `.dispatch/spec`.
-Its sparse checkout includes `.github`, `bazel` and `.dispatch` so those inputs are present.
+## What the sparse checkout holds
+
+The non-cone patterns `/.github/`, `/bazel/`, `/.dispatch/` and `*.sh` keep main's workflow-rule inputs and shell scripts at every depth.
+The log-guard checker follows scripts outside .github that a workflow or composite action runs.
+The checkout keeps no credential.
+
+## What the network-command check reads
+
+The second check is "Check every network command a step runs is guarded or allowed with its reason".
+It reads every workflow and composite action, the shell scripts they reach, shell_commands.py, shell_pairs.py, workflow_paths.py and the two guard TSVs.
+ci-filters runs the same checker through `//.github/scripts:check_log_guard`.
+The native test job queues the kept library harness; `//.github/scripts:ci_log_guard_test` declares its inputs for the Bazel inventory.
+
+An allow row is tab-separated: file, job, step, exact command/routing identity, reason.
+Scripts use `-` for job and step; a composite action uses `-` for job.
+The command field is exactly what `check-log-guard.sh list` writes, including argv, captures, pipelines and ordered redirections.
+A quiet read's row cannot allow a publish or the same words sent to a different destination.
+An unread row is file, unresolved script word, reason.
+Missing, duplicate, empty-reason and stale rows fail.
+
+The guarantee is local to a helper call and its immediate consumer.
+Later printing of retained data, downstream diagnostics, unresolved dynamic bindings, inherited tracing, cross-file shadowing and unread non-.sh programs require the separate audit in docs/research/ci-log-guard-audit.md.
+The job has a 10-minute limit.

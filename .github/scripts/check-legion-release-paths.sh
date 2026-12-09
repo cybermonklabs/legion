@@ -64,6 +64,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 # Every listing goes to python in a file, not in a variable of its environment: the legion binary
 # links hundreds of packages, and their module-cache paths overran one variable's limit (128 KiB,
@@ -74,7 +76,7 @@ release=.github/workflows/release.yaml
 
 if ! .github/scripts/release-push.sh legion-targets >"$work/targets" 2>"$work/errors"; then
   echo "::error file=.github/go-release-targets.json::could not read the legion targets of .github/go-release-targets.json (release-push.sh legion-targets), so the packages the legion binary links are unknown:" >&2
-  cat "$work/errors" >&2
+  ci_log_guard cat "$work/errors"
   exit 1
 fi
 mapfile -t targets <"$work/targets"
@@ -94,17 +96,17 @@ format+='{{"\n"}}{{end}}'
 for target in "${targets[@]}"; do
   if ! .github/scripts/release-build-legion.sh list "$target" -deps -f "$format" </dev/null >>"$work/listed" 2>"$work/errors"; then
     echo "::error file=packages/daemon/cmd/legion::go list -deps ./cmd/legion failed in packages/daemon, so the packages the legion binary links are unknown (target $target):" >&2
-    cat "$work/errors" >&2
+    ci_log_guard cat "$work/errors"
     exit 1
   fi
   if ! .github/scripts/release-build-legion.sh modules "$target" </dev/null >>"$work/modules" 2>"$work/errors"; then
     echo "::error file=packages/daemon/go.mod::go list -m failed in packages/daemon, so the modules the legion build selects versions with are unknown (target $target):" >&2
-    cat "$work/errors" >&2
+    ci_log_guard cat "$work/errors"
     exit 1
   fi
   if ! .github/scripts/release-build-legion.sh env "$target" GOWORK </dev/null >>"$work/gowork" 2>"$work/errors"; then
     echo "::error file=packages/daemon/go.mod::go env GOWORK failed in packages/daemon, so the go.work the legion build reads is unknown (target $target):" >&2
-    cat "$work/errors" >&2
+    ci_log_guard cat "$work/errors"
     exit 1
   fi
 done
@@ -190,7 +192,7 @@ fi
 # shellcheck disable=SC2086 # $arguments is the argument list, split and expanded on purpose
 if ! .github/scripts/release-push.sh version-paths legion-v $arguments >"$work/paths" 2>"$work/errors"; then
   echo "::error file=$release::release-push.sh refused $release's LEGION_VERSION_ARGS, as the release's version step would, so the paths whose change releases the Go legion are unknown:" >&2
-  cat "$work/errors" >&2
+  ci_log_guard cat "$work/errors"
   exit 1
 fi
 mapfile -d '' -t paths <"$work/paths"
@@ -200,7 +202,7 @@ mapfile -d '' -t paths <"$work/paths"
 if ! git ls-files -z -- "${paths[@]}" >"$work/covered" 2>"$work/errors" ||
   ! git ls-files -z >"$work/tracked" 2>>"$work/errors"; then
   echo "::error::git ls-files failed at the repository's root, so the files LEGION_VERSION_ARGS covers are unknown:" >&2
-  cat "$work/errors" >&2
+  ci_log_guard cat "$work/errors"
   exit 1
 fi
 

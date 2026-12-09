@@ -28,19 +28,21 @@ runs:
         CONSTS: ${{ inputs.consts }}
         IMAGES: ${{ inputs.images }}
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         images=()
         while read -r file name; do
           [ -n "$file" ] || continue
           image=$(sed -n "s/^const $name = \"\(.*\)\"\$/\1/p" "$file")
-          [ -n "$image" ] || { echo "::error::no const $name in $file"; exit 1; }
+          [ -n "$image" ] || { echo "::error::no const $name in $file" >&2; exit 1; }
           images+=("$image")
         done <<<"$CONSTS"
         while read -r image; do
           [ -z "$image" ] || images+=("$image")
         done <<<"$IMAGES"
-        [ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull"; exit 1; }
+        [ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull" >&2; exit 1; }
         pull_stderr=$(mktemp)
-        trap 'rm -f -- "$pull_stderr"' EXIT
+        pull_stdout=$(mktemp)
+        trap 'rm -f -- "$pull_stderr" "$pull_stdout"' EXIT
         # Match Docker's answer at the start of a line or after ": ".
         # HTTP statuses can follow other words. References and URLs do not contain spaces.
         permanent_error='((^|:[[:blank:]]+)[[:blank:]]*'
@@ -51,7 +53,8 @@ runs:
         for image in "${images[@]}"; do
           for attempt in 1 2; do
             status=0
-            docker pull "$image" 2>"$pull_stderr" || status=$?
+            docker pull "$image" >"$pull_stdout" 2>"$pull_stderr" || status=$?
+            [ ! -s "$pull_stdout" ] || ci_log_guard cat "$pull_stdout"
             if [[ -s "$pull_stderr" ]]; then
               # Keep registry text visible without letting the runner interpret it as a command.
               sed -e 's/\r/\\r/g' -e 's/##\[/#\\x23[/g' -e 's/^/docker pull: /' "$pull_stderr" >&2
@@ -60,10 +63,10 @@ runs:
               break
             fi
             if (( attempt == 1 )) && ! grep -Eiq "$permanent_error" "$pull_stderr"; then
-              printf '%s\n' '::warning::Docker pull failed. Retrying the same image once.'
+              printf '%s\n' '::warning::Docker pull failed. Retrying the same image once.' >&2
               continue
             fi
-            printf '::error::Docker pull failed on attempt %d (exit code %d).\n' "$attempt" "$status"
+            printf '::error::Docker pull failed on attempt %d (exit code %d).\n' "$attempt" "$status" >&2
             exit "$status"
           done
         done

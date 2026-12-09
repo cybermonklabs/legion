@@ -83,6 +83,8 @@ done
 run="^($(IFS='|'; echo "$*"))\$"
 
 cd "$(dirname "$0")/.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. ../../.github/scripts/ci-log-guard.sh
 registry="${BACKEND_COUNT_REGISTRY:-internal/cipher/secretstore/backends}"
 stores=()
 for file in "$registry"/*.go; do
@@ -118,18 +120,18 @@ else
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/backend-count-XXXXXX")")
   fi
   pipeline_status=(0 0)
-  go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run "$run" ${GO_TEST_SKIP:+-skip "$GO_TEST_SKIP"} "${packages[@]}" 2>"$work/stderr" |
+  ci_log_guard_stderr go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run "$run" ${GO_TEST_SKIP:+-skip "$GO_TEST_SKIP"} "${packages[@]}" 2>"$work/stderr" | \
     tee "${artifacts[@]}" >"$events" || pipeline_status=("${PIPESTATUS[@]}")
   go_test_exit=${pipeline_status[0]}
   if [ "${pipeline_status[1]}" -ne 0 ]; then
     echo "backend-count.sh: tee could not write the test events" >&2
     echo "go_test_exit=$go_test_exit"
-    cat "$work/stderr" >&2
+    ci_log_guard cat "$work/stderr"
     exit 1
   fi
   if [ ! -s "$events" ]; then
     echo "backend-count.sh: go test wrote no events (exit $go_test_exit), so nothing was counted:" >&2
-    cat "$work/stderr" >&2
+    ci_log_guard cat "$work/stderr"
     exit 1
   fi
 fi
@@ -149,12 +151,12 @@ if [ -n "$go_test_exit" ]; then
   echo "go_test_exit=$go_test_exit"
   if [ "$go_test_exit" -ne 0 ]; then
     status=1
-    [ -z "$failed_lines" ] || printf '%s\n' "$failed_lines" >&2
-    jq -rsj '[.[] | select(.Action == "fail" and .Test != null) | .Test] as $failed | .[] | select(.Action == "output" and .Test != null) | select(.Test as $t | any($failed[]; . == $t)) | .Output' "$events" >&2
-    cat "$work/stderr" >&2
+    [ -z "$failed_lines" ] || ci_log_guard printf '%s\n' "$failed_lines"
+    ci_log_guard jq -rsj '[.[] | select(.Action == "fail" and .Test != null) | .Test] as $failed | .[] | select(.Action == "output" and .Test != null) | select(.Test as $t | any($failed[]; . == $t)) | .Output' "$events"
+    ci_log_guard cat "$work/stderr"
   fi
 elif [ -n "$failed_lines" ]; then
   status=1
-  printf '%s\n' "$failed_lines" >&2
+  ci_log_guard printf '%s\n' "$failed_lines"
 fi
 exit "$status"

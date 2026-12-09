@@ -124,6 +124,7 @@ runs:
         DOWNLOAD: ${{ steps.download.outcome }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         case "$COMMAND" in
           test | build) ;;
           *) echo "::error::bazel-test: command is $COMMAND, and a unit is run with test or build" >&2; exit 1 ;;
@@ -204,7 +205,7 @@ runs:
           mkdir -p "$cpu"
           extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
         fi
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
+        ci_log_guard bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
           --build_event_json_file="$out/bep.json" \
           --target_pattern_file="$out/targets.txt"
 
@@ -242,6 +243,7 @@ runs:
         LEG: ${{ inputs.leg }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         [ -f "$OUT/bep.json" ] || exit 0
         grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
         events="$RUNNER_TEMP/go-test-events"
@@ -267,7 +269,7 @@ runs:
               echo "::error::bazel-test: converting $label/test.log requires go on PATH. Run actions/setup-go before bazel-test." >&2
               exit 1
             fi
-            go tool test2json -p "$path${package#"$module"}" < "$log" > "$events/bazel-$UNIT-$LEG-${package//\//-}-$name.jsonl"
+            ci_log_guard_stderr go tool test2json -p "$path${package#"$module"}" < "$log" > "$events/bazel-$UNIT-$LEG-${package//\//-}-$name.jsonl"
           done
 
     # include-hidden-files: a target of a package under .github keeps its test.log under

@@ -100,12 +100,11 @@
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL  as Actions sets them: the repository read and fetched.
 #   RUNNER_TEMP        where the fetch's repository is made.
 #
-# Every ::error:: line goes to stderr, every other line to stdout. A pull request's title is
+# Every ::error:: and retained merge-group log goes to stderr; ordinary status lines go to stdout. A pull request's title is
 # written in an ::error:: line alone, escaped, and every other line names a pull request by its
 # number, so no title can start a line of the log.
 #
 # Run from anywhere: .github/scripts/priority-conflicts.sh
-# Its tests are in priority-conflicts.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
 # sort compares the NUL-separated path lists byte for byte.
@@ -247,7 +246,7 @@ for candidate in "${candidates[@]}"; do
   heads+=("${candidate#* }")
 done
 started=$SECONDS
-if ! gh_read git -C "$repo" fetch --quiet --no-tags --filter=blob:none origin "${heads[@]}"; then
+if ! gh_read git -C "$repo" fetch --quiet --no-tags --filter=blob:none origin "${heads[@]}" >&2; then
   fail "git could not fetch the commit of $change and the heads of the priority pull requests it is checked against from $server/$repository.git, $unread"
 fi
 echo "Fetched the commit of $change and ${#candidates[@]} priority head(s), with their history and no file contents, in $((SECONDS - started)) s."
@@ -271,7 +270,7 @@ else
     cat "$work/entries.log" >&2
     fail "merge-group-entries.sh could not tell which pull requests $change lands (its lines are above), $unread"
   fi
-  cat "$work/entries.log"
+  cat "$work/entries.log" >&2
   # Each commit of the range and the pull request it squashes, as `<sha> <number>`, oldest first.
   mapfile -t entries <<<"$range"
   own=()

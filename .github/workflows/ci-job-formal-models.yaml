@@ -55,7 +55,9 @@ jobs:
           token: ''
           cache: false
       - name: Build the models command for selection
-        run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
       - name: Validate the model manifest
         run: '"$RUNNER_TEMP/models" validate'
       - name: Run the fixture simulation as in a pod
@@ -165,7 +167,9 @@ jobs:
       - if: matrix.model.bun
         uses: ./.github/actions/setup-bun
       - name: Build the models command
-        run: go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
       - name: Locate the Go fuzz cache
         if: matrix.model.fuzz
         id: fuzz-cache

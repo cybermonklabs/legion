@@ -25,6 +25,8 @@ set -euo pipefail
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
 repo=$(git -C "$gen" rev-parse --show-toplevel)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$repo/.github/scripts/ci-log-guard.sh"
 base="" head="" out="" rendering_reported=0
 corpora=()
 while [ $# -gt 0 ]; do
@@ -72,7 +74,7 @@ build() { # <name> <rev or empty for the working tree> <"drop-judgment" to build
     cp "$pmdoc/differential_test.go" "$tree/"
     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
   fi
-  (cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)
+  (cd "$tree" && GOWORK=off ci_log_guard go test -c -o "$out/$1.test" .)
 }
 build base "$base" drop-judgment
 build head "$head"

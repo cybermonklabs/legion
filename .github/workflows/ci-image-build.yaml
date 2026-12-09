@@ -114,11 +114,21 @@ jobs:
           SOURCE: ${{ steps.row.outputs.source }}
           SOURCE_LABEL: ${{ steps.row.outputs.label }}
         run: |
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           publish=true
           why="no built row yet; publish a digest for the next push to record"
           # Read the amd64 child when the row points to an index.
           if [ -n "$ROW_DIGEST" ]; then
-            carried=$(crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r --arg label "$SOURCE_LABEL" '.config.Labels[$label] // ""' || true)
+            carried=$(ci_log_guard_stderr crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r --arg label "$SOURCE_LABEL" '.config.Labels[$label] // ""' || true)
             if [ "$carried" = "$SOURCE" ]; then
               publish=false
               why="$REGISTRY@$ROW_DIGEST already carries this recipe ($SOURCE)"
@@ -302,6 +312,16 @@ jobs:
           PLATFORMS: ${{ needs.prepare.outputs.platforms }}
           IMAGE_KEY: ${{ needs.prepare.outputs.image-key }}
         run: |
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           digest=$ROW_DIGEST
           if [ "$PUBLISH" = true ]; then
             platforms=$(jq -r '.[]' <<< "$PLATFORMS")
@@ -324,7 +344,7 @@ jobs:
             if [ "${#sources[@]}" -gt 1 ]; then
               # The staging tag can move. Read the index digest from this push's metadata.
               metadata="$RUNNER_TEMP/index-metadata.json"
-              docker buildx imagetools create --metadata-file "$metadata" \
+              ci_log_guard docker buildx imagetools create --metadata-file "$metadata" \
                 --tag "$REGISTRY:$IMAGE_KEY-index" "${sources[@]}"
               digest=$(jq -r '."containerimage.descriptor".digest' "$metadata")
             fi
@@ -340,7 +360,7 @@ jobs:
           print(row_tag(BUILT, os.environ["DOCKERFILE"], os.environ["DIGEST"]))
           ')
           if [ "$PUBLISH" = true ]; then
-            crane tag "$ref" "$tag"
+            ci_log_guard crane tag "$ref" "$tag"
           fi
           printf 'digest=%s\nref=%s\n' "$digest" "$ref" >> "$GITHUB_OUTPUT"
           printf '%s\nref: %s\ntag: %s:%s\n' "$digest" "$ref" "$REGISTRY" "$tag"

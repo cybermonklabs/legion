@@ -563,3 +563,50 @@ the job unless the tag names exactly the digest the release note and the attesta
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
 a whole-run rerun of this image needs, and says there why the write is a replace.
+
+## Why the packed tarball's repository URL is checked in the build jobs
+
+Each check reads repository.url from the tarball publish will hand npm, not the working tree.
+npm provenance requires that URL to name the publishing repository, case for case.
+The build writes the run's repository into its disposable tree and checks the packed result before the credentialed job sees it.
+The publish job never repacks it.
+
+## Why pi_legion_build writes the contract number
+
+The committed manifest declares no contract number.
+The pack writes this tree's number from scripts/daemon-contract.sh, and prepack inlines that manifest with its release version.
+
+## Where publish keeps its downloads
+
+Each artifact goes under the runner's temporary directory, outside the checkout.
+No package's reset removes it and no git command sees it.
+
+## The inline stop-commands block
+
+The four npm publish steps and the worker image's version-tag step define the guard inline.
+These inline npm publish and version-tag steps hold credentials and source no branch script for logging; release-push.sh still sources the repository library.
+Each copy is the template checked by check-log-guard.sh and executed by ci-log-guard.test.sh.
+Its open marker starts with a newline, so an unterminated stderr line cannot swallow it.
+Markers and guarded text share stderr, in order; the step's own annotations stay outside each block on stderr.
+
+The npm existence reads discard both streams.
+codex-envoy's first npm view instead retains both streams in read_name and prints a failed read only through the inline guard.
+The worker image's inspect retains stdout and guards stderr, then requires a sha256 digest before quoting the value in an annotation.
+The library and checker prove each helper call and its immediate consumer, not arbitrary later printing.
+The later-use audit and limits are in docs/research/ci-log-guard-audit.md.
+
+## Why pi-envoy points extensions at the packed bundle
+
+The committed manifest keeps extensions/envoy.ts so development checkouts load the source without a build.
+The published manifest points its extension entry points at the self-contained dist bundle.
+scripts/pi-plugin-prepack.sh refuses to pack any other omp.extensions.
+Nothing restores the manifest: this job's tree is discarded, and no job commits a version.
+The committed manifest therefore keeps whatever it last held.
+
+
+## What the release trigger reads
+
+tools is the one module go.work uses outside the other paths here (packages/envoy/** holds packages/envoy/infra).
+Its go.mod and go.sum take part in the versions legion builds with.
+The trigger includes the notices each artifact ships: the bundles', the Go binaries' and the worker image's, and the Go archives' target list.
+The daemon API contract's two scripts supply legion_build's stamp and pi_legion_build's number; the worker image reads both.

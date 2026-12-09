@@ -11,9 +11,9 @@
 #
 # It drives the `weed server` on this machine's default ports (master 127.0.0.1:9333, filer
 # 127.0.0.1:8888) with `weed shell` and `wget`, which both images carry (busybox's in the
-# SeaweedFS image), and reads that server's log from the file named. It stays POSIX: the
-# SeaweedFS image's sh is busybox's, and the shard job runs its steps with `sh -e`. On a failure
-# it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
+# SeaweedFS image), and reads that server's log from the file named. It runs with the
+# SeaweedFS image's busybox sh and the shard job's sh -e, including their local-variable extension.
+# On a failure it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
 # and exits 1.
 #
 # WHY. SeaweedFS keeps a bucket's objects in a collection of the bucket's own name and makes that
@@ -37,6 +37,19 @@
 # both images; whoever moves that row reads them again.
 set -eu
 
+# This file also runs alone inside the SeaweedFS image, without a repository checkout.
+# Keep the verified inline template here so failure logs stay text in both callers.
+# shellcheck disable=SC3043 # dash and busybox sh support the template's local variables.
+ci_log_guard_stderr() {
+  local t s=0
+  t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  [ "${#t}" -eq 32 ] || return 1
+  printf '\n::stop-commands::%s\n' "$t" >&2
+  "$@" || s=$?
+  printf '\n::%s::\n' "$t" >&2
+  return "$s"
+}
+
 usage() {
   echo "::error::usage: one-collection.sh prepare|check <collection> <server log>; it was given: $*" >&2
   exit 1
@@ -49,14 +62,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 fail() {
-  echo "::error::$1"
+  echo "::error::$1" >&2
   shift
   for file in "$@"; do
-    echo "--- $(basename "$file")"
-    cat "$file"
+    echo "--- $(basename "$file")" >&2
+    ci_log_guard_stderr cat "$file" >&2
   done
-  echo "--- the last 200 lines of $log"
-  tail -n 200 -- "$log" 2>/dev/null || echo "(no log at $log)"
+  echo "--- the last 200 lines of $log" >&2
+  ci_log_guard_stderr sh -c 'tail -n 200 -- "$1" 2>/dev/null' _ "$log" >&2 || echo "(no log at $log)" >&2
   exit 1
 }
 

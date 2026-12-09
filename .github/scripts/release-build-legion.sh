@@ -65,12 +65,14 @@ release_ldflags() {
 }
 
 go_build() {
-  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
+  for_target "$1" ci_log_guard go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
 }
 
 build() {
   local list target dir flags
   local -a each
+  # shellcheck source=.github/scripts/ci-log-guard.sh
+  . "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
   # The stamp, here and not at the top: the modes, which lint runs, have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
@@ -82,7 +84,7 @@ build() {
     mkdir -p "out/$dir"
     go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
     (cd packages/daemon && for_target "$target" \
-      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
+      ci_log_guard ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
     tar czf "assets/$dir.tar.gz" -C out "$dir"
   done
 }
@@ -111,6 +113,8 @@ case $1 in
     else
       [ $# -eq 0 ] || refuse "link takes a target alone"
       flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
+      # shellcheck source=.github/scripts/ci-log-guard.sh
+      . "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
       go_build "$target" "$flags" /dev/null
     fi
     ;;

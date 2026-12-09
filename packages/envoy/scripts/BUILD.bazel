@@ -20,7 +20,7 @@ filegroup(
             "BUILD.bazel",
             "*.test.sh",
         ],
-    ),
+    ) + ["//.github/scripts:ci-log-guard.sh"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the required-input and result test

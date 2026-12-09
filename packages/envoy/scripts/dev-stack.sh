@@ -168,6 +168,8 @@ refuse_old_bash "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" "$BASH_VERSION"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$ENVOY_DIR/../.." && pwd)"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$REPO_ROOT/.github/scripts/ci-log-guard.sh"
 HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 # psql is given a database URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
@@ -749,7 +751,7 @@ else
   echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
   (
     cd "$ENVOY_DIR"
-    GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
+    GOTOOLCHAIN=go1.27.3 ci_log_guard go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
   )
   for stack_entry in "${STACK_ENTRIES[@]}"; do
     built="${stack_entry#*=}"

@@ -83,14 +83,14 @@ source "$script_dir/gh-read.sh"
 
 for input in GH_TOKEN GITHUB_REPOSITORY HEAD_SHA CHECK_RUN_ID CONCLUSION GITHUB_SERVER_URL GITHUB_RUN_ID; do
   if [ -z "${!input:-}" ]; then
-    echo "::error::ci-ok-reconcile.sh needs $input in its environment"
+    echo "::error::ci-ok-reconcile.sh needs $input in its environment" >&2
     exit 1
   fi
 done
 case $CONCLUSION in
   success | failure | cancelled) ;;
   *)
-    echo "::error::ci-ok-reconcile.sh takes job.status, which is success, failure or cancelled, not '$CONCLUSION'"
+    echo "::error::ci-ok-reconcile.sh takes job.status, which is success, failure or cancelled, not '$CONCLUSION'" >&2
     exit 1
     ;;
 esac
@@ -98,7 +98,7 @@ esac
 if ! runs=$(gh_read gh api --paginate \
   "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
   --jq '.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.external_id // "" | if . == "" then "-" else . end)"'); then
-  echo "::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made, so any ci-ok beside this job's own stands as it was; this job's own conclusion ($CONCLUSION) is this attempt's verdict"
+  echo "::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made, so any ci-ok beside this job's own stands as it was; this job's own conclusion ($CONCLUSION) is this attempt's verdict" >&2
   exit 0
 fi
 
@@ -133,15 +133,15 @@ while read -r id status was marker; do
   case $marker in
     ci-ok-post:* | -) ;;
     *)
-      echo "ci-ok check run $id carries the external_id $marker, which is neither a ci-ok-post: marker nor absent, so it is a job's own ci-ok check run, which the run whose job it is concludes itself"
+      ci_log_guard printf '%s\n' "ci-ok check run $id carries the external_id $marker, which is neither a ci-ok-post: marker nor absent, so it is a job's own ci-ok check run, which the run whose job it is concludes itself"
       continue
       ;;
   esac
-  if gh_read gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$id" --input "$body"; then
+  if gh_read gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$id" --input "$body" >&2; then
     echo "set ci-ok check run $id from $was to $CONCLUSION"
     reconciled=$((reconciled + 1))
   else
-    echo "::warning::GitHub refused the PATCH of ci-ok check run $id at every attempt gh-read.sh made, so it stands at $was while this attempt's verdict is $CONCLUSION"
+    echo "::warning::GitHub refused the PATCH of ci-ok check run $id at every attempt gh-read.sh made, so it stands at $was while this attempt's verdict is $CONCLUSION" >&2
   fi
 done <<<"$runs"
 echo "ci-ok on $HEAD_SHA is $CONCLUSION; $reconciled other check run(s) of that name were set to it"

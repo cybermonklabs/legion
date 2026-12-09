@@ -69,6 +69,8 @@ export LC_ALL=C
 # A relative --report is the caller's path; every go command runs from packages/envoy.
 caller="$PWD"
 cd "$(dirname "$0")/.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. ../../.github/scripts/ci-log-guard.sh
 
 # The broker's packages, its command and the writer hold's client (internal/holdrecord, whose
 # journal tests run on the broker's own routes over its Postgres), less DEFAULT_EXCEPT: every
@@ -167,7 +169,7 @@ unknown() {
   echo "database-skips.sh: $1, so no skip was counted" >&2
   if [ -n "$go_test_exit" ]; then
     echo "go_test_exit=$go_test_exit"
-    [ "$go_test_exit" -eq 0 ] || failures
+    [ "$go_test_exit" -eq 0 ] || ci_log_guard failures
   fi
   exit 1
 }
@@ -276,10 +278,10 @@ fi
 # The default table: the import paths go list prints for DEFAULT_PACKAGES under the run's own
 # flags, less DEFAULT_EXCEPT, which the go list and go test below take as they take a pattern.
 if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
-  go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
+  ci_log_guard_stderr go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${DEFAULT_PACKAGES[*]} failed, so no test ran and no skip was counted:" >&2
-    cat "$work/list" >&2
+    ci_log_guard cat "$work/list"
     exit 1
   }
   # grep -Ev '' would take every line out, since an empty pattern matches all of them, so an
@@ -300,10 +302,10 @@ if [ ${#packages[@]} -eq 0 ]; then
   packages=("${DEFAULT_PACKAGES[@]}")
   runs=("${table[@]}")
 elif [ -n "$count_table" ]; then
-  go list "${race[@]}" "${packages[@]}" >"$work/given" 2>"$work/list" || {
+  ci_log_guard_stderr go list "${race[@]}" "${packages[@]}" >"$work/given" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
-    cat "$work/list" >&2
+    ci_log_guard cat "$work/list"
     exit 1
   }
   mapfile -t given <"$work/given"
@@ -326,10 +328,10 @@ fi
 if [ -n "$none" ]; then
   : >"$work/listed"
 else
-  go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
+  ci_log_guard_stderr go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
-    cat "$work/list" >&2
+    ci_log_guard cat "$work/list"
     exit 1
   }
 fi
@@ -350,7 +352,7 @@ if [ -z "$report" ]; then
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
   fi
   pipeline_status=(0 0)
-  go test -json -count=1 "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |
+  ci_log_guard_stderr go test -json -count=1 "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" | \
     tee "${artifacts[@]}" >"$report" || pipeline_status=("${PIPESTATUS[@]}")
   go_test_exit=${pipeline_status[0]}
   [ "${pipeline_status[1]}" -eq 0 ] || unknown "tee could not write the test events"
@@ -409,6 +411,6 @@ if [ -n "$go_test_exit" ]; then
   [ "$go_test_exit" -eq 0 ] || status=1
 fi
 if [ -s "$work/failed" ] || { [ -n "$go_test_exit" ] && [ "$go_test_exit" -ne 0 ]; }; then
-  failures
+  ci_log_guard failures
 fi
 exit "$status"

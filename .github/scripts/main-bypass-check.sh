@@ -103,9 +103,11 @@
 # Its tests are in main-bypass-check.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 
 fail() {
-  echo "::error::$1" >&2
+  echo "::error::$(ci_log_first_line <<<"$1")" >&2
   exit 1
 }
 
@@ -200,6 +202,6 @@ rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" \
 while IFS=$'\t' read -r kind text; do
   case $kind in
     out) echo "$text" ;;
-    log) echo "$text" >&2 ;;
+    log) ci_log_guard printf '%s\n' "$text" ;;
   esac
 done <<<"$rows"

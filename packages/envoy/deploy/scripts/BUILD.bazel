@@ -17,7 +17,7 @@ filegroup(
             "autodeploy_test.sh",
             "up-dispatch_test.sh",
         ],
-    ),
+    ) + ["//.github/scripts:ci-log-guard.sh"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): autodeploy.sh's rollback and

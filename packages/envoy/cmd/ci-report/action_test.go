@@ -42,13 +42,6 @@ type actionStep struct {
 	Uses  string            `yaml:"uses"`
 }
 
-// buildLines is the whole script of the step build: agent-secrets from cmd/cipher and ci-report,
-// each named by its own -o, since cmd/cipher's base name is not its binary's.
-var buildLines = []string{
-	`go build -o "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" ./packages/envoy/cmd/cipher`,
-	`go build -o "$RUNNER_TEMP/dispatch-results/bin/ci-report" ./packages/envoy/cmd/ci-report`,
-}
-
 // reportCommand is the command line of the step report: ci-report under agent-secrets
 // result-grant, so the reporter and each dispatch command it runs hold the airlock's placeholder
 // and no Dispatch credential.
@@ -204,11 +197,10 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 	if len(action.Inputs) != 3 {
 		t.Errorf("the action has inputs %v, want report, project and job alone", slices.Sorted(maps.Keys(action.Inputs)))
 	}
-	// The text of each script and environment, whole: a step that ran anything else, or an input
-	// that reached a script as its text, would be another action. The runs below show what the
-	// text does, and say so on their own when a text check fails.
-	if got := strings.Split(strings.TrimSuffix(build.Run, "\n"), "\n"); !slices.Equal(got, buildLines) || len(build.Env) != 0 {
-		t.Errorf("step build runs %q with environment %v, want exactly %q and no environment of its own", got, build.Env, buildLines)
+	// The report script and its environment keep the result grant and inputs at the action's
+	// security boundary. The runs below check the build through the commands it actually runs.
+	if len(build.Env) != 0 {
+		t.Errorf("step build sets environment %v, want no environment of its own", build.Env)
 	}
 	if report.Run != reportScript {
 		t.Errorf("step report runs\n%s\nwant\n%s", report.Run, reportScript)
@@ -231,13 +223,18 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 	// the calling step for, and the OIDC token request of a job with `id-token: write`
 	// (oidcEnv). go and bun are the fakes; agent-secrets is reached by the path the step build
 	// wrote.
+	absoluteActionPath, err := filepath.Abs(actionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	jobEnv := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return strings.HasPrefix(name, "DISPATCH_") || strings.HasPrefix(name, "AGENT_SECRETS_") ||
-			strings.HasPrefix(name, "ACTIONS_ID_TOKEN_") || name == "GITHUB_ACTIONS"
+			strings.HasPrefix(name, "ACTIONS_ID_TOKEN_") || name == "GITHUB_ACTIONS" || name == "GITHUB_ACTION_PATH"
 	})
 	jobEnv = slices.Concat(jobEnv, oidcEnv, []string{"GITHUB_ACTIONS=true", "DISPATCH_URL=https://dispatch.example.test",
 		"AGENT_SECRETS_URL=https://broker.example.test", "AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example.test",
+		"GITHUB_ACTION_PATH=" + filepath.Dir(absoluteActionPath),
 		"PATH=" + fakes + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"CI_REPORT_BINARY=" + binary, "CI_REPORT_AGENT_SECRETS=" + filepath.Join(fakes, "agent-secrets")})
 

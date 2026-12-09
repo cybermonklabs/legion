@@ -75,6 +75,8 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$script_dir/ci-log-guard.sh"
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
@@ -94,7 +96,7 @@ deepen_until() {
       status=$?
     fi
     [ "$status" -eq 1 ] || return "$status"
-    "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$@" >&2
+    ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$@"
     depth=$((depth * 4))
   done
 }
@@ -111,7 +113,7 @@ no_shallow_commit_in() {
 }
 
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
-  "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
+  ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha"
   base=$(git rev-parse HEAD^1)
   echo "edited-migrations base: $base, the first parent of $sha, the commit this $event run checked out" >&2
   echo "$base"
@@ -131,7 +133,7 @@ else
   remedy="; name one with -f migration-base=<commit>"
 fi
 if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
-  "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
+  ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE"
   if [ "${1:-}" = --require-ancestor ]; then
     explicit_ancestor_ready() {
       local status
@@ -193,7 +195,7 @@ fi
 # object), not an answer, so the script prints git's message and exits 2 naming the code.
 main=refs/remotes/origin/main
 depth=64
-"$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
+ci_log_guard "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main"
 main_sha=$(git rev-parse "$main")
 # On success, branch_base_ready sets base to the complete merge base.
 branch_base_ready() {

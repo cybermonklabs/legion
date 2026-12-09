@@ -125,6 +125,8 @@ done
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$script_dir/../../../.github/scripts/ci-log-guard.sh"
 envoy_dir="$(cd "${script_dir}/.." && pwd)"
 readonly envoy_dir
 
@@ -228,12 +230,12 @@ mkdir -p "$bin_dir"
 say "building refillrig, and the listener and natsd unless given"
 (
   cd "$envoy_dir"
-  go build -o "$rig" ./internal/testnats/cmd/refillrig
+  ci_log_guard go build -o "$rig" ./internal/testnats/cmd/refillrig
   if [[ -z "$listener_bin" ]]; then
-    go build -o "${bin_dir}/listener" ./cmd/listener
+    ci_log_guard go build -o "${bin_dir}/listener" ./cmd/listener
   fi
   if [[ -z "$natsd_bin" ]]; then
-    go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd
+    ci_log_guard go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd
   fi
 )
 listener_binary="${listener_bin:-${bin_dir}/listener}"

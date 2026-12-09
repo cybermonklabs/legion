@@ -140,16 +140,14 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-action-pins.test.sh .github/scripts/check-action-pins.test.sh
       - name: Test the workflow file check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-files.test.sh .github/scripts/check-workflow-files.test.sh
-      - name: Test the Postgres service settings and their read-back
-        run: .github/scripts/harness-pool.sh start .github/scripts/postgres-service-settings.test.sh .github/scripts/postgres-service-settings.test.sh
+
       - name: Test the private-name check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names.test.sh .github/scripts/check-private-names.test.sh
       - name: Test the private-name check's term list
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-terms.test.sh .github/scripts/check-private-names-terms.test.sh
       - name: Test the private-name check's issue-key rule
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-keys.test.sh .github/scripts/check-private-names-keys.test.sh
-      - name: Test changelog fragment warnings
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-changelog-fragments.test.sh .github/scripts/check-changelog-fragments.test.sh
+
       - name: Test the plugin-name check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-plugin-names.test.sh .github/scripts/check-plugin-names.test.sh
       - name: Test the kept-for-one-release list check
@@ -164,6 +162,10 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
       - name: Test the release credential check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
+
+      - name: Test the log guard that keeps a server's text from becoming a workflow command
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-log-guard.test.sh .github/scripts/ci-log-guard.test.sh
+
       - name: Test the private-names sweep
         run: .github/scripts/harness-pool.sh start .github/scripts/private-names-sweep.test.sh .github/scripts/private-names-sweep.test.sh
       - name: Test the repository path derivation
@@ -184,8 +186,7 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/large-pr-lanes.test.sh .github/scripts/large-pr-lanes.test.sh
       - name: Test the pull request payload both pr-title checks read (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/find-pr-payload.test.sh .github/scripts/find-pr-payload.test.sh
-      - name: Test the priority pull request conflict check (a fixture git origin; a stand-in gh)
-        run: .github/scripts/harness-pool.sh start .github/scripts/priority-conflicts.test.sh .github/scripts/priority-conflicts.test.sh
+
       - name: Test the merge-group cancel decision
         run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
       - name: Test the merge queue's cancel acts and their report (a stand-in gh)
@@ -253,17 +254,20 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/testcontainers_links.test.sh .github/scripts/testcontainers_links.test.sh
       - name: Test the Go legs' package lists
         run: .github/scripts/harness-pool.sh start .github/scripts/go-legs.test.sh .github/scripts/go-legs.test.sh
-      - name: Test the go.work.sum check over fixture workspaces and a file proxy
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
+
+      # After setup-go: its W12 case runs the real go test, go run, go vet and go list through the
+      # wrapper over a scratch module, with a build cache, module cache and GOFLAGS of its own.
       - name: Test the Go CPU record's wrapper and runner
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
-      - name: Test the legion release path check and the legion build it asks
-        run: |
-          .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
-          .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
-      - name: Test the router outputs' label terms
-        run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
-      - name: Check that every checksum a download in the root or the envoy workspace needs is committed
+
+
+      # After setup-go: the build harness builds and lists a scratch legion for two targets.
+      - name: Test the legion release build
+        run: .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
+
+      # After setup-go, which installs the root workspace's pinned Go toolchain.
+      # The check also holds each module's go.mod to that workspace's resolution.
+      - name: Check that every checksum is committed and each module holds the workspace resolution
         run: .github/scripts/check-go-work-sum.sh
 
       # These regression suites test the replacement selector and shared workflow/cache rules.

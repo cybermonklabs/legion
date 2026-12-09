@@ -65,7 +65,9 @@ jobs:
       - if: ${{ steps.writer.outputs.set == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: tools
+          sparse-checkout: |
+            tools
+            .github/scripts
           persist-credentials: false
 
       - if: ${{ steps.writer.outputs.set == 'true' }}
@@ -78,7 +80,9 @@ jobs:
 
       - name: Build bazel-cache from main's checkout
         if: ${{ steps.writer.outputs.set == 'true' }}
-        run: go -C tools build -o "$RUNNER_TEMP/bazel-cache" ./bazelci/cmd/bazel-cache
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard go -C tools build -o "$RUNNER_TEMP/bazel-cache" ./bazelci/cmd/bazel-cache
 
       # why: .github/ci-notes/cache-upload.md#the-uploads-identity-and-its-names
       - id: aws

@@ -105,12 +105,45 @@ jobs:
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: |
+          # why: .github/ci-notes/ci.md#the-inline-stop-commands-guard-of-the-ci-results-workflow
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          # Older checked-out scripts fetch this revision without a guard. Make that fetch
+          # unnecessary before running the script bare, so its own annotations remain active.
+          if [ -n "${WORKFLOW_REPOSITORY:-}" ] && [ -n "${WORKFLOW_SHA:-}" ] &&
+            [ "$(git rev-parse HEAD)" != "$WORKFLOW_SHA" ] &&
+            ! git cat-file -e "$WORKFLOW_SHA^{commit}" 2>/dev/null; then
+            url=${GITHUB_SERVER_URL:-https://github.com}/$WORKFLOW_REPOSITORY
+            depth=()
+            [ "$(git rev-parse --is-shallow-repository)" != true ] || depth=(--depth=1)
+            if ! ci_log_guard_stderr git fetch "${depth[@]}" --quiet --no-tags --no-write-fetch-head "$url" "$WORKFLOW_SHA" >&2; then
+              echo "::error::postgres: git could not fetch the workflow revision $WORKFLOW_REPOSITORY@$WORKFLOW_SHA from $url into the checkout" >&2
+              exit 1
+            fi
+          fi
+          bash .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       # The program checks that name this job, as one JSON array. With none, every later step is
       # skipped: no test and no artifact.
       - id: checks
         run: |
-          go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job go-checks > "$RUNNER_TEMP/checks.json"
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard_stderr go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job go-checks > "$RUNNER_TEMP/checks.json"
           count=$(jq length "$RUNNER_TEMP/checks.json")
           echo "count=$count" >> "$GITHUB_OUTPUT"
           if [ "$count" = 0 ]; then
@@ -125,6 +158,16 @@ jobs:
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
         run: |
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/spec-report"
           : > "$RUNNER_TEMP/spec-report/report.jsonl"
@@ -133,11 +176,11 @@ jobs:
           for row in "${rows[@]}"; do
             package=${row%%$'\t'*}
             names=${row#*$'\t'}
-            if ! dir=$(go list -f '{{.Dir}}' -- "$package"); then
+            if ! dir=$(ci_log_guard_stderr go list -f '{{.Dir}}' -- "$package"); then
               status=1
               continue
             fi
-            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+            { go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output'; } 2>&1 | ci_log_guard cat || status=1
           done
           exit "$status"
       # The report, the one file report.jsonl of artifact
@@ -216,12 +259,21 @@ jobs:
       # no model refuses to run.
       - id: select
         run: |
-          go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job formal-models > "$RUNNER_TEMP/checks.json"
+          ci_log_guard_stderr() {
+            local t s=0
+            t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+            [ "${#t}" -eq 32 ] || return 1
+            printf '\n::stop-commands::%s\n' "$t" >&2
+            "$@" || s=$?
+            printf '\n::%s::\n' "$t" >&2
+            return "$s"
+          }
+          ci_log_guard_stderr go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job formal-models > "$RUNNER_TEMP/checks.json"
           jq -r 'map(select(.runner == "models") | .selector | split(" ")[0]) | unique | .[]' "$RUNNER_TEMP/checks.json" > "$RUNNER_TEMP/models.txt"
           mapfile -t models < "$RUNNER_TEMP/models.txt"
           legs='[]'
           if [ "${#models[@]}" != 0 ]; then
-            go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+            ci_log_guard_stderr go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models >&2
             args=()
             for model in "${models[@]}"; do args+=("--model=$model"); done
             legs=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")
@@ -235,7 +287,7 @@ jobs:
             jq -r '[.[] | select(.postgres or .bun) | "::error::model \(.model) needs \([if .postgres then "Postgres" else empty end, if .bun then "Bun" else empty end] | join(" and ")), which job formal-models of ci-results.yaml does not install: \([if .postgres then "the job holds no Postgres service" else empty end, if .bun then "setup-bun saves Bun to the Actions cache on main, while rule 19 (c) of check-workflow-files.sh admits one save in that file, the fuzz corpus" else empty end] | join("; "))"] | unique | .[]' <<< "$legs"
           })
           if [ -n "$refused" ]; then
-            printf '%s\n' "$refused"
+            printf '%s\n' "$refused" >&2
             exit 1
           fi
       # why: .github/ci-notes/ci-caches.md#the-elan-home

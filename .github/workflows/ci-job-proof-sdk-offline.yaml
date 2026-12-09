@@ -124,14 +124,15 @@ jobs:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
         run: |
+          . .github/scripts/ci-log-guard.sh
           log="$RUNNER_TEMP/ci-fault-proxy.log"
-          if curl -sS -o /dev/null --max-time 30 https://api.github.com/meta; then
-            echo "::error::the proxy answered https://api.github.com/meta, so the installs below are not behind it and this job would prove nothing"
+          if ci_log_guard curl -sS -o /dev/null --max-time 30 https://api.github.com/meta; then
+            echo "::error::the proxy answered https://api.github.com/meta, so the installs below are not behind it and this job would prove nothing" >&2
             exit 1
           fi
           grep -F 'ci-fault-proxy: 504 CONNECT api.github.com:443' "$log"
-          if ! curl -sS -o /dev/null --max-time 60 https://registry.npmjs.org/; then
-            echo "::error::the proxy refused https://registry.npmjs.org/, the registry the frozen install reads, so it faults more than the hosts of the old route"
+          if ! ci_log_guard curl -sS -o /dev/null --max-time 60 https://registry.npmjs.org/; then
+            echo "::error::the proxy refused https://registry.npmjs.org/, the registry the frozen install reads, so it faults more than the hosts of the old route" >&2
             exit 1
           fi
           grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"

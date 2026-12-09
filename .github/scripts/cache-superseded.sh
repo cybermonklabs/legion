@@ -67,7 +67,7 @@ delete() {
       exit 1
     fi
     echo "Deleting $1 entry $id, $2"
-    gh_wait_reset gh cache delete "$id"
+    gh_wait_reset gh cache delete "$id" >&2
   done
 }
 
@@ -81,7 +81,7 @@ kept() {
   elif [ "$rc" -gt 1 ]; then
     exit "$rc"
   fi
-  echo "::warning::the new $2 entry is not among this ref's entries, so none is deleted"
+  echo "::warning::the new $2 entry is not among this ref's entries, so none is deleted" >&2
   return 1
 }
 

@@ -6,8 +6,9 @@ runs:
     - name: Install tmux
       shell: bash
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         if ! tmux -V 2>/dev/null; then
-          sudo apt-get update &&
-            sudo apt-get install -y --no-install-recommends tmux &&
+          ci_log_guard sudo apt-get update &&
+            ci_log_guard sudo apt-get install -y --no-install-recommends tmux &&
             tmux -V
         fi

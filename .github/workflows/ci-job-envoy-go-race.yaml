@@ -438,7 +438,9 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Ensure patch and jq are installed
-        run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
+          command -v patch >/dev/null && command -v jq >/dev/null || { ci_log_guard sudo apt-get update && ci_log_guard sudo apt-get install -y --no-install-recommends patch jq; }
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

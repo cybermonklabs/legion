@@ -117,7 +117,7 @@ if created=$(unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES
   echo "This run was created at $created, so the hold ends at the latest at $(date -u -d "@$deadline" +%FT%TZ), when the group is $CI_OK_HOLD_AGE_SECONDS s old"
 else
   deadline=$((start + CI_OK_HOLD_AGE_SECONDS - CI_OK_HOLD_RUN_SECONDS))
-  echo "::warning::GitHub did not give this run's creation time (${created:-refused}), so the hold counts from its own start: it ends at the latest at $(date -u -d "@$deadline" +%FT%TZ), $CI_OK_HOLD_AGE_SECONDS s less the $CI_OK_HOLD_RUN_SECONDS s the longest run takes"
+  echo "::warning::GitHub did not give this run's creation time ($(ci_log_first_line <<<"${created:-refused}")), so the hold counts from its own start: it ends at the latest at $(date -u -d "@$deadline" +%FT%TZ), $CI_OK_HOLD_AGE_SECONDS s less the $CI_OK_HOLD_RUN_SECONDS s the longest run takes" >&2
 fi
 
 export GIT_TERMINAL_PROMPT=0
@@ -125,7 +125,7 @@ remote=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git
 seen=
 while :; do
   if ! refs=$(gh_read timeout 30 git ls-remote "$remote" "$BASE_REF" "$HEAD_REF"); then
-    echo "::warning::GitHub refused the refs $BASE_REF and $HEAD_REF of $remote at every attempt gh-read.sh made, so this step cannot tell whether a group stands in front of this one; the failing ci-ok goes up now, as every refusal of the ci-ok steps prefers the failing verdict"
+    echo "::warning::GitHub refused the refs $BASE_REF and $HEAD_REF of $remote at every attempt gh-read.sh made, so this step cannot tell whether a group stands in front of this one; the failing ci-ok goes up now, as every refusal of the ci-ok steps prefers the failing verdict" >&2
     exit 0
   fi
   tip=$(awk -v ref="$BASE_REF" '$2 == ref { print $1 }' <<<"$refs")
@@ -133,7 +133,7 @@ while :; do
   now=$(date +%s)
   waited=$((now - start))
   if [ -z "$tip" ]; then
-    echo "::warning::$remote answered no tip for $BASE_REF, so this step cannot tell whether a group stands in front of this one; the failing ci-ok goes up now, as every refusal of the ci-ok steps prefers the failing verdict"
+    echo "::warning::$remote answered no tip for $BASE_REF, so this step cannot tell whether a group stands in front of this one; the failing ci-ok goes up now, as every refusal of the ci-ok steps prefers the failing verdict" >&2
     exit 0
   fi
   if [ "$tip" = "$BASE_SHA" ]; then
@@ -149,7 +149,7 @@ while :; do
     seen=$tip
   fi
   if [ "$now" -ge "$deadline" ]; then
-    echo "::warning::This group still stands behind the front of the queue after $waited s, at its deadline $(date -u -d "@$deadline" +%FT%TZ); the failing ci-ok goes up now, before the queue's own check timeout, and the queue may build another group on this one"
+    echo "::warning::This group still stands behind the front of the queue after $waited s, at its deadline $(date -u -d "@$deadline" +%FT%TZ); the failing ci-ok goes up now, before the queue's own check timeout, and the queue may build another group on this one" >&2
     exit 0
   fi
   sleep "$poll"

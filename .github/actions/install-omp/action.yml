@@ -22,6 +22,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         dockerfile=packages/daemon/docker/worker.Dockerfile
         pin=$(<.omp-pin)
         # Each part of the pin — owner, repository, version — is one or more of [A-Za-z0-9._-] and
@@ -46,7 +47,7 @@ runs:
         started=$(date +%s)
         # The release host can return HTTP 500 for about 7 s at a time.
         # The retry delay lets the next attempt start after such a burst.
-        if ! timeout -k 5s 75s curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 40 \
+        if ! ci_log_guard timeout -k 5s 75s curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 40 \
           -o "$archive" "https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz"; then
           echo "::error::install-omp: the release archive of $pin did not download, so nothing is installed" >&2
           rm -f "$archive"

@@ -60,6 +60,7 @@ runs:
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         dockerfile=packages/daemon/docker/worker.Dockerfile
         jj_tool=$(sed -n 's/^ARG JJ_TOOL=//p' "$dockerfile")
         if [ -z "$jj_tool" ]; then
@@ -71,15 +72,15 @@ runs:
           x86_64) jj_row=jj ;;
           *) jj_row=jj-aarch64 ;;
         esac
-        if "$HOME/.local/bin/mise" install "$jj_tool"; then
+        if ci_log_guard "$HOME/.local/bin/mise" install "$jj_tool"; then
           # mise fetched the bytes from the GitHub release asset, so that is the source named.
           source=$(ci_tools_source_name "$jj_row" primary)
           # The binary is held to the row where mise put it, and copied to ~/.local/bin/jj only
           # after that passes. ~/.local/bin is on $GITHUB_PATH from the step above, so a binary
           # written there before the check is one a later step of this job runs whatever this
           # step then exits with.
-          installed=$("$HOME/.local/bin/mise" x "$jj_tool" -- sh -c 'command -v jj')
-          echo "mise installed $jj_tool at $installed"
+          installed=$(ci_log_guard_stderr "$HOME/.local/bin/mise" x "$jj_tool" -- sh -c 'command -v jj')
+          ci_log_guard printf 'mise installed %s at %s\n' "$jj_tool" "$installed"
           ci_tools_verify "$jj_row" "$installed" "$source"
           install -m 0755 "$installed" "$HOME/.local/bin/jj"
         else

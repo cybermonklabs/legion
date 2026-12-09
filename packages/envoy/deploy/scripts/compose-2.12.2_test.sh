@@ -14,7 +14,9 @@ compose_2_12_image=ghcr.io/cybermonklabs/legion/ci@sha256:466edff9fbc8e1326259d0
 # reference it pulled, and fails as docker pull fails. The pull is here, beside the digest, so the
 # job's step names no image of its own and check-ci-images.sh reads the image from this file.
 pull_compose_2_12() {
-  docker pull --quiet "$compose_2_12_image"
+  # shellcheck source=.github/scripts/ci-log-guard.sh
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+  ci_log_guard docker pull --quiet "$compose_2_12_image"
 }
 
 # take_compose_2_12 DOCKER DEST copies the Compose plugin out of that image into DEST with DOCKER,

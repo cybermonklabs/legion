@@ -79,6 +79,11 @@ text=$(mktemp -d)
 work=$(mktemp -d)
 trap 'rm -rf "$text" "$work"' EXIT
 
+# ci_log_first_line (ci-log-guard.sh, which gh-read.sh sources) reads each file of a client's
+# words, a server's reply among them, that this script quotes inside an ::error:: line of its
+# own: its first line, each carriage return in it written as a space, since the runner ends a line
+# at a lone `\r` too, and a carriage return left in would start a line of the server's.
+
 pull="$work/pull.json"
 if ! jq -e '.pull_request' "$event" > "$pull"; then
   echo "::error::the event payload carries no pull request" >&2
@@ -208,7 +213,7 @@ graphql() {
   if ! gh_wait_reset --stderr "$work/gh-error" gh api graphql --input "$work/request.json" \
     > "$answer"; then
     echo "::error::GitHub's GraphQL API did not answer the $operation read of #$number" \
-      "($(head -n 1 "$work/gh-error")), so its text cannot be checked" >&2
+      "($(ci_log_first_line "$work/gh-error")), so its text cannot be checked" >&2
     exit 1
   fi
 }
@@ -314,7 +319,7 @@ jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
 title_status=0
 if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
-  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
+  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read." >&2
   title_status=1
 fi
 
@@ -535,11 +540,11 @@ else
   }
   if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" "$remote" \
     "$history" 2> "$work/git-error"; then
-    unknown "git could not read $base_ref's history ($(head -n 1 "$work/git-error"))"
+    unknown "git could not read $base_ref's history ($(ci_log_first_line "$work/git-error"))"
   elif ! git -C "$history" cat-file -e "$skill_commit^{commit}" 2> /dev/null; then
     unknown "$base_ref's history does not hold the commit that added $cutoff_file"
   elif ! git -C "$history" ls-remote origin 'refs/tags/legion-v*' > "$work/tag-refs" 2> "$work/git-error"; then
-    unknown "git could not list the legion-v tags ($(head -n 1 "$work/git-error"))"
+    unknown "git could not list the legion-v tags ($(ci_log_first_line "$work/git-error"))"
   elif [ ! -s "$work/tag-refs" ]; then
     # The repository has hundreds of legion-v tags, and release-push.sh starts no release line
     # without one, so an empty listing is a read that went wrong (a renamed prefix, an empty
@@ -548,7 +553,7 @@ else
   elif ! awk '$2 !~ /\^\{\}$/ { print "create " $2 " " $1 }' "$work/tag-refs" |
       git -C "$history" update-ref --stdin 2> /dev/null &&
     ! git -C "$history" fetch -q --no-tags origin '+refs/tags/legion-v*:refs/tags/legion-v*' 2> "$work/git-error"; then
-    unknown "git could not fetch the legion-v tags ($(head -n 1 "$work/git-error"))"
+    unknown "git could not fetch the legion-v tags ($(ci_log_first_line "$work/git-error"))"
   else
     git -C "$history" tag -l 'legion-v*' --contains "$skill_commit" --sort=v:refname |
       awk '/^legion-v[0-9]+\.[0-9]+\.[0-9]+$/' > "$work/containing"
@@ -558,7 +563,7 @@ else
       if ! gh_wait_reset --stderr "$work/gh-error" \
         gh api "repos/$repository/releases/tags/$tag" > "$work/release"; then
         if grep -q -F '(HTTP 404)' "$work/gh-error"; then continue; fi
-        unknown "GitHub did not answer for the release of $tag ($(head -n 1 "$work/gh-error"))"
+        unknown "GitHub did not answer for the release of $tag ($(ci_log_first_line "$work/gh-error"))"
         break
       fi
       published=$(jq -r 'select(.draft == false) | .published_at // empty' "$work/release")
@@ -802,7 +807,7 @@ AWK
     echo "$i" > "$stage/count"
   }
   unread() {
-    echo "::error::UNKNOWN: $1, and git could not read it either ($(head -n 1 "$work/git-error")), so" \
+    echo "::error::UNKNOWN: $1, and git could not read it either ($(ci_log_first_line "$work/git-error")), so" \
       "the lines it adds cannot all be read; it is refused, not passed" >&2
     key_status=2
   }

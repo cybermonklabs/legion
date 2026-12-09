@@ -50,6 +50,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$here/../../../.github/scripts/ci-log-guard.sh"
 envoy="$(dirname "$here")"
 hooked="$envoy/internal/testnats/testdata/hooked"
 nats_server='github.com/nats-io/nats-server/v2'
@@ -113,7 +115,7 @@ uses=()
 in_workspace=""
 if [ -n "$workspace" ] && [ "$workspace" != off ]; then
   workspace_dir="$(dirname "$workspace")"
-  go work edit -json "$workspace" >"$work/workspace.json" || die "go work edit -json could not read $workspace"
+  ci_log_guard_stderr go work edit -json "$workspace" >"$work/workspace.json" || die "go work edit -json could not read $workspace"
   jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/uses" ||
     die "jq could not read the use paths of $workspace"
   while IFS= read -r -d '' use; do
@@ -135,7 +137,7 @@ if [ -n "$in_workspace" ]; then
   cp "$workspace" "$work/go.work"
   [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$work/go.work.sum"
   for use in "${uses[@]}"; do
-    go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
+    ci_log_guard go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
   done
   go_cmd=(env "GOWORK=$work/go.work" go)
   modflags=()
@@ -151,7 +153,7 @@ flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, not what the build links, and the hooked copy's replace
 # below would take the replacement's place, so a module that replaces nats-server is refused.
-listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
+listed="$(ci_log_guard_stderr "${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
   -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
   die "go list could not read the nats-server version $build links"
 linked="${listed%% *}"
@@ -185,7 +187,7 @@ done
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
-  (cd "$work" && GOWORK=off go mod download -json "$nats_server@v$server") >"$work/download.json" ||
+  (cd "$work" && GOWORK=off ci_log_guard_stderr go mod download -json "$nats_server@v$server") >"$work/download.json" ||
     die "go mod download could not fetch $nats_server@v$server"
   source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
 fi
@@ -222,16 +224,16 @@ for point in ${drops[@]+"${drops[@]}"}; do
 done
 
 if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=$copy" "$work/go.work"
+  ci_log_guard go work edit -replace="$nats_server=$copy" "$work/go.work"
 else
-  go mod edit -replace="$nats_server=$copy" "$work/go.mod"
+  ci_log_guard go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
 
 # Every package named must declare a forced-order test: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.
-"${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
-  { cat "$work/list" >&2; die "go test -list failed"; }
+ci_log_guard_stderr "${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
+  { ci_log_guard cat "$work/list"; die "go test -list failed"; }
 empty="$(awk '
   /^TestForcedOrder/ { n++; next }
   /^ok[ \t]/ { if (n == 0) print $2; n = 0; seen++; next }
@@ -307,4 +309,4 @@ run_forced_order_tests() {
       fi
     done
   }
-} 2>&1
+} 2>&1 | ci_log_guard cat

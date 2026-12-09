@@ -43,6 +43,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows"
   ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
+  ln -s "$script_dir/shell_pairs.py" "$root/.github/scripts/shell_pairs.py"
   write_green "$root/.github/workflows"
   echo "$root"
 }

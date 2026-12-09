@@ -33,13 +33,16 @@ poll_until() {
 # build_natsd SOURCE OUT: natsd built from SOURCE, a packages/envoy directory — the checkout's, or
 # an older revision's extracted beside it (smoke-role-takeover.sh's --base-rev). Non-zero when the
 # build fails, having let `go build` say why, so the caller refuses in its own words.
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 build_natsd() {
-  (cd -- "$1" && go build -o "$2" ./internal/testnats/cmd/natsd)
+  (cd -- "$1" && ci_log_guard go build -o "$2" ./internal/testnats/cmd/natsd)
 }
 
 # build_listener SOURCE OUT: the listener built from SOURCE, the same way.
 build_listener() {
-  (cd -- "$1" && go build -o "$2" ./cmd/listener)
+  (cd -- "$1" && ci_log_guard go build -o "$2" ./cmd/listener)
 }
 
 # set_natsd_argv BIN STORE_DIR [monitor]: sets the array `natsd_argv` to natsd serving a client

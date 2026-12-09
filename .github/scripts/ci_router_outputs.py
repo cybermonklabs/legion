@@ -1,33 +1,19 @@
 #!/usr/bin/env python3
 """What each output of `.github/workflows/ci.yaml#changes` job evaluates to for one event, one
 ref, one set of pull request labels, one set of workflow_dispatch inputs and one answer of the
-tool (bazel/bazel-select.sh's outputs), read as GitHub Actions evaluates an expression. Its
-harness, ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: a
-`lane:<output>` label turns on that one output, and every other label, `full-ci` among them,
-turns on nothing
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); it holds a
-dispatched run's selection and the workflow's cancel key to what they promise: a dispatch of
-main selects every job, a dispatch of a branch selects what a merge group with the same answer
-selects and its answer is measured against its merge base with main as a merge group's is
-against its base, and a newer dispatch of a branch cancels that branch's older one
+tool (bazel/bazel-select.sh's outputs), read as GitHub Actions evaluates an expression.
+It reads a dispatched run's selection and the workflow's cancel key
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
-while a dispatch naming as-pull-request-labels selects as a pull request with those labels and
-never runs a slow suite the same dispatch without them would not
-(.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
-it holds a scheduled run to selecting every job, in a group keyed on its own run id
-(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip); it
-reads, with --steps, whether each step a called workflow gates on what the changes job hands it
-runs (the step gates go_notices and dispatch_two_builds_go), and, with --jobs, whether each job of
-a called workflow runs and the legs its matrix lists (the fail-open jobs' sub-jobs when `changes`
-did not succeed); and it reads, with --ci-jobs, whether each job of the workflow runs, and, with
---verdict-event, the EVENT ci-ok's verdict step hands ci-ok.sh: the harness holds the worker-image
-job to running on a merge group's first attempt alone, where the tool reached the image's target,
-and ci-ok's verdict on each run to that job's result. The browser and pgvector-textsearch image
-jobs instead run whole without a graph gate, and ci-ok requires their success even when the
-tool reaches no target.
+including a dispatch naming as-pull-request-labels
+(.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request).
+With --steps, it reads whether each step a called workflow gates on what the changes job hands
+it runs (the step gates go_notices and dispatch_two_builds_go).
+With --jobs, it reads whether each job of a called workflow runs and the legs its matrix lists.
+With --ci-jobs, it reads whether each job of the workflow runs.
+With --verdict-event, it reads the EVENT ci-ok's verdict step hands ci-ok.sh.
 
-It reads the expressions themselves rather than a copy of them, so a change to an output's text
-is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
+It reads the expressions themselves rather than a copy of them.
+It runs the `changes` job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
 step that carries an `id` runs in bash, from the root of this repository, with its `env:` and
@@ -111,7 +97,7 @@ from that list.
 job hands ci-ok.sh evaluates to, the expression read off the file as it writes it, on a run of
 --event whose changes job succeeded and wrote the outputs --changes-outputs gives (a JSON object,
 `{}` by default): it reads `github.event_name` and needs.changes alone.
-Run from anywhere; ci.yaml's test job runs its harness."""
+Run from anywhere."""
 import argparse
 import json
 import os

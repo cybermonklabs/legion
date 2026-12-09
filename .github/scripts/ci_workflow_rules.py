@@ -195,10 +195,34 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
+# Output guards do not change the command inputs these shape rules compare. Keep the
+# pipeline's failure assignment outside its group when reading the guarded report form.
+LOG_GUARD_SOURCE = re.compile(
+    r'(?:\.|source)[ \t]+(?:(?:\.\./)*\.github/scripts/ci-log-guard\.sh'
+    r'|"\$(?:GITHUB_WORKSPACE|\{GITHUB_WORKSPACE\})/\.github/scripts/ci-log-guard\.sh")')
+LOG_GUARD_GROUP = re.compile(
+    r"\{[ \t]*((?:[^{}]|\$\{\{[^{}]*\}\})*?);[ \t]*\}[ \t]*2>&1[ \t]*\|[ \t]*ci_log_guard[ \t]+cat"
+    r"([ \t]*\|\|[ \t]*[A-Za-z_][A-Za-z0-9_]*=[^\s;&|<>()$`'\"]*)?")
+LOG_GUARD_WORD = re.compile(r"(?<![\w-])ci_log_guard(?:_stderr)?[ \t]+")
+
+
+def unguarded(script: str) -> str:
+    """Read output-routed commands with their original pipeline and failure handling."""
+    lines = []
+    for line in script.split("\n"):
+        body = line.strip(" \t")
+        if LOG_GUARD_SOURCE.fullmatch(body):
+            continue
+        group = LOG_GUARD_GROUP.fullmatch(body)
+        text = group.group(1) + (group.group(2) or "") if group else body
+        lines.append(line[:len(line) - len(line.lstrip(" \t"))] + LOG_GUARD_WORD.sub("", text))
+    return "\n".join(lines)
+
+
 def script_lines(text: str) -> list:
     """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
     comments and blank lines aside."""
-    stripped = (line.strip(" \t") for line in text.split("\n"))
+    stripped = (line.strip(" \t") for line in unguarded(text).split("\n"))
     return [line for line in stripped if line and not line.startswith("#")]
 
 
@@ -1291,7 +1315,7 @@ CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker
 BROWSER_CONNECTIONS_STEP = "Read the connections each stack's Postgres must allow"
 BROWSER_CONNECTIONS_SCRIPT = """\
 connections=$(go run ./internal/dispatch/store/cmd/connections)
-[[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+[[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$(ci_log_first_line <<<"$connections")', not a positive whole number" >&2; exit 1; }
 echo "connections=$connections" >> "$GITHUB_OUTPUT\""""
 BINARIES_FILLS = [(BINARIES_FILL_JOB, BROWSER_SITE, BROWSER_BINARIES, BROWSER_BINARIES_DIR, [
     (BROWSER_BINARIES_STEP, f"{BROWSER_BINARIES_STEP}, as the binaries job does", BROWSER_BINARIES_SCRIPT),
@@ -1471,7 +1495,7 @@ def check_binaries_fill(fills: list, problems: list) -> None:
                                                 f"held to nothing; rename the step in both files and in the table"))
                     continue
                 ran_in = step_workdir(document, job, step)
-                drift = [d for d in (pin_difference(str(step.get("run", "")), text),
+                drift = [d for d in (pin_difference(unguarded(str(step.get("run", ""))), text),
                                      "" if ran_in == directory else f"it runs in {ran_in}, the pair's in {directory}",
                                      binaries_step_reason(document, job, step)) if d]
                 if drift:
@@ -1604,7 +1628,7 @@ def report_lines(steps) -> tuple:
     stripped), in the order the job runs them."""
     listed, others = 0, []
     for step in steps:
-        for line in str(step.get("run", "")).splitlines():
+        for line in unguarded(str(step.get("run", ""))).splitlines():
             text = line.strip()
             if text in REPORT_FORMS:
                 listed += 1
