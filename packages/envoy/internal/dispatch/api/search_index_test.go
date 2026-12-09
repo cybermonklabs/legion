@@ -123,6 +123,13 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		{`update embeddings e set embedding = $2::vector, model = $1,
 		         embedded_hash = e.content_hash, embedded_at = now()
 		  where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')`, []any{identity, vector}, 101},
+		{`insert into comments (issue_key, author, body)
+		  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
+		  from generate_series(1, 20000) n`, nil, 20000},
+		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
+		         $1, $2::vector, now(), array['b1']
+		  from comments c where c.issue_key = 'CACHE-1'`, []any{identity, vector}, 20000},
 	} {
 		tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
 		if err != nil {
@@ -135,14 +142,41 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatal(err)
 	}
+	var fixture string
+	if err := database.Pool.QueryRow(ctx, `select jsonb_build_object(
+	  'settings', (select jsonb_object_agg(name, setting) from pg_settings where name in
+	    ('random_page_cost','seq_page_cost','effective_cache_size','shared_buffers','work_mem',
+	     'max_parallel_workers_per_gather','cpu_tuple_cost','cpu_index_tuple_cost',
+	     'cpu_operator_cost','default_statistics_target','jit')),
+	  'relations', (select jsonb_agg(jsonb_build_object('name', relname, 'pages', relpages, 'tuples', reltuples))
+	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine'::regclass,
+	      'embeddings_cosine_message_block'::regclass)),
+	  'kind_stats', (select jsonb_build_object('values', most_common_vals::text, 'frequencies', most_common_freqs::text)
+	    from pg_stats where schemaname='public' and tablename='embeddings' and attname='kind')
+	)`).Scan(&fixture); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("analyzed planner fixture: %s", fixture)
 	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
 		kinds: searchNoKind &^ (1 << searchMessageKind)}
 	statement := parameters.kinds.statements().meaningScoped
-	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, []string{
+	settings := []string{
 		"set local hnsw.ef_search = 400",
 		"set local hnsw.iterative_scan = relaxed_order",
 		"set local plan_cache_mode = force_custom_plan",
-	}, searchMeaningQueryArguments(parameters, queryVector(), identity)...)
+	}
+	arguments := searchMeaningQueryArguments(parameters, queryVector(), identity)
+	opaque := strings.Replace(statement, searchQOpener(12, true), searchQOpener(12, false), 1)
+	if opaque == statement {
+		t.Fatal("the fixture did not replace the live query-parameter CTE")
+	}
+	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, arguments...)
+	for _, node := range explaintest.Nodes(t, control) {
+		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 {
+			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
+		}
+	}
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
 			return
