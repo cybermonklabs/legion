@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
@@ -35,7 +37,8 @@ import (
 //     bytecode (PEP 552: the magic number, the flags 0b11, the module's source hash, the marshalled
 //     code), and beside it the hash file, the two `sha256sum` lines of the module and of that
 //     bytecode, and exits 0;
-//   - any other call waits, at most 10 s, for the file BYTECODE_SWAP_GO names, where one is named,
+//   - any other call waits for the file BYTECODE_SWAP_GO names, where one is named, or exits
+//     without running the module if the owning test binary dies while it waits. Once released, it
 //     lists its own directory (mode, size and mtime of each entry), and then, where the hash file
 //     is there, reads the module and the bytecode once each and runs the code object it loads from
 //     those bytes, compiling nothing, with __cached__ the bytecode's path, only where both sha256
@@ -93,9 +96,11 @@ if args == ["--build-bytecode"]:
     sys.exit(0)
 
 go = os.environ.get("BYTECODE_SWAP_GO")
-for _ in range(1000):
-    if not go or os.path.exists(go):
-        break
+while go and not os.path.exists(go):
+    try:
+        os.kill(OWNER_PID, 0)
+    except ProcessLookupError:
+        sys.exit(1)
     time.sleep(0.01)
 
 before = listing()
@@ -133,15 +138,15 @@ sys.exit(status)
 `
 
 // bytecodeLauncher is the stand-in launcher run by python, appending each --build-bytecode run's
-// directory to the file builds names: written into the script, since the install's runs hand the
-// check none of the test's environment.
+// directory to the file builds names. It embeds that path and the Go test binary's PID, since the
+// install's runs hand the check none of the test's environment.
 func bytecodeLauncher(t *testing.T, python, builds string) string {
 	t.Helper()
 	quoted, err := json.Marshal(builds)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return "#!" + python + " -IB\nBUILDS = " + string(quoted) + "\n" + bytecodeLauncherBody
+	return "#!" + python + " -IB\nBUILDS = " + string(quoted) + "\nOWNER_PID = " + strconv.Itoa(os.Getpid()) + "\n" + bytecodeLauncherBody
 }
 
 // bytecodeProgram is a module the stand-in launcher runs: it reads its standard input, as the
@@ -257,10 +262,10 @@ var bytecodeShapes = []struct {
 	write      func(t *testing.T, g *Guard) error
 }{
 	{"a text", "check-public-text", func(t *testing.T, g *Guard) error {
-		return g.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		return g.Text(testwait.Context(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
 	}},
 	{"a gh call", "gh-guard", func(t *testing.T, g *Guard) error {
-		_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+		_, err := g.GhCall(testwait.Context(t), GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
 		return err
 	}},
 }
