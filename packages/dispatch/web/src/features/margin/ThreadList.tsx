@@ -124,21 +124,16 @@ export function ThreadList({
   );
   // A thread wants its mark's height in the document, or its block's for one whose mark is
   // gone; one whose placement has not been measured yet stacks below the card before it.
-  const wantedTop = useCallback(
-    (thread: Thread, origin: number) => {
-      const placement = placementFor(thread, markPlacements, blockPlacements);
-      if (placement === undefined) {
-        return undefined;
-      }
-      const mark = anchorElementFor(thread);
-      if (mark === null) {
-        return placement.top;
-      }
-      return mark.getBoundingClientRect().top - origin;
-    },
+  const placementOf = useCallback(
+    (thread: Thread) => placementFor(thread, markPlacements, blockPlacements),
     [blockPlacements, markPlacements]
   );
-  const { cardRef, height, region, topOf } = useCardStack(anchored, threadKey, wantedTop);
+  const { cardRef, height, region, topOf } = useCardStack(
+    anchored,
+    threadKey,
+    placementOf,
+    anchorElementFor
+  );
 
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard

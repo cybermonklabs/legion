@@ -403,6 +403,20 @@ The fixture runs no leg and imports no `bounded-subprocess.ts`.
 So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+### Margin card stacks
+
+`margin-card-stack.e2e.ts` opens one spec in two readers' pages with five decision cards and three anchored comment cards.
+It records the receiver after remote growth, five typed characters, shrinkage, block insertion and deletion, window resizing, reply composer open/close, and a comment added and resolved through the first reader's page.
+Each change must arrive before the row counts two completed rendering frames, reads every card's box, and reads them again at frame twenty.
+Both samples must keep the 8 px gap, allowing only floating-point measurement noise (0.001 px).
+The row checks the card counts in both samples and hit-tests every Keep/Change and each comment's reply/open control after scrolling it into view.
+`margin-stack.json` under `testInfo.outputPath()` keeps each step's boxes, sample timestamps and failures, including when a later control assertion fails.
+Run the row against an isolated test database:
+
+```bash
+bun run e2e -- --project=chromium e2e/margin-card-stack.e2e.ts --workers=1
+```
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,

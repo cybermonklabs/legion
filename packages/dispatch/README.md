@@ -26,6 +26,13 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
+After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
+The shared stack reads each drawn anchor once when its reported position or element changes, then keeps its offset inside the editor.
+Repeated reports and card-data updates reuse that offset, but each commit still accounts for movement of the editor or the margin region.
+Resize-only restacks reuse wanted positions without rereading anchor boxes.
+It keeps the last drawn card heights through Markdown's intermediate layout commits, then commits resize corrections before paint through its lifetime `ResizeObserver`.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.

@@ -462,7 +462,7 @@ test("the decisions' region follows its card's height when the card resizes, wit
     const region = screen.getByRole("region", { name: "Decisions" });
     const wrapper = region.firstElementChild;
     if (!(wrapper instanceof HTMLElement)) throw new Error("the card has no wrapper");
-    Object.defineProperty(wrapper, "offsetHeight", { configurable: true, get: () => height });
+    wrapper.getBoundingClientRect = () => new DOMRect(0, 0, 200, height);
     resize.resize(wrapper);
     expect(region.style.minHeight).toBe(`${120 + 300 + 8}px`);
     height = 250;
@@ -471,6 +471,86 @@ test("the decisions' region follows its card's height when the card resizes, wit
   } finally {
     view.unmount();
     resize.restore();
+  }
+});
+
+test("new decision data and card order keep live wanted positions with equal placements", () => {
+  const editor = document.createElement("div");
+  editor.setAttribute("role", "textbox");
+  editor.setAttribute("aria-label", "Document editor");
+  const firstBlock = document.createElement("p");
+  firstBlock.setAttribute("data-block-id", "p-plan");
+  const secondBlock = document.createElement("p");
+  secondBlock.setAttribute("data-block-id", "p-test");
+  editor.append(firstBlock, secondBlock);
+  document.body.append(editor);
+  let editorTop = 90;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const top =
+      this === firstBlock
+        ? editorTop + 100
+        : this === secondBlock
+          ? editorTop + 300
+          : this === editor
+            ? editorTop
+            : this.getAttribute("aria-label") === "Decisions"
+              ? 50
+              : 0;
+    return new DOMRect(0, top, 200, 0);
+  });
+  const first = item({});
+  const second = {
+    ...item({ text: ":::decision{#d-2}\nExpire old rows.\n:::\n" }),
+    blockId: "p-test",
+    id: "decision:CORE-1/choices-md#d-2:CORE-1/spec#p-test",
+  };
+  const draw = (decisions: readonly DecisionMarginItem[]) => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={
+          new Map([
+            ["p-plan", { pos: 5, top: 100 }],
+            ["p-test", { pos: 9, top: 300 }],
+          ])
+        }
+        decisions={decisions}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  const view = render(draw([first, second]));
+  try {
+    const firstCard = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const secondCard = screen.getByRole("article", { name: "Decision: Expire old rows." });
+    expect(firstCard.parentElement?.style.top).toBe("140px");
+    expect(secondCard.parentElement?.style.top).toBe("340px");
+
+    const updated = item({ text: ":::decision{#d-1}\nKeep notices in a table.\n:::\n" });
+    view.rerender(draw([updated, second]));
+    expect(screen.getByRole("article", { name: "Decision: Keep notices in a table." })).toBe(
+      firstCard
+    );
+    expect(firstCard.parentElement?.style.top).toBe("140px");
+
+    // The ordered stack still changes when only the cards' order changes.
+    view.rerender(draw([second, updated]));
+    expect(secondCard.parentElement?.style.top).toBe("340px");
+    expect(firstCard.parentElement?.style.top).toBe("348px");
+
+    editorTop += 75;
+    view.rerender(draw([second, updated]));
+    expect(secondCard.parentElement?.style.top).toBe("415px");
+    expect(firstCard.parentElement?.style.top).toBe("423px");
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    editor.remove();
   }
 });
 

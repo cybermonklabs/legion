@@ -164,6 +164,10 @@ export function DecisionCard({
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
 
+function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(item.blockId)}"]`);
+}
+
 /**
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
  * document, below the card before it where two would overlap, as the anchored comments are
@@ -198,18 +202,16 @@ export function DecisionList({
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
   // A card wants its block's height in the document; one whose block has no placement yet
   // stacks below the card before it.
-  const wantedTop = useCallback(
-    (item: DecisionMarginItem, origin: number) => {
-      const placement = blockPlacements.get(item.blockId);
-      if (placement === undefined) return undefined;
-      const block = document.querySelector<HTMLElement>(
-        `[data-block-id="${CSS.escape(item.blockId)}"]`
-      );
-      return block === null ? placement.top : block.getBoundingClientRect().top - origin;
-    },
+  const placementOf = useCallback(
+    (item: DecisionMarginItem) => blockPlacements.get(item.blockId),
     [blockPlacements]
   );
-  const { cardRef, height, region, topOf } = useCardStack(decisions, decisionKey, wantedTop);
+  const { cardRef, height, region, topOf } = useCardStack(
+    decisions,
+    decisionKey,
+    placementOf,
+    decisionElementFor
+  );
   if (decisions.length === 0) {
     return null;
   }

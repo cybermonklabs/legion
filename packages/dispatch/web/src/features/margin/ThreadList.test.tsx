@@ -324,6 +324,80 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
   }
 });
 
+test("equal placement reports follow editor and region moves, and replaced or missing marks", () => {
+  const editor = document.createElement("div");
+  editor.setAttribute("role", "textbox");
+  editor.setAttribute("aria-label", "Document editor");
+  let mark = document.createElement("span");
+  mark.setAttribute("data-id", "open-mark");
+  editor.append(mark);
+  document.body.append(editor);
+  let editorTop = 40;
+  let regionTop = 100;
+  let offset = 180;
+  let reportedTop = 180;
+  let pos = 5;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const top =
+      this === mark
+        ? editorTop + offset
+        : this === editor
+          ? editorTop
+          : this.getAttribute("aria-label") === "Anchored comments"
+            ? regionTop
+            : 0;
+    return new DOMRect(0, top, 200, 0);
+  });
+  const report = () =>
+    list({ markPlacements: new Map([["open-mark", { pos, top: reportedTop }]]) });
+  const view = render(report());
+  try {
+    const card = screen.getByTestId("margin-comment-open");
+    expect(card.parentElement?.style.top).toBe("120px");
+
+    // Reports are editor-relative. Equal reports must still move a card with its editor, or
+    // against a region moved by content above it, without remounting the card.
+    editorTop = 100;
+    view.rerender(report());
+    expect(card.parentElement?.style.top).toBe("180px");
+    regionTop = 140;
+    view.rerender(report());
+    expect(card.parentElement?.style.top).toBe("140px");
+
+    offset = 230;
+    reportedTop = 230;
+    pos += 1;
+    view.rerender(report());
+    expect(card.parentElement?.style.top).toBe("190px");
+
+    // A replacement must use the new live element even before its new report arrives.
+    mark.remove();
+    mark = document.createElement("span");
+    mark.setAttribute("data-id", "open-mark");
+    editor.append(mark);
+    offset = 350;
+    view.rerender(report());
+    expect(card.parentElement?.style.top).toBe("310px");
+    expect(screen.getByTestId("margin-comment-open")).toBe(card);
+
+    // With no drawn mark the existing fallback is the report's own top, not an editor offset.
+    mark.remove();
+    view.rerender(report());
+    expect(card.parentElement?.style.top).toBe("230px");
+
+    editor.append(mark);
+    offset = 410;
+    view.rerender(report());
+    expect(card.parentElement?.style.top).toBe("370px");
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    editor.remove();
+  }
+});
+
 // The anchored region stands as tall as its lowest card, and follows a card's height the moment
 // the card changes, not at the next render. A reply composer's picker opens inside a card and
 // closes again with no render of the list: a region that read the cards' heights at render kept
@@ -336,7 +410,7 @@ test("the anchored region follows its card's height when the card resizes, with 
   try {
     const wrapper = screen.getByTestId("margin-comment-open").parentElement;
     if (wrapper === null) throw new Error("the card has no wrapper");
-    Object.defineProperty(wrapper, "offsetHeight", { configurable: true, get: () => height });
+    wrapper.getBoundingClientRect = () => new DOMRect(0, 0, 200, height);
     resize.resize(wrapper);
     const region = screen.getByRole("region", { name: "Anchored comments" });
     expect(region.style.minHeight).toBe(`${180 + 300 + 8}px`);
