@@ -6565,8 +6565,8 @@ A mention in a comment or issue message starts at the block holding it, so `?to=
 a comment's or message's own read lists the links at its blocks, each naming its block as `block`.
 A direct message writes no mention.
 An edit of a comment keeps each block's id:
-with the ids the dashboard editor carried (`blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it;
-without them, or against a revision another save replaced, ids follow the text.
+with the ids the dashboard editor carried (`blocks` on `PUT /api/v2/comments/{id}/body`, at the revision its `If-Match` names, or `blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it, and a link to it stays on it;
+without them, or on a `PATCH` against a revision another save replaced, ids follow the text.
 Each indexed edit of a comment is a revision, and a comment block reference pinned to revision N, `#b-<id>@v<N>`, reads the block as N held it, with `pin` saying `unchanged`, `changed` or `removed` since;
 a message numbers no revisions, so nothing holds its blocks as an earlier reading left them and a message block takes no pin (`400 INVALID_REFERENCE` on a route, no reference in text).
 A reply names the block it answers with `reply_to_block` (a comment) or `in_reply_to_block` (a message), a `replies_to` edge to that block, and every comment and message a route or event returns carries `reply_block`, `null` when it names none.
@@ -7963,7 +7963,7 @@ Every `/api/v2` GET read whose answer is JSON, the INFRA-979 rows' and the test 
 Its `200` carries a strong `ETag`, the quoted hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and `Cache-Control: private, no-cache` unless its route sets a `Cache-Control` of its own.
 On `/api/v2`, `If-None-Match` is read as RFC 9110 section 13.1.2 reads it: a list of tags compared weakly (`W/"x"` matches `"x"`), or `*`, and a field that does not parse matches nothing.
 A read whose `If-None-Match` matches is answered `304` with no body, carrying the same `ETag`, `Cache-Control` and `Vary` as the `200` and no `Content-Type`, `Content-Encoding` or `Content-Length`.
-A route that sets its own `ETag` keeps it: the comment lists of an issue and of a document and an issue's events read their validators from metadata before they read their rows, an issue's references and `GET /api/v2/reference-targets` hash their own answer once they have read it, and these five answer their own `304`.
+A route that sets its own `ETag` keeps it: the comment lists of an issue and of a document and an issue's events read their validators from metadata before they read their rows, an issue's references and `GET /api/v2/reference-targets` hash their own answer once they have read it, `GET /api/v2/comments/{id}/body` joins the comment's revision its answer was read at to the hex SHA-256 of that whole answer (the comment's id, whether its blocks are indexed, its body, and each block's id, `from` and `to`), as `"<revision>-<digest>"`, one tag for every content coding, and these six answer their own `304`.
 `GET /api/v2/artifacts/{id}/versions/{number}` tags a file's or an image's bytes, inline or with `download=true`, and a document's Markdown download with the quoted hex SHA-256 of the stored SHA-256, or of the Markdown, a newline, the file name that `Content-Disposition` names, a newline and the `Content-Type` the `200` sends, so a rename moves the tag, as does a change of that type, such as a JavaScript type answered as `text/plain; charset=utf-8`, and answers its own `304` with the `ETag` and `Cache-Control` of its `200` and no `Content-Type`, `Content-Length` or `Content-Disposition`; a document version's JSON is tagged as every other answer is.
 A row whose answer carries no `ETag` names why in its shape (`routeShape.NoETag`): `GET /api/v2/agents/{session_id}/answers`, `/api/v2/asks`, `/api/v2/me/threads`, `/api/v2/delivery/timeline`, `/api/v2/delivery/measures`, `/api/v2/delivery/pipeline`, `/api/v2/projects/{key}/legion/board`, `/api/v2/search-results` and `/api/v2/search-coverage`.
 A `/api/v1` answer carries none of this: the five list routes keep their own `ETag`s and answer `304` only where the first `If-None-Match` field line is exactly the tag, and a file version keeps its bare stored hash and answers no `304`.
@@ -9505,6 +9505,19 @@ Each item below names a path with its method and identity, then its purpose.
   While the comment is owed a block index, or was indexed from another body than it stores, `indexed` is `false` and `blocks` empty; the read writes nothing.
   `400 COMMENT_ID_INPUT` for an id that is neither a whole uuid nor a unique prefix of 8 or more characters of one.
 
+- `/api/v2/comments/{id}/body` (GET, PUT; cookie, trusted header, or bearer)
+
+  A comment's body as the dashboard's editor reads and saves it, a singleton under the comment.
+  The rules of each method are its description in its route file under `internal/dispatch/api` (`route_<path>+<method>.go`), which `GET /api/v2` serves.
+  `GET` answers `{id, body, indexed, blocks}`, `blocks` each block's `{id, from, to, text}`, `from` and `to` UTF-16 code units into `body`, all read in one statement, under a strong `ETag` of that whole answer, `"<revision>-<digest>"`: the comment's revision it was read at, then the hex SHA-256 of the id, the body, `indexed` and each block's id, `from` and `to`.
+  It answers no embedding state, graph node, reference or changed time (`GET /api/v2/comments/{id}?include=blocks` answers those), so it is its own validator: an `If-None-Match` naming the tag is answered `304`, and an edit, a delete, or an index of the comment's blocks that changes `indexed` or the blocks moves the tag, though such an index can keep the revision (`rebuild-refs` owes every comment its block index, and the index that settles it gives the blocks back).
+  `PUT` takes `{body, blocks, actor}`, `blocks` and `actor` optional, and requires that `ETag` in `If-Match`: once the edit holds the comment's owner lock it reads the body as `GET` would answer it then and compares that answer's `ETag`, so of two saves made at one `ETag` only the first is written, and a save over a read made before an index of the comment's blocks is refused.
+  An `If-Match` naming no `ETag` of the body the comment holds now, a weak tag among them, is `409 PRECONDITION_FAILED` and writes nothing; no `If-Match`, or `*`, is `400 PRECONDITION_REQUIRED`.
+  The carried `blocks` take the revision of the `ETag` `If-Match` names as their base revision, as `PATCH /api/v1/comments/{id}` takes `base_revision`.
+  Otherwise a `PUT` is the edit `PATCH /api/v2/comments/{id}` makes, with its author, deleted-comment and closed-issue rules and its margin projection, and it answers what `GET` answers once the edit is written, under the new `ETag`;
+  a body equal to the stored one, with no `blocks` or with the comment's current ones, answers it as it stands and writes nothing.
+  The guard is a route of its own, never a member of the `PATCH` routes, which keep their answer (Two builds at once, "Request bodies"), and a process of an older build answers both methods `404 NO_ROUTE`.
+
 - `/api/v1/comments/{id}` (PATCH; cookie, trusted header, or bearer)
 
   Edit a comment body, its author alone (`403 NOT_AUTHOR`).
@@ -9513,6 +9526,7 @@ Each item below names a path with its method and identity, then its purpose.
   `blocks` (`[{id, from}]`, each block id the editor carried and where its span starts in `body`, in UTF-16 code units, in body order) with `base_revision` (the revision `.../blocks` answered) keeps each id on the new block its span starts in;
   with a `base_revision` that is no longer the comment's, or without `blocks`, the new blocks take ids by their text.
   `400 INVALID_COMMENT` naming the field for `blocks` without `base_revision`, and, at the current revision, for an id that is not a current block of the comment, an id twice, or a `from` outside `body` or before the one ahead of it.
+  It holds the edit to no revision: it is written over whatever the comment holds, and `PUT /api/v2/comments/{id}/body` is the edit held to the body its editor read.
   Its `/api/v2` successor is `PATCH /api/v2/comments/{id}`, which holds the edit to the same author rule (`403 NOT_AUTHOR`) and answers a missing comment `404 COMMENT_NOT_FOUND`.
 
 - `/api/v1/comments/{id}` (DELETE; cookie, trusted header, or bearer)
@@ -11259,9 +11273,18 @@ Each item below names a status and code, then its meaning.
   A reply must target a thread-root comment.
   A reply's `quote` and `occurrence` are refused with it too, the message naming the field: an `occurrence` without `quote`, a `quote` without `reply_to_block`, an empty `quote`, and an `occurrence` below 0.
 
+- `400 PRECONDITION_REQUIRED`
+
+  A `PUT /api/v2/comments/{id}/body` with no `If-Match`, or with `*`, which names no body its editor read; nothing is written.
+
 - `403 NOT_AUTHOR`
 
   Only a comment's author may edit it.
+
+- `409 PRECONDITION_FAILED`
+
+  A `PUT /api/v2/comments/{id}/body` whose `If-Match` names no `ETag` of the body the comment holds now: another save changed the comment, or an index of its blocks changed its block ids, after its editor read it.
+  The message names the `ETag` the body holds now, and nothing is written; `GET /api/v2/comments/{id}/body` gives that body.
 
 ## Tests
 
