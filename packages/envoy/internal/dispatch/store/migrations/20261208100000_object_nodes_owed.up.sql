@@ -32,8 +32,11 @@
 -- store's bound, which has no node - only where the row still holds the enqueued_at its batch
 -- read, as the orphan sweep deletes its rows: an insert that queues the key again meanwhile holds
 -- the row, so the delete waits for it, and once it commits finds enqueued_at moved and leaves the
--- row. A row whose node the store holds in another project keeps its queue row, and the pass
--- answers it in Moved. So with nothing owed the pass reads one empty table.
+-- row. A row whose node the store holds in another project keeps its queue row (the kept test of
+-- graphcensus' queuing). Where the row's own node stands there, not gone, the row is marked
+-- (graphcensus' unmarked, unmarkedDocument), so the pass's read leaves it out before it reaches
+-- writableRows: the pass neither writes it nor answers it in Moved, and the census names the
+-- mismatch (class differs). So with nothing owed and no such row the pass reads one empty table.
 --
 -- No foreign key, as document_nodes_owed has none: a `references` makes the pre-deploy census size
 -- the table it points at (internal/pgmigrate/touched.go), and a key outlives a row the release

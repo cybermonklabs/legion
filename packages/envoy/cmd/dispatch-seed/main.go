@@ -25,19 +25,19 @@
 // fill, the embeddings project_key fill, the text tree fill, the refs forms index and the coverage
 // counts fill - and none of them writes a document_search or search table row.
 //
-// With --counts <file> it seeds one named shape in place of that data set (shape.go,
-// write_shape.go, write_shape_parts.go): the resolved counts a measure of the web app's work runs
-// on, written as JSON by `bun run shapes:counts` in packages/dispatch and read strictly. Every
-// kind of the shape - its projects, the INFRA-3862-shaped and INFRA-1196-shaped issues, the three
-// copies, the open asks, the priorities, every other issue and the events of its day - goes
-// through the writers and indexers above, and the subject issues' documents through the document
-// service, so they read back whole. A shape then settles what a server's start runs on stored data
-// (settle_start.go): every blocking pass before its listen, every finite fill it starts, and the
-// compaction of every document doc_compaction_owed names, so a server started on it finds none of
-// that work owed. --subjects <file> writes the rows the shape names (ShapeSubjects), for the
-// measure to open its pages. A --counts seed runs no migration, whatever --no-migrate says: it
-// fills a database the migrations have reached, refusing any other (seedShape), as a clone of the
-// server's migrated template is one.
+// With --counts <file> it seeds one named shape in place of that data set (shape_counts.go,
+// shape.go, shape_text.go, write_shape.go, write_shape_parts.go): the resolved counts a measure of
+// the web app's work runs on, written as JSON by `bun run shapes:counts` in packages/dispatch
+// and read strictly. Every kind of the shape - its projects, the INFRA-3862-shaped and
+// INFRA-1196-shaped issues, the three copies, the open asks, the priorities, every other issue and
+// the events of its day - goes through the writers and indexers above, and the subject issues'
+// documents through the document service, so they read back whole. A shape then settles what a
+// server's start runs on stored data (settle_start.go): every blocking pass before its listen,
+// every finite fill it starts, and the compaction of every document doc_compaction_owed names,
+// so a server started on it finds none of that work owed. --subjects <file> writes the rows
+// the shape names (ShapeSubjects), for the measure to open its pages. A --counts seed runs
+// no migration, whatever --no-migrate says: it fills a database the migrations have reached,
+// refusing any other (seedShape), as a clone of the server's migrated template is one.
 //
 // With --template-on <server url> --shape <name> it makes that clone itself, the shape's template
 // (template.go): a database of the server cloned from the server's one migrated template, which

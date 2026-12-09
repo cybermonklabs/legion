@@ -935,7 +935,7 @@ func requireEveryWriteIsOnTheStorePath(t *testing.T, sources *projectionSources)
 var commentsRowWriters = []string{
 	"packages/envoy/internal/dispatch/api/comment_create.go#api.queueCommentRow",
 	"packages/envoy/internal/dispatch/api/comment_delivery.go#api.*server.answerCommentDelivery",
-	"packages/envoy/cmd/dispatch-seed/write_items.go#main.*seedRun.writeComments",
+	"packages/envoy/cmd/dispatch-seed/write_comments.go#main.*seedRun.writeComments",
 	"packages/envoy/internal/dispatch/refs/comment_nodes.go#refs.CommentWrite.Queue",
 }
 

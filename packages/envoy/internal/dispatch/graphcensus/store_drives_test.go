@@ -437,7 +437,7 @@ func askBackfillDrives(t *testing.T) []StoreDrive {
 const (
 	seedDocumentsDrive = "cmd/dispatch-seed/write_docs.go#writeDocument"
 	seedFollowersDrive = "cmd/dispatch-seed/write_items.go#writeFollowerNodes"
-	seedCommentsDrive  = "cmd/dispatch-seed/write_items.go#writeComments"
+	seedCommentsDrive  = "cmd/dispatch-seed/write_comments.go#writeComments"
 )
 
 // seedScale is the scale the seed runs at: the smallest of those tried at which it runs whole,
@@ -590,7 +590,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		},
 	}, {
 		Name: seedCommentsDrive, Database: database,
-		Sites: []string{"cmd/dispatch-seed/write_items.go#writeComments", "cmd/dispatch-seed/write_items.go#writeMessages",
+		Sites: []string{"cmd/dispatch-seed/write_comments.go#writeComments", "cmd/dispatch-seed/write_items.go#writeMessages",
 			"asks/settle.go#Queue", "graphstore/write.go#Write"},
 		Drive: func(t *testing.T) {
 			t.Helper()

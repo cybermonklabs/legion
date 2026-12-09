@@ -721,7 +721,7 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_docs.go#createLiveDocument": "the seed's own plan, its document's authored markdown and actor among it, and the facts its document's node write and index pass stated, under its spec's issue.created or at the sentinel",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
-	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
+	"cmd/dispatch-seed/write_comments.go#writeComments": "the seed's own plan",
 	// The seed's issues, asks and messages: each one's node, in its project, drawn from the plan
 	// before the batch writes its rows.
 	"cmd/dispatch-seed/write_core.go#writeIssues":    "the seed's own plan",
