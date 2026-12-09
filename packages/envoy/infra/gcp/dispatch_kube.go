@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -194,6 +195,30 @@ func sleepPreStop(seconds int) *corev1.LifecycleArgs {
 	return &corev1.LifecycleArgs{PreStop: &corev1.LifecycleHandlerArgs{
 		Exec: &corev1.ExecActionArgs{Command: pulumi.StringArray{pulumi.String("sleep"), pulumi.String(strconv.Itoa(seconds))}},
 	}}
+}
+
+// Keep the app's apply wait and its startup probes on the same settings. The proxy is a native
+// sidecar: its startup probe must pass before envoy-dispatch starts. The app allows 30 minutes
+// because it migrates the database before listening.
+const (
+	dispatchProxyStartupPeriodSeconds  = 1
+	dispatchProxyStartupTimeoutSeconds = 5
+	dispatchProxyStartupFailures       = 60
+	dispatchAppStartupPeriodSeconds    = 10
+	dispatchAppStartupFailures         = 180
+	providerDeploymentAwaitSeconds     = 10 * 60
+)
+
+// dispatchAppAwaitSeconds is the app Deployment's Create and Update timeout. It covers the old
+// pod's grace, then proxy startup, then app startup, with the provider's default ten minutes left
+// for scheduling, image pulls, readiness and any minReadySeconds. In a roll above one replica the
+// same margin also covers the pods after the first, which run no migration; the budget does not
+// grow with the replica count. Use the longer of the proxy probe's period and timeout: 60
+// attempts can each take 5 seconds, despite its 1-second period. Defaults: 35 + 300 + 1800 + 600
+// = 2735 seconds.
+func dispatchAppAwaitSeconds(graceSeconds int) int {
+	return graceSeconds + max(dispatchProxyStartupPeriodSeconds, dispatchProxyStartupTimeoutSeconds)*dispatchProxyStartupFailures +
+		dispatchAppStartupPeriodSeconds*dispatchAppStartupFailures + providerDeploymentAwaitSeconds
 }
 
 func resources(cpu, memory string) *corev1.ResourceRequirementsArgs {
@@ -1060,12 +1085,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
 	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,
 	// so a hung proxy is restarted rather than leaving the pod unready for ever. The kubelet probes
-	// from the pod's own node, which the app's NetworkPolicy does not fence. envoy-dispatch
-	// migrates the database before it listens, and nothing bounds a migration's run time, so its
-	// startup probe allows 30 minutes (180 tries 10 s apart) before liveness takes over.
+	// from the pod's own node, which the app's NetworkPolicy does not fence. The proxy gets 60
+	// startup attempts; envoy-dispatch gets 30 minutes to migrate before liveness takes over.
+	// The app Deployment's Create and Update timeouts cover both windows and the old pod's grace
+	// (dispatchAppAwaitSeconds).
 	proxyStartup := &corev1.ProbeArgs{
 		HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/startup"), Port: pulumi.Int(9801)},
-		PeriodSeconds: pulumi.Int(1), TimeoutSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(60),
+		PeriodSeconds: pulumi.Int(dispatchProxyStartupPeriodSeconds), TimeoutSeconds: pulumi.Int(dispatchProxyStartupTimeoutSeconds), FailureThreshold: pulumi.Int(dispatchProxyStartupFailures),
 	}
 	proxyLiveness := &corev1.ProbeArgs{
 		HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/liveness"), Port: pulumi.Int(9801)},
@@ -1075,7 +1101,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appReady.InitialDelaySeconds = pulumi.Int(5)
 	appContainer := corev1.ContainerArgs{
 		Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy), Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-dispatch")}, Resources: sizedResources(s.appResources.appCPU, s.appResources.appMemory, s.appResources.appEphemeralStorage), Env: appEnv, VolumeMounts: appMounts, Lifecycle: appPreStop,
-		StartupProbe: answersProbe(8766, 10, 180), LivenessProbe: answersProbe(8766, 10, 3), ReadinessProbe: appReady,
+		StartupProbe: answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures), LivenessProbe: answersProbe(8766, 10, 3), ReadinessProbe: appReady,
 	}
 	// With the seed, seed-stat runs first (seedStatContainer), on envoy-dispatch's image, so the
 	// pod's log shows the seed file's attributes as the app finds them through the CSI driver; it
@@ -1100,7 +1126,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// envoy-dispatch reads the dispatch Secret and ENVOY_TOKEN from the listener's, so a change to
 	// either rolls the app.
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
-	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants)); err != nil {
+	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds)) * time.Second).String()
+	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait})); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	// With networkEndpointGroupName, GKE makes a standalone network endpoint group of that name for
