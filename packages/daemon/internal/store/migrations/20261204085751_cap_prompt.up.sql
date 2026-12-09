@@ -31,8 +31,8 @@
 -- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since, then this
 -- cap-prompt way back.
 -- Run this one before 20261204000500_stacked_merge_snapshots and the older ways back, and so
--- before 20261203030347_outbox_kinds, which drops outbox_kinds. The eight precede those older ways
--- back because their
+-- before 20261203030347_outbox_kinds, which drops outbox_kinds. The five of them stamped below
+-- 20261204000500_stacked_merge_snapshots precede those older ways back because their
 -- releases reached main later, not because of their stamps. It deletes the queued cap_prompt rows
 -- first, since the
 -- foreign key from outbox.kind refuses the delete of a kind a row still carries, then the kind's
