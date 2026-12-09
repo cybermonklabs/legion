@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
@@ -94,7 +95,18 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	vector := embed.Literal(queryVector())
+	// Identical vectors let HNSW pack many row IDs into one graph node; the
+	// shared and partial graphs can then have inverted sizes on different runs.
+	// Give every row a distinct, repeatable vector near the query instead.
+	random := rand.New(rand.NewPCG(8426, 6601))
+	vector := queryVector()
+	vectors := make([]string, 25201)
+	for index := range vectors {
+		for axis := 1; axis < 64; axis++ {
+			vector[axis] = float32(0.08 * random.NormFloat64())
+		}
+		vectors[index] = embed.Literal(vector)
+	}
 	identity := (&fakeEmbedder{}).Identity()
 	for _, step := range []struct {
 		sql  string
@@ -117,19 +129,23 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		  from projects where key like 'CACHES%'`, nil, 5100},
 		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
-		         $1, $2::vector, now(), array['b1']
+		         $1, ($2::text[])[(row_number() over (order by m.issue_key, m.body))::int]::vector, now(), array['b1']
 		  from messages m join issues i on i.key = m.issue_key
-		  where i.project_key = 'CACHE' or i.project_key like 'CACHES%'`, []any{identity, vector}, 5100},
-		{`update embeddings e set embedding = $2::vector, model = $1,
+		  where i.project_key = 'CACHE' or i.project_key like 'CACHES%'
+		  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
+		{`update embeddings e set embedding = v.embedding::vector, model = $1,
 		         embedded_hash = e.content_hash, embedded_at = now()
-		  where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')`, []any{identity, vector}, 101},
+		  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
+		          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
+		  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
 		{`insert into comments (issue_key, author, body)
 		  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
 		  from generate_series(1, 20000) n`, nil, 20000},
 		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
-		         $1, $2::vector, now(), array['b1']
-		  from comments c where c.issue_key = 'CACHE-1'`, []any{identity, vector}, 20000},
+		         $1, ($2::text[])[(row_number() over (order by c.body))::int]::vector, now(), array['b1']
+		  from comments c where c.issue_key = 'CACHE-1'
+		  order by c.body`, []any{identity, vectors[5201:]}, 20000},
 	} {
 		tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
 		if err != nil {
