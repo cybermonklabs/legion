@@ -1,0 +1,66 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "clitest",
+    srcs = [
+        "clitest.go",
+        "group_other.go",
+        "group_unix.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/clitest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+go_test(
+    name = "clitest_test",
+    srcs = [
+        "clitest_test.go",
+        "clitest_unix_test.go",
+    ],
+    embed = [":clitest"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/testwait",
+        "@com_github_spf13_cobra//:cobra",
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/testexec",
+        ],
+        "//conditions:default": [],
+    }),
+)

@@ -158,8 +158,8 @@ func goEntityNames(t *testing.T) []string {
 // The rows above are the references someone thought of; Go's decoder and the engine's each know
 // more than 2,000 names, numeric references and legacy names with no `;`, and an `&` written as
 // itself before any one of them would read back as its character. Every name of Go's table
-// (goEntityNames, read from Go's own source), every name the engine loads (gen/entity-names.ts,
-// the `character-entities` keys its parser decodes with), numeric references in decimal and hex -
+// (goEntityNames, read from Go's own source), every name the engine loads (gen/engine.ts
+// `entityNames`, the `character-entities` keys its parser decodes with), numeric references in decimal and hex -
 // 0, 0x80 to 0x9F, surrogates, noncharacters, past U+10FFFF, with leading zeros, with no `;` - and
 // each legacy name followed by `=`, by a letter and at the value's end is held as the text of a
 // check's run, and Go and the engine must read every rendering back as that text.
