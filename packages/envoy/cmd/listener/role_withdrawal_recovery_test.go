@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -119,5 +122,118 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 				t.Fatal("canonical duplicate produced a false dead letter")
 			}
 		})
+	}
+	t.Run("event_id_root_recovery", func(t *testing.T) {
+		for _, order := range []string{"relay_before_kept_walk", "kept_walk_before_relay", "forward_past_before_relay"} {
+			t.Run(order, func(t *testing.T) { runEventRootRecovery(t, order) })
+		}
+	})
+}
+
+// runEventRootRecovery recovers a withdrawn prompt original that a role-lane forward stored under
+// its event-id root (roleForward.msgID: the name of a forward whose key its sender chose, a key
+// that names no upstream event). The real session relay and the real kept walk meet it in each
+// order, and once with a forward past the original already stored under the original's own
+// forward key, as a kept walk that withdraws prompt originals stores it. Recovery removes exactly
+// the one routing prefix, so every path settles on one stored replacement under the forward key
+// the role lane gave the original, and the recipient gets it once.
+func runEventRootRecovery(t *testing.T, order string) {
+	t.Helper()
+	rig := newCrashRig(t)
+	const holder, role, message = "ses_event_root", "event-root", "the event-root role event"
+	rig.gone(holder)
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+	rig.claim(rig.away, holder, role)
+	ctx := testwait.Context(t)
+	fields := roleMessage(role, crashSender, message)
+	fields["idempotency_key"] = "an-arbitrary-sender-key"
+	item := publishedEnvelope(t, string(mustJSON(t, fields)))
+	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
+		t.Fatalf("the row's key %q names its upstream event, so a role-lane forward would be named by the key", item.DedupeKey)
+	}
+	// The original as the role lane forwards it to the holder (roleForward.forwarded and msgID),
+	// an explicitly identified fixture.
+	forward := roleForward{item: item, sessionID: holder}
+	subject := contracts.LegacyAgentSubject(holder)
+	ack, err := rig.cfg().client.PublishStoredAck(ctx, subject, forward.forwarded(), forward.msgID(subject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := readStoredAt(ctx, rig.cfg().client, subject, ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.MsgID != bus.ForwardMsgID(item.EventID, subject) {
+		t.Fatalf("the original is stored under %q, want its event-id root %q", original.MsgID, bus.ForwardMsgID(item.EventID, subject))
+	}
+	indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
+	kept, err := rig.cfg().client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := withdrawnForwardMsgID(original.MsgID, original.Sequence)
+	var stand *sessionStandIn
+	var got []relayedFrame
+	relay := func() {
+		stand = rig.relayed(holder, answerDone)
+		got = append(got, framesOf(rig.throughHandover(stand, holder, role), message)...)
+	}
+	walk := func() {
+		// A walk whose recovery does not settle fails, and its handover waits out a pause on its
+		// clock: the drain runs on a fake clock, and the row reads the lane's cursor once the
+		// handover returned or armed that pause.
+		clk := clocktest.New(time.Now())
+		cfg := rig.cfg()
+		cfg.clock = clk
+		handover, stop := context.WithCancel(ctx)
+		ended := startDrain(handover, cfg, role, time.Now)
+		end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
+		stop()
+		if end.paused {
+			testwait.Receive(t, "the paused kept handover to end", ended)
+		}
+		cursor, err := rig.cfg().client.ReadKeptRoleCursor(ctx, role)
+		if err != nil || cursor.Cursor.Kept < kept.Sequence {
+			t.Fatalf("the kept walk did not settle on the stored replacement: cursor=%+v err=%v paused=%t", cursor, err, end.paused)
+		}
+	}
+	switch order {
+	case "relay_before_kept_walk":
+		relay()
+		walk()
+	case "kept_walk_before_relay":
+		walk()
+		relay()
+	case "forward_past_before_relay":
+		frame, err := readRoleFrame(original.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The original's own envelope under the next id of its chain, as a kept walk forwards
+		// past a withdrawn original (forwardPastLateFrame's withdrawn hop).
+		if _, err := rig.cfg().client.PublishStoredAck(ctx, subject, frame.envelope(), past); err != nil {
+			t.Fatal(err)
+		}
+		relay()
+		walk()
+	}
+	got = append(got, framesOf(rig.throughMarker(stand, holder), message)...)
+	keys := make([]string, len(got))
+	for i, frame := range got {
+		keys[i] = frame.item.DedupeKey
+	}
+	if len(got) != 1 || got[0].item.EventID != item.EventID || got[0].item.DedupeKey != forward.forwarded().DedupeKey || got[0].seq == original.Sequence {
+		t.Fatalf("the recipient got %v under keys %q, want one replacement of event %s under the forward key %q", frameEvents(got), keys, item.EventID, forward.forwarded().DedupeKey)
+	}
+	ofEvent := func(stored bus.StoredMessage) bool {
+		frame, err := readRoleFrame(stored.Data)
+		return err == nil && frame.envelope().EventID == item.EventID
+	}
+	replacements := countStoredMatching(t, rig.cfg().client, subject, func(stored bus.StoredMessage) bool { return stored.MsgID == past })
+	if events := countStoredMatching(t, rig.cfg().client, subject, ofEvent); replacements != 1 || events != 2 || got[0].seq <= original.Sequence {
+		t.Fatalf("relay and walk did not settle on one stored replacement: %d stored under %s, %d copies of the event, delivered at %d", replacements, past, events, got[0].seq)
+	}
+	if floor := processedAckFloor(t, rig, holder); floor < original.Sequence {
+		t.Fatalf("the relay did not acknowledge the recovered original: floor=%d original=%d", floor, original.Sequence)
 	}
 }

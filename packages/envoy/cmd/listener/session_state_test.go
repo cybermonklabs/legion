@@ -56,6 +56,13 @@ func (c *stateClock) advance(d time.Duration) {
 	c.offset += d
 }
 
+// set holds the clock at at exactly, from here on.
+func (c *stateClock) set(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = at
+}
+
 // streamCreatedClock is a stateClock held at the stream's creation time, truncated to the
 // millisecond that UpdatedAt keeps.
 func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {

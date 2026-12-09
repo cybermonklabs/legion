@@ -58,7 +58,7 @@ func runProductionWithdrawalWrites(t *testing.T) {
 			}
 			proxy.Cut()
 			result, err := bootstrapWithdrawalIndex(testwait.Context(t), client, set, client.PublishRetainedIfAbsent)
-			if err != nil || !result.Complete || countIndexFacts(t, client) != 1 {
+			if err != nil || !result.Complete || countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored) != 1 {
 				t.Fatalf("production retry did not retain one fact: %+v %v (legacy %d)", result, err, mark.Sequence)
 			}
 		})
@@ -79,7 +79,7 @@ func runProductionWithdrawalWrites(t *testing.T) {
 			}
 			subject, _ := withdrawalIndexSubject(selected.Role, selected.FrameSequence)
 			actual, found, readErr := client.ExactStoredMessage(testwait.Context(t), subject)
-			if readErr != nil || !found || string(actual.Data) != `{"kind":"foreign"}` || countIndexFacts(t, client) != 1 {
+			if readErr != nil || !found || string(actual.Data) != `{"kind":"foreign"}` || countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored) != 1 {
 				t.Fatalf("CAS changed the concurrent winner: %+v %v", actual, readErr)
 			}
 		})

@@ -33,8 +33,15 @@ The command still validates normal listener configuration: supply `ENVOY_MACHINE
 `NATS_URLS`, and optionally `ENVOY_INSTANCE_ID`, with the existing listener NATS credential source.
 Do not inherit an unrelated `ENVOY_LISTEN_FD` or invalid optional listener settings.
 `complete: true` means every selected read succeeded and the stream identity remained the same.
-`evidence` distinguishes missing facts, indexed withdrawals, obsolete marks whose validated past original sequence is absent, and conflicting or unreadable state.
-A timeout is unknown, not obsolete.
+Each `evidence` entry's `state` is one of six exact strings:
+
+- `missing`: a validated legacy mark whose fact the index does not hold yet; it is in the write set.
+- `indexed`: the index holds the validated fact.
+- `obsolete`: the validated past original sequence is absent from the stream, so the mark or fact is obsolete.
+- `conflict`: an index fact that does not decode or contradicts its original, or a legacy mark whose retained fact contradicts it.
+- `unknown`: a read that did not answer, a record that does not decode, or a legacy mark that contradicts its own original. A timeout is unknown, not obsolete.
+- `out_of_scope`: the original is a kept forward or a legacy late frame, not a prompt withdrawal.
+
 `missing` contains the exact proposed metadata write set as `frames` and `count`.
 Audit writes nothing, even when the set is nonempty.
 

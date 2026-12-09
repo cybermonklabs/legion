@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Measured at f6e969538d9747d457ad3cf40e39593b7e7e07c6, for both paths at lengths
@@ -55,7 +56,7 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 	rig.gone(holder)
 	rig.claim(rig.away, holder, role)
 	body := keyedRoleMessage(t, role, crashSender, "the measured prompt frame")
-	var request listenerwireCostRequest
+	var request listenerwire.PublishRequest
 	if err := json.Unmarshal([]byte(body), &request); err != nil {
 		t.Fatal(err)
 	}
@@ -131,12 +132,7 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 	if state == "cross-role" {
 		requestedRole = "index-cost-other"
 		rig.claim(rig.away, holder, requestedRole)
-		var fields map[string]any
-		if err := json.Unmarshal([]byte(body), &fields); err != nil {
-			t.Fatal(err)
-		}
-		fields["topic"] = contracts.RoleTopicPrefix + requestedRole
-		body = string(mustJSON(t, fields))
+		body = withRoleTopic(t, body, requestedRole)
 	}
 	rig.clock.advance(age)
 	watch.start(t, client.Connection())
@@ -190,8 +186,4 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 	if got := len(rig.stored(original.Subject)); got != wantCopies {
 		t.Fatalf("HTTP operation stored %d copies on the holder, want %d including withdrawn originals", got, wantCopies)
 	}
-}
-
-type listenerwireCostRequest struct {
-	IdempotencyKey string `json:"idempotency_key"`
 }

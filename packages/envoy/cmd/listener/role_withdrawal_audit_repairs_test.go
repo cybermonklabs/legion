@@ -22,7 +22,7 @@ func runWithdrawalAuditRepairs(t *testing.T) {
 				t.Fatal(err)
 			}
 			audit, err := auditWithdrawalIndex(testwait.Context(t), client)
-			if err != nil || !audit.Complete || audit.Missing.Count != 0 || countIndexFacts(t, client) != 0 {
+			if err != nil || !audit.Complete || audit.Missing.Count != 0 || countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored) != 0 {
 				t.Fatalf("sender-selected key was mistaken for a listener mark: %+v %v", audit, err)
 			}
 		})
@@ -67,7 +67,7 @@ func runWithdrawalAuditRepairs(t *testing.T) {
 				if name == "prompt-mark" {
 					want = 1
 				}
-				if err != nil || !audit.Complete || audit.Missing.Count != want || countIndexFacts(t, client) != 0 {
+				if err != nil || !audit.Complete || audit.Missing.Count != want || countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored) != 0 {
 					t.Fatalf("prompt-only audit write set: want %d, got %+v %v", want, audit, err)
 				}
 				if want == 1 && audit.Missing.Frames[0] != (withdrawalSelection{Role: role, FrameSequence: original.Sequence}) {
@@ -85,7 +85,7 @@ func runWithdrawalAuditRepairs(t *testing.T) {
 				t.Fatal(err)
 			}
 			audit, err := auditWithdrawalIndex(testwait.Context(t), client)
-			if err != nil || !audit.Complete || audit.Missing.Count != 0 || countIndexFacts(t, client) != 1 {
+			if err != nil || !audit.Complete || audit.Missing.Count != 0 || countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored) != 1 {
 				t.Fatalf("authoritatively absent indexed original was not obsolete: %+v %v", audit, err)
 			}
 			for _, e := range audit.Evidence {

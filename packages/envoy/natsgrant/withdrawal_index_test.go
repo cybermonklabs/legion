@@ -33,20 +33,14 @@ func TestTheEdgeReadsWithdrawalFactsButCannotPublishThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed, public := testnats.User(t)
-	adminSeed, adminPublic := testnats.User(t)
-	// Each subject is quoted as a NATS configuration literal: encoding/json escapes `>` as
-	// \u003e, which nats-server's parser refuses, and the edge grant's subjects carry `>`.
-	list := func(subjects []string) string {
-		quoted := make([]string, len(subjects))
-		for i, subject := range subjects {
-			quoted[i] = strconv.Quote(subject)
-		}
-		return "[" + strings.Join(quoted, ", ") + "]"
-	}
-	serverConfig := fmt.Sprintf("jetstream {}\nauthorization { users: [{nkey: %q, permissions: {publish: {allow: %s, deny: %s}, subscribe: %s}}, {nkey: %q}] }",
-		public, list(grant.Publish), list(grant.PublishDeny), list(grant.Subscribe), adminPublic)
-	_, uri := testnats.StartConfig(t, serverConfig, []string{"-js"}, false)
-	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(adminSeed)), bus.WithReplicas(1))
+	// The edge user holds exactly the Edge grant's publish allow and deny lists and its subscribe
+	// allow list; the owner is the server's admin.
+	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe},
+	}})
+	uri := granted.URL()
+	owner, err := bus.ConnectOwningStream([]string{granted.AdminURL}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 const withdrawalIndexPrefix = bus.KeptTopicPrefix + "withdrawn."
@@ -18,6 +19,9 @@ const withdrawalIndexPrefix = bus.KeptTopicPrefix + "withdrawn."
 // A recovery must start inside the duplicate window, with the kept-copy hour left for its
 // recipient. Equality permits the final attempt; a claim read cannot extend this bound.
 const withdrawalRecoveryBound = contracts.DeliveryDuplicateWindow - roleKeepWindow
+
+// withdrawalFactKind is the one meaning a withdrawal fact's kind may have.
+const withdrawalFactKind = "withdrawn"
 
 type withdrawalFact struct {
 	Kind          string    `json:"kind"`
@@ -43,14 +47,17 @@ func withdrawalIndexSubject(role string, seq uint64) (string, error) {
 	return withdrawalIndexPrefix + role + "." + strconv.FormatUint(seq, 10), nil
 }
 
-// storedFrameRole adds the explicit role mark only for stored-frame readers. frameRole's
-// topic-only fallback contract remains unchanged for its other callers.
+// storedFrameRole adds the explicit role mark only for stored-frame readers, read as readRoleFrame
+// reads it (store.RoleClaimKeyOf). frameRole's topic-only fallback contract remains unchanged for
+// its other callers.
 func storedFrameRole(frame contracts.Envelope, fallback string) string {
 	if role := frameRole(frame, ""); role != "" {
 		return role
 	}
-	if role, ok := roleOfLaneTopic(contracts.RoleTopicPrefix + frame.Role); ok {
-		return role
+	if frame.Role != "" {
+		if role := store.RoleClaimKeyOf(frame.Role); role != "" {
+			return role
+		}
 	}
 	return fallback
 }
@@ -62,7 +69,7 @@ func withdrawalFactOf(frame contracts.Envelope, role string, seq uint64, storedA
 	if storedFrameRole(frame, "") != role || frame.DedupeKey == "" || frame.EventID == "" || storedAt.IsZero() || frame.KeptAt != nil {
 		return withdrawalFact{}, fmt.Errorf("frame %d has no complete unkept role identity", seq)
 	}
-	return withdrawalFact{Kind: "withdrawn", Role: role, FrameSequence: seq, DedupeKey: frame.DedupeKey, EventID: frame.EventID, StoredAt: storedAt.UTC()}, nil
+	return withdrawalFact{Kind: withdrawalFactKind, Role: role, FrameSequence: seq, DedupeKey: frame.DedupeKey, EventID: frame.EventID, StoredAt: storedAt.UTC()}, nil
 }
 
 func withdrawalFactMsgID(fact withdrawalFact) string {
@@ -73,6 +80,20 @@ func withdrawalFactMsgID(fact withdrawalFact) string {
 	}
 	return arbitration
 }
+
+// The top-level fields a withdrawal fact may hold, one bit each; factRequired are the ones it
+// must hold.
+const (
+	factKind uint8 = 1 << iota
+	factRole
+	factFrameSequence
+	factDedupeKey
+	factEventID
+	factStoredAt
+	factLegacyMark
+
+	factRequired = factKind | factRole | factFrameSequence | factDedupeKey | factEventID | factStoredAt
+)
 
 // decodeWithdrawalRecord validates everything that remains observable even after an original
 // has authoritatively expired. Absence never excuses an invalid retained fact.
@@ -87,19 +108,19 @@ func decodeWithdrawalRecord(stored bus.StoredMessage) (withdrawalFact, error) {
 		var bit uint8
 		switch jsonKey(key) {
 		case "kind":
-			bit = 1
+			bit = factKind
 		case "role":
-			bit = 2
+			bit = factRole
 		case "frame_sequence":
-			bit = 4
+			bit = factFrameSequence
 		case "dedupe_key":
-			bit = 8
+			bit = factDedupeKey
 		case "event_id":
-			bit = 16
+			bit = factEventID
 		case "stored_at":
-			bit = 32
+			bit = factStoredAt
 		case "legacy_mark":
-			bit = 64
+			bit = factLegacyMark
 		default:
 			fieldErr = fmt.Errorf("withdrawal fact has an unknown field")
 		}
@@ -113,25 +134,28 @@ func decodeWithdrawalRecord(stored bus.StoredMessage) (withdrawalFact, error) {
 	if fieldErr != nil {
 		return fact, fieldErr
 	}
-	if fields&63 != 63 {
+	if fields&factRequired != factRequired {
 		return fact, fmt.Errorf("withdrawal fact has an incomplete identity")
 	}
 	subject, err := withdrawalIndexSubject(fact.Role, fact.FrameSequence)
 	if err != nil {
 		return fact, err
 	}
-	if stored.Subject != subject || stored.Sequence <= fact.FrameSequence || stored.Time.IsZero() || fact.Kind != "withdrawn" || fact.DedupeKey == "" || fact.EventID == "" || fact.StoredAt.IsZero() || stored.MsgID != withdrawalFactMsgID(fact) || (fact.LegacyMark != 0 && (fact.LegacyMark <= fact.FrameSequence || fact.LegacyMark >= stored.Sequence)) {
+	if stored.Subject != subject || stored.Sequence <= fact.FrameSequence || stored.Time.IsZero() || fact.Kind != withdrawalFactKind || fact.DedupeKey == "" || fact.EventID == "" || fact.StoredAt.IsZero() || stored.MsgID != withdrawalFactMsgID(fact) || (fact.LegacyMark != 0 && (fact.LegacyMark <= fact.FrameSequence || fact.LegacyMark >= stored.Sequence)) {
 		return fact, fmt.Errorf("withdrawal fact at %d has a contradictory stored identity", stored.Sequence)
 	}
 	return fact, nil
 }
 
+// decodeWithdrawalFact validates a stored fact against the one fact its original yields
+// (withdrawalFactOf), so the encoder and this decoder share every identity rule.
 func decodeWithdrawalFact(stored bus.StoredMessage, frame contracts.Envelope, role string, seq uint64, storedAt time.Time) (withdrawalFact, error) {
 	fact, err := decodeWithdrawalRecord(stored)
 	if err != nil {
 		return fact, err
 	}
-	if fact.Role != role || fact.FrameSequence != seq || fact.DedupeKey != frame.DedupeKey || fact.EventID != frame.EventID || !fact.StoredAt.Equal(storedAt) || storedAt.IsZero() || storedFrameRole(frame, "") != role || frame.KeptAt != nil {
+	want, err := withdrawalFactOf(frame, role, seq, storedAt)
+	if err != nil || fact.Role != want.Role || fact.FrameSequence != want.FrameSequence || fact.DedupeKey != want.DedupeKey || fact.EventID != want.EventID || !fact.StoredAt.Equal(want.StoredAt) {
 		return fact, fmt.Errorf("withdrawal fact at %d contradicts role %s's original frame %d", stored.Sequence, role, seq)
 	}
 	return fact, nil
@@ -156,10 +180,11 @@ func readPromptWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig
 	return stored, found, nil
 }
 
-// promptFrameWithdrawn is observational. Only an unstamped prompt original is eligible; the
-// existing late-frame sites keep their legacy arbitration. No absence is cached or written.
+// promptFrameWithdrawn is observational. Only an unstamped prompt original is eligible
+// (promptIndexEligible); the existing late-frame sites keep their legacy arbitration. No absence
+// is cached or written.
 func promptFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, requestedRole string) (bool, error) {
-	if frame.KeptAt != nil || frameStoredLate(frame, storedAt) {
+	if !promptIndexEligible(frame, storedAt) {
 		return false, nil
 	}
 	role := storedFrameRole(frame, "")
@@ -179,17 +204,10 @@ func promptFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig
 	return true, nil
 }
 
-func roleFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
-	if frameStoredLate(frame, storedAt) {
-		return lateFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
-	}
-	return promptFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
-}
-
 // promptRelayWithdrawal keeps the ordinary own-holder path on the scalar decoder. Only a
 // present fact needs the field-by-field envelope read and its complete identity validation.
 func promptRelayWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame roleFrame, stored bus.StoredMessage) (roleStoredFrame, bool, error) {
-	if eligible := frame.eligibility(); eligible.KeptAt != nil || frameStoredLate(eligible, stored.Time) {
+	if !promptIndexEligible(frame.eligibility(), stored.Time) {
 		return roleStoredFrame{}, false, nil
 	}
 	fact, found, err := readPromptWithdrawal(ctx, cfg, frame.role, stored.Sequence)
@@ -205,12 +223,19 @@ func promptRelayWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfi
 
 // recoveryMessage removes one routing prefix only when the record's agent subject, role and
 // actual forward message id establish that provenance. It does not reinterpret a user key alone.
+// A forward is named by its dedupe key - the publish route's, and a role-lane forward of a key that
+// names its upstream event - or by its event id - a role-lane forward of any other key
+// (roleForward.msgID) - and a forward past a withdrawn frame extends either root.
 func recoveryMessage(original roleStoredFrame) contracts.Envelope {
 	item := original.frame
-	root := bus.ForwardMsgID(item.DedupeKey, original.stored.Subject)
-	forwardID := original.stored.MsgID == root || strings.HasPrefix(original.stored.MsgID, root+withdrawnFrameMark)
-	if forwardID && strings.HasPrefix(original.stored.Subject, contracts.AgentTopicPrefix) && storedFrameRole(item, "") != "" && strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
-		item.DedupeKey = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	if !strings.HasPrefix(original.stored.Subject, contracts.AgentTopicPrefix) || storedFrameRole(item, "") == "" || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
+		return item
+	}
+	for _, root := range [...]string{bus.ForwardMsgID(item.DedupeKey, original.stored.Subject), bus.ForwardMsgID(item.EventID, original.stored.Subject)} {
+		if original.stored.MsgID == root || strings.HasPrefix(original.stored.MsgID, root+withdrawnFrameMark) {
+			item.DedupeKey = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+			return item
+		}
 	}
 	return item
 }
@@ -268,7 +293,7 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: replacement receipt: %v", errLateFrameUnsettled, err)
 		}
-		stored.Time = cfg.takeoverFaults.frameStoredAt(stored.Subject, stored.Sequence, stored.Time)
+		stored = cfg.takeoverFaults.withStoredAt(stored)
 		actual := roleStoredFrame{frame: raw.envelope(), stored: stored}
 		if err := validateRoleWinner(actual, forward.forwarded(), subject, msgID, role); err != nil {
 			return roleStoredFrame{}, err
@@ -281,9 +306,10 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 	}
 }
 
-// settleRoleStoredCopy is prompt-only at newly added hooks: it cannot add a legacy write on an
-// empty-index path. The returned record is the actual canonical winner, possibly another envelope
-// of the same named upstream event, never the pending HTTP request.
+// settleRoleStoredCopy classifies only prompt originals and writes nothing when no fact exists;
+// late frames stay with lateFrameWithdrawn at its callers. The returned record is the actual
+// canonical winner, possibly another envelope of the same named upstream event, never the pending
+// HTTP request.
 func settleRoleStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, original roleStoredFrame, role, recipient string) (roleStoredFrame, bool, error) {
 	withdrawn, err := promptFrameWithdrawn(ctx, cfg, original.frame, original.stored.Sequence, original.stored.Time, role)
 	if err != nil || !withdrawn {
@@ -336,10 +362,9 @@ func takenRoleFrameOutcome(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	return nil
 }
 
+// acknowledgedRoleForward settles the stored record a duplicate acknowledgement of a role lane's
+// forward names. Its caller (roleForwarder.publish) calls it only for a duplicate.
 func acknowledgedRoleForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck) error {
-	if !ack.Duplicate {
-		return nil
-	}
 	subject := contracts.LegacyAgentSubject(forward.sessionID)
 	original, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward.forwarded(), ack.Sequence)
 	if err != nil {

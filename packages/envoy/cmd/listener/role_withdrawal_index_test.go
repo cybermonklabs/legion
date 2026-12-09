@@ -179,11 +179,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 	if reader == "HTTP held echo" {
 		body = keyedRoleMessage(t, role, next, message)
 	}
-	var request listenerwire.PublishRequest
-	if err := json.Unmarshal([]byte(body), &request); err != nil {
-		t.Fatal(err)
-	}
-	item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, contracts.ExpectsReply("")), request.Topic, bus.PublishDedupePrefix+request.IdempotencyKey)
+	item := publishedEnvelope(t, body)
 	forward := roleForward{item: item, sessionID: holder}
 	storedFrame := forward.forwarded()
 	if reader == "Dispatch marked send" {
@@ -221,16 +217,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 	if crossRoleRequest {
 		requestedRole = "index-requested-other"
 		rig.claim(rig.away, holder, requestedRole)
-		var fields map[string]any
-		if err := json.Unmarshal([]byte(body), &fields); err != nil {
-			t.Fatal(err)
-		}
-		fields["topic"] = contracts.RoleTopicPrefix + requestedRole
-		data, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body = string(data)
+		body = withRoleTopic(t, body, requestedRole)
 	}
 	rig.clock.advance(phase)
 	recipient := holder
@@ -274,19 +261,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 	case "held role forward":
 		pending := item
 		pending.Topic = contracts.RoleTopicPrefix + requestedRole
-		if err := rig.lane.Publish(pending.Topic, mustJSON(t, pending)); err != nil {
-			t.Fatal(err)
-		}
-		if err := rig.lane.FlushWithContext(ctx); err != nil {
-			t.Fatal(err)
-		}
-		testwait.Eventually(t, "the core role forward to report its outcome", func() bool {
-			logs := rig.harness.logs.String()
-			return strings.Contains(logs, `"msg":"listener role forwarded"`) || strings.Contains(logs, `"msg":"listener role forward failed"`)
-		})
-		if !rig.cfg().roleForwards.wait(ctx) {
-			t.Fatal("the real core lane did not finish")
-		}
+		forwardOnCoreLane(t, rig, pending)
 		if bad {
 			if !strings.Contains(rig.harness.logs.String(), "listener role forward failed") {
 				t.Fatal("core lane accepted an unsettled original")
@@ -339,8 +314,9 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		}
 		result, err := runTakeoverPass(ctx, rig.cfg(), records[0])
 		if phase > takeoverRecordLife {
-			// The record's life has ended on the moved clock: as on main, its pass finishes it
-			// without reading a frame, so no fact or absence is read and nothing is copied.
+			// The record's life has ended on the moved clock: as at the merge base, its pass
+			// finishes it without reading a frame, so no fact or absence is read and nothing is
+			// copied.
 			if err != nil {
 				t.Fatalf("expired takeover record: %v", err)
 			}
@@ -367,14 +343,7 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 			if len(framesOf(got, message)) != 0 {
 				t.Fatal("unsettled original reached the real recipient")
 			}
-			floor := testwait.Until(t, "the relay to process its marker acknowledgement", func() (uint64, bool) {
-				info, err := rig.consumers.Info(ctx, holder)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return info.AckFloor.Stream, info.NumAckPending <= 1
-			})
-			if floor >= original.Sequence {
+			if floor := processedAckFloor(t, rig, holder); floor >= original.Sequence {
 				t.Fatal("unsettled original advanced the acknowledgement floor")
 			}
 			return
@@ -389,8 +358,8 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		rig.idle(rig.cfg(), role)
 	}
 	if ordinary && reader == "moved holder relay" && phase > roleKeepWindow {
-		// The relay's kept copy is past its hour on the moved clock, so the walk ends it, as on
-		// main, and the recipient receives nothing.
+		// The relay's kept copy is past its hour on the moved clock, so the walk ends it, as at
+		// the merge base, and the recipient receives nothing.
 		stand := rig.relayed(recipient, answerDone)
 		if got := framesOf(rig.throughMarker(stand, recipient), message); len(got) != 0 {
 			t.Fatalf("an expired kept copy reached the recipient: %v", frameEvents(got))
@@ -408,28 +377,27 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 	}
 }
 
-// requireLegacyLateOutcome states main's outcome at the three sites that keep its late-frame
-// arbitration. Each withdraws the late original by keeping a copy of it on the role's kept lane
-// (notifications.envoy.kept.role.<role>) and makes no past-withdrawn forward on the holder's agent
-// subject: the HTTP confirmed and cold repeats keep one copy, and the kept walk keeps one beside the
-// row's own pending kept copy. The kept copy reaches the recipient beside the late original, event E
-// twice, unless its kept hour has ended on the moved clock; the kept walk judges hours on the wall
-// clock, so its copy is always delivered. The writer changes this outcome; a reader change that
-// alters it fails this row by name, and RD4/empty-index-write-parity compares the same writes with
-// the merge base.
+// requireLegacyLateOutcome states the merge base's outcome at the three sites that keep its
+// late-frame arbitration. Each withdraws the late original by keeping a copy of it on the role's
+// kept lane (notifications.envoy.kept.role.<role>) and makes no past-withdrawn forward on the
+// holder's agent subject: the HTTP confirmed and cold repeats keep one copy, and the kept walk keeps
+// one beside the row's own pending kept copy. The kept copy reaches the recipient beside the late
+// original, event E twice, unless its kept hour has ended on the moved clock; the kept walk judges
+// hours on the wall clock, so its copy is always delivered. A change to this outcome fails this
+// row by name, and RD4/empty-index-write-parity compares the same writes with the merge base.
 func requireLegacyLateOutcome(t *testing.T, rig *crashRig, reader, role, recipient, message string, original bus.StoredMessage, event string, phase time.Duration) {
 	t.Helper()
 	ofEvent := func(stored bus.StoredMessage) bool {
 		frame, err := readRoleFrame(stored.Data)
 		return err == nil && frame.envelope().EventID == event
 	}
-	kept, past := countStoredMatching(t, rig, bus.KeptRoleSubject(role), ofEvent), pastForwards(t, rig, original.Subject)
+	kept, past := countStoredMatching(t, rig.harness.client, bus.KeptRoleSubject(role), ofEvent), pastForwards(t, rig, original.Subject)
 	wantKept := 1
 	if reader == "kept walk" {
 		wantKept = 2
 	}
 	if kept != wantKept || past != 0 {
-		t.Fatalf("legacy late %s stored %d copies of event %s on %s and %d past-withdrawn copies on %s; main stores %d and none", reader, kept, event, bus.KeptRoleSubject(role), past, original.Subject, wantKept)
+		t.Fatalf("legacy late %s stored %d copies of event %s on %s and %d past-withdrawn copies on %s; the merge base stores %d and none", reader, kept, event, bus.KeptRoleSubject(role), past, original.Subject, wantKept)
 	}
 	stand := rig.relayed(recipient, answerDone)
 	got := framesOf(rig.throughMarker(stand, recipient), message)
@@ -440,8 +408,21 @@ func requireLegacyLateOutcome(t *testing.T, rig *crashRig, reader, role, recipie
 		want = append(want, event)
 	}
 	if !slices.Equal(relayedEventIDs(got), want) || got[0].seq != original.Sequence || (len(got) == 2 && got[1].seq <= original.Sequence) {
-		t.Fatalf("legacy late %s delivered %v; main delivers event %s %d times, first at the original's sequence %d", reader, frameEvents(got), event, len(want), original.Sequence)
+		t.Fatalf("legacy late %s delivered %v; the merge base delivers event %s %d times, first at the original's sequence %d", reader, frameEvents(got), event, len(want), original.Sequence)
 	}
+}
+
+// processedAckFloor waits until session's consumer has at most one frame pending, the relay's
+// marker, and returns its acknowledgement floor: the floor every frame before the marker left.
+func processedAckFloor(t *testing.T, rig *crashRig, session string) uint64 {
+	t.Helper()
+	return testwait.Until(t, "the relay to process its marker acknowledgement", func() (uint64, bool) {
+		info, err := rig.consumers.Info(testwait.Context(t), session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.AckFloor.Stream, info.NumAckPending <= 1
+	})
 }
 
 func prepareIndexState(t *testing.T, rig *crashRig, original bus.StoredMessage, state string) {

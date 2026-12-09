@@ -174,7 +174,7 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 // of every event where eventID is empty.
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
-	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
+	return countStoredMatching(t, rig.harness.client, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
 		frame, err := readRoleFrame(stored.Data)
 		if err != nil {
 			return false
@@ -311,16 +311,18 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 // withdrawn frame (withdrawnForwardMsgID).
 func pastForwards(t *testing.T, rig *crashRig, subject string) int {
 	t.Helper()
-	return countStoredMatching(t, rig, subject, func(stored bus.StoredMessage) bool {
+	return countStoredMatching(t, rig.harness.client, subject, func(stored bus.StoredMessage) bool {
 		return strings.Contains(stored.MsgID, withdrawnFrameMark)
 	})
 }
 
-func countStoredMatching(t *testing.T, rig *crashRig, subject string, matches func(bus.StoredMessage) bool) int {
+// countStoredMatching is how many messages the stream holds on subject (wildcards allowed) that
+// matches accepts, read one at a time through client.
+func countStoredMatching(t *testing.T, client *bus.Client, subject string, matches func(bus.StoredMessage) bool) int {
 	t.Helper()
 	count := 0
 	for next := uint64(1); ; {
-		stored, err := rig.harness.client.NextStoredMessage(testwait.Context(t), subject, next)
+		stored, err := client.NextStoredMessage(testwait.Context(t), subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return count
 		}
@@ -333,3 +335,6 @@ func countStoredMatching(t *testing.T, rig *crashRig, subject string, matches fu
 		}
 	}
 }
+
+// anyStored accepts every stored message (countStoredMatching).
+func anyStored(bus.StoredMessage) bool { return true }

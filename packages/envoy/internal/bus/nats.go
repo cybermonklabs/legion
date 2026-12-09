@@ -3922,14 +3922,8 @@ func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byt
 // same id, and ctx's error when ctx ends first; a failure after a send nothing answered wraps
 // ErrUnacknowledged, since the stream may hold the copy.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
+	if err := c.retainedWriteRefused(ctx, subject); err != nil {
 		return StoredAck{}, err
-	}
-	if !StreamCaptures(subject) {
-		return StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
-	}
-	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
-		return StoredAck{}, subjectNotDeployed(subject)
 	}
 	if msgID == "" {
 		return c.publishStoredRaw(ctx, subject, data)
@@ -3941,16 +3935,27 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 // expected-empty subject. It refuses another writer's intervening record instead of overwriting
 // it. Its connect, acknowledgement bound, resend and ambiguous-error rules are PublishRetained's.
 func (c *Client) PublishRetainedIfAbsent(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
+	if err := c.retainedWriteRefused(ctx, subject); err != nil {
 		return StoredAck{}, err
 	}
+	return c.publishStoredRaw(ctx, subject, data, nats.MsgId(msgID), nats.ExpectLastSequencePerSubject(0))
+}
+
+// retainedWriteRefused is the refusal both retained writes (PublishRetained,
+// PublishRetainedIfAbsent) give before they publish, in this order: checkSubject's, a subject the
+// notification stream does not capture, and a subject the deployment has not deployed
+// (undeployedOnFreshRead). It is nil when none refuses.
+func (c *Client) retainedWriteRefused(ctx context.Context, subject string) error {
+	if err := checkSubject(subject); err != nil {
+		return err
+	}
 	if !StreamCaptures(subject) {
-		return StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
+		return fmt.Errorf("the notification stream does not capture %q", subject)
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
-		return StoredAck{}, subjectNotDeployed(subject)
+		return subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, nats.MsgId(msgID), nats.ExpectLastSequencePerSubject(0))
+	return nil
 }
 
 // publishStoredRaw publishes the raw bytes data to the notification stream on subject - bytes of

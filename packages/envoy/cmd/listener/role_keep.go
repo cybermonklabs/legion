@@ -608,7 +608,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		// A duplicate that came back Resent may name the copy a send of this keep under msgID
 		// stored, so a read of it that fails says so, and a copy still inside its hour is this
 		// keep's own rather than a repeat.
-		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, msgID, item, ack.Sequence)
+		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, msgID, item.DedupeKey, ack.Sequence)
 		if err != nil {
 			err = fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err)
 			if ack.Resent && !mayHaveStored(err) {
@@ -644,10 +644,11 @@ func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	return keptCopyHourEnd(stored.Time).UnixMilli()
 }
 
-// heldKeptRoleCopy judges the record the stream holds at seq on role's kept lane, which a keep of
-// want under msgID was answered a duplicate of. It first proves that the record is a kept user
-// copy of the same logical message: the acknowledged subject and sequence, the exact msgID, an
-// envelope with a topic and an event id under want's dedupe key, and the role the record names.
+// heldKeptRoleCopy judges the record the stream holds at seq on role's kept lane, which a keep
+// under msgID of a message whose logical key is dedupeKey was answered a duplicate of. It first
+// proves that the record is a kept user copy of the same logical message: the acknowledged
+// subject and sequence, the exact msgID, an envelope with a topic and an event id under dedupeKey,
+// and the role the record names.
 // A metadata record, such as a withdrawal fact, has no topic. Another sender's copy under the
 // same key keeps its own topic, event id and sender, which the answer redacts. A malformed
 // record, a contradictory identity or a failed read is unsettled (errLateFrameUnsettled) and
@@ -658,7 +659,7 @@ func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // valid copy still on the lane inside its hour is returned held. The copy is read field by field,
 // as the walk reads it (roleFrame.envelope), so an expects_reply word this build does not know is
 // still held here.
-func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, msgID string, want contracts.Envelope, seq uint64) (keptRoleCopy, bool, error) {
+func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, msgID, dedupeKey string, seq uint64) (keptRoleCopy, bool, error) {
 	stored, err := cfg.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return keptRoleCopy{}, false, nil
@@ -676,7 +677,7 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	item := frame.envelope()
 	// readRoleFrame reports a marked copy's role by its claim key, and a lane copy's by its topic.
 	sameRole := frame.role == role || frame.role == store.RoleClaimKeyOf(role)
-	if stored.Subject != bus.KeptRoleSubject(role) || stored.MsgID != msgID || item.Topic == "" || item.EventID == "" || item.DedupeKey != want.DedupeKey || !sameRole {
+	if stored.Subject != bus.KeptRoleSubject(role) || stored.MsgID != msgID || item.Topic == "" || item.EventID == "" || item.DedupeKey != dedupeKey || !sameRole {
 		return keptRoleCopy{}, false, fmt.Errorf("%w: role %s's kept record at %d is not this message's kept copy", errLateFrameUnsettled, role, seq)
 	}
 	if keptCopyEnded(cfg.now(), stored.Time) {
@@ -1505,7 +1506,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 		ack, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound())
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
+			forwarded = forwardPastLateFrame(ctx, cfg, role, holder, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(item.DedupeKey, holder)
@@ -1563,13 +1564,14 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 	}
 }
 
-// forwardPastLateFrame classifies the actual stored record a kept forward's duplicate names, as
-// main classifies it, and validates the actual stored winner of every withdrawn hop after it.
-// Prompt withdrawals use the shared canonical recovery operation; a kept copy already stamped
-// KeptAt skips lookup. The walk's existing late-frame arbitration remains here, including its
-// original writes. Every further withdrawn hop extends the actual stored message id, keeping the
-// complete chain.
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
+// forwardPastLateFrame classifies the actual stored record a kept forward's duplicate names on
+// holder's agent subject, as the publish route classifies it (standing), and validates the actual
+// stored winner of every withdrawn hop after it. Prompt withdrawals use the shared canonical
+// recovery operation; a kept copy already stamped KeptAt skips lookup. The walk's existing
+// late-frame arbitration remains here, including its original writes. Every further withdrawn hop
+// extends the actual stored message id, keeping the complete chain.
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forward contracts.Envelope, msgID string, seq uint64) error {
+	subject := contracts.LegacyAgentSubject(holder)
 	for hop := 0; ; hop++ {
 		original, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
@@ -1584,7 +1586,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			}
 		}
 		if !frameStoredLate(original.frame, original.stored.Time) {
-			_, _, err := settleRoleStoredCopy(ctx, cfg, original, role, strings.TrimPrefix(subject, contracts.AgentTopicPrefix))
+			_, _, err := settleRoleStoredCopy(ctx, cfg, original, role, holder)
 			return err
 		}
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, original.frame, seq, original.stored.Time, role)

@@ -108,7 +108,7 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 // ExactStoredMessage reads the one message the notification stream holds on subject, a literal
 // subject with no wildcard, in at most two requests: a filtered STREAM.INFO, which answers absence
 // alone, and, only when the subject holds a message, one complete STREAM.MSG.GET of its newest
-// message (storedMessage). found is false only after that first read answered, validated, that the
+// message (LastStoredMessage). found is false only after that first read answered, validated, that the
 // subject holds nothing. A subject the info names whose message retention removed before the read
 // is absence too. Every other answer is the read's error, never absence: a failed or unvalidated
 // info read, a refused subject and a GET that failed or named another subject. It is the read of the
@@ -129,7 +129,7 @@ func (c *Client) ExactStoredMessage(ctx context.Context, subject string) (Stored
 	if total != 1 {
 		return StoredMessage{}, false, fmt.Errorf("bus: exact subject %s matched %d subjects", subject, total)
 	}
-	stored, err := c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
+	stored, err := c.LastStoredMessage(ctx, subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredMessage{}, false, nil
 	}

@@ -293,7 +293,9 @@ func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution) {
 // (heldCopy, deliveredCopy). recipient is the holder this send forwards to, or, for an echo's
 // repeat, the earlier holder the route stored this key's forward for (settledBeforeForward); the
 // answer still names the holder this send resolved, or none for a frame of another role. A copy
-// that cannot be read is answered as heldCopy answers it.
+// that cannot be read is answered as heldCopy answers it. The copy read back is classified first
+// (settleRoleStoredCopy): a validated withdrawal is answered with the replacement recovery
+// stored, and one whose state does not settle is the 409 or 503 frameUnsettled gives.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
 	held, read := s.heldCopy(ctx, recipient, seq)
 	if !read {
@@ -301,13 +303,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 	}
 	winner, _, err := settleRoleStoredCopy(ctx, *s.d.delivery, held, s.role, s.holder)
 	if err != nil {
-		if errors.Is(err, errLateFrameKeyConflict) {
-			s.record.holder = s.holder
-			s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
-			s.settle(sendDeliveryFailed)
-		} else {
-			s.maybeStored(err)
-		}
+		s.frameUnsettled(err)
 		return
 	}
 	s.deliveredCopy(winner.frame, outcome)

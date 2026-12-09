@@ -77,7 +77,7 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 		if want := withdrawnForwardMsgID(second.MsgID, second.Sequence); last.MsgID != want {
 			t.Fatalf("replacement chain collapsed: got=%s want=%s", last.MsgID, want)
 		}
-		if countStoredMatching(t, rig, original.Subject, func(m bus.StoredMessage) bool {
+		if countStoredMatching(t, rig.harness.client, original.Subject, func(m bus.StoredMessage) bool {
 			return m.MsgID == withdrawnForwardMsgID(original.MsgID, second.Sequence)
 		}) != 0 {
 			t.Fatal("a collapsed replacement chain exists")
@@ -144,9 +144,7 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 					t.Fatal(err)
 				}
 				indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
-				rig.clock.mu.Lock()
-				rig.clock.at = time.UnixMilli(item.IssuedAt).Add(withdrawalRecoveryBound + after)
-				rig.clock.mu.Unlock()
+				rig.clock.set(time.UnixMilli(item.IssuedAt).Add(withdrawalRecoveryBound + after))
 				answer := indexMarkedSend(t, rig, holder, role, "bound-key")
 				if after == 0 {
 					if answer.Code != http.StatusOK || len(rig.stored(original.Subject)) != 2 {

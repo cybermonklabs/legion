@@ -1226,7 +1226,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if item.Role != "" {
 				role = item.Role
 			}
-			held.stored.Time = d.delivery.takeoverFaults.frameStoredAt(held.stored.Subject, held.stored.Sequence, held.stored.Time)
+			held.stored = d.delivery.takeoverFaults.withStoredAt(held.stored)
 			winner, _, err := settleRoleStoredCopy(ctx, *d.delivery, held, role, targetSession)
 			return winner, err
 		}

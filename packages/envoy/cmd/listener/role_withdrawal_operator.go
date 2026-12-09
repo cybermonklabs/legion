@@ -29,15 +29,38 @@ type withdrawalWriteSet struct {
 	Count  int                   `json:"count"`
 }
 
+// withdrawalState is an audit entry's evidence state, written as is in the audit's JSON.
+type withdrawalState string
+
+const (
+	// withdrawalUnknown: a read did not answer, a record does not decode, or a legacy mark
+	// contradicts its own original.
+	withdrawalUnknown withdrawalState = "unknown"
+	// withdrawalMissing: a validated legacy mark whose fact the index does not hold yet.
+	withdrawalMissing withdrawalState = "missing"
+	// withdrawalIndexed: the index holds the validated fact.
+	withdrawalIndexed withdrawalState = "indexed"
+	// withdrawalObsolete: the original is authoritatively absent from the notification stream.
+	withdrawalObsolete withdrawalState = "obsolete"
+	// withdrawalConflict: an index fact does not decode or contradicts its original, or a legacy
+	// mark's retained fact contradicts it.
+	withdrawalConflict withdrawalState = "conflict"
+	// withdrawalOutOfScope: the original is a kept forward or a legacy late frame.
+	withdrawalOutOfScope withdrawalState = "out_of_scope"
+)
+
+// obsoleteOriginal is the reason of every obsolete entry.
+const obsoleteOriginal = "validated past original sequence is authoritatively absent from the notification stream"
+
 type withdrawalEvidence struct {
 	withdrawalSelection
-	State          string `json:"state"`
-	LegacySequence uint64 `json:"legacy_sequence,omitempty"`
-	IndexSequence  uint64 `json:"index_sequence,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	State          withdrawalState `json:"state"`
+	LegacySequence uint64          `json:"legacy_sequence,omitempty"`
+	IndexSequence  uint64          `json:"index_sequence,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
 	fact           withdrawalFact
-	original       bus.StoredMessage
-	mark           bus.StoredMessage
+	// forwarded is the original's envelope, which the bootstrap validates its write against.
+	forwarded contracts.Envelope
 }
 
 type withdrawalAudit struct {
@@ -163,13 +186,13 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 		role := strings.TrimPrefix(mark.Subject, bus.KeptRoleSubjectPrefix)
 		raw, err := readRoleFrame(mark.Data)
 		if err != nil {
-			audit.Evidence = append(audit.Evidence, withdrawalEvidence{State: "unknown", LegacySequence: mark.Sequence, Reason: err.Error()})
+			audit.Evidence = append(audit.Evidence, withdrawalEvidence{State: withdrawalUnknown, LegacySequence: mark.Sequence, Reason: err.Error()})
 			failures = append(failures, err)
 			continue
 		}
-		item := raw.envelope()
-		_, _, minted := takenFrameOf(mark.MsgID, role)
-		if !minted || !strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
+		// Only a listener-minted id can be a legacy mark; an ordinary kept copy is skipped before
+		// its envelope is decoded.
+		if _, _, minted := takenFrameOf(mark.MsgID, role); !minted || !strings.HasPrefix(raw.envelope().DedupeKey, withdrawnFrameKeyPrefix) {
 			continue
 		}
 		entry, err := legacyWithdrawalEvidence(ctx, client, mark, role, audit.Cut)
@@ -183,7 +206,7 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 			continue
 		}
 		seen[entry.withdrawalSelection] = true
-		if entry.State == "missing" {
+		if entry.State == withdrawalMissing {
 			audit.Missing.Frames = append(audit.Missing.Frames, entry.withdrawalSelection)
 		}
 	}
@@ -199,32 +222,8 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 			break
 		}
 		next = stored.Sequence + 1
-		fact, err := decodeWithdrawalRecord(stored)
-		entry := withdrawalEvidence{withdrawalSelection: withdrawalSelection{Role: fact.Role, FrameSequence: fact.FrameSequence}, IndexSequence: stored.Sequence, State: "indexed"}
-		if err == nil {
-			var original bus.StoredMessage
-			original, err = client.NextStoredMessage(ctx, ">", fact.FrameSequence)
-			switch {
-			case errors.Is(err, nats.ErrMsgNotFound) || (err == nil && original.Sequence > fact.FrameSequence):
-				err = nil
-				entry.State, entry.Reason = "obsolete", "validated past original sequence is authoritatively absent from the notification stream"
-			case err != nil:
-				entry.State = "unknown"
-			case !strings.HasPrefix(original.Subject, contracts.AgentTopicPrefix):
-				err = errors.New("the withdrawal fact's original is not an agent frame")
-			default:
-				var frame roleFrame
-				frame, err = readRoleFrame(original.Data)
-				if err == nil {
-					_, err = decodeWithdrawalFact(stored, frame.envelope(), frame.role, original.Sequence, original.Time)
-				}
-			}
-		}
+		entry, err := indexedFactEvidence(ctx, client, stored)
 		if err != nil {
-			if entry.State != "unknown" {
-				entry.State = "conflict"
-			}
-			entry.Reason = err.Error()
 			failures = append(failures, err)
 		}
 		if !seen[entry.withdrawalSelection] || err != nil {
@@ -245,8 +244,43 @@ func auditWithdrawalIndex(ctx context.Context, client *bus.Client) (withdrawalAu
 	return audit, errors.Join(failures...)
 }
 
+// indexedFactEvidence classifies one retained index record against its original. A record that
+// does not decode, or contradicts its original, is a conflict; an original the stream
+// authoritatively no longer holds makes it obsolete, with no error; a read of the original that
+// did not answer leaves it unknown.
+func indexedFactEvidence(ctx context.Context, client *bus.Client, stored bus.StoredMessage) (withdrawalEvidence, error) {
+	fact, err := decodeWithdrawalRecord(stored)
+	entry := withdrawalEvidence{withdrawalSelection: withdrawalSelection{Role: fact.Role, FrameSequence: fact.FrameSequence}, IndexSequence: stored.Sequence, State: withdrawalIndexed}
+	refuse := func(state withdrawalState, err error) (withdrawalEvidence, error) {
+		entry.State, entry.Reason = state, err.Error()
+		return entry, err
+	}
+	if err != nil {
+		return refuse(withdrawalConflict, err)
+	}
+	original, err := nextStoredThrough(ctx, client, ">", fact.FrameSequence, fact.FrameSequence)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		entry.State, entry.Reason = withdrawalObsolete, obsoleteOriginal
+		return entry, nil
+	}
+	if err != nil {
+		return refuse(withdrawalUnknown, err)
+	}
+	if !strings.HasPrefix(original.Subject, contracts.AgentTopicPrefix) {
+		return refuse(withdrawalConflict, errors.New("the withdrawal fact's original is not an agent frame"))
+	}
+	frame, err := readRoleFrame(original.Data)
+	if err == nil {
+		_, err = decodeWithdrawalFact(stored, frame.envelope(), frame.role, original.Sequence, original.Time)
+	}
+	if err != nil {
+		return refuse(withdrawalConflict, err)
+	}
+	return entry, nil
+}
+
 func legacyWithdrawalEvidence(ctx context.Context, client *bus.Client, mark bus.StoredMessage, role string, cut uint64) (withdrawalEvidence, error) {
-	entry := withdrawalEvidence{withdrawalSelection: withdrawalSelection{Role: role}, LegacySequence: mark.Sequence, State: "unknown", mark: mark}
+	entry := withdrawalEvidence{withdrawalSelection: withdrawalSelection{Role: role}, LegacySequence: mark.Sequence, State: withdrawalUnknown}
 	fail := func(err error) (withdrawalEvidence, error) { entry.Reason = err.Error(); return entry, err }
 	raw, err := readRoleFrame(mark.Data)
 	if err != nil {
@@ -261,9 +295,9 @@ func legacyWithdrawalEvidence(ctx context.Context, client *bus.Client, mark bus.
 	if _, err := withdrawalIndexSubject(role, seq); err != nil {
 		return fail(err)
 	}
-	original, err := client.NextStoredMessage(ctx, ">", seq)
-	if errors.Is(err, nats.ErrMsgNotFound) || (err == nil && original.Sequence > seq) {
-		entry.State, entry.Reason = "obsolete", "validated past original sequence is authoritatively absent from the notification stream"
+	original, err := nextStoredThrough(ctx, client, ">", seq, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		entry.State, entry.Reason = withdrawalObsolete, obsoleteOriginal
 		return entry, nil
 	}
 	if err != nil {
@@ -277,8 +311,8 @@ func legacyWithdrawalEvidence(ctx context.Context, client *bus.Client, mark bus.
 	if !strings.HasPrefix(original.Subject, contracts.AgentTopicPrefix) || frame.role != role || forwarded.EventID != item.EventID || strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix) != key {
 		return fail(fmt.Errorf("legacy mark %d contradicts its stored original at %d", mark.Sequence, seq))
 	}
-	if forwarded.KeptAt != nil || frameStoredLate(forwarded, original.Time) {
-		entry.State, entry.Reason = "out_of_scope", "the original is a kept forward or a legacy late frame, not a prompt withdrawal"
+	if !promptIndexEligible(forwarded, original.Time) {
+		entry.State, entry.Reason = withdrawalOutOfScope, "the original is a kept forward or a legacy late frame, not a prompt withdrawal"
 		return entry, nil
 	}
 	fact, err := withdrawalFactOf(forwarded, role, seq, original.Time)
@@ -286,21 +320,21 @@ func legacyWithdrawalEvidence(ctx context.Context, client *bus.Client, mark bus.
 		return fail(err)
 	}
 	fact.LegacyMark = mark.Sequence
-	entry.fact, entry.original = fact, original
+	entry.fact, entry.forwarded = fact, forwarded
 	subject, _ := withdrawalIndexSubject(role, seq)
 	indexed, found, err := client.ExactStoredMessage(ctx, subject)
 	if err != nil {
 		return fail(err)
 	}
 	if !found {
-		entry.State = "missing"
+		entry.State = withdrawalMissing
 		return entry, nil
 	}
 	if _, err := decodeWithdrawalFact(indexed, forwarded, role, seq, original.Time); err != nil {
-		entry.State = "conflict"
+		entry.State = withdrawalConflict
 		return fail(err)
 	}
-	entry.State, entry.IndexSequence = "indexed", indexed.Sequence
+	entry.State, entry.IndexSequence = withdrawalIndexed, indexed.Sequence
 	return entry, nil
 }
 
@@ -315,7 +349,7 @@ func bootstrapWithdrawalIndex(ctx context.Context, client *bus.Client, set withd
 	selected := make([]withdrawalEvidence, 0, len(set.Frames))
 	for _, frame := range set.Frames {
 		at := slices.IndexFunc(audit.Evidence, func(e withdrawalEvidence) bool { return e.withdrawalSelection == frame && e.LegacySequence != 0 })
-		if at < 0 || (audit.Evidence[at].State != "missing" && audit.Evidence[at].State != "indexed") {
+		if at < 0 || (audit.Evidence[at].State != withdrawalMissing && audit.Evidence[at].State != withdrawalIndexed) {
 			return audit, fmt.Errorf("selected role %s's frame %d has no validated retained legacy withdrawal", frame.Role, frame.FrameSequence)
 		}
 		selected = append(selected, audit.Evidence[at])
@@ -323,7 +357,7 @@ func bootstrapWithdrawalIndex(ctx context.Context, client *bus.Client, set withd
 	for _, candidate := range selected {
 		// Re-read both originals at their exact sequences immediately before this selected
 		// write. An audit is evidence, never permission to write a different or new mark.
-		mark, err := readStoredAt(ctx, client, candidate.mark.Subject, candidate.LegacySequence)
+		mark, err := readStoredAt(ctx, client, bus.KeptRoleSubject(candidate.Role), candidate.LegacySequence)
 		if err != nil {
 			return audit, err
 		}
@@ -331,10 +365,10 @@ func bootstrapWithdrawalIndex(ctx context.Context, client *bus.Client, set withd
 		if err != nil {
 			return audit, err
 		}
-		if entry.State == "indexed" {
+		if entry.State == withdrawalIndexed {
 			continue
 		}
-		if entry.State != "missing" || entry.fact != candidate.fact {
+		if entry.State != withdrawalMissing || entry.fact != candidate.fact {
 			return audit, errors.New("selected legacy withdrawal changed after the audit")
 		}
 		subject, _ := withdrawalIndexSubject(entry.Role, entry.FrameSequence)
@@ -350,11 +384,7 @@ func bootstrapWithdrawalIndex(ctx context.Context, client *bus.Client, set withd
 		if err != nil {
 			return audit, err
 		}
-		original, err := readRoleFrame(entry.original.Data)
-		if err != nil {
-			return audit, err
-		}
-		if _, err := decodeWithdrawalFact(stored, original.envelope(), entry.Role, entry.FrameSequence, entry.original.Time); err != nil {
+		if _, err := decodeWithdrawalFact(stored, entry.forwarded, entry.Role, entry.FrameSequence, entry.fact.StoredAt); err != nil {
 			return audit, err
 		}
 		audit.Written = append(audit.Written, entry.withdrawalSelection)

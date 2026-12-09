@@ -109,8 +109,9 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 
 // standing reads the actual acknowledged agent frame, retaining its message id and store time.
 // Prompt facts are observational until validated recovery stores the canonical replacement.
-// Existing late-frame arbitration stays at this original call site. A failed read or recovery
-// answers 503; a validated withdrawal for another requested role retains the 409 key conflict.
+// Existing late-frame arbitration is made here, through lateFrameWithdrawn. A failed read or
+// recovery answers 503; a validated withdrawal for another requested role retains the 409 key
+// conflict (frameUnsettled).
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held roleStoredFrame, withdrawn, answered bool) {
 	held, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
@@ -122,17 +123,25 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held roleStoredFra
 	} else {
 		held, _, err = settleRoleStoredCopy(ctx, *s.d.delivery, held, s.role, s.holder)
 	}
+	if err != nil {
+		s.frameUnsettled(err)
+		return held, false, true
+	}
+	return held, withdrawn, false
+}
+
+// frameUnsettled answers a send whose stored frame's withdrawal state did not settle (standing,
+// deliveredHeld): a withdrawal for another requested role is the 409 key conflict, which names the
+// holder this send resolved; every other failure is the 503 a frame that cannot be confirmed gets
+// (maybeStored).
+func (s *roleSend) frameUnsettled(err error) {
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
 		s.settle(sendDeliveryFailed)
-		return held, false, true
+		return
 	}
-	if err != nil {
-		s.maybeStored(err)
-		return held, false, true
-	}
-	return held, withdrawn, false
+	s.maybeStored(err)
 }
 
 const withdrawnFrameMark = ":past-withdrawn:"
@@ -165,6 +174,13 @@ func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 		return false
 	}
 	return storedAt.Sub(time.UnixMilli(frame.IssuedAt)) >= lateFrameAge-streamClockAllowance
+}
+
+// promptIndexEligible reports whether an original is in the prompt withdrawal index's scope: not
+// a kept copy stamped KeptAt and not stored late (frameStoredLate). Readers look a fact up, and
+// the bootstrap writes one, only for such an original.
+func promptIndexEligible(frame contracts.Envelope, storedAt time.Time) bool {
+	return frame.KeptAt == nil && !frameStoredLate(frame, storedAt)
 }
 
 // readStoredFrame retains the exact acknowledged record beside its decoded envelope. The

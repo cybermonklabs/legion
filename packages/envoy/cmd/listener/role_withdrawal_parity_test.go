@@ -31,6 +31,48 @@ func indexMarkedSend(t *testing.T, rig *crashRig, target, role, key string) *htt
 	return response
 }
 
+// publishedEnvelope is the envelope the publish route builds from body, a /v1/messages/publish
+// request, under the dedupe key it gives the request's idempotency key.
+func publishedEnvelope(t *testing.T, body string) contracts.Envelope {
+	t.Helper()
+	var request listenerwire.PublishRequest
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatal(err)
+	}
+	return contracts.MessageEnvelope(listenerMessage(request.MessageBody, contracts.ExpectsReply("")), request.Topic, bus.PublishDedupePrefix+request.IdempotencyKey)
+}
+
+// withRoleTopic is body, a /v1/messages/publish request, sent to role's lane instead.
+func withRoleTopic(t *testing.T, body, role string) string {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["topic"] = contracts.RoleTopicPrefix + role
+	return string(mustJSON(t, fields))
+}
+
+// forwardOnCoreLane publishes item on its topic through the rig's core connection and waits until
+// the listener's role lane reported the forward's outcome and finished it.
+func forwardOnCoreLane(t *testing.T, rig *crashRig, item contracts.Envelope) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if err := rig.lane.Publish(item.Topic, mustJSON(t, item)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.lane.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the core role forward to report its outcome", func() bool {
+		logs := rig.harness.logs.String()
+		return strings.Contains(logs, `"msg":"listener role forwarded"`) || strings.Contains(logs, `"msg":"listener role forward failed"`)
+	})
+	if !rig.cfg().roleForwards.wait(ctx) {
+		t.Fatal("the core role forward did not finish")
+	}
+}
+
 // emptyIndexWriteReaders are the real reader entry points whose healthy writes the withdrawal
 // index must leave as they were, and emptyIndexWriteStates the frames each one reads.
 var (
@@ -62,11 +104,7 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 		sender = next
 	}
 	body := keyedRoleMessage(t, role, sender, "the parity event")
-	var request listenerwire.PublishRequest
-	if err := json.Unmarshal([]byte(body), &request); err != nil {
-		t.Fatal(err)
-	}
-	item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, contracts.ExpectsReply("")), request.Topic, bus.PublishDedupePrefix+request.IdempotencyKey)
+	item := publishedEnvelope(t, body)
 	forward := roleForward{item: item, sessionID: holder}
 	subject := contracts.LegacyAgentSubject(holder)
 	frame, msgID := forward.forwarded(), forward.msgID(subject)
@@ -109,19 +147,7 @@ func emptyIndexWrites(t *testing.T, reader, state string) map[string]int {
 			t.Fatalf("healthy marked send answered %d %s", answer.Code, answer.Body.String())
 		}
 	case "held role forward":
-		if err := rig.lane.Publish(item.Topic, mustJSON(t, item)); err != nil {
-			t.Fatal(err)
-		}
-		if err := rig.lane.FlushWithContext(ctx); err != nil {
-			t.Fatal(err)
-		}
-		testwait.Eventually(t, "the core role forward to report its outcome", func() bool {
-			logs := rig.harness.logs.String()
-			return strings.Contains(logs, `"msg":"listener role forwarded"`) || strings.Contains(logs, `"msg":"listener role forward failed"`)
-		})
-		if !rig.cfg().roleForwards.wait(ctx) {
-			t.Fatal("the core role forward did not finish")
-		}
+		forwardOnCoreLane(t, rig, item)
 	case "kept walk":
 		runKeptRoleDrain(rig.cfg(), role)
 		rig.idle(rig.cfg(), role)

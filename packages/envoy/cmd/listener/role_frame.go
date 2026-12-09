@@ -31,9 +31,10 @@ var utf8BOM = []byte("\xef\xbb\xbf")
 var errRoleFrameUnreadable = errors.New("the message's role cannot be read")
 
 // roleFrame is what readRoleFrame reads of a stored message: the message past its byte order mark,
-// which envelope reads whole, the raw values of its topic, its role mark and its event id by their
-// exact keys, nil for a field the message does not hold, and the role it is a message of, empty
-// for a message that is no role message.
+// which envelope reads whole, the raw values of its topic, its role mark, its event id and its two
+// eligibility timestamps, issued_at and kept_at (eligibility), by their exact keys, nil for a field
+// the message does not hold, and the role it is a message of, empty for a message that is no role
+// message.
 type roleFrame struct {
 	data                 []byte
 	topic, mark, eventID json.RawMessage

@@ -72,14 +72,7 @@ func runMismatchedWithdrawalWinners(t *testing.T) {
 				if got := framesOf(rig.throughMarker(stand, a), "the withdrawn upstream event"); len(got) != 0 {
 					t.Errorf("mismatched winner let the withdrawn original reach its former holder: %v", frameEvents(got))
 				}
-				floor := testwait.Until(t, "the old consumer to process its marker", func() (uint64, bool) {
-					info, err := rig.consumers.Info(testwait.Context(t), a)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return info.AckFloor.Stream, info.NumAckPending <= 1
-				})
-				if floor >= original.Sequence {
+				if floor := processedAckFloor(t, rig, a); floor >= original.Sequence {
 					t.Fatalf("mismatched canonical winner acknowledged the old original: floor=%d original=%d", floor, original.Sequence)
 				}
 			})

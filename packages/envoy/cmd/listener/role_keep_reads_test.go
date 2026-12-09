@@ -53,7 +53,7 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if walk.step != keptCopyWait {
 		t.Errorf("the walk with no holder judges the copy as step %d, want %d: it waits for the role's next holder", walk.step, keptCopyWait)
 	}
-	kept, held, err := heldKeptRoleCopy(ctx, harness.config, role, msgID, want, ack.Sequence)
+	kept, held, err := heldKeptRoleCopy(ctx, harness.config, role, msgID, want.DedupeKey, ack.Sequence)
 	if err != nil {
 		t.Fatalf("judge the copy a duplicate keep met: %v", err)
 	}

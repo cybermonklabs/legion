@@ -3,7 +3,8 @@ body: |-
   Role-frame readers recognize validated exact withdrawal facts without scanning a kept lane.
   Prompt duplicate lookup adds at most two read-only requests and keeps malformed or unreadable
   withdrawal state unsettled. Valid facts recover through a validated canonical stored replacement
-  before HTTP acceptance, consumer acknowledgement or takeover progress.
+  before HTTP acceptance, consumer acknowledgement or takeover progress, for a role-lane forward
+  named by its event id as well as one named by its dedupe key.
   The listener provides a read-only withdrawal-index audit with actual stream configuration and a
   supplied-set bootstrap that writes only validated legacy prompt-withdrawal metadata.
   Neither command runs at serving startup or enables new steady-state withdrawal decisions.

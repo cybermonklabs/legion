@@ -100,6 +100,12 @@ export function isLegionProjectToken(project: string): boolean {
   return PROJECT_TOKEN.test(project);
 }
 
+/** Whether `token` is an Envoy role token: lowercase letters, digits, `_` and `-`, beginning with a
+ * letter or a digit. */
+export function isEnvoyRoleToken(token: string): boolean {
+  return ENVOY_ROLE_TOKEN.test(token);
+}
+
 /** The one rule that turns the operator-written `project` (`legion.yaml`'s value, `LEGION_ID`,
  * `cybermonklabs/legion`) into the Legion project token every role token, secret file, and
  * `LEGION_PROJECT` carries (`cybermonklabslegion`): lowercased, every non-alphanumeric dropped — the Go

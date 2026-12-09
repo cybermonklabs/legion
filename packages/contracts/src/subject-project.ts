@@ -1,5 +1,5 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
-import { DISPATCH_KEY_PATTERN, isLegionProjectToken } from "./legion-roles";
+import { DISPATCH_KEY_PATTERN, isEnvoyRoleToken, isLegionProjectToken } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
@@ -146,7 +146,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
           /^[1-9][0-9]*$/.test(sequence) &&
           (sequence.length < 20 ||
             (sequence.length === 20 && sequence <= "18446744073709551615")) &&
-          /^[a-z0-9][a-z0-9_-]*$/.test(parsed.role) &&
+          isEnvoyRoleToken(parsed.role) &&
           roleClaimKey(parsed.project, parsed.role) === role
         ) {
           return { project: roleLaneProject(roleTokens) };

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -35,7 +34,7 @@ func legacyIndexFixture(t *testing.T, client *bus.Client, holder, role string) (
 	return original, mark
 }
 
-func runIndexBinary(t *testing.T, url string, args ...string) (withdrawalAudit, error, string) {
+func runIndexBinary(t *testing.T, url string, args ...string) (withdrawalAudit, string, error) {
 	t.Helper()
 	binary := cmdtest.Build(t, "envoy-listener")
 	cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"withdrawal-index"}, args...)...)
@@ -49,7 +48,7 @@ func runIndexBinary(t *testing.T, url string, args ...string) (withdrawalAudit, 
 			t.Fatalf("operator output is not audit JSON: %s (%v), stderr: %s", data, decode, stderr.String())
 		}
 	}
-	return audit, err, stderr.String()
+	return audit, stderr.String(), err
 }
 
 func indexWriteSetFile(t *testing.T, frames ...withdrawalSelection) string {
@@ -75,7 +74,7 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		audit, err, output := runIndexBinary(t, client.Connection().ConnectedUrl(), "audit")
+		audit, output, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "audit")
 		if err != nil {
 			t.Fatalf("empty audit: %v %s", err, output)
 		}
@@ -120,8 +119,8 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			alreadyIndexed := countIndexFacts(t, client)
-			result, err, output := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected))
+			alreadyIndexed := countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored)
+			result, output, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected))
 			if err != nil {
 				t.Fatalf("bootstrap: %v %s", err, output)
 			}
@@ -148,7 +147,7 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err, output := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected)); err != nil {
+			if _, output, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, selected)); err != nil {
 				t.Fatalf("restart: %v %s", err, output)
 			}
 			after, err := client.JS().StreamInfo(bus.Stream)
@@ -158,7 +157,7 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 			if after.State.LastSeq != before.State.LastSeq {
 				t.Fatal("restart wrote duplicate metadata or a user-message copy")
 			}
-			count := countIndexFacts(t, client)
+			count := countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored)
 			if count != 1 {
 				t.Fatalf("bootstrap wrote %d facts, want exactly the supplied set of 1", count)
 			}
@@ -187,7 +186,7 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err, _ = runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, withdrawalSelection{Role: "bootstrap-conflict", FrameSequence: original.Sequence}))
+		_, _, err = runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap", "--write-set", indexWriteSetFile(t, withdrawalSelection{Role: "bootstrap-conflict", FrameSequence: original.Sequence}))
 		if err == nil {
 			t.Fatal("bootstrap accepted a conflicting fact")
 		}
@@ -206,7 +205,7 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 			t.Fatal(err)
 		}
 		audit, err := auditWithdrawalIndex(testwait.Context(t), client)
-		if err != nil || !audit.Complete || len(audit.Evidence) != 1 || audit.Evidence[0].State != "obsolete" || countIndexFacts(t, client) != 0 {
+		if err != nil || !audit.Complete || len(audit.Evidence) != 1 || audit.Evidence[0].State != "obsolete" || countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored) != 0 {
 			t.Fatalf("absent past original: %+v %v", audit, err)
 		}
 		if _, err := client.PublishRetained(testwait.Context(t), bus.KeptRoleSubject("unreadable"), []byte("{"), "bad-legacy-fixture"); err != nil {
@@ -220,10 +219,10 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 	t.Run("invalid or missing supplied set authorizes no writes", func(t *testing.T) {
 		client := setupPublishTestClient(t)
 		_, _ = legacyIndexFixture(t, client, "ses_bootstrap_invalid", "bootstrap-invalid")
-		if _, err, _ := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap"); err == nil {
+		if _, _, err := runIndexBinary(t, client.Connection().ConnectedUrl(), "bootstrap"); err == nil {
 			t.Fatal("missing supplied set authorized a bootstrap")
 		}
-		if got := countIndexFacts(t, client); got != 0 {
+		if got := countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored); got != 0 {
 			t.Fatalf("missing supplied set wrote %d facts", got)
 		}
 	})
@@ -251,24 +250,8 @@ func TestWithdrawalIndexBootstrapPreservesLegacyOutcomes(t *testing.T) {
 		testwait.Eventually(t, "the operator's original-frame GET to be dropped", func() bool { return relay.Sent() == 1 })
 		cancel()
 		got := testwait.Receive(t, "the unanswered original-frame read to end", done)
-		if got.err == nil || got.evidence.State == "obsolete" || got.evidence.FrameSequence != original.Sequence || countIndexFacts(t, client) != 0 {
+		if got.err == nil || got.evidence.State == "obsolete" || got.evidence.FrameSequence != original.Sequence || countStoredMatching(t, client, withdrawalIndexPrefix+">", anyStored) != 0 {
 			t.Fatalf("unanswered original became obsolete or invented metadata: %+v %v", got.evidence, got.err)
 		}
 	})
-}
-
-func countIndexFacts(t *testing.T, client *bus.Client) int {
-	t.Helper()
-	count := 0
-	for next := uint64(1); ; {
-		stored, err := client.NextStoredMessage(testwait.Context(t), withdrawalIndexPrefix+">", next)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			return count
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		count++
-		next = stored.Sequence + 1
-	}
 }

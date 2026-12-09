@@ -148,7 +148,8 @@ func init() {
 			}
 			return project, repo
 		}},
-		// The listener's kept role messages and their drain cursors, each a role lane's.
+		// The listener's kept role messages and their drain cursors, each a role lane's, and its
+		// withdrawal facts, read by the validated claim key before the last sequence token.
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
 			if (rest[0] == "role" || rest[0] == "cursor") && len(rest) >= 2 {
 				return roleLaneProject(rest[1:]), ""

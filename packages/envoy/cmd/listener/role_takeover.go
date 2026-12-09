@@ -312,6 +312,13 @@ func (h *takeoverFaultHooks) frameStoredAt(subject string, seq uint64, at time.T
 	return at
 }
 
+// withStoredAt is stored with its time as frameStoredAt reads it for stored's own subject and
+// sequence.
+func (h *takeoverFaultHooks) withStoredAt(stored bus.StoredMessage) bus.StoredMessage {
+	stored.Time = h.frameStoredAt(stored.Subject, stored.Sequence, stored.Time)
+	return stored
+}
+
 // takeoverTries is the claim route's hook on each try of one claim's write
 // (store.RoleClaimRequest.BeforeTry, beforeTry): the claim of role by claimant.
 type takeoverTries struct {
@@ -778,7 +785,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			// Even an unanswered publish might have stored a copy.
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
 			item := frame.envelope()
-			message.Time = cfg.takeoverFaults.frameStoredAt(message.Subject, message.Sequence, message.Time)
+			message = cfg.takeoverFaults.withStoredAt(message)
 			original := roleStoredFrame{frame: item, stored: message}
 			if _, recovered, err := settleRoleStoredCopy(ctx, cfg, original, frame.role, ""); err != nil {
 				return stop(err)
@@ -1164,8 +1171,8 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.String("error", errors.Join(err, nakErr).Error()))
 		return true
 	}
-	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Data: msg.Data,
-		Time: m.cfg.takeoverFaults.frameStoredAt(msg.Subject, msg.StreamSeq, msg.StoredAt), MsgID: msg.Header.Get(nats.MsgIdHdr)}
+	stored := m.cfg.takeoverFaults.withStoredAt(bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Data: msg.Data,
+		Time: msg.StoredAt, MsgID: msg.Header.Get(nats.MsgIdHdr)})
 	original, withdrawn, err := promptRelayWithdrawal(ctx, m.cfg, frame, stored)
 	if err != nil {
 		return giveBack("its withdrawal state did not confirm delivery", err)

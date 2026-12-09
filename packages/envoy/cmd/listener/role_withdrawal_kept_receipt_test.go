@@ -67,7 +67,7 @@ func runKeptWithdrawalReceipts(t *testing.T) {
 				if contradictory {
 					requireIndexUnavailable(t, answer)
 					// Count raw records: the malformed record is one no envelope decode reads.
-					if got := countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(bus.StoredMessage) bool { return true }); got != 1 {
+					if got := countStoredMatching(t, rig.harness.client, bus.KeptRoleSubject(role), anyStored); got != 1 {
 						t.Fatalf("contradictory kept record manufactured an accepted after-copy: stored=%d", got)
 					}
 					return

@@ -37,14 +37,7 @@ func runForeignWithdrawalReceipt(t *testing.T) {
 			if got := framesOf(rig.throughMarker(stand, holder), item.PayloadSummary); len(got) != 0 {
 				t.Errorf("foreign arbitration record delivered the original: %v", frameEvents(got))
 			}
-			info := testwait.Until(t, "the real relay to process the marker acknowledgement", func() (uint64, bool) {
-				state, err := rig.consumers.Info(testwait.Context(t), holder)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return state.AckFloor.Stream, state.NumAckPending <= 1
-			})
-			if info >= original.Sequence {
+			if info := processedAckFloor(t, rig, holder); info >= original.Sequence {
 				t.Fatalf("foreign arbitration record advanced the original consumer floor: floor=%d original=%d", info, original.Sequence)
 			}
 		})
