@@ -150,7 +150,7 @@ var pendingReaderContracts = []callerRow{
 		why:   "adoption fixtures only: frozen Go text for the route-layout migration, not compiled serving routes or broker callers",
 	},
 	{
-		files: pendingFiles("packages/dispatch/web/src/", `api/types.ts __tests__/event-feed-socket.test.tsx __tests__/first-screen-replaced-entries.test.tsx __tests__/network.ts __tests__/responsive-shell.test.tsx __tests__/settings.test.tsx __tests__/sidebar.test.ts features/credentials/MachineLoginPage.test.tsx features/inbox/Inbox.no-broker.test.tsx features/inbox/Inbox.test.tsx features/inbox/ThreadBody.test.tsx features/inbox/dismiss.test.tsx features/inbox/inbox-fixture.ts features/inbox/read-state.test.tsx features/settings/SettingsPage.test.tsx features/sidebar/Sidebar.test.tsx`),
+		files: pendingFiles("packages/dispatch/web/src/", `api/types.ts __tests__/event-feed-socket.test.tsx __tests__/first-screen-replaced-entries.test.tsx __tests__/network.ts __tests__/responsive-shell.test.tsx __tests__/settings.test.tsx __tests__/sidebar.test.ts features/credentials/MachineLoginPage.test.tsx features/inbox/Inbox.no-broker.test.tsx features/inbox/Inbox.test.tsx features/inbox/ThreadBody.test.tsx features/inbox/dismiss-fixture.tsx features/inbox/inbox-fixture.ts features/inbox/read-state.test.tsx features/settings/SettingsPage.test.tsx features/sidebar/Sidebar.test.tsx`),
 		why:   "not independent readers: API type re-export and explicit UI/network stand-ins for counts, null, failure, refetch and navigation; the shared production consumers have their own 251-row tests above",
 	},
 	{
