@@ -123,6 +123,7 @@ import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch
 import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
+  isSessionAnswersSnapshot,
   readSessionAnswers,
   recoverSessionAnswersSnapshot,
   SESSION_ANSWERS_DEADLINE_MS,
@@ -130,7 +131,9 @@ import {
   type SessionAnswersFilterable,
   type SessionAnswersSnapshot,
   sessionAnswersAfterTakes,
+  sessionAnswersPrintedTargeted,
   sessionAnswersSettled,
+  sessionAnswerTaken,
 } from "@legion/envoy-client/session-answers"
 import {
   sessionConfigFile,
@@ -217,23 +220,7 @@ const RefreshOutcome = z.object({
   text: z.string().nullable(),
   // Owner-only output of this bundle. Keep the structured source, never filter rendered words.
   // Both keys are absent from an outcome an earlier release's refresher wrote (`refreshedAnswers`).
-  snapshot: z
-    .custom<SessionAnswersSnapshot>(
-      (value) =>
-        typeof value === "object" &&
-        value !== null &&
-        "items" in value &&
-        Array.isArray(value.items) &&
-        "shown" in value &&
-        Array.isArray(value.shown) &&
-        "options" in value &&
-        typeof value.options === "object" &&
-        value.options !== null &&
-        "now" in value.options &&
-        typeof value.options.now === "number",
-    )
-    .nullable()
-    .optional(),
+  snapshot: z.custom<SessionAnswersSnapshot>(isSessionAnswersSnapshot).nullable().optional(),
   reason: z.string().nullable().optional(),
   /** `readSessionAnswers`' notice that the Dispatch has no answers route, which the hook writes to
    *  stderr; null or absent when the read gave none. */
@@ -681,33 +668,27 @@ async function refreshedAnswers(
   }
 }
 
-/** An item's explicit final command outcome counts as taken under either release, so its
- *  message needs no local marker lookup (`sessionAnswersAfterTakes` admits it). */
-const FINAL_COMMAND_OUTCOMES: ReadonlySet<string> = new Set(["ran", "refused", "not_sent"])
+/** No take a marker records: what `sessionAnswerTaken` is asked with for an item's explicit final
+ *  command outcome alone. */
+const NO_TAKES: ReadonlySet<string> = new Set()
 
 /** Read takes after the answers read: a take written while Dispatch answered already counts.
- *  Only the markers of targeted messages the list prints without a final outcome are read,
- *  and older servers and lists without such messages do no additional filesystem work. An item
- *  the cap or the window left out is never left out by `sessionAnswersAfterTakes` either, so its
- *  marker, even an unreadable one, decides nothing and is not read. */
+ *  Only the markers of targeted messages the list prints (`sessionAnswersPrintedTargeted`)
+ *  without an explicit final command outcome are read: such an outcome counts as taken under
+ *  either release (`sessionAnswerTaken`), and older servers and lists without such messages do
+ *  no additional filesystem work. An item the cap or the window left out is never left out by
+ *  `sessionAnswersAfterTakes` either, so its marker, even an unreadable one, decides nothing and
+ *  is not read. */
 async function answersAfterTakes<Read extends SessionAnswersFilterable>(
   read: Read,
   session: string,
 ): Promise<Read> {
-  const printed = new Set<string>()
-  for (const { kind, id } of read.snapshot?.shown ?? []) if (kind === "message") printed.add(id)
+  if (read.snapshot === undefined) return read
   const candidates = new Set<string>()
-  for (const item of read.snapshot?.items ?? []) {
-    if (
-      item.kind === "message" &&
-      printed.has(item.id) &&
-      item.targeted === true &&
-      !FINAL_COMMAND_OUTCOMES.has(item.command_outcome ?? "")
-    ) {
-      candidates.add(item.id)
-    }
+  for (const item of sessionAnswersPrintedTargeted(read.snapshot)) {
+    if (!sessionAnswerTaken(item, NO_TAKES)) candidates.add(item.id)
   }
-  if (candidates.size === 0) return sessionAnswersAfterTakes(read, candidates)
+  if (candidates.size === 0) return read
   let taken = new Set<string>()
   try {
     const directory =

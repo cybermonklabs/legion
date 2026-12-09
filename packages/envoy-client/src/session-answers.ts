@@ -560,6 +560,25 @@ export interface SessionAnswersSnapshot {
   readonly shown: readonly SessionAnswerIdentity[];
 }
 
+/** Whether `value`, a snapshot read back from a record (a hook's outcome file, a session entry),
+ *  has a snapshot's shape: its items and shown identities, and its render options with their
+ *  numeric time. */
+export function isSessionAnswersSnapshot(value: unknown): value is SessionAnswersSnapshot {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "items" in value &&
+    Array.isArray(value.items) &&
+    "shown" in value &&
+    Array.isArray(value.shown) &&
+    "options" in value &&
+    typeof value.options === "object" &&
+    value.options !== null &&
+    "now" in value.options &&
+    typeof value.options.now === "number"
+  );
+}
+
 export interface SessionAnswersRead {
   /** The message to carry: the list, the list as last read, a notice that Dispatch left it out at
    *  a cut, or the failure line. Undefined when there is nothing to show. */
@@ -679,6 +698,24 @@ export function sessionAnswerTaken(item: SessionAnswer, taken: ReadonlySet<strin
   );
 }
 
+/** The message items `snapshot`'s list printed (its `shown`, so never one the cap or the window
+ *  left out) that Dispatch marks targeted, or that `targeted` names: the items a take decides
+ *  (`sessionAnswersAfterTakes`), in the snapshot's order. */
+export function sessionAnswersPrintedTargeted(
+  snapshot: SessionAnswersSnapshot,
+  targeted: ReadonlySet<string> = NO_MESSAGES
+): SessionAnswer[] {
+  const printed = new Set(
+    snapshot.shown.flatMap((identity) => (identity.kind === "message" ? [identity.id] : []))
+  );
+  return snapshot.items.filter(
+    (item) =>
+      item.kind === "message" &&
+      printed.has(item.id) &&
+      (item.targeted === true || targeted.has(item.id))
+  );
+}
+
 /**
  * `read` without each message item its list prints that Dispatch marks `targeted` (a direct, a
  * session-targeted or a broadcast message) and the session has not taken into its conversation
@@ -707,12 +744,8 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
 ): Read {
   const snapshot = read.snapshot;
   if (snapshot === undefined) return read;
-  const printed = new Set(
-    snapshot.shown.flatMap((identity) => (identity.kind === "message" ? [identity.id] : []))
-  );
   const held = new Set<string>();
-  for (const item of snapshot.items) {
-    if (item.kind !== "message" || item.targeted !== true || !printed.has(item.id)) continue;
+  for (const item of sessionAnswersPrintedTargeted(snapshot)) {
     if (newInput.has(item.id) || !sessionAnswerTaken(item, taken)) held.add(item.id);
   }
   if (held.size === 0) return read;

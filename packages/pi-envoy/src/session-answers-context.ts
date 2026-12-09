@@ -1,6 +1,7 @@
 import type { SessionAnswer } from "@legion/contracts";
 import {
   decodeSessionAnswerWord,
+  isSessionAnswersSnapshot,
   isSessionAnswersText,
   renderSessionAnswers,
   SESSION_ANSWERS_MARKER,
@@ -9,6 +10,7 @@ import {
   sessionAnswersAfterTakes,
   sessionAnswersChanged,
   sessionAnswersFailureLine,
+  sessionAnswersPrintedTargeted,
   sessionAnswersWindow,
   sessionAnswersWithinWindow,
   sessionAnswerTaken,
@@ -475,21 +477,7 @@ function isAnswersSent(data: unknown): data is AnswersSent {
   if (first === undefined || !isSessionAnswersText(first)) return false;
   if ("words" in data && data.words !== undefined && !isTexts(data.words)) return false;
   if (!("snapshot" in data) || data.snapshot === undefined) return true;
-  const snapshot = data.snapshot;
-  return (
-    typeof snapshot === "object" &&
-    snapshot !== null &&
-    "items" in snapshot &&
-    Array.isArray(snapshot.items) &&
-    "options" in snapshot &&
-    typeof snapshot.options === "object" &&
-    snapshot.options !== null &&
-    "now" in snapshot.options &&
-    typeof snapshot.options.now === "number" &&
-    "shown" in snapshot &&
-    Array.isArray(snapshot.shown) &&
-    Number.isFinite(snapshot.options.now)
-  );
+  return isSessionAnswersSnapshot(data.snapshot) && Number.isFinite(data.snapshot.options.now);
 }
 
 /** Remove host-added lists an earlier handler already rebuilt at recorded anchors. Rebuild them
@@ -679,27 +667,17 @@ function takeGate(
   };
 }
 
-/** Whether `snapshot`'s list prints a message item marked targeted, by its own item or by the
- *  request's read (`targeted`). */
-function printsTargeted(snapshot: SessionAnswersSnapshot, targeted: ReadonlySet<string>): boolean {
-  const printed = new Set(
-    snapshot.shown.flatMap((identity) => (identity.kind === "message" ? [identity.id] : []))
-  );
-  return snapshot.items.some(
-    (item) =>
-      item.kind === "message" &&
-      printed.has(item.id) &&
-      (item.targeted === true || targeted.has(item.id))
-  );
-}
-
 /** The request's read without each targeted message the session has not taken or the request
- *  carries as new input (`sessionAnswersAfterTakes`); the read itself when it prints none. */
+ *  carries as new input (`sessionAnswersAfterTakes`); the read itself when it prints no message
+ *  marked targeted, by its own item or by the request's read (`gate.targeted`). */
 function takenOnly(
   carried: CarriedAnswers | undefined,
   gate: TakeGate
 ): CarriedAnswers | undefined {
-  if (carried?.snapshot === undefined || !printsTargeted(carried.snapshot, gate.targeted)) {
+  if (
+    carried?.snapshot === undefined ||
+    sessionAnswersPrintedTargeted(carried.snapshot, gate.targeted).length === 0
+  ) {
     return carried;
   }
   const { taken, newInput } = gate.takes();
@@ -725,7 +703,7 @@ function takenSent(
   if (!isList(sent.blocks[0])) return sent;
   const snapshot = sent.snapshot;
   if (snapshot !== undefined) {
-    if (!printsTargeted(snapshot, gate.targeted)) return sent;
+    if (sessionAnswersPrintedTargeted(snapshot, gate.targeted).length === 0) return sent;
     const { taken, newInput } = gate.takes();
     const read: CarriedAnswers = {
       text: sent.blocks[0],

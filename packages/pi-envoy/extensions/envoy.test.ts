@@ -24145,7 +24145,7 @@ console.log(JSON.stringify(args));
         {
           type: "custom",
           customType: ANSWERS_SENT,
-          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)] },
+          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)], taken_rule: true },
         },
       ]);
 

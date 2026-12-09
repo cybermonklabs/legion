@@ -5,10 +5,13 @@
 // and as many as fit under Codex's cap on a hook's text (`HOOK_CONTEXT_MAX_BYTES`), and hands them
 // to Codex as the hook's `additionalContext`, which reaches the model in its very next request,
 // inside the running turn (measured on Codex CLI 0.154.0). A message that does not fit, and every
-// one behind it, waits for `codex queue` at the turn's end. With nothing waiting it prints nothing. It runs after every tool call, so it is a bundle of its own and imports only the
-// inbox, which needs nothing but the filesystem; and it exits 0 whatever happens, because a
-// failure here must never fail the tool call it follows.
+// one behind it, waits for `codex queue` at the turn's end. With nothing waiting it prints nothing.
+// It runs after every tool call, so it is a bundle of its own and imports only the inbox, the take
+// markers (`../src/taken-messages`) and `configuredValue` (`../src/claude-session`), which need
+// nothing but the filesystem; and it exits 0 whatever happens, because a failure here must never
+// fail the tool call it follows.
 
+import { configuredValue } from "../src/claude-session"
 import {
   codexInboxDirectory,
   HOOK_CONTEXT_MAX_BYTES,
@@ -23,9 +26,9 @@ async function postToolUse(text: string): Promise<void> {
     typeof input === "object" && input !== null
       ? (input as { session_id?: unknown }).session_id
       : undefined
-  const plugin = process.env["PLUGIN_DATA"]
-  const fallback = process.env["CLAUDE_PLUGIN_DATA"]
-  const pluginData = plugin?.trim() ? plugin : fallback?.trim() ? fallback : undefined
+  const pluginData =
+    configuredValue(process.env["PLUGIN_DATA"]) ??
+    configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
   // Only what fits under Codex's cap on a hook's text; a longer message waits for `codex queue`.
   const taken = await takeInbox(

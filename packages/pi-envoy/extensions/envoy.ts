@@ -7170,6 +7170,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // The session whose list the request reads, once its read resolved it: the one whose
       // record of the people's messages it took decides which targeted messages the list holds.
       let answersSession = knownAnswersSession;
+      const resolveAnswersSession = async (): Promise<string> => {
+        const session = await replyAddress(context, id);
+        answersSession = session;
+        if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
+        return session;
+      };
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
         // is on another session than `id`, whose branch is not this request's, and the request
@@ -7196,18 +7202,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
           );
         },
-        read: async () => {
-          const session = await replyAddress(context, id);
-          answersSession = session;
-          if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
-          return sessionAnswersText(session);
-        },
+        read: async () => sessionAnswersText(await resolveAnswersSession()),
         withdrawals: () => answersBranch?.(),
         takes: () => answersTakes(answersSession, context.sessionManager, id),
         legacySnapshot: async (text, reason) => {
-          const session = await replyAddress(context, id);
-          answersSession = session;
-          if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
+          await resolveAnswersSession();
           const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
           if (url === undefined || answersSession === "") return undefined;
           return recoverSessionAnswersSnapshot(text, {

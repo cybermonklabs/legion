@@ -6,7 +6,7 @@ import { comparableLines } from "@legion/contracts"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { recordTakenMessage, type TakenMessage } from "../taken-messages"
+import { queuedTakesDirectory, recordTakenMessage, type TakenMessage } from "../taken-messages"
 import { type CodexCommand, fitArgument, queueMessage } from "./codex-cli"
 import type { CodexInboxItem } from "./codex-inbox"
 import type { CodexTranscriptEvent } from "./codex-transcript"
@@ -24,7 +24,7 @@ const QueuedTake = z.object({
  *  first identical user event to the first queue record again, not to a later identical message.
  *  The session-state sweep removes these with the rest of an untouched session's turns state. */
 export function codexTakes(stateDirectory: string, warn: (text: string) => void) {
-  type Expected = z.infer<typeof QueuedTake> & { file: string; key: string }
+  type Expected = Omit<z.infer<typeof QueuedTake>, "argument"> & { key: string }
   const expected = new Map<string, Expected[]>()
   const nextOrder = new Map<string, number>()
   const lastUserRow = new Map<string, number>()
@@ -34,7 +34,7 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
     const previous = restored.get(thread)
     if (previous !== undefined) return previous
     const read = (async () => {
-      const directory = join(stateDirectory, "turns", `${encodeURIComponent(thread)}.queued`)
+      const directory = queuedTakesDirectory(stateDirectory, thread)
       let names: string[]
       try {
         names = await readdir(directory)
@@ -45,9 +45,10 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
       const entries: Expected[] = []
       for (const name of names) {
         if (!name.endsWith(".json")) continue
-        const file = join(directory, name)
-        const record = QueuedTake.parse(JSON.parse(await readFile(file, "utf8")))
-        entries.push({ file, key: comparableLines(record.argument).join("\n"), ...record })
+        const { argument, ...record } = QueuedTake.parse(
+          JSON.parse(await readFile(join(directory, name), "utf8")),
+        )
+        entries.push({ key: comparableLines(argument).join("\n"), ...record })
       }
       entries.sort((a, b) => a.order - b.order)
       for (let index = 1; index < entries.length; index++) {
@@ -75,18 +76,11 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
     take: TakenMessage,
     afterByte: number,
   ): (() => void) => {
-    const directory = join(stateDirectory, "turns", `${encodeURIComponent(thread)}.queued`)
+    const directory = queuedTakesDirectory(stateDirectory, thread)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const file = join(directory, `${randomUUID()}.json`)
     const order = nextOrder.get(thread) ?? 0
-    const entry = {
-      file,
-      key: comparableLines(argument).join("\n"),
-      afterByte,
-      order,
-      argument,
-      take,
-    }
+    const entry = { key: comparableLines(argument).join("\n"), afterByte, order, take }
     writeAtomically(file, JSON.stringify({ argument, afterByte, order, take }))
     nextOrder.set(thread, order + 1)
     const entries = expected.get(thread) ?? []
@@ -114,19 +108,17 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
     ): Promise<void> {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
       let cancel: (() => void) | undefined
-      if (item.take !== undefined && transcriptPath === null) {
-        // The SessionStart hook excludes ephemeral threads, which have no transcript and
-        // cannot accept codex queue. An old/unreadable record must not invent a take either.
-        warn("the Codex queue has no transcript path; no take can be recorded")
-      } else if (item.take !== undefined) {
-        if (await restore(thread)) {
+      if (item.take !== undefined) {
+        if (transcriptPath === null) {
+          // The SessionStart hook excludes ephemeral threads, which have no transcript and
+          // cannot accept codex queue. An old/unreadable record must not invent a take either.
+          warn("the Codex queue has no transcript path; no take can be recorded")
+        } else if (await restore(thread)) {
           let afterByte = 0
-          if (transcriptPath !== null) {
-            try {
-              afterByte = statSync(transcriptPath).size
-            } catch (error) {
-              if (!hasErrnoCode(error, "ENOENT")) throw error
-            }
+          try {
+            afterByte = statSync(transcriptPath).size
+          } catch (error) {
+            if (!hasErrnoCode(error, "ENOENT")) throw error
           }
           // The transcript is append-only. A row already present, even one with the same
           // timestamp and body, starts before this boundary and cannot take the new message.

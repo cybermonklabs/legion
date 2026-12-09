@@ -1,5 +1,7 @@
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/envoy-notice";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { messageKey } from "./context-message";
+import { customEntries } from "./custom-entries";
 
 /**
  * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct, a
@@ -122,7 +124,7 @@ function writtenMessage(entry: unknown): string | undefined {
     typeof details === "object" &&
     details !== null &&
     "localNotice" in details &&
-    details.localNotice === true
+    details.localNotice === LOCAL_ENVOY_NOTICE.localNotice
   ) {
     return undefined;
   }
@@ -137,18 +139,8 @@ export function sessionTakes(entries: readonly unknown[], session: string): Sess
   for (const entry of entries) {
     const id = writtenMessage(entry);
     if (id !== undefined) taken.add(id);
-    if (
-      typeof entry !== "object" ||
-      entry === null ||
-      !("type" in entry) ||
-      entry.type !== "custom" ||
-      !("customType" in entry) ||
-      entry.customType !== MESSAGE_TAKEN_ENTRY ||
-      !("data" in entry)
-    ) {
-      continue;
-    }
-    const data = entry.data;
+  }
+  for (const data of customEntries(entries, MESSAGE_TAKEN_ENTRY)) {
     if (!isMessageTaken(data) || data.session_id !== session) continue;
     taken.add(data.message_id);
     if (data.message_key !== undefined) {
