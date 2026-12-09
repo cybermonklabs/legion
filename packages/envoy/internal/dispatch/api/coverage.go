@@ -291,7 +291,7 @@ func visitTypedBlocks(blockType string, tree *pmdoc.Node, texts map[string]rende
 			var content string
 			if whole, held := texts[id]; held {
 				content = blockTextContent(whole.text, true, fencePrefix(whole.text), whole.read)
-				source.math = whole.read.math()
+				source.math = whole.read.readsMath()
 			} else {
 				content, source.math = blockContent(node)
 			}
@@ -330,7 +330,7 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 					continue
 				}
 				if _, held := texts[block.ID]; !held {
-					texts[block.ID] = renderingText{text: sliceMarkdown(markdown, block.From, block.To), read: renderingRead{rendered: true, mathGrammar: math}}
+					texts[block.ID] = renderingText{text: sliceMarkdown(markdown, block.From, block.To), read: renderingRead{rendered: true, math: math}}
 				}
 			}
 			return markdown, texts, math, nil

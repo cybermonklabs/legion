@@ -900,12 +900,15 @@ func ownWords(block *pmdoc.Node) (renderedWords, error) {
 	return renderedWordsOf(words, content), err
 }
 
-// renderedWordsOf records the grammar the words' own render used, excluding any closing readings.
+// renderedWordsOf records the grammar the words' own render used, excluding any closing readings,
+// where it tells the words apart, as pmdoc.GrammarOf keys a reading: words with no `$` read alike
+// in either grammar, so they keep the base grammar without the walk of their content that
+// WritesMath makes.
 func renderedWordsOf(words string, content []*pmdoc.Node) renderedWords {
-	return renderedWords{
-		text: words,
-		math: !pmdoc.ReadsAlikeInEitherGrammar(words) && pmdoc.WritesMath(&pmdoc.Node{Type: "doc", Children: content}),
+	if pmdoc.ReadsAlikeInEitherGrammar(words) {
+		return renderedWords{text: words}
 	}
+	return renderedWords{text: words, math: pmdoc.WritesMath(&pmdoc.Node{Type: "doc", Children: content})}
 }
 
 // plainText is the text node holds, its children's included, with its lines joined by a space.

@@ -369,7 +369,7 @@ func TestBlockIndexReadsAnOwedVersionsGrammarWhenItsLiveBytesMatch(t *testing.T)
 					}
 					leaveTheWritersBuild(t, service, document)
 					onMathBuild(t, reader.creating)
-					markdown, blocks, liveMath, err := service.textWithBlocksMath(ctx, document)
+					markdown, blocks, liveMath, err := service.TextWithBlocks(ctx, document)
 					if err != nil || markdown != stored || len(blocks) != 2 || liveMath != row.liveMath {
 						t.Fatalf("the two grammars must hold the same bytes: live %q, blocks %+v, math %t (%v), want %q in math %t",
 							markdown, blocks, liveMath, err, stored, row.liveMath)
@@ -390,7 +390,7 @@ func TestBlockIndexReadsAnOwedVersionsGrammarWhenItsLiveBytesMatch(t *testing.T)
 
 					// The control's grammar is the one this read gives: stamp the control in the other
 					// grammar, so its dollar-free text exercises the fast path across grammars.
-					_, controlBlocks, controlMath, err := service.textWithBlocksMath(ctx, control)
+					_, controlBlocks, controlMath, err := service.TextWithBlocks(ctx, control)
 					if err != nil || len(controlBlocks) != 1 {
 						t.Fatalf("read the $-free control: blocks %+v (%v)", controlBlocks, err)
 					}
@@ -485,7 +485,7 @@ func TestBlockIndexKeepsDecisionFactsFromMathRenderedOnAReadingBuild(t *testing.
 	`, document, stamp).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	live, blocks, math, err := service.textWithBlocksMath(ctx, document)
+	live, blocks, math, err := service.TextWithBlocks(ctx, document)
 	if err != nil || live != stored || !math {
 		t.Fatalf("the reading build must serve the stored math rendering: live %q, stored %q, math %t (%v)",
 			live, stored, math, err)

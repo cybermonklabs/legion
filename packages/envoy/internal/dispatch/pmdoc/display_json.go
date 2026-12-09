@@ -116,19 +116,13 @@ func encodeDisplayTree(markdown string, mode DisplayMode, grammar DisplayGrammar
 }
 
 // HeldDisplayTree is the display tree this process already holds of the text whose SHA-256 is
-// sum, read in mode, and whether it holds one at all. It is the key DisplayJSONOf looks that
-// reading up under (displayCacheKey), which is the key the stored trees are keyed by too, so a
-// caller holding the sum asks without the text and without hashing it again.
+// sum, read in mode and in g, and whether it holds one at all. It is the key DisplayJSONOf looks
+// that reading up under (displayCacheKey), which is the key the stored trees are keyed by too, so
+// a caller holding the sum asks without the text and without hashing it again.
 //
 // A caller asks this to leave a text out of a read it would otherwise make - the query of the
 // stored trees a request's display tree reader runs - so the answer is about this process alone
-// and says nothing about the table. It marks the entry used, as the shaping that follows does. It
-// is the reading of text with no stamp in this build's grammar.
-func HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
-	return DisplayGrammarNow().HeldDisplayTree(sum, mode)
-}
-
-// HeldDisplayTree is HeldDisplayTree of the reading in g.
+// and says nothing about the table. It marks the entry used, as the shaping that follows does.
 func (g DisplayGrammar) HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
 	return displayCache.Get(displayCacheKey{sum: sum, mode: mode, grammar: g})
 }

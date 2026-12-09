@@ -83,7 +83,7 @@ func heldVersionBlocks(
 
 // closedVersionBlocks is the rendering of the version whose stored markdown is stored, with each
 // block of it that a row of the document's index (indexed, by id) or a block of the live document
-// - live, with liveBlocks and liveMath from one read (textWithBlocksMath) - accounts for, under
+// - live, with liveBlocks and liveMath from one read (TextWithBlocks) - accounts for, under
 // that row's or live block's id. A block neither accounts for is left out. The version is parsed
 // by its renderer_version (stamp), and its blocks are matched in the grammar of this build's
 // render of it, which wrote the markdown and offsets they are read from and can differ from the
@@ -172,15 +172,18 @@ func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, math bool, li
 			match.firstHolder[block.ID] = index
 		}
 	}
-	rowGrammarDiffers := false
+	// rowMath is the other grammar where some row was indexed in it, else the version's own.
+	rowMath := math
 	for _, row := range indexed {
 		match.rows[row.id] = row
-		rowGrammarDiffers = rowGrammarDiffers || row.math != math
+		if row.math != math {
+			rowMath = row.math
+		}
 	}
 	for index, offset := range offsets {
 		body := markdown[offset.From:offset.To]
 		sum := offset.Type + "\x00" + refs.BlockTextSum(body)
-		if rowGrammarDiffers && !pmdoc.ReadsAlikeInEitherGrammar(body) {
+		if pmdoc.ReadsApart(body, math, rowMath) {
 			if match.dollarSums == nil {
 				match.dollarSums = make(map[string]bool)
 			}
@@ -248,7 +251,7 @@ func (m *versionMatch) readLive(live string, math bool, typedTexts map[string]st
 		m.liveUntyped = append(m.liveUntyped, index)
 		body := versionText(live, m.liveBlocks, index, typedTexts)
 		key := block.Type + "\x00" + body
-		if math != m.math && !pmdoc.ReadsAlikeInEitherGrammar(body) {
+		if pmdoc.ReadsApart(body, math, m.math) {
 			key += "\x00"
 		}
 		m.liveKeys = append(m.liveKeys, key)

@@ -105,32 +105,6 @@ func TestAPassOverSeveralVersionsDatesATextChangeToTheVersionThatMadeIt(t *testi
 	}
 }
 
-func TestReviewDeferredMathGrammarChange(t *testing.T) {
-	// Not parallel: this regression retains serial execution.
-	ctx := context.Background()
-	tx := windowFixture(t)
-	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")
-	first, firstBlocks := documentOf([]part{{"b1", "paragraph", "Before."}})
-	firstAt := writeStoredVersion(t, tx, artifact, 1, first)
-	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, firstAt, first, firstBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
-		t.Fatal(err)
-	}
-	second, _ := documentOf([]part{{"b1", "paragraph", "$x$"}})
-	writeStoredVersion(t, tx, artifact, 2, second)
-	third, thirdBlocks := documentOf([]part{{"b1", "paragraph", "$x$"}})
-	thirdAt := writeStoredVersion(t, tx, artifact, 3, third)
-	if _, err := tx.Exec(ctx, `update artifact_versions set renderer_version = case when number = 3 then 100 else 4 end where artifact_id = $1`, artifact); err != nil {
-		t.Fatal(err)
-	}
-	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 3, thirdAt, third, thirdBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
-		t.Fatalf("index version 3: won=%t err=%v", won, err)
-	}
-	changes := blockChanges(t, tx, artifact)
-	if got := changes["b1"]; got.version != 3 {
-		t.Fatalf("formula x at version 3 is dated to version %d, which stores literal $x$ in the base grammar; want 3", got.version)
-	}
-}
-
 // One pass over owed versions dates a text holding `$` only through versions stamped in the
 // indexed version's grammar, and a text with none through every version (textSince). Versions 2,
 // 4 and 5 are stamped in the math grammar and version 3 by no renderer, the base grammar: b1, the

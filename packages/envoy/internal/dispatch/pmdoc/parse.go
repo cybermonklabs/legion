@@ -128,12 +128,7 @@ func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 // supplying the id of every block the rendering leaves without one. mint has the same
 // contract as ParseWithBlockIDs.
 func ParseRenderingWithBlockIDs(markdown string, stamp *int, mint func() string) (*Node, error) {
-	doc, err := parseMarkdown(blockReader.withMath(StampReadsMath(stamp), true), markdown, fromStart, true, "", readBackBudget(), nil)
-	if err != nil {
-		return nil, err
-	}
-	ensureBlockIDs(doc, mint)
-	return doc, nil
+	return parseRendered(markdown, StampReadsMath(stamp), mint)
 }
 
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
@@ -368,7 +363,6 @@ func parseForWriteWithReader(reader markdownReader, markdown string, live, held 
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	// An element this build cannot create must already occur in held.
 	if err := refuseUncreatable([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}

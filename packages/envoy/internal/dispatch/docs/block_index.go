@@ -597,7 +597,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 }
 
 // windowDocument writes the windows of one document whose windows do not stand for its blocks,
-// in a transaction of its own: it reads the document and its grammar (textWithBlocksMath) with no
+// in a transaction of its own: it reads the document and its grammar (TextWithBlocks) with no
 // transaction held, then, under the document owner's advisory lock, which every version write
 // takes first, writes the windows of the stored latest version's blocks (lockArtifactOwner,
 // refs.WriteDocumentWindows). It writes no block row and no reference: the index of this
@@ -619,7 +619,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // same way, as indexOwedDocument indexes one: its blocks came from its version's own markdown,
 // which is what is embedded.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	markdown, blocks, liveMath, err := s.textWithBlocksMath(ctx, artifactID)
+	markdown, blocks, liveMath, err := s.TextWithBlocks(ctx, artifactID)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -656,7 +656,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	switch {
 	case unreadable || markdown == "" && len(blocks) == 0:
 		markdown, blocks = stored, nil
-	case markdown != stored || liveMath != pmdoc.StampReadsMath(stamp) && !pmdoc.ReadsAlikeInEitherGrammar(stored):
+	case markdown != stored || pmdoc.ReadsApart(stored, liveMath, pmdoc.StampReadsMath(stamp)):
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, stamp, markdown, blocks, liveMath,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {
@@ -1073,7 +1073,7 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // indexOwedDocument indexes one owed document at its latest version with the full version index
 // (indexRenderedVersion): references, excerpts recorded by the record rule (refs.RecordExcerpts),
 // blocks, block texts and the indexed version. It reads the document the server serves and the
-// grammar its text is written in (textWithBlocksMath) with no transaction held, then, under the
+// grammar its text is written in (TextWithBlocks) with no transaction held, then, under the
 // document owner's lock, which every version write holds first, re-checks that the latest
 // version is still the one listed and the document still owed, by either mark owedDocuments
 // lists it by and with the same rule for a mark of a higher marking rule (refs.OwedMarkListed);
@@ -1137,7 +1137,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, liveMath, err := s.textWithBlocksMath(ctx, document.id)
+	markdown, blocks, liveMath, err := s.TextWithBlocks(ctx, document.id)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -1192,7 +1192,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	// Live text holding a `$` in another grammar than the version's stamp reads is not the
 	// version's text, even byte for byte: equal bytes in two grammars can be two trees.
-	otherGrammar := liveMath != pmdoc.StampReadsMath(stamp) && !pmdoc.ReadsAlikeInEitherGrammar(markdown)
+	otherGrammar := pmdoc.ReadsApart(markdown, liveMath, pmdoc.StampReadsMath(stamp))
 	switch {
 	case unreadable || markdown == "" && len(blocks) == 0:
 		markdown, blocks = stored, nil

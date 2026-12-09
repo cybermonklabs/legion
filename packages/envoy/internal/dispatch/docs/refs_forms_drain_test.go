@@ -537,7 +537,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 	}
 	index := func(version int) {
 		t.Helper()
-		live, blocks, liveMath, err := service.textWithBlocksMath(ctx, document)
+		live, blocks, liveMath, err := service.TextWithBlocks(ctx, document)
 		if err != nil {
 			t.Fatalf("read the document: %v", err)
 		}

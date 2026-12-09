@@ -37,13 +37,13 @@ func (source blockTreeSource) grammar() pmdoc.DisplayGrammar {
 	return pmdoc.DisplayGrammarNow()
 }
 
-// renderingRead distinguishes a stored row's stamp, a server render's own grammar,
-// and request input. Its zero value keeps ParseRendering's input grammar.
+// renderingRead is how a text is read back: as request input, the zero value, which
+// ParseRendering reads in this build's input grammar (pmdoc.WritesMath(nil)), or as a rendering
+// (rendered), a server render's or a stored row's, which ParseRendered reads in the rendering's
+// grammar (math). A stored row's grammar is its stamp's (pmdoc.StampReadsMath), so the row reads
+// as ParseStoredRendering reads it.
 type renderingRead struct {
-	stamp       *int
-	stored      bool
-	rendered    bool
-	mathGrammar bool
+	rendered, math bool
 }
 
 type renderingText struct {
@@ -52,21 +52,16 @@ type renderingText struct {
 }
 
 func (read renderingRead) parse(markdown string) (*pmdoc.Node, error) {
-	if read.stored {
-		return pmdoc.ParseStoredRendering(markdown, read.stamp)
-	}
 	if read.rendered {
-		return pmdoc.ParseRendered(markdown, read.mathGrammar)
+		return pmdoc.ParseRendered(markdown, read.math)
 	}
 	return pmdoc.ParseRendering(markdown)
 }
 
-func (read renderingRead) math() bool {
-	if read.stored {
-		return pmdoc.StampReadsMath(read.stamp)
-	}
+// readsMath reports whether read reads its text in the math grammar.
+func (read renderingRead) readsMath() bool {
 	if read.rendered {
-		return read.mathGrammar
+		return read.math
 	}
 	return pmdoc.WritesMath(nil)
 }
@@ -344,7 +339,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, version int) (string, renderingRead, error) {
 	if version == 0 {
 		markdown, _, math, err := s.deps.Docs.TextWithToken(ctx, artifactID)
-		return markdown, renderingRead{rendered: true, mathGrammar: math}, err
+		return markdown, renderingRead{rendered: true, math: math}, err
 	}
 	stored, err := s.versionsMarkdown(ctx, artifactID, []int{version})
 	if err != nil {
@@ -357,7 +352,7 @@ func (s *server) documentMarkdownAt(ctx context.Context, artifactID string, vers
 	if row.markdown == nil {
 		return "", renderingRead{}, fmt.Errorf("version %d of the document stores no Markdown", version)
 	}
-	return *row.markdown, renderingRead{stamp: row.stamp, stored: true}, nil
+	return *row.markdown, renderingRead{rendered: true, math: pmdoc.StampReadsMath(row.stamp)}, nil
 }
 
 // drawnText is the text of a document's block that a read draws a tree of, as calledFootnotes and
@@ -469,22 +464,16 @@ type footnoteParse struct {
 // no ranges, which is no fault of the read and is not logged. Two reads that miss one entry at
 // once both parse the markdown, and the entry the first keeps stands.
 func footnoteParseOf(markdown, artifactID string, read renderingRead, ranged bool) footnoteParse {
-	sum := pmdoc.TextSum(markdown)
-	// Dollar-free text shares a parse across grammars. Fresh input stays separate
-	// from stored readings where dollars can change the tree.
-	var grammar uint8
-	if !pmdoc.ReadsAlikeInEitherGrammar(markdown) {
-		grammar = 1
-		if read.math() {
-			grammar++
-		}
-		if !read.stored && !read.rendered {
-			grammar += 2
-		}
+	// Every read of dollar-free text shares its entries, input and math false. Text holding a `$`
+	// keeps request input apart from a rendering, and one grammar apart from the other.
+	key := footnoteParseKey{
+		sum:   pmdoc.TextSum(markdown),
+		input: !read.rendered && !pmdoc.ReadsAlikeInEitherGrammar(markdown),
+		math:  pmdoc.GrammarOf(markdown, read.readsMath()),
 	}
-	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, grammar: grammar, ranged: true})
+	held, ok := footnoteParses.Get(footnoteParseKey{sum: key.sum, ranged: true, input: key.input, math: key.math})
 	if !ok && !ranged {
-		held, ok = footnoteParses.Get(footnoteParseKey{sum: sum, grammar: grammar})
+		held, ok = footnoteParses.Get(key)
 	}
 	if ok {
 		// held is json.Marshal of a footnoteParse, which decodes back without fail.
@@ -509,13 +498,14 @@ func footnoteParseOf(markdown, artifactID string, read renderingRead, ranged boo
 			return true
 		})
 		if ranged {
-			parse.Nested = nestedBlocks(markdown, tree, read.math())
+			parse.Nested = nestedBlocks(markdown, tree, read.readsMath())
 		}
 	}
 	// Marshal cannot fail on a bool, a map of string slices, a string slice and a slice of int
 	// pairs.
 	encoded, _ := json.Marshal(parse)
-	footnoteParses.PutSize(footnoteParseKey{sum: sum, grammar: grammar, ranged: ranged || !parse.Read}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+	key.ranged = ranged || !parse.Read
+	footnoteParses.PutSize(key, encoded, int64(len(encoded))+footnoteParseEntryBytes)
 	return parse
 }
 
@@ -528,7 +518,7 @@ func footnoteParseOf(markdown, artifactID string, read renderingRead, ranged boo
 // rendering adds about 38% to the time of the parse (footnoteDocumentsMax).
 func nestedBlocks(markdown string, tree *pmdoc.Node, readMath bool) [][2]int {
 	rendering, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	if err != nil || rendering != markdown || layout.WritesMath() != readMath && !pmdoc.ReadsAlikeInEitherGrammar(markdown) {
+	if err != nil || rendering != markdown || pmdoc.ReadsApart(markdown, layout.WritesMath(), readMath) {
 		return nil
 	}
 	var nested [][2]int
@@ -564,19 +554,22 @@ const footnoteParseEntryBytes = 256
 const footnoteParsesBytes = 1 << 20
 
 // footnoteParseKey is what footnoteParses keeps an entry under: sum, the SHA-256 of its markdown
-// (pmdoc.TextSum), and ranged, whether the parse it holds worked out the ranges of the markdown's
+// (pmdoc.TextSum); ranged, whether the parse it holds worked out the ranges of the markdown's
 // nested blocks (footnoteParse.Nested), apart from whether it holds any: a parse made for a
 // version a pin names, or for a latest version a read of an ambiguous or an unplaced block names,
-// did, and a refusal, which holds no block to range, is kept as one that did (footnoteParseOf). The
-// cache keeps one value under one key until it drops it (bytelru.Cache.PutSize), so the entry with
-// ranges that such a read keeps of a markdown kept without them stands beside that entry rather
-// than in its place. Every read looks for the entry with ranges first, so the one without them is
-// read no more once the one with them is kept, and leaves the cache as its least recently used
-// entries do.
+// did, and a refusal, which holds no block to range, is kept as one that did (footnoteParseOf);
+// input, whether the parse read the markdown as request input (renderingRead's zero value) rather
+// than as a rendering; and math, the grammar it read the markdown in (pmdoc.GrammarOf). A markdown
+// that holds no `$` reads as one tree in every read (pmdoc.ReadsAlikeInEitherGrammar), so its
+// entries hold input and math false and every read shares them; one that holds a `$` keeps request
+// input apart from a rendering, and one grammar apart from the other. The cache keeps one value
+// under one key until it drops it (bytelru.Cache.PutSize), so the entry with ranges that such a
+// read keeps of a markdown kept without them stands beside that entry rather than in its place.
+// Every read looks for the entry with ranges first, so the one without them is read no more once
+// the one with them is kept, and leaves the cache as its least recently used entries do.
 type footnoteParseKey struct {
-	sum     [32]byte
-	ranged  bool
-	grammar uint8
+	sum                 [32]byte
+	ranged, input, math bool
 }
 
 // footnoteParses is the footnoteParse of each markdown that calledFootnotes has read, for a

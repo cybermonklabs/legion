@@ -289,12 +289,13 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 // It is three steps over the texts registered, each of them once over the whole request:
 //
 //   - The trees this process already holds are taken from its display cache, by the sum the text
-//     was registered under and the mode it was registered in (pmdoc.HeldDisplayTree). One new
-//     comment moves both lists' validators, so the read after a write is this case and not the
-//     restart: 199 of the 200 bodies of a feed are where the comment list left them. Such a text
-//     is neither asked for nor stored, which costs this read learning whether the table holds its
-//     row - a tree this process built and failed to store waits for the fill pass (texttreefill)
-//     or a restart - and saves it the only query it would otherwise make.
+//     was registered under and the mode it was registered in
+//     (pmdoc.DisplayGrammar.HeldDisplayTree). One new comment moves both lists' validators, so the
+//     read after a write is this case and not the restart: 199 of the 200 bodies of a feed are
+//     where the comment list left them. Such a text is neither asked for nor stored, which costs
+//     this read learning whether the table holds its row - a tree this process built and failed
+//     to store waits for the fill pass (texttreefill) or a restart - and saves it the only query
+//     it would otherwise make.
 //   - The rest are one query, however many texts or modes the answer carries: a comment list of
 //     two hundred bodies after a restart is one round trip, and a list of comments that reply to
 //     document blocks is one round trip too, bodies and excerpts together. What the table answers

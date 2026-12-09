@@ -56,7 +56,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []model.ArtifactBlock) {
 	t.Helper()
 	ctx := context.Background()
-	live, liveBlocks, liveMath, err := service.textWithBlocksMath(ctx, artifactID)
+	live, liveBlocks, liveMath, err := service.TextWithBlocks(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read the live document %s: %v", artifactID, err)
 	}
@@ -76,7 +76,7 @@ func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []
 	`, artifactID).Scan(&stored, &stamp); err != nil {
 		t.Fatalf("read the latest version of %s: %v", artifactID, err)
 	}
-	if live == stored && (liveMath == pmdoc.StampReadsMath(stamp) || pmdoc.ReadsAlikeInEitherGrammar(stored)) {
+	if live == stored && !pmdoc.ReadsApart(stored, liveMath, pmdoc.StampReadsMath(stamp)) {
 		t.Fatalf("the live text of %s is its latest version's, want it ahead: %q", artifactID, live)
 	}
 	markdown, blocks, err := heldVersionBlocks(ctx, nil, tx, artifactID, stored, stamp, live, liveBlocks, liveMath,

@@ -574,8 +574,9 @@ func (w *driveWorld) seed(t *testing.T) {
 	// stores the tree of a document's text in the latest mode (and of a body in the body mode), and
 	// only a read of a version stores a tree in the version mode, so the pre-check's read of this
 	// version is where its tree first reaches the table. The text is this world's own: the
-	// display cache is the process's, keyed by the text's sum (pmdoc.HeldDisplayTree), and a read
-	// of a text another world has shown takes the tree from it and stores none.
+	// display cache is the process's, keyed by the text's sum
+	// (pmdoc.DisplayGrammar.HeldDisplayTree), and a read of a text another world has shown takes
+	// the tree from it and stores none.
 	prose := uploadDocument(t, w.rig.handler, owner, "prose.md", "# Prose\n\nProse no other test of this process has shown: "+uuid.NewString()+".\n")
 	w.values["prose"] = prose.Artifact.ID
 

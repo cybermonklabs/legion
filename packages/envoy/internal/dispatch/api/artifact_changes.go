@@ -286,7 +286,7 @@ type cutBlock struct {
 // no dollar can make the grammars read them differently.
 func compareVersions(before string, beforeStamp *int, after string, afterStamp *int) (artifactChanges, error) {
 	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
-	if before != after || pmdoc.StampReadsMath(beforeStamp) != pmdoc.StampReadsMath(afterStamp) && !pmdoc.ReadsAlikeInEitherGrammar(before) {
+	if before != after || pmdoc.ReadsApart(before, pmdoc.StampReadsMath(beforeStamp), pmdoc.StampReadsMath(afterStamp)) {
 		earlier, err := readCutVersion(before, beforeStamp)
 		if err != nil {
 			return artifactChanges{}, err
@@ -295,7 +295,7 @@ func compareVersions(before string, beforeStamp *int, after string, afterStamp *
 		if err != nil {
 			return artifactChanges{}, err
 		}
-		if earlier.text == later.text && (earlier.math == later.math || pmdoc.ReadsAlikeInEitherGrammar(earlier.text)) {
+		if earlier.text == later.text && !pmdoc.ReadsApart(earlier.text, earlier.math, later.math) {
 			changes.DecisionOnly = true
 		} else {
 			nameChanges(&changes, earlier, later)
@@ -400,7 +400,7 @@ func readCutVersion(markdown string, stamp *int) (cutVersion, error) {
 	}
 	units := cutUnits(cut, text, offsets)
 	for index := range units {
-		units[index].math = layout.WritesMath() && !pmdoc.ReadsAlikeInEitherGrammar(units[index].text)
+		units[index].math = pmdoc.GrammarOf(units[index].text, layout.WritesMath())
 	}
 	return cutVersion{text: text, math: layout.WritesMath(), units: units, blocks: cutTypedBlocks(cut, markdown)}, nil
 }

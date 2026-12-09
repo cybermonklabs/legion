@@ -129,11 +129,18 @@ func holdsMath(node *Node) bool {
 // request input: a write's markdown keeps its write parser and this build's creation gate, so a
 // write admits no syntax this build does not create.
 func ParseRendered(markdown string, math bool) (*Node, error) {
+	return parseRendered(markdown, math, mintBlockID)
+}
+
+// parseRendered is ParseRendered with mint minting the id of every block the markdown leaves
+// without one, under ParseWithBlockIDs' contract for mint: the one body of ParseRendered and
+// ParseRenderingWithBlockIDs, so both read a rendering with one reader and one budget.
+func parseRendered(markdown string, math bool, mint func() string) (*Node, error) {
 	doc, err := parseMarkdown(blockReader.withMath(math, true), markdown, fromStart, true, "", readBackBudget(), nil)
 	if err != nil {
 		return nil, err
 	}
-	EnsureBlockIDs(doc)
+	ensureBlockIDs(doc, mint)
 	return doc, nil
 }
 
@@ -172,6 +179,24 @@ func StampReadsMath(stamp *int) bool {
 // one and text in the other.
 func ReadsAlikeInEitherGrammar(markdown string) bool {
 	return !strings.Contains(markdown, "$")
+}
+
+// ReadsApart reports whether markdown, a stored rendering or a slice of one, read in the grammar
+// math names and in the grammar otherMath names, may be two trees: where the two grammars differ
+// and markdown holds a `$` (ReadsAlikeInEitherGrammar). Two readings of the same bytes are one text
+// unless it holds, so a comparison of two sides' readings, or a key that keeps them apart, looks
+// at their grammars only where it does.
+func ReadsApart(markdown string, math, otherMath bool) bool {
+	return math != otherMath && !ReadsAlikeInEitherGrammar(markdown)
+}
+
+// GrammarOf is the grammar that tells markdown read in the grammar math names apart from the
+// same bytes read in the other grammar: math where markdown holds a `$`, and the base grammar
+// (false) where it reads alike in either grammar (ReadsAlikeInEitherGrammar). A key of a reading
+// holds it rather than math, so dollar-free bytes read in the two grammars share one key, as they
+// share one tree, and bytes holding a `$` take one key in each grammar.
+func GrammarOf(markdown string, math bool) bool {
+	return math && !ReadsAlikeInEitherGrammar(markdown)
 }
 
 func (mathInlineParser) Trigger() []byte { return []byte{'$'} }

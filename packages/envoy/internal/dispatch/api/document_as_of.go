@@ -80,7 +80,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 				if err := rows.Scan(&id, &text, &stamp); err != nil {
 					return err
 				}
-				texts[id] = renderingText{text: text, read: renderingRead{stamp: stamp, stored: true}}
+				texts[id] = renderingText{text: text, read: renderingRead{rendered: true, math: pmdoc.StampReadsMath(stamp)}}
 			}
 			return rows.Err()
 		})
@@ -167,7 +167,7 @@ func blocksAtTheCut(ctx context.Context, markdown string, math bool, blocks []mo
 		math bool
 	}
 	keyOf := func(text string, math bool) textKey {
-		return textKey{text: text, math: math && !pmdoc.ReadsAlikeInEitherGrammar(text)}
+		return textKey{text: text, math: pmdoc.GrammarOf(text, math)}
 	}
 	untyped := make(map[textKey]int, len(blocks))
 	for index := range blocks {
@@ -179,7 +179,7 @@ func blocksAtTheCut(ctx context.Context, markdown string, math bool, blocks []mo
 	}
 	holders := make(map[textKey][]string, len(recorded))
 	for id, text := range recorded {
-		key := keyOf(text.text, text.read.math())
+		key := keyOf(text.text, text.read.readsMath())
 		holders[key] = append(holders[key], id)
 	}
 	at := elementsOf(place)

@@ -1639,14 +1639,9 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 
 // TextWithBlocks returns the canonical markdown and blocks of one document snapshot
 // (readDocument), so their byte ranges index that markdown, and the grammar that markdown is
-// written in, from the same read. The block slice is the caller's own: it may write into it
-// (References).
+// written in, from the same read: the bool is the grammar of that same rendering, a cached read
+// included. The block slice is the caller's own: it may write into it (References).
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error) {
-	return s.textWithBlocksMath(ctx, artifactID)
-}
-
-// textWithBlocksMath also returns the grammar of that same rendering, including a cached read.
-func (s *Service) textWithBlocksMath(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, bool, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:

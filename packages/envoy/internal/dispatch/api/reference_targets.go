@@ -389,7 +389,8 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 			contents[target] = whole
 			continue
 		}
-		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target], renderingRead{stamp: stamps[target], stored: target.Kind == "block"})
+		document := target.Kind == "block"
+		contents[target] = blockTextContent(whole, document, prefixes[target], renderingRead{rendered: document, math: document && pmdoc.StampReadsMath(stamps[target])})
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone {

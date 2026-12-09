@@ -206,7 +206,7 @@ func placeVersion(refKey string, markdown *string, stamp *int) *placedVersion {
 	}
 	nodes, placed, parents := refs.PlaceBlocks(refKey, blocks)
 	return &placedVersion{
-		markdown: rendered, math: !pmdoc.ReadsAlikeInEitherGrammar(rendered) && layout.WritesMath(),
+		markdown: rendered, math: pmdoc.GrammarOf(rendered, layout.WritesMath()),
 		blocks: nodes, placed: placed, parents: parents,
 	}
 }
@@ -269,7 +269,7 @@ func replayedBlockText(stored *string, stamp *int, math bool) (blockTextKey, boo
 		return blockTextKey{}, false
 	}
 	text, readMath := *stored, pmdoc.StampReadsMath(stamp)
-	if readMath != math && !pmdoc.ReadsAlikeInEitherGrammar(text) {
+	if pmdoc.ReadsApart(text, readMath, math) {
 		tree, err := pmdoc.ParseStoredRendering(text, stamp)
 		if err != nil {
 			return blockTextKey{}, false
@@ -281,7 +281,7 @@ func replayedBlockText(stored *string, stamp *int, math bool) (blockTextKey, boo
 		// Block offsets omit the final line feeds a document render writes.
 		text = strings.TrimRight(text, "\n")
 	}
-	return blockTextKey{text: text, math: readMath && !pmdoc.ReadsAlikeInEitherGrammar(text)}, true
+	return blockTextKey{text: text, math: pmdoc.GrammarOf(text, readMath)}, true
 }
 
 // blockIdentities names each placed block of one version as movedBlocks matches it with the
@@ -298,7 +298,7 @@ func blockIdentities(version *placedVersion, named map[blockTextKey][]string) []
 	for _, index := range version.placed {
 		block := &version.blocks[index]
 		text := version.markdown[block.From:block.To]
-		key := blockTextKey{text: text, math: version.math && !pmdoc.ReadsAlikeInEitherGrammar(text)}
+		key := blockTextKey{text: text, math: pmdoc.GrammarOf(text, version.math)}
 		if ids := named[key]; taken[text] < len(ids) {
 			identities[index] = blockIdentity{id: ids[taken[text]]}
 			taken[text]++

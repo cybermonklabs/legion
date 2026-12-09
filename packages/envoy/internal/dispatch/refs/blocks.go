@@ -220,11 +220,11 @@ func textSince(ctx context.Context, q Queryer, artifactID string, version int, v
 		if err := rows.Scan(&number, &markdown, &stamp, &created); err != nil {
 			return nil, nil, fmt.Errorf("read a version of %s no pass indexed: %w", artifactID, err)
 		}
-		held, sameGrammar := versionBlockTexts(markdown, stamp), pmdoc.StampReadsMath(stamp) == math
+		held, readMath := versionBlockTexts(markdown, stamp), pmdoc.StampReadsMath(stamp)
 		standing := pending[:0]
 		for _, index := range pending {
 			body := *bodies[index]
-			if _, holds := held[body]; holds && (sameGrammar || pmdoc.ReadsAlikeInEitherGrammar(body)) {
+			if _, holds := held[body]; holds && !pmdoc.ReadsApart(body, readMath, math) {
 				since[index], at[index] = number, created
 				standing = append(standing, index)
 			}
@@ -615,7 +615,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		if kept && previous.node == "" {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits[position]})
 		}
-		if kept && previous.sum == string(sum[:]) && (previous.math == b.math || pmdoc.ReadsAlikeInEitherGrammar(body)) {
+		if kept && previous.sum == string(sum[:]) && !pmdoc.ReadsApart(body, previous.math, b.math) {
 			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), math: previous.math}
 			continue
 		}
