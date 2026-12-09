@@ -4810,9 +4810,10 @@ function composer(): HTMLElement {
 }
 
 /** What the one line under the message box reads: the Send control's own words about the next
- *  press, and nothing at rest (INFRA-812, R6). */
+ *  press, and nothing at rest (INFRA-812, R6). A line that reads nothing holds a space, which keeps
+ *  its text node on the page (`AgentThread`), and a reader reads no word in it. */
 function composerHint(): string {
-  return within(composer()).getByTestId("agent-composer-hint").textContent ?? "";
+  return within(composer()).getByTestId("agent-composer-hint").textContent?.trim() ?? "";
 }
 
 function composerInput(): HTMLTextAreaElement {
@@ -4992,7 +4993,6 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
   await waitFor(() => expect(sendButton()).not.toHaveAttribute("aria-disabled"));
   expect(sendButton()).not.toHaveAttribute("aria-describedby");
   expect(composerHint()).toBe("");
-  expect(within(composer()).queryByText("Type a message first.")).not.toBeInTheDocument();
 });
 
 // A picture still uploading is not in the draft yet, so a message sent then would go without it
@@ -5304,7 +5304,6 @@ test("a pending switch holds its own session's Send, and a send out on another h
     .map((id) => document.getElementById(id)?.textContent ?? "")
     .join(" ");
   expect(describedBy).toBe(wait);
-  expect(within(composer()).queryByText("Type a message first.")).not.toBeInTheDocument();
   await type(user, composerInput(), "and then run the tests");
   expect(sendHeld()).toBe(true);
   expect(within(composer()).getByText(wait)).toBeTruthy();

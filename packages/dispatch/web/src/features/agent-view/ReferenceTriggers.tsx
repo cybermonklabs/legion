@@ -21,6 +21,7 @@ import {
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
+import { replaceInTextarea } from "../conversation/textarea-edit";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
@@ -202,6 +203,7 @@ function DoorBody({
   highlighted,
   onDismiss,
   onQuery,
+  pick,
   picker,
   pickerQuery,
 }: {
@@ -210,10 +212,19 @@ function DoorBody({
   highlighted: RefObject<string | undefined>;
   onDismiss: (door: RefPickerDoor) => void;
   onQuery: (door: RefPickerDoor, query: string | undefined) => void;
+  /** Writes a pick at a door into the box, or answers false where assistant-ui is to. */
+  pick: (door: RefPickerDoor, item: Unstable_TriggerItem) => boolean;
   picker: RefPicker;
   pickerQuery: string | undefined;
 }): ReactNode {
-  const { close, highlightedIndex, items, open, query } = unstable_useTriggerPopoverScopeContext();
+  const { close, highlightedIndex, items, open, query, registerSelectItemOverride } =
+    unstable_useTriggerPopoverScopeContext();
+  // A pick at this door is the composer's own (`pick`), and assistant-ui writes it only where
+  // that one writes nothing.
+  useEffect(
+    () => registerSelectItemOverride((item) => pick(door, item)),
+    [door, pick, registerSelectItemOverride]
+  );
   useEffect(() => {
     onQuery(door, open ? query : undefined);
   }, [door, onQuery, open, query]);
@@ -249,7 +260,14 @@ function DoorBody({
  * `Unstable_TriggerPopoverRoot`, beside the `/` trigger, so one input carries four. `keys` is
  * what that input hands every key to before assistant-ui reads it, which the triggers fill.
  */
-export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | null> }): ReactNode {
+export function ReferenceTriggers({
+  input,
+  keys,
+}: {
+  /** The composer's box, which a pick writes into. */
+  input: RefObject<HTMLTextAreaElement | null>;
+  keys: RefObject<ReferenceKeys | null>;
+}): ReactNode {
   /** The door the input has open and what has been typed after it, as the open door's own
    *  child reports it. */
   const [opened, setOpened] = useState<{ door: RefPickerDoor; query: string } | undefined>(
@@ -264,8 +282,7 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   }, []);
   // What the picker reads its own trigger from: the door's characters and the query typed after
   // them, which is the draft as far as a reference is concerned. The composer holds the rest of
-  // the message, and a pick replaces the trigger and its query alone, which assistant-ui does by
-  // the offsets the matcher gave it.
+  // the message, and a pick replaces the trigger and its query alone (`pick`).
   const text = opened === undefined ? "" : `${doorChars(opened.door)}${opened.query}`;
   const picker = useRefPicker({
     caret: text.length,
@@ -329,6 +346,32 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
     });
     return { all: formatter("all"), issues: formatter("issues"), parties: formatter("parties") };
   }, [rows]);
+
+  // A pick is an edit of the browser's own in the box (`replaceInTextarea`), which one undo takes
+  // back apart from what was typed before it: assistant-ui's own pick writes the composer's text,
+  // which the browser's undo does not see. It writes what assistant-ui writes, over the stretch
+  // assistant-ui writes over - the row's text, and a space after it unless one follows already,
+  // over the trigger and the query typed up to the caret - and leaves the caret after that space,
+  // as assistant-ui does. Where the browser makes no such edit, assistant-ui writes the pick.
+  const pick = useCallback(
+    (door: RefPickerDoor, item: Unstable_TriggerItem): boolean => {
+      const box = input.current;
+      if (box === null) return false;
+      const { selectionStart: caret, value } = box;
+      const found = readTrigger(value, caret);
+      if (found?.door !== door) return false;
+      const written = formatters[door].serialize(item);
+      const spaced = value.startsWith(" ", caret);
+      const edit = replaceInTextarea(box, found.start, caret, spaced ? written : `${written} `);
+      if (edit === "unavailable") return false;
+      if (edit === "made" && spaced) {
+        const after = found.start + written.length + 1;
+        box.setSelectionRange(after, after);
+      }
+      return true;
+    },
+    [formatters, input]
+  );
 
   // ArrowRight opens the highlighted row's parts and ArrowLeft closes them, as they do in every
   // other box (`useRefPicker`'s `pressKey`). assistant-ui reads neither key, so the input would
@@ -414,6 +457,7 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
             highlighted={highlighted}
             onDismiss={onDismiss}
             onQuery={onQuery}
+            pick={pick}
             picker={picker}
             pickerQuery={opened?.door === door ? opened.query : undefined}
           />

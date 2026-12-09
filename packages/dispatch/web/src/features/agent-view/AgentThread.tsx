@@ -16,6 +16,7 @@ import {
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
+  type ComponentProps,
   createContext,
   type ReactNode,
   type RefObject,
@@ -23,6 +24,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -761,6 +763,112 @@ function historyRowsKey(
   return rows.join("\n");
 }
 
+/** What lays a box's text out, read off the live composer's box onto the mirror it is measured
+ *  by (`fitMessageBox`): the properties `react-textarea-autosize` read for the same measure. */
+const TEXT_LAYOUT = [
+  "borderBottomWidth",
+  "borderLeftWidth",
+  "borderRightWidth",
+  "borderTopWidth",
+  "boxSizing",
+  "fontFamily",
+  "fontSize",
+  "fontStyle",
+  "fontWeight",
+  "letterSpacing",
+  "lineHeight",
+  "paddingBottom",
+  "paddingLeft",
+  "paddingRight",
+  "paddingTop",
+  "tabSize",
+  "textIndent",
+  "textRendering",
+  "textTransform",
+  "width",
+  "wordBreak",
+  "wordSpacing",
+] as const;
+
+/**
+ * Fits the live composer's box to what it holds: its draft, or, while it holds none, its
+ * placeholder, which says what the session is doing and so is drawn whole. The box's own classes
+ * cap it, and past the cap it scrolls inside itself. `mirror` lays the text out as the box does,
+ * in the box's text layout and at its width, and its height is the box's. The box itself is not
+ * measured: that would collapse it for a moment, and the transcript above would take the room and
+ * scroll off its end.
+ */
+function fitMessageBox(box: HTMLTextAreaElement, mirror: HTMLElement): void {
+  // A box the page does not lay out has no width to fit to.
+  if (box.offsetWidth === 0) return;
+  const layout = getComputedStyle(box);
+  for (const property of TEXT_LAYOUT) mirror.style[property] = layout[property];
+  // A line break the text ends with starts a line in the box, and a pseudo-element draws that
+  // line only with a character after it.
+  const text = `${box.value || box.placeholder}\u200b`;
+  if (mirror.dataset.text !== text) mirror.dataset.text = text;
+  const height = `${Math.ceil(mirror.getBoundingClientRect().height)}px`;
+  if (box.style.height !== height) box.style.height = height;
+}
+
+/**
+ * The live composer's box: assistant-ui's input, drawn on a textarea of this view's own
+ * (`asChild`) rather than on `react-textarea-autosize`'s. That one measured its box by writing the
+ * text into a hidden textarea of its own on every change, which takes that textarea's text node
+ * out of the page, and Chromium ends the run of typing that one undo takes back whenever a node
+ * leaves the page: one undo took back one typed character. This box is fitted as that one was,
+ * after every change of its draft or its placeholder and whenever its width or the page's fonts
+ * change (`fitMessageBox`), by a mirror that holds no text node: it draws its text from an
+ * attribute. The input's value, keys, composition, focus and ref are assistant-ui's, as before.
+ */
+function LiveMessageBox({
+  placeholder,
+  ...input
+}: ComponentProps<typeof ComposerPrimitive.Input>): ReactNode {
+  const text = useAuiState((state) => state.composer.text);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const mirror = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (box.current !== null && mirror.current !== null) fitMessageBox(box.current, mirror.current);
+  }, [placeholder, text]);
+  // A fit holds for the width and the fonts it was measured in: a phone's keyboard control comes
+  // and goes beside the box, and a window's resize or a font's load moves its lines. The fit's own
+  // change of height leaves the width as it is, so it does not loop.
+  useLayoutEffect(() => {
+    const node = box.current;
+    const twin = mirror.current;
+    if (node === null || twin === null || typeof ResizeObserver === "undefined") return;
+    const fit = () => fitMessageBox(node, twin);
+    let width = node.clientWidth;
+    const widths = new ResizeObserver(() => {
+      if (node.clientWidth === width) return;
+      width = node.clientWidth;
+      fit();
+    });
+    widths.observe(node);
+    const fonts = "fonts" in document ? document.fonts : undefined;
+    fonts?.addEventListener("loadingdone", fit);
+    return () => {
+      widths.disconnect();
+      fonts?.removeEventListener("loadingdone", fit);
+    };
+  }, []);
+  return (
+    <>
+      <ComposerPrimitive.Input asChild placeholder={placeholder} {...input}>
+        <textarea ref={box} />
+      </ComposerPrimitive.Input>
+      {/* At the composer's foot, so its height reaches up over the transcript, never under the
+          page's end, where it would lengthen what scrolls. */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute bottom-0 left-0 break-words whitespace-pre-wrap before:content-[attr(data-text)]"
+        ref={mirror}
+      />
+    </>
+  );
+}
+
 export interface StopPresentation {
   readonly control: { readonly busy: boolean; readonly press: () => void } | undefined;
   /** A previous press's outcome can still be visible when the next turn offers Stop. */
@@ -1094,7 +1202,7 @@ export function AgentThread({
         >
           <SlashCommands commands={commands ?? NO_COMMANDS} modes={modes} onPickMode={onPickMode} />
           {/* The three reference doors, beside the `/` above: one input, four triggers. */}
-          <ReferenceTriggers keys={referenceKeys} />
+          <ReferenceTriggers input={inputRef} keys={referenceKeys} />
           <input
             hidden
             multiple
@@ -1111,7 +1219,7 @@ export function AgentThread({
                 over the row under it, so a press at Send reached that row. With a phone's
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
-            <ComposerPrimitive.Input
+            <LiveMessageBox
               className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
@@ -1226,7 +1334,10 @@ export function AgentThread({
             data-testid="agent-composer-hint"
             id={hintId}
           >
-            {held ? placeholder : shownRefusal}
+            {/* A space while it reads nothing, so the first key typed after a refused press takes
+                no text node out of the page, which would end the browser's run of typing that one
+                undo takes back (`RefusableButton`'s own line). */}
+            {held ? placeholder : (shownRefusal ?? " ")}
           </p>
           {stop?.outcome === undefined ? null : (
             <p

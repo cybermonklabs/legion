@@ -122,11 +122,16 @@ export function RefusableButton({
       >
         {busy ?? children}
       </button>
-      {refusal === null || refusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownReasonId}>
-          {refusal}
+      {/* The button's own line stays on the page while the button is not refused, hidden and
+          holding a space, so that only its words change: a node taken out of the page ends the
+          browser's run of typing that one undo takes back, and a box whose emptiness refuses the
+          button ends its refusal at the first key typed into it. React takes an empty text out
+          of the page, hence the space. */}
+      {refusalShownBy === undefined ? (
+        <span className="sr-only" hidden={refusal === null} id={ownReasonId}>
+          {refusal ?? " "}
         </span>
-      )}
+      ) : null}
     </>
   );
 }

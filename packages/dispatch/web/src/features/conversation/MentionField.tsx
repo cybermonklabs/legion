@@ -36,6 +36,7 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+import { replaceInTextarea } from "./textarea-edit";
 import { textareaListKey } from "./textarea-list-tab";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
@@ -284,10 +285,19 @@ export function MentionField({
     node.setSelectionRange(after.caret, after.caret);
   }, [body]);
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
-   *  the field writes it. A party's pick writes the link that names it, which is what the body
-   *  is read for; nothing is recorded beside the words. */
+   *  the field writes it as an edit of the browser's own (`replaceInTextarea`), which one undo
+   *  takes back and which reaches the host as any edit does (`changed`). A party's pick writes the
+   *  link that names it, which is what the body is read for; nothing is recorded beside the words.
+   *  Where the browser makes no such edit, the field writes the text itself. */
   const takePick = (insertion: RefPickerInsertion) => {
-    const current = element.current?.value ?? body;
+    const node = element.current;
+    if (
+      node !== null &&
+      replaceInTextarea(node, insertion.start, insertion.end, insertion.text) !== "unavailable"
+    ) {
+      return;
+    }
+    const current = node?.value ?? body;
     const after = applyInsertion(current, insertion);
     pendingPick.current = after;
     setCaret(after.caret);
@@ -357,7 +367,6 @@ export function MentionField({
   // A box in a host's look grows with what is typed and shrinks back once a send or a discard
   // empties it, so it is measured whenever the draft changes, the host's own writes included,
   // rather than on the reader's input alone; past `LOOK_LINE_MAX` it scrolls inside itself.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;

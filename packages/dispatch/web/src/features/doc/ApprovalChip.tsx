@@ -373,14 +373,16 @@ function RequestChangesDialog({
                   : "Could not request changes. Try again."}
             </p>
           )}
-          {refusal === null ? null : (
-            <p
-              className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
-              id={refusalId}
-            >
-              {refusal}
-            </p>
-          )}
+          {/* Kept on the page with a space while the reason is written, hidden, so the first key
+              typed takes no node out of it: a node taken out of the page ends the browser's run
+              of typing that one undo takes back (`RefusableButton`'s own line). */}
+          <p
+            className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+            hidden={refusal === null}
+            id={refusalId}
+          >
+            {refusal ?? " "}
+          </p>
           <div className="flex items-center justify-end gap-2">
             <button
               // Inside `NoTooltips`, while the write is out, this button reads Close and closes the

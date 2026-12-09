@@ -1,10 +1,15 @@
 kind: Fixed
 body: |-
   In Chromium, one Ctrl+Z (Cmd+Z on a Mac) in a Dispatch writing box now takes back the whole run
-  of typed words, as a plain textarea does, where it took back one character. React wrote each
-  box's `defaultValue` on every change, and that write ended the browser's run of typing; a patch
-  of react-dom 19.2.8 stops it, so every textarea box gets the browser's own undo, the agent live
-  view's composer included.
+  of typed words, as a plain textarea does, where it took back one character. In every browser, a
+  row picked from the `@`, `#` or `[[` list is an undo step of its own, where Ctrl+Z could not take
+  it back.
+  Chromium ends a run of typing whenever a node leaves the page: React replaced
+  each box's text node on every change, the live composer measured itself through a hidden
+  textarea, and the reasons under Request changes, a reply's Send, Broadcast and the live Send
+  left the page at the first key. A patch of react-dom 19.2.8 keeps the text node, the live
+  composer fits itself, and those reasons stay, hidden; a pick is written as the browser's own
+  edit.
 time: 2026-12-09T16:30:48Z
 custom:
   Issue: LINUX-3326

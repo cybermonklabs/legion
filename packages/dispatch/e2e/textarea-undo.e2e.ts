@@ -1,0 +1,158 @@
+/** @stack real a run of typing in a Dispatch box comes back in one step of the browser's own
+ *  undo, as in a plain textarea in the same browser, and a row picked from the reference list is a
+ *  step of its own: each row drives one cause that cut a run short, in a box the server seeds. */
+import { requestApproval } from "./api";
+import { refPicker } from "./ref-picker";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { OFF_ISSUE_PERSON, SESSION, seedWritingBoxes } from "./writing-boxes";
+
+/** Where a box stands: its text and its selection. */
+interface Reading {
+  readonly end: number;
+  readonly start: number;
+  readonly value: string;
+}
+
+function reading(field: Locator): Promise<Reading> {
+  return field.evaluate((node) => {
+    if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+    return { end: node.selectionEnd, start: node.selectionStart, value: node.value };
+  });
+}
+
+/** The keys of every row: `abc` a key at a time, End, which ends that run of typing, `Ze` a key
+ *  at a time, then two undos, the box read after the typing and after each undo. */
+async function typeAndUndo(field: Locator): Promise<Reading[]> {
+  await field.focus();
+  await field.pressSequentially("abc");
+  await field.press("End");
+  await field.pressSequentially("Ze");
+  const typed = await reading(field);
+  await field.press("ControlOrMeta+z");
+  const once = await reading(field);
+  await field.press("ControlOrMeta+z");
+  return [typed, once, await reading(field)];
+}
+
+/** The same keys in a plain textarea, on a page no script touches, in the same browser: two runs,
+ *  so one undo takes back `Ze` and the second `abc`. */
+async function inPlainTextarea(browser: Browser): Promise<Reading[]> {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
+    const readings = await typeAndUndo(page.locator("#plain"));
+    expect(readings.map((one) => one.value)).toEqual(["abcZe", "abc", ""]);
+    return readings;
+  } finally {
+    await context.close();
+  }
+}
+
+async function expectPlainUndo(browser: Browser, field: Locator): Promise<void> {
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue("");
+  const plain = await inPlainTextarea(browser);
+  expect(await typeAndUndo(field)).toEqual(plain);
+}
+
+function commentBox(page: Page): Locator {
+  return page
+    .getByRole("form", { name: "Comment composer" })
+    .getByRole("textbox", { exact: true, name: "Comment" });
+}
+
+function liveComposer(page: Page): Locator {
+  return page.getByTestId("agent-composer").locator("textarea");
+}
+
+// React wrote a controlled textarea's defaultValue on every change, which replaced its text node.
+// SLOW(>=2s): opens the issue's Conversation, then types and undoes in it and in a plain textarea.
+test("comment: a typed run is one undo step, as in a plain textarea", async ({ browser, page }) => {
+  const world = await seedWritingBoxes();
+  await page.goto(`/issues/${world.host}/conversation`);
+  await expectPlainUndo(browser, commentBox(page));
+});
+
+// Send's own reason line, "Type a message first.", left the page at the first key.
+// SLOW(>=2s): opens the Agents page's broadcast, then types and undoes in it and in a plain textarea.
+test("broadcast: a typed run is one undo step, as in a plain textarea", async ({
+  browser,
+  page,
+}) => {
+  await seedWritingBoxes();
+  await page.goto("/agents");
+  await page.getByRole("checkbox", { name: `Select ${SESSION.title} for broadcast` }).check();
+  const region = page.getByRole("region", { name: "Broadcast" });
+  await expectPlainUndo(browser, region.getByRole("textbox", { name: "Broadcast message" }));
+});
+
+// The dialog's refusal line, "Say what needs to change.", left the page at the first key.
+// SLOW(>=2s): opens Request changes on an approval request, then types and undoes in its reason.
+test("approval reason: a typed run is one undo step, as in a plain textarea", async ({
+  browser,
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await requestApproval(
+    world.spec,
+    {},
+    { actor: { id: SESSION.session_id, kind: "session" }, as: "agent" }
+  );
+  await page.goto(`/issues/${world.host}`);
+  await page.getByRole("button", { name: "Request changes" }).click();
+  const dialog = page.getByRole("dialog", { name: "Request changes" });
+  await expectPlainUndo(browser, dialog.getByRole("textbox", { name: "Reason" }));
+});
+
+// `react-textarea-autosize` wrote a hidden textarea's value on every change to measure the box.
+// SLOW(>=2s): opens the session's live view, then types and undoes in its composer.
+test("agent live composer: a typed run is one undo step, as in a plain textarea", async ({
+  browser,
+  page,
+}) => {
+  await seedWritingBoxes();
+  await page.goto(`/agents/${SESSION.session_id}/live`);
+  await expectPlainUndo(browser, liveComposer(page));
+});
+
+// After a refused Send, the line under the box lost its reason's text node at the first key.
+// SLOW(>=2s): opens the session's live view and presses Send with nothing typed before typing.
+test("agent live composer: a typed run after a refused Send is one undo step", async ({
+  browser,
+  page,
+}) => {
+  await seedWritingBoxes();
+  await page.goto(`/agents/${SESSION.session_id}/live`);
+  const composer = page.getByTestId("agent-composer");
+  await composer.getByRole("button", { exact: true, name: "Send" }).click({ force: true });
+  await expect(composer.getByTestId("agent-composer-hint")).toHaveText("Type a message first.");
+  await expectPlainUndo(browser, liveComposer(page));
+});
+
+for (const box of ["comment", "agent live composer"] as const) {
+  // A pick was a write of the box's value, which the browser's undo cannot take back.
+  // SLOW(>=2s): opens the box's page, types a trigger, picks a person and undoes the pick.
+  test(`${box}: a picked person is an undo step of its own`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    let field: Locator;
+    if (box === "comment") {
+      await page.goto(`/issues/${world.host}/conversation`);
+      field = commentBox(page);
+    } else {
+      await page.goto(`/agents/${SESSION.session_id}/live`);
+      field = liveComposer(page);
+    }
+    await expect(field).toBeVisible();
+    const typed = `@${OFF_ISSUE_PERSON}`;
+    await field.pressSequentially(typed);
+    const row = refPicker(page)
+      .locator('[data-ref-kind="person"]')
+      .filter({ hasText: OFF_ISSUE_PERSON })
+      .first();
+    await row.click();
+    await expect(field).toHaveValue(new RegExp(`dispatch://person/${OFF_ISSUE_PERSON}\\)`));
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(typed);
+  });
+}
