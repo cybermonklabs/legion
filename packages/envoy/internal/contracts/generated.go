@@ -218,8 +218,8 @@ const SearchDegradedEmbedderUnavailable = "embedder_unavailable"
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = "meaning_timeout"
 
-// SearchDegradedMeaningBusy marks keyword results of a search that found every meaning-search slot
-// of the process held, and so ran its keyword half alone at once rather than wait or be refused.
+// SearchDegradedMeaningBusy marks keyword results of a search that waited for a meaning slot and
+// found none free, so its meaning half never ran.
 const SearchDegradedMeaningBusy = "meaning_busy"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms

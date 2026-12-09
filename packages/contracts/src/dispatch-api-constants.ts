@@ -648,8 +648,10 @@ export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 /** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
 export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
 
-/** `SearchResponse.degraded` when every meaning-search slot of the process was held, so the search
- *  ran its keyword half alone at once rather than wait for a slot. */
+/** `SearchResponse.degraded` when every meaning-search slot stayed held through the search's
+ *  short wait for one, and a search by keywords alone found hits. The meaning half never ran, so
+ *  a hit that uses other words may be missing; where the keyword search found nothing, Dispatch
+ *  answers `503 SEARCH_BUSY` instead, since an empty page would not show that nothing matches. */
 export const SEARCH_DEGRADED_MEANING_BUSY = "meaning_busy";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in

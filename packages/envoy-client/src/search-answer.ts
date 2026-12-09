@@ -150,7 +150,7 @@ const searchDegradationNotice = new Map<string, string>([
   ],
   [
     SEARCH_DEGRADED_MEANING_BUSY,
-    "Searched by keyword only: meaning search was busy. A later search may also find hits that use other words.",
+    "Searched by keyword only: meaning search was busy, so a hit that uses other words may be missing.",
   ],
 ]);
 

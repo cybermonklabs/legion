@@ -26,13 +26,17 @@ body: |-
   `search_items` has finished, and while that fill's record is missing. A search at a past time
   keeps its statements, and its count has no cap. On 74,500 items of
   1,500 words each, `Spec Legion` in one project took 1.8 s to 2.0 s with a cold cache before and
-  about 0.8 s after, and about 0.2 s warm. A search that finds every one of the process's four
-  meaning-search slots held no longer answers `503 SEARCH_BUSY`: it answers at once by its keyword
-  half alone, marked `degraded: meaning_busy`, and its record names the shape `keyword-busy` and no
-  fallback reason; the web app's search bar says meaning search was busy. The message of
-  `503 SEARCH_TIMEOUT` now says the search did not finish within its bound, so its result is
-  unknown and is not an empty result, and `503 SEARCH_COVERAGE_TIMEOUT` says its counts are unknown
-  and are no count of zero.
+  about 0.8 s after, and about 0.2 s warm. A search that finds all four of the process's
+  meaning-search slots held no longer fails at once with `503 SEARCH_BUSY`. It waits in line up to
+  2 s for a slot, first come first served, and searches by meaning if one comes free. If none does,
+  it searches by keywords alone, calls no embedder, and answers its hits marked
+  `degraded: meaning_busy`; where that keyword search finds nothing it still answers
+  `503 SEARCH_BUSY` with `Retry-After: 1`, since its meaning half never ran and an empty page would
+  read as "nothing matches". Its request line and record name the shape `keyword-busy`, its record
+  lists a `meaning_slot` step and no fallback reason, and the web app's search bar says meaning
+  search was busy. The message of `503 SEARCH_TIMEOUT` now says the search did not finish within
+  its bound, so its result is unknown and is not an empty result, and
+  `503 SEARCH_COVERAGE_TIMEOUT` says its counts are unknown and are no count of zero.
 time: 2026-12-08T07:38:38Z
 custom:
     Issue: INFRA-8556

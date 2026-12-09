@@ -542,8 +542,8 @@ const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBED
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TIMEOUT)}
 
-// SearchDegradedMeaningBusy marks keyword results of a search that found every meaning-search slot
-// of the process held, and so ran its keyword half alone at once rather than wait or be refused.
+// SearchDegradedMeaningBusy marks keyword results of a search that waited for a meaning slot and
+// found none free, so its meaning half never ran.
 const SearchDegradedMeaningBusy = ${JSON.stringify(SEARCH_DEGRADED_MEANING_BUSY)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms

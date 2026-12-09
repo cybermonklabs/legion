@@ -1794,10 +1794,11 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // searchAsOfMeaningScopedQuery. A query of stop words alone, which runs no statement, names
 // searchShapeNone.
 //
-// keyword-busy is the keyword statement an interactive search runs because it found every meaning
-// slot held (runKeywordOnlyBusy). The record holds that fallback by this shape alone and leaves
-// fallback_reason null: search_records checks fallback_reason against a fixed list of values, and
-// this path adds none to it.
+// keyword-busy is the keyword statement an interactive search runs because every meaning slot
+// stayed held through its wait for one (runKeywordBusy), whether that answered hits or 503
+// SEARCH_BUSY. The record holds that fallback by this shape alone and leaves fallback_reason null:
+// search_records checks fallback_reason against a fixed list of values, and this path adds none
+// to it.
 const (
 	searchShapeKeyword           = "keyword"
 	searchShapeKeywordDegraded   = "keyword-degraded"
@@ -2115,10 +2116,10 @@ func (s *server) readSearchDisplay(ctx context.Context, results []model.SearchRe
 // a key is what the bar does on every keystroke. Nor does such a query need the lexeme read: the
 // plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
 // tries meaning search first when an embedder is configured. It falls back to keywords if the
-// embedding fails, if every meaning slot is held for an interactive search (runKeywordOnlyBusy),
-// or if PostgreSQL times out the meaning statement and a bounded keyword read finds results; at a
-// cut the two statements share the bound (searchBoundsAtACut). An empty or failed timeout fallback
-// answers 503 SEARCH_TIMEOUT.
+// embedding fails, if every meaning slot stays held through an interactive search's wait for one
+// (runKeywordBusy), or if PostgreSQL times out the meaning statement and a bounded keyword read
+// finds results; at a cut the two statements share the bound (searchBoundsAtACut). An empty or
+// failed timeout fallback answers 503 SEARCH_TIMEOUT, and an empty busy fallback 503 SEARCH_BUSY.
 // Each keyword or meaning statement has its own server bound. Other errors keep their original
 // classification (searchFailed). The key lookup, the numnode check and stampSearchPostMarks read
 // by key or read no table, and run unbounded, as the handler's attachAskStates does after them.
@@ -2204,28 +2205,43 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
 	default:
-		// A slot is taken before the embedder is called, so a search over the limit neither waits
-		// for an embedding nor sends another meaning statement to the database: the answerer waits
-		// for a slot within its deadline, and an interactive search that finds every slot held
-		// answers at once by its keyword half alone.
+		// A slot is taken before the embedder is called, so a search that finds every slot held
+		// waits in line rather than piling another embedding and meaning statement on the
+		// database: the answerer waits for one within its deadline, and an interactive search
+		// waits up to meaningSlotWait and, if none comes free, runs its keyword statement alone
+		// (runKeywordBusy).
 		slots := s.meaningSearchSlots()
+		admitted := true
 		if parameters.waitForMeaning {
 			if err := slots.waitForAnswerer(ctx); err != nil {
 				return model.SearchResponse{}, err
 			}
-		} else if !slots.admitInteractive() {
-			run = s.runKeywordOnlyBusy
-			break
+		} else if !slots.tryInteractive() {
+			step := trace.start(searchStepMeaningSlot)
+			err := slots.waitInteractive(ctx)
+			switch {
+			case errors.Is(err, errMeaningSlotsBusy):
+				step.end(searchOutcomeTimedOut)
+				admitted = false
+				run = s.runKeywordBusy
+			case err != nil:
+				step.endWith(ctx, err)
+				return model.SearchResponse{}, err
+			default:
+				step.end(searchOutcomeOK)
+			}
 		}
-		defer slots.release()
-		// embedQuery records its own step and why the search fell back where it did.
-		vector, err := s.embedQuery(ctx, parameters.text)
-		if err != nil {
-			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
-		} else {
-			trace.noteVectorSet(s.deps.Embedder.Identity())
-			run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
-				return s.runMeaningSearchWithFallback(ctx, parameters, vector)
+		if admitted {
+			defer slots.release()
+			// embedQuery records its own step and why the search fell back where it did.
+			vector, err := s.embedQuery(ctx, parameters.text)
+			if err != nil {
+				slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
+			} else {
+				trace.noteVectorSet(s.deps.Embedder.Identity())
+				run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+					return s.runMeaningSearchWithFallback(ctx, parameters, vector)
+				}
 			}
 		}
 	}
@@ -2240,6 +2256,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	trace.endStatement(ctx, err)
 	if err != nil {
 		return model.SearchResponse{}, err
+	}
+	// A search that found no meaning slot and whose keyword statement found nothing does not know
+	// whether anything matches, since its meaning half never ran (runKeywordBusy).
+	if response.Total == 0 && response.Degraded == contracts.SearchDegradedMeaningBusy {
+		return model.SearchResponse{}, searchBusyError()
 	}
 	step = trace.start(searchStepPostMarks)
 	err = s.stampSearchPostMarks(ctx, response.Results)
@@ -2514,13 +2535,15 @@ func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchPa
 	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable)
 }
 
-// runKeywordOnlyBusy is the keyword-only fallback of an interactive search that found every
-// meaning slot held (meaningSlots.admitInteractive): it answers at once by its keyword half, under
-// the whole bound, marked meaning_busy, rather than wait for a slot or refuse the search. It
-// calls no embedder and runs no meaning statement, so it adds nothing to the meaning work the
-// slots bound. It names its shape on the request line first (noteShape), which is how the
-// search's record holds this fallback (searchShapeKeywordBusy).
-func (s *server) runKeywordOnlyBusy(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+// runKeywordBusy is the keyword-only fallback of an interactive search that waited
+// meaningSlotWait for a meaning slot and found none free (meaningSlots.waitInteractive): its
+// keyword statement under the whole bound, marked meaning_busy, so a caller knows a hit that uses
+// other words may be missing. It calls no embedder and runs no meaning statement. A page of no
+// hit is no answer, since the meaning half never ran: runSearch answers 503 SEARCH_BUSY instead
+// (searchBusyError), as runMeaningSearchWithFallback answers 503 SEARCH_TIMEOUT for an empty read
+// after a meaning statement ran out. It names its shape on the request line first (noteShape),
+// which is how the search's record holds this fallback (searchShapeKeywordBusy).
+func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
 	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordBusy, contracts.SearchDegradedMeaningBusy)
 }
 

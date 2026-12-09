@@ -542,6 +542,9 @@ var (
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
+	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
+	// keyword search alone found nothing, so its result is unknown.
+	SearchAtCapacity = Condition{"meaning search at capacity"}
 	// SearchItemsUnfilled is a search of the present asked while the fill of search_items, the
 	// table it reads, has not finished.
 	SearchItemsUnfilled = Condition{"search items unfilled"}

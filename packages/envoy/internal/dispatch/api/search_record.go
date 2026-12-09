@@ -43,6 +43,11 @@ const (
 	searchStepKeys = "keys"
 	// searchStepNumnode is the check that the query holds a lexeme, for a query naming no key.
 	searchStepNumnode = "numnode"
+	// searchStepMeaningSlot is an interactive search's wait for a meaning slot, listed only where
+	// every slot was held when it came (meaningSlots.waitInteractive): ok where a slot came free
+	// within meaningSlotWait, timed_out where none did and the search ran its keyword statement
+	// alone (runKeywordBusy), canceled where its own context ended first.
+	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
 	searchStepEmbed = "embed"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
@@ -82,10 +87,10 @@ const (
 // its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
 // hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
 // last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
-// the answer name it alike. An interactive search that found every meaning slot held answers by
-// keywords too (runKeywordOnlyBusy), and its record holds no reason: search_records checks this
-// column against these five, and the record names that fallback by its shape alone
-// (searchShapeKeywordBusy).
+// the answer name it alike. An interactive search that found no meaning slot free within its wait
+// answers by keywords too (runKeywordBusy), and its record holds no reason: search_records checks
+// this column against these five, and the record names that fallback by its shape alone
+// (searchShapeKeywordBusy) and its timed_out meaning_slot step.
 const (
 	searchFallbackNoEmbedder     = "no_embedder"
 	searchFallbackEmbedTimeout   = "embed_timeout"

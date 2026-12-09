@@ -3,8 +3,8 @@ body: |-
   `dispatch search` shows a count that stopped at the server's cap with a `+`, as `1034+`, and says how many
   of the matches its pages reach when the count is capped. The as-of field list no longer names
   the broadened query, which the answer no longer has. A search answered by keywords alone because
-  every meaning-search slot was held prints `Searched by keyword only: meaning search was busy.`
-  and says a later search may also find hits that use other words.
+  no meaning-search slot came free prints `Searched by keyword only: meaning search was busy, so a
+  hit that uses other words may be missing.`
 time: 2026-12-08T07:38:38Z
 custom:
     Issue: INFRA-8556
