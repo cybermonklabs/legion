@@ -50,7 +50,7 @@ func DecodeInventory(r io.Reader) (Inventory, error) {
 	if err := d.Decode(&data); err != nil {
 		return inventory, err
 	}
-	if err := obsJSONShape(json.NewDecoder(bytes.NewReader(data))); err != nil {
+	if err := obsJSONShape(data); err != nil {
 		return inventory, err
 	}
 	var document map[string]json.RawMessage

@@ -5,6 +5,7 @@ package citoolsproof
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -130,49 +131,24 @@ func obsObservationKey(o Observation) string {
 	return o.Case + "\x00" + o.Row + "\x00" + o.Architecture + "\x00" + o.Caller + "\x00" + o.SourceReceipt.Source
 }
 
-// obsJSONShape rejects duplicate exact-case keys and null facts recursively.
+// obsJSONShape reads one JSON value and rejects null facts at any depth. Its jsontext
+// decoder rejects duplicate exact-case names in each object (RFC 7493), and
+// AllowInvalidUTF8 keeps encoding/json's replacement of invalid UTF-8 in strings.
 // obsRequired separately checks exact field names and required-field presence.
-func obsJSONShape(d *json.Decoder) error {
-	token, err := d.Token()
-	if err != nil {
-		return err
-	}
-	if token == nil {
-		return errors.New("null observation fact")
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		seen := map[string]bool{}
-		for d.More() {
-			key, err := d.Token()
-			if err != nil {
-				return err
-			}
-			name := key.(string)
-			if seen[name] {
-				return fmt.Errorf("duplicate JSON field %q", name)
-			}
-			seen[name] = true
-			if err := obsJSONShape(d); err != nil {
-				return err
-			}
+func obsJSONShape(data []byte) error {
+	d := jsontext.NewDecoder(bytes.NewReader(data), jsontext.AllowInvalidUTF8(true))
+	for {
+		token, err := d.ReadToken()
+		if err != nil {
+			return err
 		}
-		_, err = d.Token()
-		return err
-	case '[':
-		for d.More() {
-			if err := obsJSONShape(d); err != nil {
-				return err
-			}
+		if token.Kind() == 'n' {
+			return errors.New("null observation fact")
 		}
-		_, err = d.Token()
-		return err
+		if d.StackDepth() == 0 {
+			return nil
+		}
 	}
-	return errors.New("unexpected JSON delimiter")
 }
 func obsRequired(data []byte, fields string) error {
 	var object map[string]json.RawMessage
@@ -192,7 +168,7 @@ func obsRequired(data []byte, fields string) error {
 }
 func obsDecodeObservation(data []byte) (Observation, error) {
 	var o Observation
-	if err := obsJSONShape(json.NewDecoder(bytes.NewReader(data))); err != nil {
+	if err := obsJSONShape(data); err != nil {
 		return o, err
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
