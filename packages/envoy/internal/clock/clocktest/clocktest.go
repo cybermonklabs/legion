@@ -589,6 +589,8 @@ type timer struct {
 
 func (t *timer) C() <-chan time.Time { return t.c }
 
+// Stop disarms t and takes back any unread channel firing. It reports whether t was armed or a
+// firing was taken back. An AfterFunc reports only whether it was armed; Stop never waits for f.
 func (t *timer) Stop() bool {
 	c := t.fake
 	c.mu.Lock()
@@ -597,8 +599,8 @@ func (t *timer) Stop() bool {
 	if was {
 		c.disarmLocked(t)
 	}
-	t.drainLocked()
-	return was
+	drained := t.drainLocked()
+	return was || drained
 }
 
 func (t *timer) Reset(d time.Duration) bool {
@@ -623,29 +625,33 @@ func (t *timer) ResetAt(at time.Time) bool {
 // resetLocked is Reset and ResetAt begun under the hold of the lock its caller took, which it lets
 // go: it disarms t when armed, takes a value t sent and nobody received (drainLocked), places t at
 // at, a moment of the fake's own (placeLocked), and once it has let the lock go runs what that
-// placing answers. It reports whether t was armed.
+// placing answers. It reports whether t was armed or an unread channel firing was taken back.
+// An AfterFunc reports only whether it was armed.
 func (t *timer) resetLocked(at time.Time) bool {
 	c := t.fake
 	was := t.armed
 	if was {
 		c.disarmLocked(t)
 	}
-	t.drainLocked()
+	drained := t.drainLocked()
 	fire := c.placeLocked(t, at)
 	c.mu.Unlock()
 	fire()
-	return was
+	return was || drained
 }
 
-// drainLocked takes a value the timer sent and nobody received, so no receive after a Stop or a
-// Reset reads a firing from before it, as time.Timer promises since Go 1.23.
-func (t *timer) drainLocked() {
+// drainLocked takes a value the timer sent and nobody received, so no receive after a Stop,
+// Reset or ResetAt reads a firing from before it, as time.Timer promises since Go 1.23. It reports
+// whether it took a value; an AfterFunc has no channel and always reports false.
+func (t *timer) drainLocked() bool {
 	if t.c == nil {
-		return
+		return false
 	}
 	select {
 	case <-t.c:
+		return true
 	default:
+		return false
 	}
 }
 
