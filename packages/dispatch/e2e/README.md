@@ -403,6 +403,33 @@ The fixture runs no leg and imports no `bounded-subprocess.ts`.
 So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+### Lists of options
+
+`e2e/table-controls-interactions.e2e.ts` generates six independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, Issue properties and Settings, and Delivery.
+Each test keeps `@webkit` and the file's Chromium selection; its narrow viewport is part of the test, not an `iphone` project row.
+The 24 single-pick descriptors and the Edit priorities multi-pick body run at both widths, giving 50 case-viewport combinations per browser.
+Each test seeds once through `seedPickLists`, then reads its group at 1440x900 and 390x664, with `step` 0 and 1.
+Each viewport starts with `page.goto("/")`, because an in-app route change keeps the shell's open dialogs, including Search.
+Reaches within a viewport retain in-app route changes to avoid extra page loads.
+Each group keeps descriptor order and state dependencies.
+The List, Board and Inbox pick P3 to P1 to P2 to P0.
+The two Snoozes grow Later to 1 then 2 at 1440 and 3 then 4 at 390.
+The assignee, repository, document comparison and saved multi-pick changes stay in their group across both widths.
+Only Issue properties and Settings runs Edit priorities, after its single-pick lists.
+Each viewport asserts the group's expected single-pick descriptor count before reading its lists.
+Each test has its own 360000 ms guard and its own final assertions that no list or closed-trigger keyboard defect was recorded.
+Each independent test repeats the fixture setup.
+
+With the Postgres provider available as described above, run the complete targeted set on Chromium and WebKit:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bun run e2e -- e2e/table-controls-interactions.e2e.ts \
+  --project=chromium --project=webkit --workers=4 --retries=0 \
+  --grep='every list of options a reader picks from holds a text box that narrows it, at 1440 and 390'
+```
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
@@ -740,8 +767,8 @@ and Escape never leave a panel for the page behind it. It leaves a list's text b
 on a page and by Shift+Tab in a dialog, and reads the focus on the list's trigger.
 A press opens Hand on's shared listbox and a person can be picked: the Inbox move rows in
 `asked-of` and `issue-page-m`. Where the shared list focuses its text box, which options
-typing leaves, and which keys close the list or pick a person: the list sweep in
-`table-controls-interactions`.
+typing leaves, and which keys close the list or pick a person: the six independent list groups in
+`table-controls-interactions` (the "Lists of options" section above).
 Focus at the phone Inbox options panel and the chips beside it: four
 `table-controls-interactions` rows walk the chips by Tab, open the overflow panel and pick
 a chip by pointer, press Escape on the closed Inbox options trigger with selection active,
