@@ -100,10 +100,10 @@ tool_row_fixture(
 # whose publisher builds no Linux arm64 asset) gets a repository whose programs refuse when
 # run, so its targets run in configurations of the other machine (.github/ci/configurations.json).
 # A native checker (`native_checker`) names the four Linux and Darwin rows of its release and
-# writes the resolution record //:check_tool_pins reads.
+# writes the resolution record the native pin check (bazel/quality/defs.bzl, tool_pins_check) reads.
 ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
 
-# actionlint, the release //:check_tool_pins holds the actionlint payload's checker to, the
+# actionlint, the release the native pin check holds the actionlint payload's checker to, the
 # release of the actionlint image row of .github/ci-images.yaml.
 ci_tool(
     name = "actionlint",
@@ -203,7 +203,7 @@ ci_tool(
     strip_prefix = "{asset}",
 )
 
-# golangci-lint, the release //:check_tool_pins holds the boundary payload's linter to, the
+# golangci-lint, the release the native pin check holds the boundary payload's linter to, the
 # release tools/quality/internal/tools/golangci.go's GolangciVersion names.
 ci_tool(
     name = "golangci_lint",

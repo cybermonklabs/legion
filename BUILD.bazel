@@ -1,6 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("//bazel/bun:defs.bzl", "BUN_WORKSPACES", "bun_manifest_fields", "bun_workspace_file")
-load("//bazel/quality:defs.bzl", "tool_pins_check")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and the lint configuration's
@@ -63,17 +62,6 @@ step_test(
         "manual",
         "no-sandbox",
     ],
-)
-
-# The native pin check: one Conftest evaluation (rules/conftest/tool-pins/native_tool_pins.rego)
-# of the checker releases' resolution records, the configured bindings of the eight payloads
-# //bazel/quality:consumer_bindings names, its own binding and the language locks. A payload with
-# no native binding is an incomplete graph, never a subset pass. jv is the manifest gate's
-# (//.github/scripts:check_ci_tools) release beside the checkers the payloads run.
-tool_pins_check(
-    name = "check_tool_pins",
-    additional_tools = ["jv"],
-    tags = ["manual"],
 )
 
 # The pins no rule reads as a label: every test target holds them through its macro.

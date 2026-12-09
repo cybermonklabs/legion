@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 # Required payload identities, not an execution list. The configured aspect
 # reports legacy payloads as incomplete; it never substitutes declared tools.
-# The ninth binding is emitted by //:check_tool_pins itself, avoiding a cycle.
+# The ninth binding is emitted by the tool_pins_check target itself, avoiding a cycle.
 consumer_bindings(
     name = "consumer_bindings",
     # Its consumers are test targets, so Bazel requires the binding report to be testonly too.

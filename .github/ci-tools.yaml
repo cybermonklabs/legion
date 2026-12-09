@@ -1142,8 +1142,9 @@ pins:
   # The rows below are native checker releases: a ci_tool of MODULE.bazel with native_checker
   # (bazel/tools/repositories.bzl) names a checker's four rows, Linux and Darwin on amd64 and
   # arm64, requires all four, at one release, before it fetches the one for its host, and
-  # //:check_tool_pins holds each to its release's asset address. A Darwin row is fetched only on
-  # a macOS host, and no CI configuration runs on one, so CI reads those rows as text alone. No
+  # the native pin check (bazel/quality/defs.bzl, tool_pins_check) holds each to its release's
+  # asset address. A Darwin row is fetched only on a macOS host, and no CI configuration runs on
+  # one, so CI reads those rows as text alone. No
   # job installs any of them. Each digest is the one GitHub records for the release asset; where
   # the release publishes a checksum file, the row says so, and that file gives the same digest.
 

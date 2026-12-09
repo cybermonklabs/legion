@@ -1,6 +1,6 @@
 package(default_visibility = ["//visibility:public"])
 
-# The native pin check (//:check_tool_pins, bazel/quality/defs.bzl) loads this file and its
+# The native pin check (bazel/quality/defs.bzl, tool_pins_check) loads this file and its
 # namespace, native_tool_pins, only.
 exports_files(["native_tool_pins.rego"])
 

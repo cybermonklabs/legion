@@ -1250,7 +1250,8 @@ harness_test(
 # "Check every tool asset of .github/ci-tools.yaml agrees with its pin": it reads every file under
 # .github and each file a row names as its pin, every tracked file being an input of its native
 # action, which runs check-ci-tools.sh with the jv and Conftest of their ci_tool repositories
-# (bazel/quality/defs.bzl, ci_tools_check). //:check_tool_pins reads its configured binding.
+# (bazel/quality/defs.bzl, ci_tools_check). The native pin check (tool_pins_check) reads its
+# configured binding.
 ci_tools_check(
     name = "check_ci_tools",
     entry = "check-ci-tools.sh",

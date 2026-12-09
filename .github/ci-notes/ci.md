@@ -305,12 +305,13 @@ The independent model-tool Conftest preparation and the copier's lazy ORAS boots
 
 ### The native pin check
 
-`//:check_tool_pins` runs one `conftest test --combine --namespace native_tool_pins` over the policy `rules/conftest/tool-pins/native_tool_pins.rego`, and judges together the resolution record (`@<repository>//:resolution.v1.json`) of each checker release, the configured bindings `//bazel/quality:consumer_bindings` reports for the eight payloads it names, its own binding, and the Bun and Go locks.
+`tool_pins_check` (`bazel/quality/defs.bzl`) runs one `conftest test --combine --namespace native_tool_pins` over the policy `rules/conftest/tool-pins/native_tool_pins.rego`, and judges together the resolution record (`@<repository>//:resolution.v1.json`) of each checker release, the configured bindings `//bazel/quality:consumer_bindings` reports for the eight payloads it names, its own binding, and the Bun and Go locks.
 A checker release is a `ci_tool` with `native_checker`: actionlint, Conftest, golangci-lint, jv and ShellCheck, each with its four Linux and Darwin rows.
 Its record names the archive digest, the source that served it, the executable's SHA-256 and what identifies the release: the version command's output, or for jv, which prints no release version, a schema execution that allows one instance and refuses another.
 A payload whose target returns no `QualityCheckInfo` is an incomplete graph, and the check fails; it never passes a subset.
-The target is manual and no configuration names it.
-`bazel build --output_groups=pin_inputs //:check_tool_pins` writes the documents the policy reads without judging them, and `bazel test --config=ci //:check_tool_pins` judges them.
+The policy names its target `//:check_tool_pins`; the root package declares that target, and a configuration places it, together with the native lint payloads it judges.
+Until then no package declares it, so no configuration names it.
+With the target declared, `bazel build --output_groups=pin_inputs //:check_tool_pins` writes the documents the policy reads without judging them, and `bazel test --config=ci //:check_tool_pins` judges them.
 
 
 ## Why the Azure CLI lock check reads two files
