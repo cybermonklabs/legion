@@ -38,15 +38,15 @@ It uses the same driver, fixtures, and loopback services as the head run.
 For the baseline, build that dashboard from the same revision as the plugins.
 Neither command switches branches or replaces the checkout's `web/dist`.
 
-`--older-dispatch` marks a run whose web app predates event rows: the baseline's, whose default web app comes from `main`, and step 2 of `c-old-clients`, this checkout's plugins against `main`'s Dispatch.
+`--older-dispatch` marks a run whose web app predates event rows: the baseline's, whose default web app comes from `main`, and both runs of `c-old-clients` that draw on `main`'s web app.
 The flag alone names the web's age; neither `--baseline` nor `--plugins-from` implies it, so a baseline drawn by the head's web app (`--web-dist` of it) omits it.
-For step 2, give it a dashboard built from that older revision with `--web-dist`, and an `envoy-dispatch` built from the same revision as `SESSION_DELIVERY_DISPATCH_BIN`, which the driver passes on to the stack with its environment.
+Give such a run a dashboard built from that older revision with `--web-dist`, and an `envoy-dispatch` built from the same revision as `SESSION_DELIVERY_DISPATCH_BIN`, which the driver passes on to the stack with its environment.
 An older web app draws an event frame, or an Oh My Pi Envoy card, as a person's row with the source heading as its first line.
-So the style each case expects follows the web: on an older web, a head plugin's event must be the person's row of its exact frame, sender and every word, and an old plugin's Oh My Pi Envoy card keeps the baseline's person's row; on a web with event rows, that card must be an event row naming its sender, and a head plugin's event too.
+So the style each case expects follows the web: on an older web, a head plugin's event must be the person's row of its exact frame, and an old plugin's Oh My Pi Envoy card keeps the baseline's person's row; on a web with event rows, that card must be an event row naming its sender, and a head plugin's event too.
 An old plugin's other rows keep their baseline expectations on either web.
 The exposure guard then judges that row, whose DOM id is the frame's `e:` or `c<time>:` id, as the event it came from, so the event's own words do not count as exposure.
 Every other row and every frame keep every guard, and a separate event that quotes a person's input is never a second row of that input.
-Step 2 keeps every other check of the head run, the pending Send row's among them.
+[Old clients](#old-clients) says what each step of `c-old-clients` checks.
 
 One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
 The driver opens no second subscription.
@@ -87,6 +87,7 @@ Those numbers carry no time; the Send-order cases read where the Send stood at t
 The head run fails when no Send case checked any row drawn above its pending Send while the reader was scrolled up.
 One quick Send can check none: its rows can arrive in that unchecked gap.
 The pinned baseline's viewer draws no pending Send row, so only the head run checks this watch.
+A head run on `main`'s web app, which keeps its own place for a Send, does not check it either.
 A live Send is matched by its `data-dispatch-turn`, and after a reload it must keep its rendered place.
 The Oh My Pi busy Send case sets the interrupt mode `wait` and the steering mode `one-at-a-time`, holds a foreground Bash call on a private FIFO, queues an RPC steer that asks for a second held call, and then presses Send.
 Its body is one paragraph of 7,918 characters.
@@ -188,6 +189,7 @@ The old user attribution checks include the task notification, both Pi Legion tu
 The pinned release must show their native text as a person message, not omit it.
 For the followed-issue card, the pinned release puts the whole card in a person row without a source heading.
 The head must show the exact event heading and journal-derived ID for each.
+With `--main-reference`, exit 0 means each case is drawn as `main`'s own web app draws it ([Old clients](#old-clients)).
 Exit 2 means the proof failed.
 A missing witness, unexpected attribution, browser or stack error, or failed head assertion produces exit 2.
 A missing expected ordering defect in either observation also produces exit 2.
@@ -469,8 +471,15 @@ It also checks multiline DOM whitespace against exact raw frame words, and bound
 `Load earlier turns refuses a stored Send left above paged rows older than it` leaves a Send's copy, and then both, where the opening drew them, above the older paged case, then draws a Send above an older reply that no case checks, and requires each refusal, and one for a Send's row that no frame of its native row draws.
 `Load earlier turns presses again while only Dispatch's copy of a stored Send is drawn, and stops once the session's row of it is` draws the opening's copy of a Send, which the assessor counts as the Send's row, with no frame of the session's row of it, and requires another press, then draws that row from the page that holds it and requires none.
 `A legacy Oh My Pi Envoy card takes the style of the web under test, not of its plugin` requires an old plugin's card as an event row naming its sender on the head's web and as the person's row on an older one, and refuses each other style and another sender.
-`A head plugin's event on an older web is the person's row of its exact frame, every word of it` refuses that event's row with words missing, without its source heading, from a frame without that heading, and in the other web's style.
+`A head event on an older web is its exact frame's row, heading first` takes that event's row with its words rendered as markdown, and refuses it without its source heading as its first line, with the heading after the words or run into them, from a frame without that heading, and in the other web's style.
+`An older web's exact-frame comparison reads 1,000,000 characters within 1,000 ms` refuses, within that bound, a frame whose last character is not the session's own.
 `A person's input quoted by a separate event, which an older web draws as a person's row, is drawn once` counts the input's own row once beside that event, and still counts its own row drawn twice and a second native row of its words.
+`Against main's drawing, a case is drawn once in main's style and words` judges a bridge prompt on the head's web, under another run's id, against `main`'s drawing of it, and refuses it lost, drawn twice, in other words, in another style, and drawn or sent where `main` drew none.
+It also requires a task notification whose words differ between the runs to show its own frame's words, as `main`'s row shows its own.
+`Against main's drawing, a row not the person's may be an event row` takes an old plugin's Envoy card drawn as an event row where the head's web restyles it on purpose, and refuses the person's row there and the event row where no decided change restyles it.
+`A reference of another run, or one lacking a case, is refused` takes recorded cases by phase, kind and operation in their order, and refuses a missing case, a drawn row recorded without its style, and a report that is no `--baseline --older-dispatch` run, names no plugins revision or records no case.
+`On main's web, a head event is drawn once under its id, heading first` takes a compaction summary whose words that web renders as markdown, and refuses it drawn twice, its frame or its row under another id, and a first line that is not the heading alone.
+`Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers` passes a 200, a 101 and unrelated warnings, and refuses a 409, a 400, a 503, an error and a warning about a frame.
 `A reloaded Send stands below each row the session wrote before its take and above each later row` places a Send at its take, at its stored time, waiting again, in the replay alone and not drawn, and requires, for each, the names of the earlier rows drawn below the Send and of the later rows drawn above it.
 These cases expose no assertion switch and leave the private-path, attachment, whole-DOM and all-frame guards in place.
 
@@ -586,3 +595,52 @@ A matching URL alone excuses nothing.
 HTTP 400, 403 and 500 responses, failed transfers, page errors and unrelated console errors invalidate the reference.
 The control is the second command against a Dispatch or a web app built to refuse or throw on a message frame with no `order`, through `SESSION_DELIVERY_DISPATCH_BIN` or `--web-dist`; it must exit 2.
 Each run writes `<reference|head>-codex-old-plugin-report.json` and `<reference|head>-codex-old-plugin-trace.zip`, whose case records the host's version and digests, the fixture's digest, what the transport carried, the refusals and the rows drawn.
+
+## Old clients
+
+`c-old-clients` runs two steps on the loopback stack, each against `main`, whose revision `MAIN` names below.
+
+Step 1 runs `main`'s plugins against this checkout's Dispatch and web app, and judges each case against `main`'s own drawing of the same plugins.
+That drawing comes from a reference run: `--baseline --older-dispatch` with the same `--plugins-from`, on `main`'s Dispatch and web app.
+Its exit status is that of the baseline control, and its `report.json` records `main`'s drawing whatever that status.
+The report holds `olderDispatch`, the plugins' revision and, for each case and observation, the style the row is drawn in (`style`) and digests of its frame's words and of its drawn words, with whether those are the frame's (`words`).
+Step 1 names that report with `--main-reference` and draws on this checkout's web app:
+
+```sh
+SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
+  bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline --plugins-from "$MAIN" --older-dispatch --web-dist "$MAIN_WEB"
+REFERENCE="/path/to/reference-evidence"
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline --plugins-from "$MAIN" \
+  --main-reference "$REFERENCE/report.json" --web-dist "$HEAD_WEB"  # expect exit 0
+```
+
+Each case is joined to the reference's case of the same phase, kind and operation, in the order the cases come, never by a row's id, which differs from run to run.
+A case `main` drew must be drawn once, in `main`'s style, with its words.
+Where its frame holds the same words in both runs, the drawn words must be the same; elsewhere, they must be the frame's own wherever `main`'s were.
+Where `main`'s row passed the case's own check, this web app's row must pass it too.
+A model's words change from run to run, so a reply or a tool card is judged by its case's own check, and by its drawn words only where both frames hold the same words.
+A case `main` drew no row of must have none, and no frame where `main`'s stack carried none.
+Two changes are this web app's on purpose:
+
+- A row that is not the person's and that this web app draws as an event row, as it does an old plugin's Oh My Pi Envoy card, is judged by this web app's own event check.
+
+- A Send stands at the place its session took it, its journal place, as at the head, and keeps that place after a reload.
+
+Any other difference from `main`'s drawing fails, and no baseline expectation decides a case.
+The run refuses, before the stack starts, a report that is no `--baseline --older-dispatch` run or names no plugins revision, and, once the stack names its plugins, a report of other plugins.
+A case the report lacks, or records without its style, fails, and so does a case of the report that the run did not make.
+The run prints `Conversation proof: drawn as main draws` and exits 0 when every case matches, and exits 2 otherwise.
+
+Step 2 runs this checkout's plugins against `main`'s Dispatch and web app, `--older-dispatch` without `--baseline`:
+
+```sh
+SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
+  bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --older-dispatch --web-dist "$MAIN_WEB"  # expect exit 0
+```
+
+Each event must be drawn once, under its frame's own id, from its exact frame, whose parts hold the source heading, and the row's first line must be that heading.
+`main`'s web app renders a row's words as markdown, so the run does not compare the row's words with the frame's raw words.
+That web app keeps its own place for a Send, so the run leaves out the head's Send placement: the pending Send's watch and its reader's place, the busy Send's waits for that place, a Send's journal place among the rows, and its place after a reload.
+`c-send-order` and this proof's head run prove that placement at the head.
+Every other check of the head run stays, the order of the other rows among them.
+Before the stack stops, the run reads the stack's `dispatch.log` from its start: an error, a warning that names an agent, a frame or a stream, or a request answered 4xx or 5xx fails the run, and `report.json` keeps those lines as `dispatchRefusals`.

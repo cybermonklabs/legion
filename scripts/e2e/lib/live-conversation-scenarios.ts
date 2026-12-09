@@ -13,6 +13,7 @@ import {
   DISPATCH_ANSWERS_SOURCE,
   failureStatus,
   type HeldTurnWitness,
+  type MainReference,
   type Report,
 } from "./live-conversation-check";
 import { startNativeTerminal, startStandInModel } from "./live-conversation-native-terminal";
@@ -788,10 +789,16 @@ export function recordFailure(
   return status;
 }
 
+/**
+ * c-shown-local's regular cases, on the stack's Oh My Pi session and Claude Code pane. With
+ * `reference`, `main`'s own drawing of the same plugins, each case is judged against that drawing
+ * rather than its baseline expectation.
+ */
 export async function scenarios(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean
+  baseline: boolean,
+  reference?: MainReference
 ): Promise<Report[]> {
   const reports: Report[] = [];
   const { signal } = view;
@@ -819,6 +826,7 @@ export async function scenarios(
       journal,
       mode,
       phase,
+      reference,
       scope: (rows) => only(runtimeName, rows, runtime.id).filter((row) => row.line > caseFloor),
       view,
       cases,
@@ -1339,7 +1347,10 @@ export async function scenarios(
       if (!held.streaming || (await journal.read()).some((row) => firstDone(row) || tagged(row))) {
         throw new Error("The session took the Send before the first Bash call ended");
       }
-      if (!baseline) {
+      // The head's place for the pending Send, which neither the baseline's viewer nor a web
+      // older than event rows, which keeps its own place for a Send, is held to.
+      const placesSend = !baseline && !view.olderDispatch;
+      if (placesSend) {
         // Released only once the reader stands inside the pending Send after Dispatch accepted
         // it, so the rows the release draws come in above a reader inside the Send.
         await waitFor(
@@ -1349,7 +1360,7 @@ export async function scenarios(
           signal
         );
       }
-      const drawn = baseline ? 0 : (await view.readSendWatch()).count;
+      const drawn = placesSend ? (await view.readSendWatch()).count : 0;
       await firstGate.writeFile("release\n", { signal });
       const result = await seen(
         "the held first Bash call's result",
@@ -1367,7 +1378,7 @@ export async function scenarios(
       );
       held.lines.secondCall = secondCall.line;
       const secondId = bashCall(secondCall, "pi", heldSecond);
-      if (!baseline) {
+      if (placesSend) {
         await waitFor(
           "a row drawn above the pending Send and checked against the reader's place inside it",
           async () => ((await view.readSendWatch(drawn)).checkedAbove ? true : undefined),

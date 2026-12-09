@@ -46,6 +46,7 @@ async function drive(): Promise<number> {
       "codex-reference": { type: "string" },
       help: { short: "h", type: "boolean" },
       "history-page": { type: "boolean" },
+      "main-reference": { type: "string" },
       "native-attachments": { type: "string" },
       "native-codex": { type: "string" },
       "older-dispatch": { type: "boolean" },
@@ -60,7 +61,7 @@ async function drive(): Promise<number> {
                                        [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page
                                         | --sender-origin [--native-codex PATH] --send-order --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
-                                       [--older-dispatch]
+                                       [--older-dispatch] [--main-reference FILE]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 --claude-stop: only the step that presses the live view's Stop on a Claude Code turn.
 --claude-commands: only a Send in a command-output shape and a model pick, each from Dispatch.
@@ -85,9 +86,17 @@ run's report, it requires each of those rows.
 --older-dispatch: explicitly names a web that predates event rows (c-old-clients step 2 or
 the original-main omission control). Expect its legacy person style while retaining every
 sender, word, identity and order check. Omit it for the head web, even with old plugins.
+Without --baseline (step 2), a head plugin's event must be drawn once, under its frame's id, from
+its exact frame, its first line the source heading; that web renders markdown, so its words are
+not compared with the frame's, and it keeps its own place for a Send. Dispatch's log must hold
+no error, no warning about an agent, a frame or a stream, and no 4xx or 5xx answer.
+--main-reference FILE: with --baseline on the head's web (c-old-clients step 1), FILE is the
+report of the --baseline --older-dispatch run of the same plugins. Each case must be drawn as
+that run drew it: once, in its style and words, and none lost or added, but for a row not the
+person's that this web draws as an event row, and a Send at its journal place.
 The exposure guard still judges a legacy person's row of an event frame as that event.
-Exit 0: head passed, or a reference recorded. Exit 1: baseline omissions, misattribution and
-ordering defects proved. Exit 2: invalid proof.`);
+Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
+omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     return 0;
   }
   const profile = values["native-attachments"];
@@ -137,6 +146,18 @@ ordering defects proved. Exit 2: invalid proof.`);
     }
   } else if (values["codex-reference"] !== undefined) {
     throw new Error("--codex-reference goes with --codex-old-plugin");
+  }
+  if (
+    values["main-reference"] !== undefined &&
+    (!values.baseline ||
+      values["older-dispatch"] ||
+      focused.length > 0 ||
+      profile !== undefined ||
+      codexStack)
+  ) {
+    throw new Error(
+      "--main-reference goes with --baseline alone, the regular cases on the head's web"
+    );
   }
   if (
     values.baseline &&
@@ -202,13 +223,30 @@ ordering defects proved. Exit 2: invalid proof.`);
     { codexHistoryScenario, codexOldPluginScenario },
     { senderOriginScenario },
     { sendOrderScenario },
+    { dispatchLogRefusals, MainReference },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
     import("./lib/live-conversation-scenarios"),
     import("./lib/live-conversation-codex"),
     import("./lib/live-conversation-sender-origin"),
     import("./lib/live-conversation-send-order"),
+    import("./lib/live-conversation-check"),
   ]);
+  // `main`'s own drawing of these plugins, which each case of a --main-reference run must match.
+  let mainReference: InstanceType<typeof MainReference> | undefined;
+  if (values["main-reference"] !== undefined) {
+    const path = await realpath(values["main-reference"]);
+    mainReference = new MainReference(path, JSON.parse(await readFile(path, "utf8")));
+    // A revision named by its id must be the reference's; the stack resolves any other name.
+    const named = rev !== undefined && /^[0-9a-f]{7,40}$/.test(rev);
+    if (named && !mainReference.revision.startsWith(rev)) {
+      throw new Error(`${path} records the plugins of ${mainReference.revision}, not ${rev}`);
+    }
+  }
+  // The head's plugins on `main`'s server and web (c-old-clients step 2): Dispatch's log, read
+  // before the stack stops, must refuse nothing they or the view asked of it.
+  const checksDispatchLog = values["older-dispatch"] === true && !values.baseline && !oldPlugin;
+  let dispatchRefusals: string[] | undefined;
   // Keep the real Claude bridge's nested Unix socket path within sockaddr_un.
   const evidence = await mkdtemp(join(temp, "live-conv."));
   const work = join(evidence, "stack");
@@ -333,6 +371,9 @@ ordering defects proved. Exit 2: invalid proof.`);
       }
       if (!(await stat(codex.fifo)).isFIFO()) throw new Error("The Codex input is not a FIFO");
     }
+    if (mainReference !== undefined && rig.plugins.split(" ", 1)[0] !== mainReference.revision) {
+      throw new Error(`${mainReference.path} is a run of other plugins than ${rig.plugins}`);
+    }
     const checkedRig = { ...rig, ccInbox: inbox };
     cases = await withBrowser(
       rig.url,
@@ -393,7 +434,9 @@ ordering defects proved. Exit 2: invalid proof.`);
           }
           return reports;
         }
-        if (profile === undefined) return scenarios(view, checkedRig, values.baseline === true);
+        if (profile === undefined) {
+          return scenarios(view, checkedRig, values.baseline === true, mainReference);
+        }
         const terminalOptions = checkedRig.nativeModelUrl
           ? {
               // The Claude mod socket cannot bind below the deeper stack fixture directory.
@@ -451,6 +494,12 @@ ordering defects proved. Exit 2: invalid proof.`);
       }
     );
     signal.throwIfAborted();
+    if (checksDispatchLog) {
+      dispatchRefusals = dispatchLogRefusals(await readFile(rig.dispatchLog, "utf8"));
+      if (dispatchRefusals.length > 0) {
+        failures.push(`Dispatch's log refused or failed: ${dispatchRefusals[0]}`);
+      }
+    }
     webDigest = new Bun.CryptoHasher("sha256")
       .update(await Bun.file(join(rig.web, "index.html")).arrayBuffer())
       .digest("hex");
@@ -476,8 +525,15 @@ ordering defects proved. Exit 2: invalid proof.`);
     }
   }
   if (signal.aborted && failures.length === 0) failures.push("Conversation proof interrupted");
+  if (mainReference !== undefined && mainReference.untaken() > 0) {
+    failures.push(
+      `${mainReference.path} records ${mainReference.untaken()} cases this run did not make`
+    );
+  }
+  // Against `main`'s own drawing (--main-reference) no baseline expectation decides a case.
   if (
     values.baseline &&
+    mainReference === undefined &&
     !cases.some(
       (item) =>
         item.verdict === "omission witnessed" ||
@@ -489,10 +545,12 @@ ordering defects proved. Exit 2: invalid proof.`);
   }
   // A row can arrive above a quick Send in the gap between Dispatch's answer and the reader's
   // second scroll-up, so each case may check none. The held-turn Send draws its rows long after
-  // that gap, so a run with no checked row has proved nothing about the reader's place.
+  // that gap, so a run with no checked row has proved nothing about the reader's place. A web
+  // older than event rows keeps its own place for a Send, so it is held to none of this.
   const sendWatches = cases.flatMap(({ sendWatch }) => (sendWatch ? [sendWatch] : []));
   if (
     !values.baseline &&
+    values["older-dispatch"] !== true &&
     sendWatches.length > 0 &&
     !sendWatches.some((watch) => watch.rowsAboveSendWhileScrolled > 0)
   ) {
@@ -522,11 +580,13 @@ ordering defects proved. Exit 2: invalid proof.`);
     failures.length === 0;
   const verdict = !valid
     ? "invalid proof"
-    : values.baseline
-      ? "negative control proved"
-      : label === "reference"
-        ? "reference recorded"
-        : "head passed";
+    : mainReference !== undefined
+      ? "drawn as main draws"
+      : values.baseline
+        ? "negative control proved"
+        : label === "reference"
+          ? "reference recorded"
+          : "head passed";
   const attachmentCases = cases.flatMap(({ nativeAttachment }) => nativeAttachment ?? []);
   await Bun.write(
     join(
@@ -540,12 +600,15 @@ ordering defects proved. Exit 2: invalid proof.`);
     `${JSON.stringify(
       {
         browserErrors,
+        dispatchRefusals,
         historyProbeErrors,
         historyProbeResponses,
         historyProbeFailures,
         cases,
         failures,
         label,
+        mainReference: mainReference?.path,
+        olderDispatch: values["older-dispatch"] === true,
         plugins: rig?.plugins,
         nativePiProvider,
         nativeMentionProvider,
@@ -574,13 +637,14 @@ ordering defects proved. Exit 2: invalid proof.`);
     { mode: 0o600 }
   );
   for (const item of cases) {
-    const expectation = values.baseline ? `; baseline expects ${item.baseline}` : "";
+    const expectation =
+      values.baseline && mainReference === undefined ? `; baseline expects ${item.baseline}` : "";
     console.log(`${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`);
     for (const failure of item.failures) console.log(`  ${failure}`);
   }
   for (const failure of [...browserErrors, ...failures]) console.error(failure);
   console.log(`Conversation proof: ${verdict}`);
-  return verdict === "invalid proof" ? 2 : values.baseline ? 1 : 0;
+  return verdict === "invalid proof" ? 2 : verdict === "negative control proved" ? 1 : 0;
 }
 
 try {
