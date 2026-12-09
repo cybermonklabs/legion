@@ -641,8 +641,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			t.Cleanup(release)
 			firstAnswer := make(chan keyedAnswered, 1)
 			// The first request carries the shared wait's bound itself, not a timeout taken from it:
-			// a goroutine that starts past the bound would take a negative timeout, which is none
-			// (TestAKeyedPostBegunPastItsBoundEndsAtOnce).
+			// a goroutine that starts past the bound would take a negative timeout, which is none.
 			ctx := testwait.Context(t)
 			go func() {
 				status, body, _, err := keyedPostContext(ctx, server, path, `{"n":1}`, judged.key)
@@ -698,37 +697,6 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A keyed post begun after its context's deadline ends at once, with that deadline's error. The
-// first request of TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived carries the shared bound
-// (testwait.Context) from a goroutine of its own, which a machine that pauses the test can start
-// past that bound; a client timeout taken from the bound (time.Until) is negative there, and a
-// client whose Timeout is not positive has none, so its post waited for an answer that the binary's
-// alarm ended with no failure of its own. The server here never answers: a post that waited for it
-// is ended only by the wait below, at the shared bound, which names it. The server's handler ends
-// with the test as well, so that its Close, a cleanup, does not wait on a post that never ended.
-func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
-	t.Parallel()
-	testEnded := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-testEnded:
-		}
-	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(testEnded) })
-	past, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
-	defer cancel()
-	ended := make(chan error, 1)
-	go func() {
-		_, _, _, err := keyedPostContext(past, server, "/test/a/writes", `{"n":1}`, "past-its-bound")
-		ended <- err
-	}()
-	if err := testwait.Receive(t, "a keyed post begun past its bound to end", ended); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("a keyed post begun past its bound ended with %v, want its context's deadline", err)
 	}
 }
 

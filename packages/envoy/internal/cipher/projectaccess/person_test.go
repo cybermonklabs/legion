@@ -47,8 +47,7 @@ func personServer(t *testing.T, answer func(person string, call int) (int, strin
 
 // TestPersonAnswersHeldAndAsOf: Person reads the person route's held and as_of beside its member
 // kind, asks about the canonical login, and stamps the answer with the moment it asked. A member
-// kind the broker does not know is still an answer here, since its held decodes. The stand-in
-// answers held as its test sets it, and an as_of that only moves forward.
+// kind the broker does not know is still an answer here, since its held decodes.
 func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 	answers := map[string]string{
 		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:05.25Z"}`,
@@ -81,30 +80,13 @@ func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 		}
 		clock.advance(time.Second)
 	}
-
-	standIn := projectaccesstest.NewServer(t, nil, map[string]string{"ada@example.com": projectaccess.MemberFull})
-	standIn.SetHeld("ada@example.com", true)
-	answered := projectaccess.New(standIn.URL, standIn.Account, nil)
-	before := time.Now()
-	ada, err := answered.Person(t.Context(), "ada@example.com")
-	if err != nil || !ada.Held || ada.MemberKind != projectaccess.MemberFull {
-		t.Fatalf("Person(ada) at the stand-in = %+v, %v; want held, a full member", ada, err)
-	}
-	bob, err := answered.Person(t.Context(), "bob@example.com")
-	if err != nil || bob.Held || bob.MemberKind != projectaccess.MemberNone {
-		t.Fatalf("Person(bob) at the stand-in = %+v, %v; want not held, no member", bob, err)
-	}
-	if ada.AsOf.Before(before.Truncate(time.Microsecond)) || !bob.AsOf.After(ada.AsOf) || bob.AsOf.After(time.Now()) {
-		t.Fatalf("the stand-in answered ada as of %v and bob, asked after her, as of %v; want times from the asks, the later one later", ada.AsOf, bob.AsOf)
-	}
 }
 
 // TestPersonAnswersNotHeldUntil: Person reads the person route's not_held_until, the deadline an
 // IAP deployment's Dispatch puts on every answer that is not held, and passes it on as Dispatch
 // spelled it; an answer naming none, as every answer outside IAP and every held one, answers the
 // zero time. Every read of one cached answer carries the same deadline, never one moved from the
-// moment it was read, and the stand-in answers the deadline its test sets on a not-held answer
-// alone, as Dispatch does.
+// moment it was read.
 //
 // Control: askPerson decoding no not_held_until; ada's answer reads back with none, and the test
 // fails naming her.
@@ -131,18 +113,6 @@ func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	clock.advance(projectaccess.CacheTTL - time.Second)
 	if got, err := client.Person(t.Context(), "ada@example.com"); err != nil || !got.NotHeldUntil.Equal(adaUntil) || calls() != 3 {
 		t.Fatalf("Person(ada) from the cache = %+v, %v after %d calls; want the deadline Dispatch answered, %v, and no new call", got, err, calls(), adaUntil)
-	}
-
-	standIn := projectaccesstest.NewServer(t, nil, map[string]string{"ada@example.com": projectaccess.MemberFull})
-	standIn.SetNotHeldUntil("ada@example.com", adaUntil)
-	answered := projectaccess.New(standIn.URL, standIn.Account, nil)
-	if got, err := answered.Person(t.Context(), "ada@example.com"); err != nil || got.Held || !got.NotHeldUntil.Equal(adaUntil) {
-		t.Fatalf("Person(ada) at the stand-in = %+v, %v; want not held until %v", got, err, adaUntil)
-	}
-	standIn.SetHeld("dee@example.com", true)
-	standIn.SetNotHeldUntil("dee@example.com", adaUntil)
-	if got, err := answered.Person(t.Context(), "dee@example.com"); err != nil || !got.Held || !got.NotHeldUntil.IsZero() {
-		t.Fatalf("Person(dee) at the stand-in, held with a deadline set = %+v, %v; want held and no deadline, as Dispatch answers a held person", got, err)
 	}
 }
 

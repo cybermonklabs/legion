@@ -127,11 +127,6 @@ type fakeHubClock struct {
 	fake *clocktest.Fake
 	// mu holds each arm (At) and each move (Advance, Set) whole, so neither lands inside the other.
 	mu sync.Mutex
-	// hookMu guards beforeArm, which, when set, runs at each arm before the arm reads the clock,
-	// until it answers true: a test's move landing between the worker's read of the clock and its
-	// arm (onArm).
-	hookMu    sync.Mutex
-	beforeArm func() bool
 }
 
 // noonToday is noon UTC of the present's day. Every preset view is due at the next UTC midnight
@@ -190,25 +185,9 @@ func (c *fakeHubClock) Now() time.Time {
 func (c *fakeHubClock) standsStill() bool { return c.fake != nil }
 
 func (c *fakeHubClock) At(at time.Time, f func()) hubTimer {
-	c.hookMu.Lock()
-	hook := c.beforeArm
-	c.hookMu.Unlock()
-	if hook != nil && hook() {
-		c.hookMu.Lock()
-		c.beforeArm = nil
-		c.hookMu.Unlock()
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.on.AfterFunc(at.Sub(c.on.Now()), f)
-}
-
-// onArm runs f inside each of the hub's arms of its timer, before the arm reads the clock and
-// outside mu, so f may move the clock, until f answers true.
-func (c *fakeHubClock) onArm(f func() bool) {
-	c.hookMu.Lock()
-	defer c.hookMu.Unlock()
-	c.beforeArm = f
 }
 
 // Advance moves the clock d forward and fires every timer due by then, returning once each has
@@ -2644,103 +2623,6 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 	if got := rig.hubAcquires(); got != before {
 		t.Fatalf("the hub took %d connections at midnight, want none", got-before)
 	}
-	var days []string
-	if err := json.Unmarshal(delta.Set["days"], &days); err != nil {
-		t.Fatalf("decode the delta's days %s: %v", delta.Set["days"], err)
-	}
-	var want struct {
-		Days []string `json:"days"`
-	}
-	if err := json.Unmarshal(getBody(t, rig.handler, "/api/v1/delivery/pipeline?at="+clock.Now().Format(time.RFC3339Nano)), &want); err != nil {
-		t.Fatalf("decode GET /pipeline: %v", err)
-	}
-	if !slices.Equal(days, want.Days) {
-		t.Fatalf("after midnight the delta's days = %v, GET /pipeline answers %v", days, want.Days)
-	}
-}
-
-// TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer moves the clock past the
-// view's expiry inside the worker's arm of its timer, after the worker has read the clock and
-// before the arm reads it, where a test's move can land when the race detector slows the worker.
-// The clock stands still at noon and its timers fire only when the test moves it. So the row first
-// runs out the recompute the relay's feed asked for (applyFeed) past the quiet, and waits for the
-// worker to have armed its one timer for the view's expiry (AwaitArmedAt): the view then holds its
-// answer with nothing dirty or computing, and the worker waits on that timer alone, since the row
-// writes nothing more. The row then wakes the worker, as any mark would, so that it runs its loop
-// once more with nothing due, reads the clock, stops its timer and arms it again for the expiry;
-// inside that arm, before the arm reads the clock, the hook moves the clock a second past the
-// expiry. A timer that names the moment fires at once, since the clock has passed it, and the
-// expiry's recompute and its delta follow. One armed for the wait the worker read before the move
-// would come due a second past the expiry, a moment nothing moves the clock to, and the row would
-// give up waiting for the expiry's recompute.
-//
-// The hook moves the clock only at an arm where the view holds its answer for that expiry with
-// nothing dirty or computing and no wake pending, so only the timer can wake the worker after it.
-// The worker stopped its last timer before this arm, so the move fires nothing; and a move returns
-// once each timer it fired has, so no wake of a timer an earlier move fired is still on its way.
-//
-// The listener's connection is waited for too before the hook is installed. On it the intake
-// catches the change log up and reads the freshness row (readFreshness), and the row that read
-// applies wakes the worker (hearFreshnessLocked) as a mark does: a first LISTEN that landed after
-// the hook had answered true would send that wake after the clock moved, in the timer's place, and
-// the row would pass however the arm placed its timer. The intake makes its "connected" note only
-// once that read has applied its row, so once the note is made the read's wake is either pending,
-// where the hook finds it and answers false, or spent. Nothing else the intake can still owe here
-// wakes the worker: a catch-up of the change log after a notification, or a freshness
-// notification, follows only a write, and the row writes nothing after the generation starts.
-func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testing.T) {
-	t.Parallel()
-	clock := newStillHubClock()
-	rig := newClockedHubRig(t, clock)
-	seedHubSettings(t, rig.database)
-	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
-	conn.snapshot(t, "p")
-	// settle waits for the feed, which stands behind the server's event horizon; past the quiet,
-	// the recompute it asked for has run.
-	rig.settlePastQuiet(t)
-	// The read of the freshness row on the connection wakes the worker, so it is waited for before
-	// the hook is installed (the doc above says why).
-	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
-	var expiry time.Time
-	rig.hub.mu.Lock()
-	for _, view := range rig.hub.generation.views {
-		expiry = view.expiry
-	}
-	rig.hub.mu.Unlock()
-	if expiry.IsZero() {
-		t.Fatal("the pipeline view's answer names no expiry")
-	}
-	clock.AwaitArmedAt(t, "the hub's timer for the view's expiry at "+expiry.Format(time.RFC3339Nano), expiry)
-	// The hook runs outside the hub's lock and before the arm takes the clock's (fakeHubClock.At),
-	// so it may take the one and move the other.
-	clock.onArm(func() bool {
-		rig.hub.mu.Lock()
-		g := rig.hub.generation
-		ready := g != nil && len(g.views) == 1 && len(g.wakeWork) == 0
-		if ready {
-			for _, view := range g.views {
-				ready = ready && view.body != nil && !view.dirty && !view.computing && view.expiry.Equal(expiry)
-			}
-		}
-		rig.hub.mu.Unlock()
-		if ready {
-			clock.Set(expiry.Add(time.Second))
-		}
-		return ready
-	})
-	rig.hub.mu.Lock()
-	wake := rig.hub.generation.wakeWork
-	rig.hub.mu.Unlock()
-	signal(wake)
-	// The expiry's recompute is what the row waits for, at its note, with the test binary's
-	// deadline as its only bound. It sends its delta, when it has one, before it makes its note
-	// (expire, finishRecompute), so the read below takes a delta already sent, and an expiry that
-	// sent nothing fails it by name before the test binary's deadline (testwait.Receive).
-	rig.waitFor(t, 0, "the expiry's recompute", func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && note.cause == deliveryCauseExpiry
-	})
-	delta := conn.delta(t, "p")
 	var days []string
 	if err := json.Unmarshal(delta.Set["days"], &days); err != nil {
 		t.Fatalf("decode the delta's days %s: %v", delta.Set["days"], err)

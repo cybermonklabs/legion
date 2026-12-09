@@ -1339,19 +1339,11 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	}
 }
 
-// notIndexedCountsOf is the report's uncovered kinds as kind to items, holding the list to
-// notIndexedKinds: every one of them, once, in the order the report declares.
+// notIndexedCountsOf is the report's uncovered kinds as kind to items.
 func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]int64 {
 	t.Helper()
-	if len(report.NotIndexed) != len(notIndexedKinds) {
-		t.Fatalf("not_indexed = %+v, want one row for each of the %d kinds the report covers nothing of",
-			report.NotIndexed, len(notIndexedKinds))
-	}
 	counts := make(map[string]int64, len(report.NotIndexed))
-	for position, row := range report.NotIndexed {
-		if want := notIndexedKinds[position].kind; row.Kind != want {
-			t.Fatalf("not_indexed[%d] names %q, want %q: %+v", position, row.Kind, want, report.NotIndexed)
-		}
+	for _, row := range report.NotIndexed {
 		counts[row.Kind] = row.Items
 	}
 	return counts

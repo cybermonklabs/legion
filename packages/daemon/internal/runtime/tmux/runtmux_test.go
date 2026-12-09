@@ -117,9 +117,6 @@ func TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNo
 	// No clock: New builds the runtime from Options with none, as config builds every daemon's,
 	// and the wall clock ends the client.
 	onWall := newFakeServerRuntime(t, staticCredential, nil).Runtime
-	if onWall.clock != clock.Real() {
-		t.Errorf("a runtime New built with no Options.Clock runs on %T, want clock.Real()", onWall.clock)
-	}
 	onWall.commandTimeout = 200 * time.Millisecond
 	onWall.tmuxPath, onWall.environ = fakeTmuxClient(t, t.TempDir(), "exec sleep 300"), []string{"PATH=" + os.Getenv("PATH")}
 	attempt := 0

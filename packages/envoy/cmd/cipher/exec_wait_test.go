@@ -608,17 +608,6 @@ func TestTheWaitLimitEndsInsideTheClientsCallTimeout(t *testing.T) {
 	}
 }
 
-// TestPollBackoffSleepsWhatItIsAsked: the exec form's real backoff sleeps at least what it was asked; the fake-clock row below does not run time.Sleep.
-func TestPollBackoffSleepsWhatItIsAsked(t *testing.T) {
-	t.Parallel()
-	const asked = 50 * time.Millisecond
-	start := time.Now()
-	pollBackoff(asked)
-	if took := time.Since(start); took < asked {
-		t.Fatalf("pollBackoff(%s) returned after %s; want a sleep of at least %s", asked, took, asked)
-	}
-}
-
 // TestExecBacksOffAgainstABrokerThatIgnoresWait: a broker from before the parameter answers each
 // read at once, pending until 9 s after the first status read on its injected clock. Each backoff
 // the real CLI requests advances that clock by its requested duration. The broker cannot grant

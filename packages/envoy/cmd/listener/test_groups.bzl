@@ -400,7 +400,6 @@ GROUPS = [
         "TestResolveListenerGoogleConfig",
         "TestResolveListenerOIDCAccounts",
         "TestResolveListenerOIDCConfig",
-        "TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone",
         "TestRoleGetHandlerReturnsLiveHolder",
         "TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed",
         "TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOutcomes",

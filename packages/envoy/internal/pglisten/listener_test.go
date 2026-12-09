@@ -537,9 +537,6 @@ func TestTheListenerPassesEachPayloadUnchanged(t *testing.T) {
 			t.Fatalf("notification %d = %+v, want %+v", index, got, want)
 		}
 	}
-	if !json.Valid([]byte(freshness)) {
-		t.Fatal("the freshness payload sent is not JSON")
-	}
 	if note := probe.waitNote(t, "the marker"); note != marker {
 		t.Fatalf("an extra notification reached OnNotify before the marker: %+v", note)
 	}

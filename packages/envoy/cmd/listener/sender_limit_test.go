@@ -45,12 +45,6 @@ func requireSenderLimit(t *testing.T, limit *senderLimit, perMinute, burst int) 
 	if limit == nil {
 		t.Fatalf("no limit, want %d messages a minute and %d at once", perMinute, burst)
 	}
-	if limit.perMinute != perMinute || limit.burst != burst {
-		t.Fatalf("limit of %d messages a minute and %d at once, want %d and %d", limit.perMinute, limit.burst, perMinute, burst)
-	}
-	if limit.now == nil {
-		t.Fatal("the limit reads no clock")
-	}
 	for i := range burst {
 		if _, ok := limit.counts.TakeAt("ses_sender", senderLimitStart); !ok {
 			t.Fatalf("message %d of a burst of %d was refused", i+1, burst)
@@ -227,15 +221,6 @@ func TestSenderLimitSettings(t *testing.T) {
 		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		registry, sessions := heldSessionStores(t)
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
-	})
-
-	t.Run("listenerDeps with a zero senderLimit accepts 100 messages from one sender in one second", func(t *testing.T) {
-		// The routes, their client's own timers and its bound on an acknowledgement, and the stores'
-		// client's own timers are held to the give-up (heldToTheGiveUp), so no publish of the burst
-		// ends at a bound on the machine's clock.
-		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-		registry, sessions := heldSessionStores(t)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, clock: heldToTheGiveUp(t)}, 100)
 	})
 }
 

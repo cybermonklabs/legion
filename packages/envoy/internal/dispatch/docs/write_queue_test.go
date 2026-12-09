@@ -7,12 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The socket bounds of write_queue.go hold to their reasons, and New hands each to ygo (the write
-// deadline's hand-off is TestADeadlineSeamLeftZeroIsMainsBound's): the byte budget clears the
-// largest frame a room can send one socket, the frame count lets that budget close a socket sent
-// sync answers before the count does, and the write deadline lets the slowest reader the budget
-// admits drain the whole budget. ygo's own frame count, 512, fails the second, and its own
-// deadline, 10 s, the third.
+// The socket bounds of write_queue.go hold to their reasons, and New hands each queue bound to
+// ygo: the byte budget clears the largest frame a room can send one socket, the frame count lets
+// that budget close a socket sent sync answers before the count does, and the write deadline lets
+// the slowest reader the budget admits drain the whole budget. ygo's own frame count, 512, fails
+// the second, and its own deadline, 10 s, the third.
 func TestWriteQueueBounds(t *testing.T) {
 	t.Parallel()
 	// hocuspocusFramingBytes covers what Hocuspocus's framing adds to a relayed message: the

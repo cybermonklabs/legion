@@ -1093,8 +1093,7 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // (NoNotFound) is held to that: its answer is anything but a 404.
 func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	t.Parallel()
-	// Every route the table mounts, the test hooks' one that takes a document id included.
-	handler, database := newTestHandlerWithTestHooks(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := chosenID("e0000009", 7)
 	fill := func(pattern, id, blockID string) string {
@@ -1105,7 +1104,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{}).routes() {
 		name := route.Method + " " + route.Pattern
 		// Each /api/v2 route is driven by the route tour, below.
 		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {

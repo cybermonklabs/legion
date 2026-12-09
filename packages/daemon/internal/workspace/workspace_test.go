@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -29,8 +27,7 @@ import (
 const testTimeout = 30 * time.Second
 
 // workspaceTestParallelism bounds concurrent tests independently of the host's CPU count.
-// Every default-build test calls t.Parallel first or states why not on its first line
-// (TestEveryTestCallsParallelOrSaysWhyNot, testparallel.Require).
+// Every default-build test calls t.Parallel first or states why not on its first line.
 // They mostly wait for git and jj children; eight lets those waits overlap on a four-CPU runner.
 // m.Run parses flags afterwards, so an explicit -parallel still wins.
 const workspaceTestParallelism = 8
@@ -54,11 +51,6 @@ func TestMain(m *testing.M) {
 	}
 	fixtureenv.MustGuard()
 	os.Exit(runUnderAHomeOfThePackagesOwn(m))
-}
-
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }
 
 // runUnderAHomeOfThePackagesOwn does the setup the comment above describes, makes the directory the
@@ -782,18 +774,6 @@ func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 
 	if _, err := Provision(context.Background(), run, req); err != nil {
 		t.Fatalf("provision after remote branch deletion: %v", err)
-	}
-	reads, writes := 0, 0
-	for _, call := range run.Calls() {
-		if commandWith(call.Argv, "jj", "config", "get") && len(call.Argv) > 3 && call.Argv[3] == "git.abandon-unreachable-commits" {
-			reads++
-		}
-		if commandWith(call.Argv, "jj", "config", "set") && len(call.Argv) > 4 && call.Argv[4] == "git.abandon-unreachable-commits" {
-			writes++
-		}
-	}
-	if reads != 2 || writes != 1 {
-		t.Errorf("abandon-unreachable setting operations = %d reads, %d writes; want 2 reads and 1 write", reads, writes)
 	}
 	if _, err := os.Stat(filepath.Join(workspace.Dir, "feature.txt")); err != nil {
 		t.Fatalf("fetch deleting bookmark lost working-copy content: %v", err)

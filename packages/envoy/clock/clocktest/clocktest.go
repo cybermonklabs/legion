@@ -87,10 +87,8 @@ import (
 // Held make one.
 type Fake struct {
 	mu sync.Mutex
-	// held is whether Now reads the wall clock plus added (Held) rather than now (New), and wall
-	// is that wall clock: time.Now, or the one a test of this package names (HeldOn).
+	// held is whether Now reads the wall clock plus added (Held) rather than now (New).
 	held  bool
-	wall  func() time.Time
 	now   time.Time
 	added time.Duration
 	// stepped is every step StepWall has made, which Now reads on top of the fake's moment and the
@@ -111,7 +109,7 @@ var _ clock.Clock = (*Fake)(nil)
 func New(start time.Time) *Fake { return &Fake{now: start} }
 
 // Held is a fake whose Now is the wall clock plus what Advance and Set have added.
-func Held() *Fake { return &Fake{held: true, wall: time.Now} }
+func Held() *Fake { return &Fake{held: true} }
 
 // WithNow is c with the moment it reads taken from now: every timer, sleep and deadline context
 // runs on c, and Now answers now's moment. It is for code whose waits must run on c while the
@@ -162,7 +160,7 @@ func (c *Fake) StepWall(d time.Duration) {
 
 func (c *Fake) nowLocked() time.Time {
 	if c.held {
-		return c.wall().Add(c.added)
+		return time.Now().Add(c.added)
 	}
 	return c.now
 }
@@ -170,7 +168,7 @@ func (c *Fake) nowLocked() time.Time {
 func (c *Fake) setLocked(at time.Time) {
 	c.changedLocked()
 	if c.held {
-		c.added = at.Sub(c.wall())
+		c.added = at.Sub(time.Now())
 		return
 	}
 	c.now = at

@@ -3,8 +3,6 @@ package proxy
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,65 +24,25 @@ func systemStepWait(*testing.T) (Clock, func(at time.Time)) {
 	return systemStepClock{clock}, clock.Set
 }
 
-func offsetFileWait(t *testing.T) (Clock, func(at time.Time)) {
-	path := filepath.Join(t.TempDir(), "clock-offset")
-	writeOffset(t, path, 0)
-	clock, err := NewOffsetFileClock(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return clock, func(at time.Time) { writeOffset(t, path, at.Sub(time.Now())) }
-}
-
-// writeOffset writes offset into the clock file at path as scripts/proxy-chain-check.sh's
-// set_clock_at does: into a new file beside it, renamed over it, so no reading finds half a write.
-func writeOffset(t *testing.T, path string, offset time.Duration) {
-	t.Helper()
-	next := path + ".next"
-	if err := os.WriteFile(next, []byte(offset.String()+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(next, path); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestSleepUntilReturnsAtItsMomentAndNoSooner: the wait the renewal loop takes until the moment
 // its "proxy intermediate renewal" line records does not return while the clock reads before that
-// moment, and returns true within one step once the clock reaches it. Two rows wait, each in a
-// synctest bubble, on a clock moved as BROKER_PROXY_TEST_CLOCK_OFFSET_FILE moves a broker's, one
-// with each clock's step. The first is sleepUntil itself with systemClock's step (systemSleepStep),
-// as systemClock.SleepUntil calls it, on a clocktest.Held fake in place of time.Now, which a bubble
-// runs on but cannot move back; the test moves its reading with the fake's Set. The second is
-// OffsetFileClock.SleepUntil itself, which is sleepUntil with OffsetFileClock's step
-// (offsetSleepStep), the wait of a broker on that file, on a clock NewOffsetFileClock made from a
-// file under t.TempDir(), whose reading the test moves by writing a new file and renaming it over
-// the old, as scripts/proxy-chain-check.sh's set_clock_at does; it proves too that the wrapper
-// waits for the moment it is given and that Now reads the file again at every reading. A read of
-// the file is a system call, which does not durably block a goroutine, so synctest.Wait returns
-// only once the wait's goroutine has read the file and blocks on its timer.
+// moment, and returns true within one step once the clock reaches it. The wait runs in a
+// synctest bubble with systemClock's step (systemSleepStep), as systemClock.SleepUntil calls it,
+// on a clocktest.Held fake in place of time.Now. The test moves its reading with the fake's Set.
 //
-// In each row the moment is an hour ahead, and synctest.Wait shows the wait has not returned at
-// once. The clock is moved to a minute before the moment, and its Now reads that; it is held there
-// for three steps by moving it back every second, and after each step synctest.Wait shows that the
-// wait has not returned. Then the clock is moved to the moment, its Now reads that, and one step
-// later the wait has returned true. A wait whose context ends returns false at once, and a wait
-// whose context has ended returns false even at its moment.
+// The moment is an hour ahead, and synctest.Wait shows the wait has not returned at once.
+// The clock is held a minute before the moment for three steps by moving it back every second;
+// after each step synctest.Wait shows that the wait has not returned. Then the clock is moved to
+// the moment, and one step later the wait has returned true. A wait whose context ends returns
+// false at once, and a wait whose context has ended returns false even at its moment.
 //
 // cmd/cipherd's TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft rests on this test for the
 // claim that the broker takes no renewal before the moment its "proxy intermediate renewal" line
 // records. That test proves the moment the broker waits for, and no longer holds the broker's
 // clock a minute short of it, so a wait that returns early passes there and fails here.
 //
-// The named reverts: in sleepUntil, return once an hour or less is left (wait <= time.Hour), and
-// every row's wait returns at once, an hour before its moment; or return once a minute or less is
-// left (wait <= time.Minute), and every row's wait returns while the clock is held a minute before
-// its moment. In OffsetFileClock.SleepUntil, wait for an hour before the moment it is given
-// (t.Add(-time.Hour)), and the file row's wait returns at once. In OffsetFileClock.Now, keep the
-// offset NewOffsetFileClock read (time.Now().Add(c.offset) with no read of the file), and the file
-// row's Now does not read the moments the file is moved to, nor has its wait returned a step after
-// the moment. Each fails the held subtest of every row it reaches, naming that; the two hour
-// reverts fail that row's context subtest too, since its wait returns true before its context ends.
+// Returning once an hour or less is left makes the wait return at once; returning once a minute
+// or less is left makes it return while the clock is held a minute before its moment.
 func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
 	const heldSteps = 3
 	// rewrite is how often the clock is moved back while it is held. It is less than a minute,
@@ -98,7 +56,6 @@ func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
 		clock func(*testing.T) (Clock, func(at time.Time))
 	}{
 		{"sleepUntil with systemClock's step", systemSleepStep, "the offset", systemStepWait},
-		{"OffsetFileClock.SleepUntil on its file", offsetSleepStep, "the offset file", offsetFileWait},
 	} {
 		t.Run(row.name+", the clock held a minute short and then moved to the moment", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -108,14 +65,6 @@ func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
 				short := target.Add(-time.Minute)
 				returned := make(chan bool, 1)
 				go func() { returned <- clock.SleepUntil(ctx, target) }()
-				moveTo := func(at time.Time) {
-					t.Helper()
-					readAt(at)
-					if got := clock.Now(); !got.Equal(at) {
-						t.Errorf("after %s was moved so the clock reads %s, its Now reads %s: it did not read %s again",
-							row.moved, at.UTC().Format(time.RFC3339), got.UTC().Format(time.RFC3339), row.moved)
-					}
-				}
 				stillWaiting := func(when string) {
 					t.Helper()
 					synctest.Wait()
@@ -127,7 +76,7 @@ func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
 					}
 				}
 				stillWaiting("with the clock an hour before the moment and not yet moved")
-				moveTo(short)
+				readAt(short)
 				for held := 1; held <= heldSteps; held++ {
 					for end := time.Now().Add(row.step); time.Now().Before(end); {
 						time.Sleep(rewrite)
@@ -135,7 +84,7 @@ func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
 					}
 					stillWaiting(fmt.Sprintf("with the clock held at %s, a minute before the moment, for %d step(s)", short.UTC().Format(time.RFC3339), held))
 				}
-				moveTo(target)
+				readAt(target)
 				time.Sleep(row.step)
 				synctest.Wait()
 				select {

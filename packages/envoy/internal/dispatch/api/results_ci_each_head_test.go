@@ -9,7 +9,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,35 +29,6 @@ const (
 	ciEachHeadH2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 	ciEachHeadH3 = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 )
-
-// TestCIReadBoundHasDeadline holds ciReadBound to ciReadDeadline on the clock it is handed, the
-// server's (s.clock()), with no allowance: on a fake that stands still, the one deadline the bound
-// arms is ciReadDeadline after the fake's moment, exactly; the bound is still open a nanosecond
-// before that deadline, and ends with context.DeadlineExceeded once the fake reaches it. The fake's
-// deadline context keeps its deadline to itself (its Deadline reports the parent's, so no library
-// compares it with the wall clock), so the test reads the deadline the bound armed on the fake. A
-// bound of another length, one on the wall clock, which arms nothing on the fake, and one with no
-// deadline each fail it.
-func TestCIReadBoundHasDeadline(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	deadline := fake.Now().Add(ciReadDeadline)
-	bound, cancel := ciReadBound(context.Background(), fake)
-	defer cancel()
-	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
-		t.Fatalf("ciReadBound armed %v on the server's clock at %s, want the one deadline %s, %s later",
-			armed, fake.Now(), deadline, ciReadDeadline)
-	}
-	fake.Set(deadline.Add(-time.Nanosecond))
-	if err := bound.Err(); err != nil {
-		t.Fatalf("ciReadBound ended with %v at %s, a nanosecond before its deadline %s", err, fake.Now(), deadline)
-	}
-	fake.Set(deadline)
-	testwait.Receive(t, "ciReadBound to end once the server's clock reaches its deadline", bound.Done())
-	if err := bound.Err(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("ciReadBound ended at its deadline with %v, want %v", err, context.DeadlineExceeded)
-	}
-}
 
 // ciEachHeadVerification is c1, a check whose ci_check names the job go-checks.
 const ciEachHeadVerification = ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +

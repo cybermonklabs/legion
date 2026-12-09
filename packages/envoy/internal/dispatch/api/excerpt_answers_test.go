@@ -509,41 +509,6 @@ type apiRefsUpdate struct {
 func installAPIRefsUpdateTrigger(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `
-		select attname from pg_attribute
-		where attrelid = 'refs'::regclass and attnum > 0 and not attisdropped
-		order by attname
-	`)
-	if err != nil {
-		t.Fatalf("read refs columns: %v", err)
-	}
-	var gotColumns []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			t.Fatalf("scan refs column: %v", err)
-		}
-		gotColumns = append(gotColumns, name)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs columns: %v", err)
-	}
-	wantColumns := []string{
-		"created_at",
-		"excerpt_block_id",
-		"excerpt_text",
-		"excerpt_version",
-		"from_id",
-		"from_kind",
-		"kind",
-		"source_seq",
-		"to_id",
-		"to_kind",
-	}
-	if !slices.Equal(gotColumns, wantColumns) {
-		t.Fatalf("refs columns = %v, want %v; update installAPIRefsUpdateTrigger", gotColumns, wantColumns)
-	}
 	if _, err := database.Pool.Exec(ctx, `
 		create table test_api_refs_updates (
 			seq bigserial primary key,

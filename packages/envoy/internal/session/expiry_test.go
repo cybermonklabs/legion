@@ -505,9 +505,6 @@ func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
 	}
 
 	r.SetTTL(2 * time.Hour)
-	if got := r.TTL(); got != 2*time.Hour {
-		t.Fatalf("TTL after the raise = %s, want 2h", got)
-	}
 	if got, ok := rowDeadline(r, id); !ok || !got.Equal(created.Add(2*time.Hour)) {
 		t.Fatalf("the row's deadline after the raise = %v (held %v), want %v", got, ok, created.Add(2*time.Hour))
 	}

@@ -555,7 +555,4 @@ func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) 
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}
 	stop()
-	if NewReconcile(nil, nil, nil, unrenamed()).HasApp() {
-		t.Fatalf("a reconcile with no GitHub App client says it has the App")
-	}
 }

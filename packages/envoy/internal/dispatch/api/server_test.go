@@ -428,12 +428,6 @@ func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	return handler, database
-}
-
 // testEnvoyAccountTokenFile is a file holding a stand-in for Dispatch's projected token at the
 // listener, for a server whose Envoy client is configured (envoyURL set), and "" otherwise.
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
@@ -2723,8 +2717,7 @@ type quietRead struct {
 }
 
 // awaitQuiet is awaitQuietDatabase on any testing.TB, telling heard, when it is set, of each join
-// a read is about to block on and of each read's end: the quiet wait's state table
-// (quiet_wait_test.go) reads that the wait found its held writer busy through it.
+// a read is about to block on and of each read's end.
 func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(quietRead)) {
 	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database

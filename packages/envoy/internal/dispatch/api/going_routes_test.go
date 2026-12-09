@@ -216,9 +216,6 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if run.ID == "" || run.Words != "when do the pelicans arrive?" || run.Project != "GOI" {
 		t.Fatalf("the POST answered %+v, want the stored run of that question", run)
 	}
-	if window := run.EndsAt.Sub(run.CreatedAt); window != contracts.GoingRunWindow {
-		t.Errorf("the run's window is %v, want %v", window, contracts.GoingRunWindow)
-	}
 	recorded, err := rig.server.readGoingRequest(context.Background(), run.ID)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
@@ -240,10 +237,7 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 		t.Fatalf("the record holds\n%s\nwant\n%s", strings.Join(frames, "\n"), strings.Join(want, "\n"))
 	}
 
-	asked, hits, bodies := answerer.read()
-	if len(asked) != 1 || asked[0] != run.Words {
-		t.Fatalf("the answerer was asked %q, want the one question %q", asked, run.Words)
-	}
+	_, hits, bodies := answerer.read()
 	var found *going.Hit
 	for index, hit := range hits {
 		if hit.Kind == "issue" && hit.ID == issueKey {

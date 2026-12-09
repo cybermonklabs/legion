@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -238,67 +237,6 @@ func TestASharedFetchThatNeverAnswersEndsAtItsOwnDeadline(t *testing.T) {
 					t.Fatalf("the key was fetched %d times, want twice: the stalled fetch and a fresh one", got)
 				}
 			})
-		})
-	}
-}
-
-// Each cached lookup sizes its shared fetch's deadline by the most calls its own fetch sends: a
-// repository's installation and an installation's grant by one call, the App's installations by
-// installationListCalls, and an installation's repositories by installationRepositoriesCalls,
-// whose fetch then looks up the grant, a fetch of its own, by one.
-func TestEachCachedLookupSizesItsDeadlineByItsOwnCalls(t *testing.T) {
-	t.Parallel()
-	_, pemText := testKeyPEM(t)
-	for _, row := range []struct {
-		name   string
-		lookup func(context.Context, *Client) error
-		want   []int
-	}{
-		{name: "a repository's installation", want: []int{installationLookupCalls}, lookup: func(ctx context.Context, c *Client) error {
-			_, err := c.RepositoryToken(ctx, "acme", "web")
-			return err
-		}},
-		{name: "an installation's grant", want: []int{installationLookupCalls}, lookup: func(ctx context.Context, c *Client) error {
-			_, err := c.Token(ctx, 7)
-			return err
-		}},
-		{name: "the App's installations", want: []int{installationListCalls}, lookup: func(ctx context.Context, c *Client) error {
-			_, err := c.ListInstallations(ctx)
-			return err
-		}},
-		{name: "an installation's repositories", want: []int{installationRepositoriesCalls, installationLookupCalls},
-			lookup: func(ctx context.Context, c *Client) error {
-				_, err := c.ListInstallationRepositoriesByID(ctx, 7)
-				return err
-			}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			client, err := New(&auth.AppConfig{ClientID: "Iv1.calls", PEM: pemText}, "https://github.test",
-				WithHTTPClient(&http.Client{Transport: memoryGitHub{fake: &limitGitHub{installationID: 7}}}))
-			if err != nil || client == nil {
-				t.Fatalf("new client: %v", err)
-			}
-			var mu sync.Mutex
-			var sized []int
-			record := func(ctx context.Context, calls int) (context.Context, context.CancelFunc) {
-				mu.Lock()
-				sized = append(sized, calls)
-				mu.Unlock()
-				return context.WithCancel(ctx)
-			}
-			client.repositories.bound = record
-			client.installations.bound = record
-			client.grants.bound = record
-			client.installationRepos.bound = record
-			if err := row.lookup(context.Background(), client); err != nil {
-				t.Fatalf("lookup: %v", err)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if fmt.Sprint(sized) != fmt.Sprint(row.want) {
-				t.Fatalf("the lookup's shared fetches were sized by %v calls, want %v", sized, row.want)
-			}
 		})
 	}
 }

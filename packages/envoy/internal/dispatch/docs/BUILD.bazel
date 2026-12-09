@@ -358,7 +358,6 @@ go_test(
         "review_order_plan_test.go",
         "room_appends_test.go",
         "room_behind_head_test.go",
-        "room_catch_up_cause_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
         "room_handover_test.go",

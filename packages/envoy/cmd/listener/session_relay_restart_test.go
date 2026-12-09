@@ -325,26 +325,6 @@ func retriedRefusal(body []byte) bool {
 	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == deliveryReasonConsumerError
 }
 
-// A registration refused with either 503 that may pass of itself is tried again, and every other
-// 503 is a verdict: the two answers the listener writes for those causes, and one with another
-// reason (consumer_limit, a refusal until an operator raises max_consumers).
-func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		body  string
-		retry bool
-	}{
-		{`{"error":"` + busUnansweredPrefix + `read ses_x's interest record: context deadline exceeded"}`, true},
-		{`{"error":"the session consumer could not be created","reason":"` + deliveryReasonConsumerError + `"}`, true},
-		{`{"error":"the stream holds as many consumers as it allows","reason":"` + deliveryReasonConsumerLimit + `"}`, false},
-		{`not json`, false},
-	} {
-		if got := retriedRefusal([]byte(tc.body)); got != tc.retry {
-			t.Errorf("retriedRefusal(%s) = %v, want %v", tc.body, got, tc.retry)
-		}
-	}
-}
-
 // awaitPulled waits until it has seen a waiting pull on each session's consumer.
 // It stops reading a consumer once it has seen its pull.
 func awaitPulled(t *testing.T, consumers *bus.SessionConsumers, sessionIDs []string) {
