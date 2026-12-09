@@ -439,7 +439,7 @@ test(
       ...clean,
       "packages/dispatch/BUILD.bazel": build(target("typecheck", "script = _TYPECHECK")),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -449,7 +449,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -458,7 +458,7 @@ test(
     const tree = Object.fromEntries(
       Object.entries(clean).filter(([path]) => path !== "packages/proof-editor/BUILD.bazel")
     );
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -468,5 +468,5 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
