@@ -3514,8 +3514,6 @@ func (c *Client) refused(err error, size int) error {
 	return Reconnecting(err)
 }
 
-// envelopeTooLarge names a physical envelope payload against a known server limit. refused uses
-// its nonblocking diagnostic snapshot; checkEnvelopePayload uses the connection's current limit.
 func envelopeTooLarge(size int, maxPayload int64) error {
 	return fmt.Errorf("%w: an envelope of %d bytes against the server's max payload of %d bytes",
 		ErrTooLarge, size, maxPayload)
@@ -4056,8 +4054,6 @@ func preconditionLost(err error) bool {
 // publish, which also catches a cancel that lands as a reconnect completes. A deadline arrives
 // spent through publishHandler (cmd/listener/api.go), whose reads before the publish (the sender
 // stamp's) share the route's deadline with it.
-// An envelope past the connected server's current payload limit is ErrTooLarge even under an ended
-// ctx: the physical size check precedes publishConfirmed and its context check.
 func (c *Client) PublishCoreContext(ctx context.Context, subject string, item contracts.Envelope) error {
 	if err := checkSubject(subject); err != nil {
 		return err
