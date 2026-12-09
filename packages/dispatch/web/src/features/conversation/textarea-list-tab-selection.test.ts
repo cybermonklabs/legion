@@ -145,8 +145,10 @@ function itemParagraphs(markdown: string, words: string): readonly string[] | un
 // Shift+Tab lifts an item out of its parent with what follows it there: the later items of its
 // list, and the parent's later blocks, such as another sublist or a paragraph. Those blocks move
 // by as far as the lifted item's content column stands from the parent's, so they stay in the
-// lifted item, where the Proof editor puts them. A caret in Bravo and a selection from Alpha's
-// line start into Bravo's words both lift Bravo alone, and each later word keeps its characters.
+// lifted item, where the Proof editor puts them. A parent whose marker ends its line has its
+// content one column past the marker, whatever spaces follow it. A caret in Bravo and a selection
+// from Alpha's line start into Bravo's words both lift Bravo alone, and each later word keeps its
+// characters.
 for (const [before, after, items, paragraphs] of [
   [
     "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
@@ -177,6 +179,15 @@ for (const [before, after, items, paragraphs] of [
       ["Alpha", null],
       ["Bravo", null],
       ["Delta", null],
+    ],
+    ["Bravo", "more"],
+  ],
+  [
+    "-  \n  - Bravo\n\n  more",
+    "-  \n- Bravo\n\n  more",
+    [
+      ["", null],
+      ["Bravo", null],
     ],
     ["Bravo", "more"],
   ],

@@ -44,7 +44,7 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 
 `Tab` leaves the first item of a list in place but can indent the items selected after it.
 `Shift+Tab` leaves top-level items in place but can outdent selected nested items.
-If no item can move, the text, caret and focus stay in place.
+If no item can move, the text and focus stay in place, and so does the caret, except in a textarea, where a caret before an item's words moves to their start.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.

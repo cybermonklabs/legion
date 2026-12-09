@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
 import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
+import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import { gfmItems, type MarkdownNode, markdownItems } from "../../__tests__/markdown-list-items";
@@ -51,7 +53,8 @@ function firstItemBlocks(markdown: string): readonly string[] {
 // The newline key at the end of a list item's line starts the next item of the same list, with
 // the same indent and kind of marker: a number counts on, and a task, checked or not, is followed
 // by an empty box. An item's later lines stay after the new item, where they were unless the
-// number grows wider or they are lazy (below).
+// number grows wider or they are lazy (below). Where an item's marker follows another's on one
+// line, the words are the inner item's, and the new item is the next of the inner item's list.
 for (const [before, caret, after] of [
   ["- One", 5, "- One\n- "],
   ["* One", 5, "* One\n* "],
@@ -67,6 +70,9 @@ for (const [before, caret, after] of [
   ["1. One\n   1. Two", 16, "1. One\n   1. Two\n   2. "],
   ["> - One", 7, "> - One\n> - "],
   ["- One\n- Two", 5, "- One\n- \n- Two"],
+  ["- - Bravo", 9, "- - Bravo\n  - "],
+  ["1. - Bravo", 10, "1. - Bravo\n   - "],
+  ["- 1. Bravo", 10, "- 1. Bravo\n  2. "],
 ] as const) {
   test(`the newline key continues the list: ${JSON.stringify(before)} at ${caret}`, () => {
     expect(applyNewline(before, caret)).toBe(after);
@@ -78,7 +84,9 @@ for (const [before, caret, after] of [
 // and the item's later lines. A number counts on, a wider one moving the later lines at the
 // content column with it, and after a task's words the new item gets an empty box. The lines the
 // item reads lazily go on with the moved words and stay. The caret ends at the start of the moved
-// words, so the words typed next go before them in the new item.
+// words, so the words typed next go before them in the new item. Where markers share a line, the
+// words are the innermost item's, and that item splits, inside the items whose markers come
+// before its own: the new item's line gets their width in spaces.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- Alpha\n- Bravo",
@@ -182,6 +190,54 @@ for (const [before, at, after, caret, items, typed] of [
     [
       ["O", null, 1, null],
       ["Zedne\nlazy", null, 1, null],
+    ],
+  ],
+  [
+    "- - Bravo",
+    6,
+    "- - Br\n  - avo",
+    11,
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["avo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["Zedavo", "", 2, null],
+    ],
+  ],
+  [
+    "1. - Bravo",
+    7,
+    "1. - Br\n   - avo",
+    13,
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["avo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["Zedavo", "", 2, null],
+    ],
+  ],
+  [
+    "- 1. Bravo",
+    7,
+    "- 1. Br\n  2. avo",
+    13,
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["avo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["Zedavo", "", 2, null],
     ],
   ],
 ] as const) {
@@ -300,11 +356,425 @@ for (const [before, at, after, caret, items, typed] of [
       ["ZedBravo", null, 1, null],
     ],
   ],
+  [
+    "- - Bravo",
+    4,
+    "- - \n  - Bravo",
+    9,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["ZedBravo", "", 2, null],
+    ],
+  ],
+  [
+    "- - Bravo",
+    3,
+    "- - \n  - Bravo",
+    9,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["ZedBravo", "", 2, null],
+    ],
+  ],
 ] as const) {
   test(`the newline key splits an item at the start of its words: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// The outer of two markers that share a line opens its item with no words, and the editor gives
+// that item one place, before the inner item: a caret at the line's start or right after the
+// first marker stands there, and only a caret past it, in the inner marker, stands at the inner
+// item's words. So the newline key there splits the outer item, as the editor's Enter does: the
+// line keeps an empty item, and the new item takes the inner one.
+test("the newline key before an inner marker splits the outer item", () => {
+  for (const at of [0, 2]) {
+    expect(pressNewline("- - Bravo", at)).toEqual({ caret: 5, text: "- \n- - Bravo" });
+  }
+  expect(gfmItems("- \n- - Bravo")).toEqual([
+    ["", null, 1, null],
+    ["", null, 1, null],
+    ["Bravo", "", 2, null],
+  ]);
+});
+
+/** A run of an item's words as GFM reads them: its text, and its marks sorted and joined by `+`
+ *  (`delete`, `emphasis`, `inlineCode`, `link <address>`, `strong`), or "" for none. */
+type Run = readonly [text: string, marks: string];
+
+/** A node of GFM's tree as far as `itemRuns` reads it, a link's address and a task's box too. */
+interface InlineNode extends MarkdownNode {
+  readonly url?: string;
+  readonly checked?: boolean | null;
+  readonly children?: readonly InlineNode[];
+}
+
+/** Each list item GFM reads in `markdown`, in document order: its box (checked, unchecked, or
+ *  null where it is no task) and the runs of its first paragraph's words. */
+function itemRuns(markdown: string): readonly (readonly [boolean | null, readonly Run[]])[] {
+  const items: (readonly [boolean | null, readonly Run[]])[] = [];
+  const addRuns = (nodes: readonly InlineNode[], marks: readonly string[], runs: Run[]) => {
+    for (const node of nodes) {
+      const mark = node.type === "link" ? `link ${node.url}` : node.type;
+      if (node.type === "text") runs.push([node.value ?? "", [...marks].sort().join("+")]);
+      else if (node.type === "inlineCode") {
+        runs.push([node.value ?? "", [...marks, mark].sort().join("+")]);
+      } else addRuns(node.children ?? [], [...marks, mark], runs);
+    }
+  };
+  const walk = (node: InlineNode) => {
+    if (node.type === "listItem") {
+      const runs: Run[] = [];
+      const first = node.children?.[0];
+      if (first?.type === "paragraph") addRuns(first.children ?? [], [], runs);
+      items.push([node.checked ?? null, runs]);
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(
+    fromMarkdown(markdown, {
+      extensions: [gfmStrikethrough(), gfmTaskListItem()],
+      mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTaskListItemFromMarkdown()],
+    })
+  );
+  return items;
+}
+
+// Inside inline markup the newline key splits the item as the editor's Enter does, which leaves
+// the words on each side of the caret with the marks they had. Each mark the caret stands in, of
+// strong, emphasis, strikethrough, a link and a code span, closes before the new line and opens
+// again after the new marker, so GFM reads each item's words with the editor's marks, and a link
+// as two links to the same address. Strong, emphasis and strikethrough cannot close after a space
+// or open before one, so at a space the marks close before it, and the spaces after the caret go:
+// GFM reads no space at the start of an item's words, and the editor's stored Markdown puts the
+// space outside the marks. A code span keeps its spaces. The caret ends after the markup opened
+// again, so the words typed next take its marks, as in the editor; the editor's code mark does not
+// reach the words typed before it, so the caret ends before a code span's backtick. After a split
+// at a space the words typed there run on into the next word, where the editor's run keeps the
+// space.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- **Bold text**",
+    8,
+    "- **Bold**\n- **text**",
+    15,
+    [
+      [null, [["Bold", "strong"]]],
+      [null, [["text", "strong"]]],
+    ],
+    [
+      [null, [["Bold", "strong"]]],
+      [null, [["Zedtext", "strong"]]],
+    ],
+  ],
+  [
+    "- **Bold text**",
+    6,
+    "- **Bo**\n- **ld text**",
+    13,
+    [
+      [null, [["Bo", "strong"]]],
+      [null, [["ld text", "strong"]]],
+    ],
+    [
+      [null, [["Bo", "strong"]]],
+      [null, [["Zedld text", "strong"]]],
+    ],
+  ],
+  [
+    "- *em text*",
+    5,
+    "- *em*\n- *text*",
+    10,
+    [
+      [null, [["em", "emphasis"]]],
+      [null, [["text", "emphasis"]]],
+    ],
+    [
+      [null, [["em", "emphasis"]]],
+      [null, [["Zedtext", "emphasis"]]],
+    ],
+  ],
+  [
+    "- *em text*",
+    4,
+    "- *e*\n- *m text*",
+    9,
+    [
+      [null, [["e", "emphasis"]]],
+      [null, [["m text", "emphasis"]]],
+    ],
+    [
+      [null, [["e", "emphasis"]]],
+      [null, [["Zedm text", "emphasis"]]],
+    ],
+  ],
+  [
+    "- ~~del text~~",
+    7,
+    "- ~~del~~\n- ~~text~~",
+    14,
+    [
+      [null, [["del", "delete"]]],
+      [null, [["text", "delete"]]],
+    ],
+    [
+      [null, [["del", "delete"]]],
+      [null, [["Zedtext", "delete"]]],
+    ],
+  ],
+  [
+    "- ~~del text~~",
+    5,
+    "- ~~d~~\n- ~~el text~~",
+    12,
+    [
+      [null, [["d", "delete"]]],
+      [null, [["el text", "delete"]]],
+    ],
+    [
+      [null, [["d", "delete"]]],
+      [null, [["Zedel text", "delete"]]],
+    ],
+  ],
+  [
+    "- [link text](https://example.com)",
+    7,
+    "- [link](https://example.com)\n- [text](https://example.com)",
+    33,
+    [
+      [null, [["link", "link https://example.com"]]],
+      [null, [["text", "link https://example.com"]]],
+    ],
+    [
+      [null, [["link", "link https://example.com"]]],
+      [null, [["Zedtext", "link https://example.com"]]],
+    ],
+  ],
+  [
+    "- [link text](https://example.com)",
+    5,
+    "- [li](https://example.com)\n- [nk text](https://example.com)",
+    31,
+    [
+      [null, [["li", "link https://example.com"]]],
+      [null, [["nk text", "link https://example.com"]]],
+    ],
+    [
+      [null, [["li", "link https://example.com"]]],
+      [null, [["Zednk text", "link https://example.com"]]],
+    ],
+  ],
+  [
+    "- `code text`",
+    7,
+    "- `code`\n- ` text`",
+    11,
+    [
+      [null, [["code", "inlineCode"]]],
+      [null, [[" text", "inlineCode"]]],
+    ],
+    [
+      [null, [["code", "inlineCode"]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          [" text", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- `code text`",
+    5,
+    "- `co`\n- `de text`",
+    9,
+    [
+      [null, [["co", "inlineCode"]]],
+      [null, [["de text", "inlineCode"]]],
+    ],
+    [
+      [null, [["co", "inlineCode"]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["de text", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- **a *b c* d**",
+    8,
+    "- **a *b***\n- ***c* d**",
+    17,
+    [
+      [
+        null,
+        [
+          ["a ", "strong"],
+          ["b", "emphasis+strong"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["c", "emphasis+strong"],
+          [" d", "strong"],
+        ],
+      ],
+    ],
+    [
+      [
+        null,
+        [
+          ["a ", "strong"],
+          ["b", "emphasis+strong"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zedc", "emphasis+strong"],
+          [" d", "strong"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [x] **Bold text**",
+    10,
+    "- [x] **Bo**\n- [ ] **ld text**",
+    21,
+    [
+      [true, [["Bo", "strong"]]],
+      [false, [["ld text", "strong"]]],
+    ],
+    [
+      [true, [["Bo", "strong"]]],
+      [false, [["Zedld text", "strong"]]],
+    ],
+  ],
+  [
+    "- **Bold** text",
+    8,
+    "- **Bold**\n-  text",
+    13,
+    [
+      [null, [["Bold", "strong"]]],
+      [null, [["text", ""]]],
+    ],
+    [
+      [null, [["Bold", "strong"]]],
+      [null, [["Zed text", ""]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key closes and opens again the markup it splits: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(itemRuns(after)).toEqual(items);
+    expect(itemRuns(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// A split inside marks at a space takes the space out, which after the new marker would move the
+// new item's content column: the item's child list, which the editor keeps in the item, stays in
+// it.
+test("the newline key inside marks keeps the item's later lines in the new item", () => {
+  const edit = pressNewline("- **Bold text**\n  - Kid", 8);
+  expect(edit).toEqual({ caret: 15, text: "- **Bold**\n- **text**\n  - Kid" });
+  expect(itemRuns(edit?.text ?? "")).toEqual([
+    [null, [["Bold", "strong"]]],
+    [null, [["text", "strong"]]],
+    [null, [["Kid", ""]]],
+  ]);
+  expect(itemDepth(edit?.text ?? "", "Kid")).toBe(2);
+});
+
+// The editor has no place inside a mark's delimiters, and the edge of marked words is the place
+// next to the mark outside it: a caret in an opening delimiter or at the start of the marked words
+// stands before the mark, and one in a closing delimiter or at the end of the words after it. So
+// the key splits there as between any two words. A mark that goes on past the marker line's end
+// closes at the end of the words on that line and opens again where the new item's words start,
+// on the next line.
+for (const [before, at, after, caret, items] of [
+  [
+    "- **Bold**",
+    3,
+    "- \n- **Bold**",
+    5,
+    [
+      [null, []],
+      [null, [["Bold", "strong"]]],
+    ],
+  ],
+  [
+    "- **Bold**",
+    8,
+    "- **Bold**\n- ",
+    13,
+    [
+      [null, [["Bold", "strong"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- **Bold**",
+    9,
+    "- **Bold**\n- ",
+    13,
+    [
+      [null, [["Bold", "strong"]]],
+      [null, []],
+    ],
+  ],
+  [
+    "- **Bold\n  text**",
+    8,
+    "- **Bold**\n- \n  **text**",
+    13,
+    [
+      [null, [["Bold", "strong"]]],
+      [null, [["text", "strong"]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key at the edge of markup splits outside it: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(itemRuns(after)).toEqual(items);
+  });
+}
+
+// The box does not split a picture, an inline HTML tag, an autolink or a reference link as the
+// editor holds them, nor a code span where a backtick or a space at the edge of a part would
+// change the code GFM reads, nor one the marker line ends inside. There the newline is the
+// browser's own.
+for (const [text, at] of [
+  ["- ![alt text](https://example.com/a.png)", 7],
+  ["- a <b>bold</b> c", 6],
+  ["- <https://example.com>", 12],
+  ["- [link text][ref]\n\n[ref]: https://example.com", 7],
+  ["- ``a`b``", 6],
+  ["- `code\n  text`", 7],
+] as const) {
+  test(`the newline key inside markup the box does not split stays native: ${JSON.stringify(text)} at ${at}`, () => {
+    expect(listNewlineEdit(text, at)).toBeUndefined();
   });
 }
 
@@ -603,9 +1073,11 @@ for (const [before, at, after, caret, items] of [
 // On an empty last item of a sublist, the newline key moves the item out one level, wherever the
 // caret stands on the line, as Shift+Tab moves it and as the editor's Enter does: it becomes the
 // next item of its parent's list, with the number Shift+Tab gives it. A bare marker gets the
-// space after it that typing into the item needs. A new empty item that Tab nested under its
-// parent's words is a list item too, though CommonMark reads it as more of those words. The caret
-// ends at the end of the moved marker line, so the words typed next go into the moved item.
+// space after it that typing into the item needs. An empty task stays a task, with an unchecked
+// box, as the editor leaves it, and a box with no space after it gets one, so the words typed
+// there are the task's. A new empty item that Tab nested under its parent's words is a list item
+// too, though CommonMark reads it as more of those words. The caret ends at the end of the moved
+// marker line, so the words typed next go into the moved item.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- Parent\n  - ",
@@ -753,6 +1225,50 @@ for (const [before, at, after, caret, items, typed] of [
       ["Zed", null, 1, false],
     ],
   ],
+  [
+    "- [x] One\n  - [x] ",
+    18,
+    "- [x] One\n- [ ] ",
+    16,
+    [
+      ["One", null, 1, true],
+      ["[ ]", null, 1, null],
+    ],
+    [
+      ["One", null, 1, true],
+      ["Zed", null, 1, false],
+    ],
+  ],
+  [
+    "- [x] One\n  - [X]",
+    17,
+    "- [x] One\n- [ ] ",
+    16,
+    [
+      ["One", null, 1, true],
+      ["[ ]", null, 1, null],
+    ],
+    [
+      ["One", null, 1, true],
+      ["Zed", null, 1, false],
+    ],
+  ],
+  [
+    "- Parent\n  - Before\n  - [ ]",
+    27,
+    "- Parent\n  - Before\n- [ ] ",
+    26,
+    [
+      ["Parent", null, 1, null],
+      ["Before", "Parent", 2, null],
+      ["[ ]", null, 1, null],
+    ],
+    [
+      ["Parent", null, 1, null],
+      ["Before", "Parent", 2, null],
+      ["Zed", null, 1, false],
+    ],
+  ],
 ] as const) {
   test(`the newline key moves an empty last item of a sublist out: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
@@ -814,7 +1330,7 @@ for (const [before, at, after, caret, items] of [
     ],
   ],
 ] as const) {
-  test(`the newline key on an empty item inside a sublist leaves a paragraph line of the parent: ${JSON.stringify(before)}`, () => {
+  test(`the newline key on an empty item inside a sublist with an item after it leaves a paragraph line of the parent: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     const typed = typeZed(after, caret);
