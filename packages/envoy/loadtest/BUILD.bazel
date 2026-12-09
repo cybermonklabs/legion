@@ -151,7 +151,6 @@ go_test(
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "run_test.go",
-        "sample_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
@@ -230,6 +229,15 @@ filegroup(
         "replay.sh",
         "stack.sh",
     ],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
+# refusals, holders in another PID namespace; no stack).
+# keep
+harness_test(
+    name = "common_test",
+    src = "common.test.sh",
+    data = [":common_scripts"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's seven parts (fakes

@@ -189,8 +189,10 @@ port_block() {
 }
 
 # EPHEMERAL_RANGE_FILE is where the machine's ephemeral port range is read from: two numbers on
-# one line, "LOW HIGH", as net.ipv4.ip_local_port_range holds them. Nothing here writes the file.
-EPHEMERAL_RANGE_FILE=/proc/sys/net/ipv4/ip_local_port_range
+# one line, "LOW HIGH", as net.ipv4.ip_local_port_range holds them. A test points
+# LOADTEST_PORT_RANGE_FILE at a file of its own, for a range this machine does not have;
+# nothing here ever writes the file.
+EPHEMERAL_RANGE_FILE=${LOADTEST_PORT_RANGE_FILE:-/proc/sys/net/ipv4/ip_local_port_range}
 
 # ephemeral_range: the machine's ephemeral port range as "LOW HIGH", or nothing when
 # EPHEMERAL_RANGE_FILE cannot be read or does not hold two numbers (a kernel or a container that
@@ -308,16 +310,18 @@ AFFINITY_LOOP_ITERATIONS=1000000
 AFFINITY_TRIES=3
 
 # BOOT_ID_FILE is where the boot's id is read from (affinity_boot_id), the kernel's random id of
-# this boot: a kept verdict (check_cpu_affinity) is taken only on the boot it was measured on.
-BOOT_ID_FILE=/proc/sys/kernel/random/boot_id
+# this boot: a kept verdict (check_cpu_affinity) is taken only on the boot it was measured on. A
+# test points LOADTEST_BOOT_ID_FILE at a file of its own.
+BOOT_ID_FILE=${LOADTEST_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}
 
-# PROC_VERSION_FILE is where the kernel's name is read from (affinity_runtime).
-PROC_VERSION_FILE=/proc/version
+# PROC_VERSION_FILE is where the kernel's name is read from (affinity_runtime). A test points
+# LOADTEST_PROC_VERSION_FILE at a file of its own.
+PROC_VERSION_FILE=${LOADTEST_PROC_VERSION_FILE:-/proc/version}
 
 # CGROUP_ROOT is where the pod's cgroup files are read from: cgroup v2's cpu.max and
 # cpuset.cpus.effective, or cgroup v1's cpu/cpu.cfs_quota_us and cpu/cpu.cfs_period_us (cpu_quota,
-# pod_cpus).
-CGROUP_ROOT=/sys/fs/cgroup
+# pod_cpus). A test points LOADTEST_CGROUP_ROOT at a directory of its own.
+CGROUP_ROOT=${LOADTEST_CGROUP_ROOT:-/sys/fs/cgroup}
 
 # cpu_list_cpus LIST: each CPU of LIST, one a line, from its comma-separated N, N-M and N-M:S
 # items as taskset -c reads them; status 1 for an item of another form.
@@ -673,7 +677,14 @@ stack_ports() {
 
 # How many times lock_root tries a busy root's lock before it refuses, a tenth of a second apart:
 # 3 s in all, which is the pause a run that starts while another is ending waits out.
-LOCK_WAIT_TRIES=30
+# LOADTEST_LOCK_WAIT_TRIES overrides it, as common.test.sh does, where a case has a holder hold
+# the lock for a window and the caller's whole wait has to fit inside it. lock_root refuses a
+# value that is not a whole number of tries from 1 to 36000 (an hour at a tenth of a second
+# each), because every other value makes the loop run no times at all: 0 and a word are 0 in
+# shell arithmetic, a negative is below the first index, and a number above a signed 64-bit
+# integer wraps negative. A caller that never tried the lock would then refuse a free root,
+# naming a holder that does not exist.
+LOCK_WAIT_TRIES=${LOADTEST_LOCK_WAIT_TRIES:-30}
 
 lock_field() { sed -n "s/^$1=//p" <<<"$2"; }
 
@@ -733,6 +744,9 @@ lock_root() {
   local root=$1
   local file=$root/.run.lock
   command -v flock >/dev/null || die "flock (util-linux) is required"
+  # Before anything of the root is read or made, so a bad value refuses and leaves no trace.
+  [[ $LOCK_WAIT_TRIES =~ ^[1-9][0-9]{0,4}$ ]] && ((LOCK_WAIT_TRIES <= 36000)) ||
+    die "LOADTEST_LOCK_WAIT_TRIES must be a whole number of tries from 1 to 36000 (a tenth of a second each), not '$LOCK_WAIT_TRIES'"
   mkdir -p -- "$root"
   LOCK_INHERITED=false
   # A holder's own child keeps the descriptor 9 that it inherited, which holds the lock: opening the
@@ -901,10 +915,10 @@ QUIET_WAIT=""
 
 # box_busy_reading: one reading of the box's busy fraction, four decimals: `stack.sh loadgen
 # box-busy`, the same 5 s /proc/stat measure as meta.json's box_busy_before (loadgen's boxBusy over
-# boxBusyBeforeWindow).
+# boxBusyBeforeWindow). A test replaces it.
 box_busy_reading() { "$(dirname -- "${BASH_SOURCE[0]}")/stack.sh" loadgen box-busy; }
 
-# quiet_pause SECONDS: the gate's pause before its next reading.
+# quiet_pause SECONDS: the gate's pause before its next reading. A test replaces it.
 quiet_pause() { sleep "$1"; }
 
 # quiet_fraction VALUE: VALUE is a fraction between 0 and 1 written as a JSON number (0, 0.10, 1,

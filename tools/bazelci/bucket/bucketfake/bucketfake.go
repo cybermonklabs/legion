@@ -26,11 +26,9 @@
 //   - ListObjectsV2 (GET /<bucket>?list-type=2) by prefix, 1,000 keys a page at most, with
 //     continuation tokens.
 //
-// Its switches are for the tests of the write rule and of the tries: HoldNext stops one write
-// after its bytes arrived and before its condition is read, until the test releases it, and
-// StopAnswering holds every request without an answer for a span, then drops it. Writes is the
-// bucket's write log, Requests its own record of every request, and Lifecycle applies lifecycle
-// rules as of a time.
+// HoldNext stops one write after its bytes arrived and before its condition is read, until the
+// test releases it. Writes is the bucket's write log, Requests its own record of every request,
+// and Lifecycle applies lifecycle rules as of a time.
 package bucketfake
 
 import (
@@ -98,8 +96,6 @@ type Request struct {
 	ResponseBytes int64
 	// ErrorCode is the code of an S3 error answer's body; a HEAD's answer has no body, so none.
 	ErrorCode string
-	// Error says why no answer was sent.
-	Error string
 }
 
 // Server is the stand-in, an http.Handler.
@@ -107,13 +103,12 @@ type Server struct {
 	bucket string
 	now    func() time.Time
 
-	mu        sync.Mutex
-	objects   map[string]*Object
-	seq       int64
-	writes    []Write
-	requests  []Request
-	holds     []*Hold
-	downUntil time.Time
+	mu       sync.Mutex
+	objects  map[string]*Object
+	seq      int64
+	writes   []Write
+	requests []Request
+	holds    []*Hold
 }
 
 // New is a stand-in of the bucket named name, with no object.
@@ -145,15 +140,6 @@ func (h *Hold) Reached() <-chan struct{} { return h.reached }
 
 // Release lets the write stopped at the hold go on; a second Release does nothing.
 func (h *Hold) Release() { h.once.Do(func() { close(h.release) }) }
-
-// StopAnswering makes the stand-in answer no request for the span d from now: each request that
-// arrives in it waits, unanswered, until its client gives up or the span ends, and its connection
-// is then dropped with no answer.
-func (s *Server) StopAnswering(d time.Duration) {
-	s.mu.Lock()
-	s.downUntil = s.now().Add(d)
-	s.mu.Unlock()
-}
 
 // Put makes the stand-in hold an object, as a completed write with no condition would, created at
 // created (now where it is zero), for a test's setup; it is no Write. It answers the object's Seq.
@@ -280,8 +266,7 @@ func (c *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// ServeHTTP serves one request and records it. A request that arrives while the stand-in answers
-// none waits, and its connection is dropped.
+// ServeHTTP serves one request and records it.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	record := Request{Time: s.now().UTC(), Method: r.Method, Query: slices.Sorted(maps.Keys(r.URL.Query()))}
 	if key, ok := strings.CutPrefix(r.URL.Path, "/"+s.bucket+"/"); ok {
@@ -301,34 +286,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.requests = append(s.requests, record)
 		s.mu.Unlock()
 	}()
-	if s.unanswered(r) {
-		record.Error = "the stand-in did not answer"
-		panic(http.ErrAbortHandler)
-	}
 	rec.Header().Set("x-amz-request-id", "BUCKETFAKE")
 	rec.Header().Set("X-Content-Type-Options", "nosniff")
 	s.serve(rec, r)
-}
-
-// unanswered waits while the stand-in answers no request, and says whether it waited.
-func (s *Server) unanswered(r *http.Request) bool {
-	s.mu.Lock()
-	until := s.downUntil
-	s.mu.Unlock()
-	wait := until.Sub(s.now())
-	if wait <= 0 {
-		return false
-	}
-	// The server notices a client that gave up only once the request's body is read: read it, and
-	// leave it unanswered.
-	_, _ = io.Copy(io.Discard, r.Body)
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-r.Context().Done():
-	case <-timer.C:
-	}
-	return true
 }
 
 // The headers of a call whose meaning the stand-in does not implement, by call.
