@@ -32,7 +32,7 @@ import {
   type FailedRead,
   failedLines,
   NO_FAILED_READS,
-  SIX_READ_LINES,
+  SOURCE_LINES,
 } from "./tree-read-state";
 import { useLineRefusals } from "./useLineRefusals";
 
@@ -313,10 +313,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     combine: (
       answers
     ): {
-      data: Pick<
-        IssueTreeReads,
-        "asks" | "comments" | "coverage" | "decisions" | "messages" | "results"
-      >;
+      data: Pick<IssueTreeReads, keyof typeof SOURCE_LINES>;
       failed: readonly FailedRead[];
       held: boolean;
       pending: boolean;
@@ -331,7 +328,14 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
           messages: messages.data,
           results: results.data,
         },
-        failed: failedLines(answers, (index) => SIX_READ_LINES[index]),
+        failed: failedLines([
+          [coverage, SOURCE_LINES.coverage],
+          [decisions, SOURCE_LINES.decisions],
+          [results, SOURCE_LINES.results],
+          [asks, SOURCE_LINES.asks],
+          [comments, SOURCE_LINES.comments],
+          [messages, SOURCE_LINES.messages],
+        ]),
         held: answers.every((answer) => answer.data !== undefined),
         pending: answers.some((answer) => answer.isPending),
       };
@@ -371,14 +375,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
         artifactId: documentIds[index] ?? "",
         blocks: answer.data ?? [],
       })),
-      failed: failedLines(answers, (index) => {
-        const id = documentIds[index] ?? "";
-        return {
-          bringsQuestions: false,
-          key: blocksKey(id),
-          message: blocksUnreadable(issue, id),
-        };
-      }),
+      failed: failedLines(
+        answers.map((answer, index) => {
+          const id = documentIds[index] ?? "";
+          const line = {
+            bringsQuestions: false,
+            key: blocksKey(id),
+            message: blocksUnreadable(issue, id),
+          };
+          return [answer, line] as const;
+        })
+      ),
       held: answers.every((answer) => answer.data !== undefined),
       pending: answers.some((answer) => answer.isPending),
       read: answers.every((answer) => answer.isSuccess),
@@ -407,7 +414,10 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // always enabled, so each ends in an answer or an error and none of them holds the names for
   // good. Nothing waits on the names: until they land the tree draws with each chip naming its
   // target's address.
-  const treeRead = !own.pending && !who.isPending && !documents.pending;
+  // Every read the rows come from has answered, with its data or its failure
+  // (`IssueTreeView.readsSettled`); the names wait on the reader's login as well.
+  const readsSettled = !own.pending && !documents.pending;
+  const treeRead = readsSettled && !who.isPending;
   // The last answer stands while the next one loads and after it fails, because the key is the
   // set of addresses itself: one comment, message, ask or block arriving changes that set, and
   // without this the whole page would fall back to no names at all - every block row drawn with
@@ -618,18 +628,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       published,
       root,
       reads: conversation,
-      readsSettled: !own.pending && !documents.pending,
+      readsSettled,
     }),
     [
       conversation,
-      failed,
       documents.held,
-      documents.pending,
       documents.read,
+      failed,
       namesFailure,
       namesHeld,
-      own.pending,
       published,
+      readsSettled,
       root,
     ]
   );

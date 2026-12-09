@@ -32,59 +32,64 @@ export interface FailedRead {
 /** No read stands failed: the same empty list for the source and every outline consumer. */
 export const NO_FAILED_READS: readonly FailedRead[] = [];
 
-/** The six source reads' lines, in their owner's query order (`useIssueTree`). */
-export const SIX_READ_LINES = [
-  {
-    bringsQuestions: false,
-    key: "coverage",
-    message: STATE_LINES.coverage_unreadable,
-  },
-  {
-    bringsQuestions: false,
-    key: "issue-decisions",
-    message: STATE_LINES.issue_decisions_unreadable,
-  },
-  {
-    bringsQuestions: false,
-    key: "results",
-    message: STATE_LINES.results_unreadable,
-  },
-  {
+/** What a read's failure line says of the read, beside the failure: its key, its words and
+ *  whether the questions come from it. */
+type ReadLine = Pick<FailedRead, "bringsQuestions" | "key" | "message">;
+
+/** Each source read's line, by the `IssueTreeReads` field that read fills. `useIssueTree` pairs
+ *  each answer it names with the line of the same name, so no line depends on a query's place. */
+export const SOURCE_LINES = {
+  asks: {
     bringsQuestions: true,
     key: "asks",
     message: STATE_LINES.asks_unreadable,
   },
-  {
+  comments: {
     bringsQuestions: false,
     key: "comments",
     message: STATE_LINES.comments_unreadable,
   },
-  {
+  coverage: {
+    bringsQuestions: false,
+    key: "coverage",
+    message: STATE_LINES.coverage_unreadable,
+  },
+  decisions: {
+    bringsQuestions: false,
+    key: "issue-decisions",
+    message: STATE_LINES.issue_decisions_unreadable,
+  },
+  messages: {
     bringsQuestions: false,
     key: "messages",
     message: STATE_LINES.messages_unreadable,
   },
-] as const;
+  results: {
+    bringsQuestions: false,
+    key: "results",
+    message: STATE_LINES.results_unreadable,
+  },
+} as const satisfies Readonly<Record<string, ReadLine>>;
 
 /** The key the line of a read rows come from is drawn under (`FailedRead.key`). */
-export type ReadKey = (typeof SIX_READ_LINES)[number]["key"] | `blocks:${string}`;
+export type ReadKey = (typeof SOURCE_LINES)[keyof typeof SOURCE_LINES]["key"] | `blocks:${string}`;
 
 /** The key the line of the blocks read of the document `id` is drawn under. */
 export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
 
-/** The line of each read that stands failed, in read order. Read the failure count only without
- *  held data (`standsFailed`), and Retry's fields only while a failure stands: eagerly reading
- *  them subscribes held content to fetching changes it never draws. Each owner's `combine`
- *  structurally shares unchanged lines, including the observer's stable `refetch`. */
+/** The line of each read that stands failed, in the order given, each with the line it is
+ *  paired with. Read the failure count only without held data (`standsFailed`), and Retry's
+ *  fields only while a failure stands: eagerly reading them subscribes held content to fetching
+ *  changes it never draws. Each owner's `combine` structurally shares unchanged lines, including
+ *  the observer's stable `refetch`. */
 export function failedLines(
-  answers: readonly QueryObserverResult<unknown>[],
-  lineOf: (index: number) => Pick<FailedRead, "bringsQuestions" | "key" | "message">
+  reads: readonly (readonly [QueryObserverResult<unknown>, ReadLine])[]
 ): FailedRead[] {
-  return answers.flatMap((answer, index) => {
+  return reads.flatMap(([answer, line]) => {
     if (!standsFailed(answer)) return [];
     return [
       {
-        ...lineOf(index),
+        ...line,
         failure: answer.errorUpdateCount,
         placesRows: true,
         retry: answer.refetch,

@@ -372,7 +372,7 @@ export function PlanFilterBody({
 
 /** What the body says of each read that failed before it first answered: the outline's own
  *  words for that read, since the outline reads the same blocks and draws the same failure on
- *  load (`outline-reads.ts`), the plan for the plan document's blocks, which hold its tasks, and
+ *  load (`useIssueTree.ts`), the plan for the plan document's blocks, which hold its tasks, and
  *  the spec for the spec's blocks, which hold the statements. */
 const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
   plan: STATE_LINES.plan_unreadable,

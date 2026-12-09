@@ -33,9 +33,9 @@ export interface OutlineReads {
    *  document the tree reads holding its blocks (`IssueTreeView.blocksHeld`). */
   readonly readsHeld: boolean;
   /** Whether every read the tree's rows come from has answered, with its data or with its
-   *  failure: the six reads here and every document's blocks. It is what the page's first focus
-   *  waits on, since until then a read still out can draw rows above the row it would land on,
-   *  and a failed read answers too, where `readsHeld` would wait for ever. */
+   *  failure (`IssueTreeView.readsSettled`). It is what the page's first focus waits on, since
+   *  until then a read still out can draw rows above the row it would land on, and a failed read
+   *  answers too, where `readsHeld` would wait for ever. */
   readonly readsSettled: boolean;
   /** The whole tree (`useIssueTree`). */
   readonly root: TreeNode;
@@ -64,9 +64,9 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
 
 /**
  * The issue's tree, the reads the outline waits on, and the line of each that stands failed.
- * `useIssueTree` owns the source observers and structurally shares their compact projections;
- * this hook adds the names' line without observing those queries a second time. Every caller
- * keeps the same query keys and event freshness, and unchanged failure lines keep their values.
+ * The lines are `useIssueTree`'s lines of the reads its rows come from, then the names' line,
+ * drawn in the outline's words while `IssueTreeView.namesFailure` stands. `readsHeld` is
+ * whether the six source reads and every document's blocks hold their answers.
  *
  * A source read that stands failed holds nothing (`standsFailed`), so the outline says that it
  * failed. A failed refresh holds the answer its rows are drawn from and says nothing. The
