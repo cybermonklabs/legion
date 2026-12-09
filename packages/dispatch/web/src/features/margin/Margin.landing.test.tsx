@@ -1,8 +1,16 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the reader's wheel and the margin's own scroll events, which user-event has no form for
-import { act, fireEvent, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  // biome-ignore lint/style/noRestrictedImports: the reader's wheel and the margin's own scroll events, which user-event has no form for
+  fireEvent,
+  type RenderResult,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -10,7 +18,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { Ask, Comment } from "../../api/types";
+import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import {
   type MarginDrawer,
@@ -25,7 +33,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
-import { MarginProvider } from "./margin-context";
+import { MarginProvider, useMargin } from "./margin-context";
 import {
   anchoredAsk,
   CommentLink,
@@ -38,6 +46,7 @@ import {
   ReportEmptyLayoutButton,
   SameCommentLink,
   SelectedItemLabel,
+  specArtifact,
   stubViewport,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
@@ -895,6 +904,234 @@ test("a press in the document leaves the hold armed while the layout reported is
     view.unmount();
     restoreMatchMedia();
     restoreRects();
+    scrollTo.mockRestore();
+  }
+});
+
+/** The issue's Verification document. The new page stages it where a row of it is edited
+ *  (`StagedDocument`): on the Conversation, at the address the row is on, which opens no
+ *  document. */
+const verificationArtifact: Artifact = {
+  ...specArtifact,
+  id: "artifact-verification",
+  name: "verification.md",
+  primary: false,
+  ref_key: "CORE-1/verification",
+  slug: "verification",
+};
+
+/** The fixture issue, with its Verification document beside its spec. */
+const verifiedIssue: IssueDetails = {
+  ...issue,
+  artifacts: [specArtifact, verificationArtifact],
+  verification_artifact_id: verificationArtifact.id,
+};
+
+const verificationMark = "m-verification";
+
+/** A thread on a mark of the Verification document, beside the spec's `comment`. */
+const verificationComment: Comment = {
+  ...comment,
+  anchor: {
+    artifact_id: verificationArtifact.id,
+    block_id: null,
+    mark_id: verificationMark,
+    orphaned: false,
+    quote: "met",
+    version: 1,
+  },
+  body: "Is this check met?",
+  id: "comment-verification",
+};
+
+/** A document of another issue that stays registered, and reports its layout, behind the route
+ *  the reader has moved on from (`useMarginSheet.ts`'s `placementsPublished`). */
+const otherIssueDocumentId = "artifact-core-2-verification";
+
+/** The reader's press on the Verification document's mark, as its editor reports a press on a
+ *  mark (`ProofDocument`'s `onMarkClick`). */
+function PressVerificationMark(): ReactNode {
+  const { focusItemForMark } = useMargin();
+  return (
+    <button onClick={() => focusItemForMark(verificationMark)} type="button">
+      Press the mark
+    </button>
+  );
+}
+
+/** The document on screen hidden with its editor still registered, which takes back the layout
+ *  it reported (`ProofDocument`'s `withdrawPlacements`). */
+function HideDocumentButton(): ReactNode {
+  const { withdrawPlacements } = useMargin();
+  return (
+    <button onClick={() => withdrawPlacements()} type="button">
+      Hide the document
+    </button>
+  );
+}
+
+/** The new page's Conversation, whose address opens no document, with Details closed and filled,
+ *  over an issue that holds the spec's thread and the Verification document's. On "Report
+ *  layout" a document registers and reports its layout: by default the staged Verification
+ *  document. */
+function renderStagedDocument(artifactId = verificationArtifact.id): RenderResult {
+  const client = landingClient([comment, verificationComment]);
+  client.setQueryData(["issue", issue.key], verifiedIssue);
+  return render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "conversation" })]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Details fills>
+            <ReportEmptyLayoutButton artifactId={artifactId} />
+            <HideDocumentButton />
+            <PressVerificationMark />
+            <Margin />
+          </Details>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** The margin's card of the thread `root` begins, looked up afresh, since opening a thread draws
+ *  its card again; null while the margin lists no such thread. */
+function threadCard(root: Comment): HTMLElement | null {
+  return screen.queryByTestId(`margin-comment-${root.id}`);
+}
+
+// Enter on a row of the Verification document stages that document on the Conversation, whose
+// address opens none, so it is the document on screen. A press on one of its marks selects that
+// mark's thread and opens Details on it, expanded, with its Reply. Until that document has
+// reported its layout the margin shows the spec's threads.
+test("a press on a mark of the staged Verification document opens Details on its thread, with its Reply", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const view = renderStagedDocument();
+  try {
+    await waitFor(() =>
+      expect(threadCard(comment), "the margin left out the spec's thread").not.toBeNull()
+    );
+    expect(threadCard(verificationComment)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Report layout" }));
+    await waitFor(() =>
+      expect(
+        threadCard(verificationComment),
+        "the margin left out the thread of the Verification document on screen"
+      ).not.toBeNull()
+    );
+    expect(
+      threadCard(comment),
+      "the spec's thread stayed beside the Verification document"
+    ).toBeNull();
+    const details = screen.getByTestId("desktop-margin-shell");
+    expect(details.hasAttribute("hidden"), "Details opened before the press").toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Press the mark" }));
+    await waitFor(() => {
+      const card = screen.getByTestId(`margin-comment-${verificationComment.id}`);
+      expect(card, "the press left the mark's thread closed").toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      expect(within(card).getByRole("textbox", { name: "Reply" })).toBeInTheDocument();
+    });
+    expect(details.hasAttribute("hidden"), "the press left Details closed").toBe(false);
+    expect(screen.getByTestId(`margin-comment-${verificationComment.id}`)).toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    scrollTo.mockRestore();
+  }
+});
+
+// On a phone Details is a sheet over the page, and a thread opens in a Thread view of its own
+// inside it: the press on the staged Verification document's mark opens both, on that mark's
+// thread, with its Reply.
+test("on a phone, a press on a mark of the staged Verification document opens its thread, with its Reply, in Details", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
+  const scrollTo = stubScrollTo();
+  const view = renderStagedDocument();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Report layout" }));
+    await waitFor(() =>
+      expect(
+        threadCard(verificationComment),
+        "the margin left out the thread of the Verification document on screen"
+      ).not.toBeNull()
+    );
+
+    await user.click(screen.getByRole("button", { name: "Press the mark" }));
+    const thread = await screen.findByRole("dialog", { name: "Thread" });
+    expect(
+      within(thread).getByTestId(`margin-comment-${verificationComment.id}`),
+      "the Thread view holds another thread than the mark's"
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(within(thread).getByRole("textbox", { name: "Reply" })).toBeInTheDocument();
+    expect(
+      screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
+      "the press left the phone's Details closed"
+    ).toBe(false);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    scrollTo.mockRestore();
+  }
+});
+
+// Only the document on screen chooses the margin's threads. A staged document that is hidden
+// takes its layout back with its editor still registered, and another issue's document, left
+// registered behind the route, is none of this issue's: beside either the margin shows the
+// spec's threads.
+test("a hidden staged document, and another issue's document, leave the margin on the spec's threads", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  try {
+    const staged = renderStagedDocument();
+    try {
+      await user.click(await screen.findByRole("button", { name: "Report layout" }));
+      await waitFor(() =>
+        expect(
+          threadCard(verificationComment),
+          "the margin left out the thread of the Verification document on screen"
+        ).not.toBeNull()
+      );
+      await user.click(screen.getByRole("button", { name: "Hide the document" }));
+      await waitFor(() =>
+        expect(
+          threadCard(comment),
+          "the spec's thread did not come back once the Verification document was hidden"
+        ).not.toBeNull()
+      );
+      expect(
+        threadCard(verificationComment),
+        "the hidden Verification document's thread stayed in the margin"
+      ).toBeNull();
+    } finally {
+      staged.unmount();
+    }
+
+    const foreign = renderStagedDocument(otherIssueDocumentId);
+    try {
+      await waitFor(() => expect(threadCard(comment)).not.toBeNull());
+      await user.click(screen.getByRole("button", { name: "Report layout" }));
+      await marginSettled();
+      expect(
+        threadCard(comment),
+        "another issue's document took the spec's thread out of the margin"
+      ).not.toBeNull();
+      expect(threadCard(verificationComment)).toBeNull();
+    } finally {
+      foreign.unmount();
+    }
+  } finally {
+    restoreMatchMedia();
     scrollTo.mockRestore();
   }
 });
