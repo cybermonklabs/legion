@@ -101,22 +101,26 @@ func Send(ctx context.Context, tx querier, e encoder) {
 	refusesTheSend(t, root, source, err, texts)
 }
 
-// A defined string type returned by an input call keeps that type at the call
-// result, so a package variable initialized from it is not mistaken for a
-// plain string variable that a linker flag could set.
-func TestSSADefinedStringCallResultKeepsItsDeclaredType(t *testing.T) {
+// An input call whose declared result is an interface keeps the dynamic type
+// of the value it returns, so a string assertion on the result still gives the
+// send's text: the walk lists it or refuses the send, and never drops it.
+func TestSSAInterfaceCallResultKeepsItsDynamicStringType(t *testing.T) {
 	t.Parallel()
-	source := supersetSource("", `type builtSQL string
-func ownTokenSQL() string { return "select token from claims where a" }
-var text = builtSQL(ownTokenSQL())
-func Read(ctx context.Context, tx querier) { tx.Query(ctx, string(text)) }
-`)
-	root, texts, err := walkSupersetTexts(t, source)
-	if err != nil {
-		t.Fatalf("the defined string call result must be readable: %v", err)
+	for _, assertion := range []string{
+		"s := get().(string)\n\ttx.Query(ctx, s)",
+		"s, ok := get().(string)\n\tif ok {\n\t\ttx.Query(ctx, s)\n\t}",
+	} {
+		source := supersetSource(`; "strings"`, `func get() any { return "select token from " + strings.Join([]string{"cl", "aims"}, "") }
+func Send(ctx context.Context, tx querier) {
+	`+assertion+`
+}`)
+		root, texts, err := walkSupersetTexts(t, source)
+		if err != nil {
+			refusesTheSend(t, root, source, err, texts)
+			continue
+		}
+		holdsEveryText(t, texts, "select token from claims")
 	}
-	holdsEveryText(t, texts, "select token from claims where a")
-	_ = root
 }
 
 // fmt.Sprint calls the String method of the value it is given, so a write
