@@ -48,6 +48,10 @@
         "scripts/e2e/lib/dispatch-keyed-comment.ts",
         "scripts/e2e/lib/dispatch-thread-pages.ts",
         "scripts/e2e/lib/h2-settings.ts",
+        // packages/envoy/scripts/pending-cap-check.sh.
+        "scripts/e2e/lib/pending-cap-evidence.ts",
+        // scripts/e2e/pending-relay-predicate.sh.
+        "scripts/e2e/lib/pending-relay-predicate.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "scripts/github-apps/create.ts",
         // scripts/semantic-line-breaks.test.ts runs it as a process.

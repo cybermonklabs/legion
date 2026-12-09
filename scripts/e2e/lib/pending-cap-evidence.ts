@@ -21,33 +21,42 @@ function inventory(path: string): void {
   const end = source.indexOf("\nfunc pendingFiles(", start);
   const recording = source.indexOf("func pendingRecordingContract()");
   if (start < 0 || end < 0 || recording < 0) throw new Error("inventory declarations missing");
-  const blocks = [...source.slice(start, end).matchAll(/\n\t\{\n([\s\S]*?)\n\t\},/g)].map(
-    (m) => m[1]
-  );
+  const blocks = [...source.slice(start, end).matchAll(/\n\t\{\n([\s\S]*?)\n\t\},/g)].map((m) => {
+    const block = m[1];
+    if (block === undefined) throw new Error("inventory row cannot be parsed");
+    return block;
+  });
   blocks.push(source.slice(recording));
   const seen = new Set<string>();
   for (const block of blocks) {
-    const why = block.match(/\bwhy:\s*("(?:[^"\\]|\\.)*")/);
+    const why = block.match(/\bwhy:\s*("(?:[^"\\]|\\.)*")/)?.[1];
     const files = block.match(
       /\bfiles:\s*(pendingFiles\("(?:[^"\\]|\\.)*",\s*`[\s\S]*?`\)|\[\]string\{[^}]*\})/
-    );
-    if (!why || !files) throw new Error("inventory row cannot be parsed");
+    )?.[1];
+    if (why === undefined || files === undefined) throw new Error("inventory row cannot be parsed");
     let members: string[];
-    if (files[1].startsWith("pendingFiles")) {
-      const prefix = quoted(files[1])[0];
-      const names = files[1].match(/`([\s\S]*?)`/);
-      if (!names) throw new Error("inventory names missing");
-      members = names[1]
+    if (files.startsWith("pendingFiles")) {
+      const prefix = quoted(files)[0];
+      if (prefix === undefined) throw new Error("inventory names missing");
+      const names = files.match(/`([\s\S]*?)`/)?.[1];
+      if (names === undefined) throw new Error("inventory names missing");
+      members = names
         .trim()
         .split(/\s+/)
         .map((name) => prefix + name);
-    } else members = quoted(files[1]);
+    } else members = quoted(files);
     const tests = [
       ...block.matchAll(
         /(?:goTest|tsTest)\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*")\)|where:\s*("(?:[^"\\]|\\.)*"),\s*name:\s*("(?:[^"\\]|\\.)*")/g
       ),
-    ].map((m) => ({ where: JSON.parse(m[1] ?? m[3]), name: JSON.parse(m[2] ?? m[4]) }));
-    const reason = JSON.parse(why[1]) as string;
+    ].map((m) => {
+      const where = m[1] ?? m[3];
+      const name = m[2] ?? m[4];
+      if (where === undefined || name === undefined)
+        throw new Error("inventory row cannot be parsed");
+      return { where: JSON.parse(where), name: JSON.parse(name) };
+    });
+    const reason = JSON.parse(why) as string;
     for (const member of members) {
       if (seen.has(member)) throw new Error("duplicate inventory member");
       seen.add(member);
@@ -306,7 +315,10 @@ function windowStart(fleet: string, apply: string, end: string): void {
       /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/
     );
     if (!parts) throw new Error("invalid observation time");
-    const ms = Date.parse(parts[1] + parts[3]);
+    const dateTime = parts[1];
+    const zone = parts[3];
+    if (dateTime === undefined || zone === undefined) throw new Error("invalid observation time");
+    const ms = Date.parse(dateTime + zone);
     if (!Number.isFinite(ms)) throw new Error("invalid observation time");
     return BigInt(ms) * 1_000_000n + BigInt((parts[2] ?? "").padEnd(9, "0"));
   };
@@ -317,24 +329,29 @@ function windowStart(fleet: string, apply: string, end: string): void {
 
 try {
   const [mode, ...args] = process.argv.slice(2);
+  const required = (at: number): string => {
+    const value = args[at];
+    if (value === undefined) throw new Error("missing parser argument");
+    return value;
+  };
   switch (mode) {
     case "inventory":
-      inventory(args[0]);
+      inventory(required(0));
       break;
     case "plans":
-      plans(args[0]);
+      plans(required(0));
       break;
     case "approval":
-      approval(args[0], args[1], args[2]);
+      approval(required(0), required(1), args[2]);
       break;
     case "image":
-      image(args[0], args[1]);
+      image(required(0), required(1));
       break;
     case "pin":
-      pin(args[0], args[1]);
+      pin(required(0), required(1));
       break;
     case "window":
-      windowStart(args[0], args[1], args[2]);
+      windowStart(required(0), required(1), required(2));
       break;
     default:
       throw new Error("unknown parser");

@@ -113,6 +113,7 @@ function goUnquote(quoted: string): string | undefined {
       continue;
     }
     const escaped = quoted[++at];
+    if (escaped === undefined) return undefined;
     if (Object.hasOwn(GO_ESCAPES, escaped)) {
       out += GO_ESCAPES[escaped];
       continue;
@@ -460,7 +461,8 @@ function inputsOf(argv: string[]): Inputs | "help" {
   const given = new Map<string, string>();
   for (let at = 0; at < argv.length; at += 2) {
     const flag = argv[at];
-    if (!FLAGS.includes(flag)) throw new UsageError(`it takes no argument ${flag}`);
+    if (flag === undefined || !FLAGS.includes(flag))
+      throw new UsageError(`it takes no argument ${flag}`);
     if (given.has(flag)) throw new UsageError(`${flag} is given twice`);
     const value = argv[at + 1];
     if (value === undefined || value === "") throw new UsageError(`${flag} takes a value`);
