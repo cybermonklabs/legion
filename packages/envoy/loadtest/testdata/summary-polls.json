@@ -1,0 +1,144 @@
+{
+  "captured_by": "LOADTEST_DISPATCH_COMMIT=5273c550e7a7d3c1280d9857ee3099dc906ab573 packages/envoy/loadtest/run-step.sh capture-base --out <step> --duration 120s --warmup 0s --route-mix packages/envoy/loadtest/routes-polls.txt --requests 101.58 --events 0 --sessions 400 --before-window packages/envoy/loadtest/polls-check.sh (loadgen, stack.sh and the mix at fe40f3c8, the server at 5273c550), then jq '{captured_by: $cmd, requests: {routes: .requests.routes}, set_aside}' --arg cmd <this text> <step>/summary.json",
+  "requests": {
+    "routes": {
+      "browser GET /api/v1/references/questions?kind=artifact&id={qmap_doc_blocks}": {
+        "count": 2715,
+        "scheduled": 2715,
+        "dropped_inflight_cap": 0,
+        "failures": 0,
+        "latency_ms": {
+          "n": 2715,
+          "p50": 7.825185,
+          "p90": 8.698357,
+          "p99": 10.900963,
+          "max": 20.963315
+        },
+        "status": {
+          "200": 2715
+        },
+        "transport_errors": 0
+      },
+      "browser GET /api/v1/references/questions?kind=artifact&id={qmap_doc_copies}": {
+        "count": 537,
+        "scheduled": 537,
+        "dropped_inflight_cap": 0,
+        "failures": 0,
+        "latency_ms": {
+          "n": 537,
+          "p50": 11.257618,
+          "p90": 12.571081,
+          "p99": 15.070155,
+          "max": 18.789018
+        },
+        "status": {
+          "200": 537
+        },
+        "transport_errors": 0
+      },
+      "browser GET /api/v1/references/questions?kind=artifact&id={qmap_doc_plain}": {
+        "count": 2143,
+        "scheduled": 2143,
+        "dropped_inflight_cap": 0,
+        "failures": 0,
+        "latency_ms": {
+          "n": 2143,
+          "p50": 7.772718,
+          "p90": 8.650139,
+          "p99": 10.358048,
+          "max": 19.351427
+        },
+        "status": {
+          "200": 2143
+        },
+        "transport_errors": 0
+      },
+      "browser GET /api/v1/references/questions?kind=ask&id={qmap_ask}": {
+        "count": 377,
+        "scheduled": 377,
+        "dropped_inflight_cap": 0,
+        "failures": 0,
+        "latency_ms": {
+          "n": 377,
+          "p50": 10.794592,
+          "p90": 12.435322,
+          "p99": 15.794094,
+          "max": 16.722244
+        },
+        "status": {
+          "200": 377
+        },
+        "transport_errors": 0
+      },
+      "browser GET /api/v1/references/questions?kind=comment&id={qmap_comment}": {
+        "count": 1567,
+        "scheduled": 1567,
+        "dropped_inflight_cap": 0,
+        "failures": 0,
+        "latency_ms": {
+          "n": 1567,
+          "p50": 14.585415,
+          "p90": 34.085587,
+          "p99": 164.585723,
+          "max": 175.104039
+        },
+        "status": {
+          "200": 1567
+        },
+        "transport_errors": 0
+      },
+      "browser GET /api/v1/references/questions?kind=message&id={qmap_message}": {
+        "count": 420,
+        "scheduled": 420,
+        "dropped_inflight_cap": 0,
+        "failures": 0,
+        "latency_ms": {
+          "n": 420,
+          "p50": 10.698416,
+          "p90": 12.295976,
+          "p99": 15.15707,
+          "max": 21.001386
+        },
+        "status": {
+          "200": 420
+        },
+        "transport_errors": 0
+      },
+      "host GET /api/v1/agents/{answers_session_empty}/answers?max_chars=8000": {
+        "count": 4041,
+        "scheduled": 4041,
+        "dropped_inflight_cap": 0,
+        "failures": 0,
+        "latency_ms": {
+          "n": 4041,
+          "p50": 4.228338,
+          "p90": 4.892877,
+          "p99": 8.280017,
+          "max": 21.935313
+        },
+        "status": {
+          "200": 4041
+        },
+        "transport_errors": 0
+      },
+      "host GET /api/v1/agents/{answers_session_full}/answers?max_chars=8000": {
+        "count": 432,
+        "scheduled": 432,
+        "dropped_inflight_cap": 0,
+        "failures": 0,
+        "latency_ms": {
+          "n": 432,
+          "p50": 4.918609,
+          "p90": 5.737878,
+          "p99": 10.989343,
+          "max": 23.046602
+        },
+        "status": {
+          "200": 432
+        },
+        "transport_errors": 0
+      }
+    }
+  },
+  "set_aside": null
+}

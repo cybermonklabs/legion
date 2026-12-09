@@ -1,0 +1,37 @@
+kind: Added
+body: |-
+  The NATS auth service admits the OSS Verify find-index runner and the Job that makes its
+  consumer, each by its platform identity, with a grant that reaches the one durable consumer
+  `ossv-find-builder` of `ENVOY_NOTIFICATIONS` alone (`natsgrant.OSSVFindDurable`). A
+  `BROKER_NATS_SERVICES` entry of the new kind `ossv-find` (`ossv-find/-/*=<account>`) is answered
+  as `ossv-find/<account>` with `natsgrant.OSSVFind`: publish
+  `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder`,
+  `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder` and
+  `$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>`, and subscribe `_INBOX_ossv_find.>`
+  (`natsgrant.OSSVFindInbox`), the inbox prefix the runner connects with. It holds no consumer
+  create, so the runner cannot change what it reads. An entry of the new kind
+  `ossv-find-consumers` (`ossv-find-consumers/-/*=<account>`) is answered as
+  `ossv-find-consumers/<account>` with `natsgrant.OSSVFindConsumers`: publish
+  `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder`, the create or update of the
+  durable with its filter subjects in the request's body, and
+  `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder`, and subscribe
+  `_INBOX_ossv_find_consumers.>` (`natsgrant.OSSVFindConsumersInbox`). NATS authorizes subjects
+  alone, so a holder of `ossv-find-consumers` can read every message a filter it names admits, and,
+  while the durable is absent, create it as a push consumer that delivers those messages to a
+  subject of its choosing, where another stream can store them: run it only in the Job
+  of the deployment's apply. As `Daemon`'s pulls can, the runner's pulls can have a notification
+  its durable admits stored in any stream that captures the pull's reply subject. The broker
+  refuses to start on an entry of either kind with a machine id, with `-` or with a list of
+  projects, naming the entry. A broker older than this release refuses to start on either entry,
+  as an entry of an unknown kind, so upgrade the broker before adding one. The legacy-subjects
+  gate's list of callout kinds (`scripts/lib/legacy-subjects-gate-callout-publishers.json`)
+  classifies both as publishing no notification subject.
+
+  The clustered hub's scrape (`gcp:ClusteredNatsHub`'s PodMonitoring) keeps each `nats_consumer_`
+  series whose `consumer_name` is `ossv-find-builder`, without its `consumer_desc`, and drops
+  every other `nats_consumer_` series, as it dropped them all before, so an alert can read that
+  consumer's `nats_consumer_num_pending` and `nats_consumer_num_ack_pending`. An `envoy-infra`
+  release carries this rule.
+time: 2026-12-05T00:13:42Z
+custom:
+    Issue: OSSV-1149

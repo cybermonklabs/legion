@@ -361,7 +361,7 @@ and a pod.
 | Source | What it is | Nothing for the caller (skipped) | Present but broken (stops the command) |
 | --- | --- | --- | --- |
 | `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), or a launcher still enrolling: a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`. |
-| `sign-in` | A person's `agent-secrets login` on this machine (`AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`). | Nobody has signed in on this machine. Or this machine cannot renew the sign-in (no sign-in client, or another client than the person signed in with) and it holds no live enrollment: none in its record, or one the broker answers not live to a read signed with the sign-in's key, made only for such a sign-in. The command then says so on stderr, in one line ending `; using the <source> source` where a later source serves, or `; tried the <source> source next` before that source's own refusal. `renew` never passes a sign-in over: it reports the ended enrollment. | Several people signed in and `AGENT_SECRETS_PERSON` names none of them, a record that does not parse, or a broker that refuses the sign-in or the read of its enrollment. |
+| `sign-in` | A person's `agent-secrets login` on this machine (`AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`). | Nobody has signed in on this machine. Or this machine cannot renew the sign-in (no sign-in client, or another client than the person signed in with) and it holds no live enrollment: none in its record, or one the broker answers not live to a read signed with the sign-in's key, made only for such a sign-in. The command then says so on stderr, in one line ending `; using the <source> source` where a later source serves, or `; tried the <source> source next` before that source's own refusal. `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where the sign-in's record names no enrollment, it registers one first. | Several people signed in and `AGENT_SECRETS_PERSON` names none of them, a record that does not parse, or a broker that refuses the sign-in or the read of its enrollment. |
 | `helper` | `agent-secrets-helper`, for a caller inside a session `agent-secrets register` registered. The command asks the helper first, so a process that only inherited the socket goes on. | No socket file where no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset and no helper unit installed), or the helper answers `NOT_A_SESSION`. | A stopped helper: no socket file where `AGENT_SECRETS_HELPER_SOCK` names one or the helper's unit is installed (a clean stop removes the socket). A socket that does not answer, `NO_CREDENTIAL` (the machine is not logged in), or any other refusal. |
 | `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
 
@@ -1623,9 +1623,10 @@ Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
 paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
 session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
-A token exchange under that name is refused the same way, on the same row, so the name stays its
-principal's for 90 days past the last lease or token under it
-(`packages/envoy/internal/cipher/oauthstore/exchange.go`, `ErrSessionHeld` and `SessionRetention`).
+A token exchange under that name is also refused, unless its entry fixes the name or an account
+pair or declared handover admits it (below).
+Without such a take, the name stays its principal's for 90 days past the last lease or token under it
+(`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
 under the name, running as the same account, is not refused it: its grants follow another pair,
 so it is admitted under the name and takes none of what the session holds (`enroll.go`, `adopt`).
@@ -1641,7 +1642,7 @@ account to the other ([Operate](/legion/broker/operate/#what-to-run)).
 A pod's principal is the account its projected token proves, so without the pair a role's next
 pod, on the new account, is refused its own session name, and what the name carries stays behind.
 With the pair, the claim takes the name, whether an enrollment or a token exchange makes it
-(`oauthstore/exchange.go`, `BindSession`).
+(`oauthstore/session_bindings.go`, `BindSession`).
 An enrollment under the name then takes what the other account's enrollments of it still hold, by
 the rule above for a successor under the same principal: the grants, the pending requests and the
 withheld names (`enroll.go`, `adopt`).
@@ -1661,6 +1662,18 @@ The broker logs each take at WARN once it has committed:
 session, the principal it took the name from (`from`), the one that took it (`to`) and the
 enrollment, or `broker: the token exchange took a session name from the account paired with its
 own`, naming the session, `from` and `to`.
+
+`BROKER_SESSION_HANDOVERS` declares a narrower, one-way transfer of one retained name from an
+exact holder to a pod account's principal, through one registrar
+([Operate](/legion/broker/operate/#what-to-run)).
+The exchange first proves the pod's existing registration and key, then matches the destination,
+registrar and exact holder read under the name's row lock.
+It takes no fixed or reserved name and changes the name claim alone, not grants, requests, logins
+or withheld names.
+The declaration gives no enrollment consent and does not widen the grant adoption rules above.
+A later pod of the same account trades normally after its own registration, and removing the
+declaration after a swap does not return the name.
+A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
 
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.

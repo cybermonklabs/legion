@@ -96,7 +96,6 @@ test("an owner-walk world parses, and one with an unknown kind does not", () => 
         OwnerWalkWorld,
         { ...OWNER_WALK_A, guidance: { ...OWNER_WALK_A.guidance, reviewerFamily: "gemini" } },
       ],
-      "scenario separate-pod": [OwnerWalkWorld, { ...OWNER_WALK_A, scenario: "separate-pod" }],
     })
   ).toEqual([]);
 });

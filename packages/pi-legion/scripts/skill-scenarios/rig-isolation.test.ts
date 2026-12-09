@@ -14,12 +14,16 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup } from "../../../../scripts/e2e/lib/own-group";
+import { worldIssueKey } from "./rig-world";
 import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
 
 // Two runs of one batch, started at the same time as the batch's xargs starts them:
 // `rig.sh run askgate on <n> <index> <start>`. The rig.sh under test is this one, copied into a
 // checkout that holds its e2e helpers and stand-ins for what a run reaches:
 //   - docker: the batch's Postgres container;
+//   - go: the build of Dispatch's server that start_dispatch makes before the server's readiness
+//     wait, since this checkout holds no Go module: `go build ... -o <path>` writes an executable
+//     at <path>;
 //   - packages/dispatch/e2e/run-server.sh: a server that answers every request with the database
 //     its DATABASE_URL names;
 //   - seed.ts: records the Dispatch that each seed reached, and writes the fixture;
@@ -143,7 +147,7 @@ put(
     'if (command === "askgate")',
     "  writeFileSync(",
     '    file ?? "",',
-    '    JSON.stringify({ issue: "LWEVAL-2", comment: "c1", comment_ref: "dispatch://LWEVAL-2/comment/c1" })',
+    `    JSON.stringify({ issue: "${worldIssueKey(2)}", comment: "c1", comment_ref: "dispatch://${worldIssueKey(2)}/comment/c1" })`,
     "  );",
     'if (command === "capture-askgate")',
     '  for (const name of ["asks.json", "artifacts.json"]) writeFileSync(path.join(runDir ?? "", name), "[]\\n");',
@@ -159,6 +163,22 @@ put(
     "#!/usr/bin/env bash",
     'printf \'%s\\n\' "$*" >>"$STUB_DIR/docker.log"',
     "case $1 in inspect) echo stub-postgres /stub/pg-socket ;; exec) ;; *) exit 1 ;; esac",
+    "",
+  ].join("\n"),
+  0o755
+);
+// go build ... -o <path> ...: writes an executable at <path>, under the working directory
+// start_dispatch builds in (packages/envoy), which the run-server.sh stand-in never runs. Any other
+// call fails.
+put(
+  path.join(bin, "go"),
+  [
+    "#!/usr/bin/env bash",
+    'printf \'%s\\n\' "$*" >>"$STUB_DIR/go.log"',
+    '[ "$1" = build ] || exit 1',
+    'while [ $# -gt 0 ] && [ "$1" != -o ]; do shift; done',
+    "[ $# -ge 2 ] || exit 1",
+    'printf \'#!/usr/bin/env bash\\n\' >"$2" && chmod +x "$2"',
     "",
   ].join("\n"),
   0o755

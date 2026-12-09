@@ -42,6 +42,12 @@ const (
 type ProberOptions struct {
 	// EnvoyURL is the listener's base URL; EnvoyToken its bearer ("" sends none).
 	EnvoyURL, EnvoyToken string
+	// Transport, when set, carries every lookup and presents the daemon's credential itself: its
+	// own broker token, `Authorization: DPoP` beside a proof of the lookup's URL
+	// (cipherclient.NewTokenTransport), where the daemon holds no Envoy bearer
+	// (config.Config.ListenerPresentsBrokerToken). EnvoyToken is then "". The Prober follows no
+	// redirect (NewProber), so the token and its proof reach the listener's URL alone.
+	Transport http.RoundTripper
 	// Project is the project token (claim.ProjectToken): the lookup is its controller token.
 	Project string
 	// Log receives each non-alive verdict's reason; nil is slog.Default().
@@ -79,6 +85,7 @@ type Prober struct {
 func NewProber(opts ProberOptions) *Prober {
 	p := &Prober{token: opts.EnvoyToken, log: opts.Log, client: &http.Client{
 		Timeout:       probeTimeout,
+		Transport:     opts.Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	envoyURL := strings.TrimRight(opts.EnvoyURL, "/")
@@ -173,7 +180,7 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 		if answerKind == fault.EnvoyRedirect {
 			reason = "the Envoy listener answered the controller role lookup with a redirect, which the probe does not follow"
 		}
-		if p.token == "" {
+		if p.token == "" && p.client.Transport == nil {
 			reason += " with no bearer token sent"
 		}
 		p.log.Warn("controller liveness: "+reason, "url", p.shown, "status", response.StatusCode)

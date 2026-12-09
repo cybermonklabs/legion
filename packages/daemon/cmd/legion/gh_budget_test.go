@@ -276,3 +276,31 @@ func TestRealGhIsRefusedPastTheSessionBudget(t *testing.T) {
 		}
 	})
 }
+
+// The shared check's fork-parent lookup, which `legion gh` answers with no guard
+// (answerParentLookup), goes through the relay and the session's REST budget as the guard's own
+// reads do. Within the budget its one request reaches GitHub and gh's bytes reach the caller.
+// Past it the relay answers that request with 429, nothing reaches GitHub, and `legion gh` exits
+// with gh's status, which the check reads as a failed lookup.
+func TestTheParentLookupGoesThroughTheRelayAndTheBudget(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	env["GH_HOST"], env["LEGION_GH_SESSION_REST_BUDGET"] = "github.com", "1"
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: "/repos/acme/widgets"})
+	lookup := leakguard.ParentLookupArgs("acme/widgets")
+	first := ghRelayRun(t, env, lookup...)
+	if first.code != 0 || first.stdout != ghRelayBody {
+		t.Errorf("the lookup within the budget = exit %d, stdout %q, stderr %q; want exit 0 and gh's %q", first.code, first.stdout, first.stderr, ghRelayBody)
+	}
+	if sent := proxy.relayTake(); len(sent) != 1 || sent[0].uri != "/repos/acme/widgets" {
+		t.Errorf("the lookup within the budget sent %+v upstream, want its one GET of /repos/acme/widgets", sent)
+	}
+	second := ghRelayRun(t, env, lookup...)
+	if second.code == 0 || !strings.Contains(second.stderr, "(HTTP 429)") {
+		t.Errorf("the lookup past the budget = exit %d, stderr %q; want gh's exit other than 0 on the relay's 429", second.code, second.stderr)
+	}
+	if sent := proxy.relayTake(); len(sent) != 0 {
+		t.Errorf("the lookup past the budget sent %+v upstream, want nothing", sent)
+	}
+	ghRelayRequireSocket(t, env)
+}

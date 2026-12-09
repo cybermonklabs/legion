@@ -1170,150 +1170,7 @@ describe("the related-item check", () => {
   });
 });
 
-// The review an issue's specification already carries when a question is opened on it
-// (WriteAdvice.standing_review). The server decides whether a review stands; the command decides
-// what it reads like and where it sits.
-describe("dispatch_ask's standing review", () => {
-  const changedSince = "Say what changed since that review in a reply on this ask.";
-  const askArgs = { issue: "DSP-42", question: "Should the billing service retry?" };
-  // Every question runs the related-item check too, so its line sits between the asked line and
-  // the review in each case below; here it finds nothing.
-  const noRelatedLine = "Related-item check searched (meaning and keywords) and found nothing.";
-  const emptyCheck: Suggestions = { outcome: "none", search: "meaning_and_keywords", related: [] };
-
-  async function askWithReview(review: NonNullable<WriteAdvice["standing_review"]>) {
-    return await executeWrite(
-      "dispatch_ask",
-      askArgs,
-      advice({ suggestions: emptyCheck, standing_review: review })
-    );
-  }
-
-  test("an approval names the person, the version, the time and the reason, between the asked line and the follow line", async () => {
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-12T13:20:00Z",
-      state: "approved",
-      version: 4,
-      reason: "The rollback path is named.",
-    });
-
-    expect(result.text).toBe(
-      [
-        askedLine,
-        noRelatedLine,
-        'alice approved this issue\'s spec at version 4 on 2026-09-12T13:20:00Z: "The rollback path is named."',
-        changedSince,
-        followsLine,
-      ].join("\n")
-    );
-  });
-
-  test("a request for changes says so", async () => {
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-12T13:20:00Z",
-      state: "changes_requested",
-      version: 4,
-      reason: "The rollback path is missing.",
-    });
-
-    expect(result.text.split("\n")[2]).toBe(
-      'alice asked for changes on this issue\'s spec at version 4 on 2026-09-12T13:20:00Z: "The rollback path is missing."'
-    );
-  });
-
-  test("a review with no reason says so rather than quoting nothing", async () => {
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-12T13:20:00Z",
-      state: "approved",
-      version: 4,
-    });
-    const lines = result.text.split("\n");
-
-    expect(lines[2]).toBe(
-      "alice approved this issue's spec at version 4 on 2026-09-12T13:20:00Z, and gave no reason."
-    );
-  });
-
-  test("the reason is printed as the server cut it, with no second cut here", async () => {
-    // The server cuts the reason by characters (firstCharacters in standing_review_advice.go),
-    // which is where the 500 is decided and proven. Cutting again here would count UTF-16 code
-    // units and could split a character the server kept whole, so the line prints what it was sent.
-    const reason = "é".repeat(500);
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-12T13:20:00Z",
-      state: "approved",
-      version: 4,
-      reason,
-    });
-
-    expect(result.text.split("\n")[2]).toBe(
-      `alice approved this issue's spec at version 4 on 2026-09-12T13:20:00Z: "${reason}"`
-    );
-  });
-
-  test("a carried review names the version its carry reason gives, the carry's own time, and no reason", async () => {
-    const result = await askWithReview({
-      by: "alice",
-      at: "2026-09-14T09:05:00Z",
-      state: "approved",
-      version: 7,
-      // The stored reason is Dispatch's carry sentence, which the line never prints.
-      reason:
-        "Carried forward from the approval of version 5: the answer to a decision block was the whole change since it.",
-      // The version the carry names is what says the review is one, with no second field to
-      // disagree with it.
-      carried_from_version: 5,
-    });
-    const lines = result.text.split("\n");
-
-    expect(lines.slice(2, 4)).toEqual([
-      "alice's approval of this issue's spec was carried forward from the approval of version 5, and Dispatch recorded that carry on 2026-09-14T09:05:00Z.",
-      changedSince,
-    ]);
-    expect(result.text).not.toContain("version 7");
-    expect(result.text).not.toContain("the answer to a decision block");
-  });
-
-  test("the cadence line stays last", async () => {
-    const result = await executeWrite(
-      "dispatch_ask",
-      askArgs,
-      advice({
-        session_writes_since_human: 3,
-        suggestions: emptyCheck,
-        standing_review: {
-          by: "alice",
-          at: "2026-09-12T13:20:00Z",
-          state: "approved",
-          version: 4,
-          reason: "The rollback path is named.",
-        },
-      })
-    );
-    const lines = result.text.split("\n");
-
-    expect(lines.slice(0, 5)).toEqual([
-      askedLine,
-      noRelatedLine,
-      'alice approved this issue\'s spec at version 4 on 2026-09-12T13:20:00Z: "The rollback path is named."',
-      changedSince,
-      followsLine,
-    ]);
-    expect(lines.at(-1)).toStartWith("Posted. You've sent 3 messages on DSP-42");
-  });
-
-  test("advice carrying no review prints nothing new", async () => {
-    const result = await executeWrite("dispatch_ask", askArgs, advice({ suggestions: emptyCheck }));
-
-    expect(result.text).toBe([askedLine, noRelatedLine, followsLine].join("\n"));
-  });
-});
-
-describe("dispatch_doc_edit's decision block checks", () => {
+describe("dispatch_doc_edit's ask block checks", () => {
   const askBlock =
     ':::ask{urgency="med"}\nShould webhook deliveries back off exponentially?\n:::\n';
   const editArgs = {
@@ -1346,7 +1203,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
             suggestions: {
               outcome: "not_made",
               related: [],
-              missing: "more than five new decision blocks in one edit",
+              missing: "more than five new ask blocks in one edit",
             },
           },
         ],
@@ -1356,11 +1213,11 @@ describe("dispatch_doc_edit's decision block checks", () => {
     expect(result.text).toBe(
       [
         appliedLine,
-        "Decision block ask-block-1:",
+        "Ask block ask-block-1:",
         "Related items (searched by keywords only: meaning search is off on this server):",
         "- DSP-7 [backlog] Webhook retries → http://dispatch.test/issues/DSP-7",
-        "Decision block ask-block-2:",
-        "No related-item check was made: more than five new decision blocks in one edit. Search before you rely on this being new: dispatch search --project DSP --query 'Which queue holds'",
+        "Ask block ask-block-2:",
+        "No related-item check was made: more than five new ask blocks in one edit. Search before you rely on this being new: dispatch search --project DSP --query 'Which queue holds'",
         "Document token: sha256:edited",
       ].join("\n")
     );
@@ -1376,7 +1233,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
     expect(result.text).toBe(
       [
         appliedLine,
-        "1 new decision block:",
+        "1 new ask block:",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Should webhook deliveries'",
         "Document token: sha256:edited",
       ].join("\n")
@@ -1407,7 +1264,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
     expect(result.text).toBe(
       [
         appliedLine,
-        "1 new decision block:",
+        "1 new ask block:",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Should webhook deliveries'",
         "Document token: sha256:edited",
       ].join("\n")
@@ -1429,7 +1286,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
 // version, so the line is about that one write: what it stored, whose approval it staled, how that
 // approval comes back, and what the reader does next. The negative is the ordinary case - a write
 // on a document nobody approved, one whose approval was already stale, and one whose version
-// carried that approval forward (an answer to a decision block, or text the approved version held
+// carried that approval forward (an answer to an ask block, or text the approved version held
 // exactly, an undo among them) all arrive here with the field absent, and print nothing.
 //
 // The gate clause between the two is printed from `design_gates` alone, the issues whose design
@@ -1437,7 +1294,7 @@ describe("dispatch_doc_edit's decision block checks", () => {
 // a list that did not read as one all print the line without it.
 describe("a document write that superseded a person's approval", () => {
   const stored =
-    "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with no decision block in it decided since.";
+    "Stored version 15, superseding version 14, which alice approved. That approval is stale until someone approves version 15 or a later write stores the text of version 14 again exactly, with no ask block in it decided since.";
   const nextStep =
     "Meant to change the approved design? Request approval with `dispatch request-approval`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan.";
   const supersededLine = `${stored} ${nextStep}`;
@@ -2258,7 +2115,7 @@ describe("the answered questions of other projects", () => {
     expect(result.text).toBe(
       [
         `Applied 1 ops (no new version) ${issueSuffix}`,
-        "Decision block ask-block-1:",
+        "Ask block ask-block-1:",
         "Related items (searched by meaning and keywords):",
         "- DSP-7 [backlog] Webhook retries → http://dispatch.test/issues/DSP-7",
         "Answered questions in other projects:",

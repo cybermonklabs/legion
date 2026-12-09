@@ -33,6 +33,7 @@ import (
 // The carry's new branch is treated as delivered at the same boundary as the other
 // admission tests (runBranchRows), so it cannot mask the new start's slot requirement.
 func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.T) {
+	t.Parallel()
 	const work, competitor = pathsChild, "LEGION-300"
 	setup := func(t *testing.T, withPlan, member bool) (*pgxpool.Pool, *Admission, record.SlotBinding, record.Slot) {
 		t.Helper()
@@ -146,9 +147,11 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		assertBindingEndsStartHeld(t, pool, competitor)
 		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 
-		// Task b has no reviewer. Finishing its first step starts its retro on no slot.
+		// Task b has no reviewer. Finishing its first step starts its retro on no slot. The
+		// completion comes from the claim that runs the step, the only one the step-worker fence
+		// takes (intake.StepWorkerFence).
 		accepted(t, pool, "replacement-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
-			Generation: 1, Claim: claim.Token("claim-" + work), Commit: "head-42",
+			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42",
 			Summary: "Implemented task b.", HandoffRecord: "implement-b", HandoffVersion: 1}, admission.engine, admission)
 		standsIn(t, pool, work, phase.Retro, "the replacement has no review or acceptance step")
 		assertEndedApproval(t, pool, work, "the replacement reached retro without a review")

@@ -3,6 +3,7 @@ import { commandLine } from "../dispatch-command";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
+import { orLeftOut } from "./as-of";
 import { ownerConflictProblems, resolveOwnerArguments } from "./check";
 import {
   type DispatchCallCheckInput,
@@ -14,6 +15,7 @@ import {
   type ToolArguments,
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
+import { normalizeUUID } from "./refs";
 
 /** The document `artifactReference` names among `artifacts`. A bare reference is an id, a slug,
  * then a filename; a `canonical` one, the document part of a dispatch:// reference, is a slug by
@@ -45,6 +47,17 @@ function artifactByReference(
   return artifact;
 }
 
+/** Whether `routed`, the document a project's route answers for the bare `reference`, is the
+ * document `artifactByReference` picks from the project's unlinked documents with `routed` first,
+ * whatever else they hold. The reference is `routed`'s own id, which no other artifact holds; or it
+ * is `routed`'s slug and no UUID in any spelling, so it is no artifact's id (Dispatch's ids are
+ * UUIDs), and `routed` comes before any listed artifact of that slug. */
+function routeSettlesBareReference(routed: Artifact, reference: string): boolean {
+  return (
+    routed.id === reference || (routed.slug === reference && normalizeUUID(reference) === undefined)
+  );
+}
+
 /** The document `artifactReference` names under `owner`, read at `read`'s cut where it names
  *  one. `canonical` reads the reference as a slug first, as a dispatch:// reference means. */
 export async function resolveArtifact(
@@ -65,11 +78,22 @@ export async function resolveArtifact(
         if (!dispatchAnswered(error, 404)) throw error;
         return undefined;
       });
-    if (canonical && routed !== undefined) return { owner, artifact: routed };
-    // A bare reference is matched as an issue's is, over the project's unlinked documents with the
-    // route's answer among them: an id outranks another document's slug, and a slug another
-    // document's filename. The unlinked-only collection keeps an issue-attached artifact of the
-    // same name from becoming the document owner.
+    if (
+      routed !== undefined &&
+      (canonical || routeSettlesBareReference(routed, artifactReference))
+    ) {
+      return { owner, artifact: routed };
+    }
+    // A bare reference the route did not settle is matched as an issue's is, over the project's
+    // unlinked documents with the route's answer among them: an id outranks another document's
+    // slug, and a slug another document's filename. The list decides after a slug of a UUID's
+    // shape, which in Dispatch's own spelling can be another artifact's id (a slug in another
+    // spelling reads the list too, where it changes nothing); after a filename, which can be
+    // another artifact's id, or the filename of a file or picture as well, which the route's
+    // filename match does not count and which makes the reference ambiguous; and after Dispatch's
+    // 404, where only the list holds an id match, a file's or picture's filename and the documents
+    // a refusal names. The unlinked-only collection keeps an issue-attached artifact of the same
+    // name from becoming the document owner.
     const unlinked = await client.listProjectArtifacts(owner.project, true, read);
     const artifacts =
       routed === undefined
@@ -227,13 +251,18 @@ function documentsNearest<T extends Pick<Artifact, "slug" | "name">>(
 }
 
 /** An owner's documents as a read lists them, one line each in the order Dispatch gives: slug,
- *  then filename and kind, the address `artifact` takes and the name a person sees. */
+ *  then filename and kind, the address `artifact` takes and the name a person sees. A read at
+ *  `asOf` can find a document's kind left out (`Dispatch-As-Of-Absent`), which prints in words. */
 export function documentListLines(
-  documents: readonly Pick<Artifact, "slug" | "name" | "kind">[]
+  documents: readonly Pick<Artifact, "slug" | "name" | "kind">[],
+  asOf?: string
 ): string[] {
   return documents.length === 0
     ? ["- none"]
-    : documents.map((document) => `- ${document.slug} (${document.name}, ${document.kind})`);
+    : documents.map((document) => {
+        const kind: Artifact["kind"] | undefined = document.kind;
+        return `- ${document.slug} (${document.name}, ${orLeftOut(kind, asOf)})`;
+      });
 }
 
 /** A reference compared with a document's slug and filename, ASCII letter case ignored: the smaller
@@ -357,7 +386,7 @@ export function approvalLine(
       if (documentPlaysPlan(artifact)) {
         return `${changed} - a plan review of this version records a new approval with dispatch plan-approve${content}`;
       }
-      return `${changed} - the human's own answer to a decision block carries the approval when that answer is the whole change since v${approval.version}; for any other change, request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
+      return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }
     case "changes_requested":
       return `Approval: changes requested on v${approval.version} by ${by}: ${approval.reason ?? ""}${content}`;

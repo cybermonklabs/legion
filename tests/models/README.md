@@ -110,7 +110,6 @@ go -C tools run ./models/cmd/models list --json
 go -C tools run ./models/cmd/models select --depth ci --all
 go -C tools run ./models/cmd/models select --depth deep --model fixture
 go -C tools run ./models/cmd/models tools
-go -C tools run ./models/cmd/models reads
 go -C tools run ./models/cmd/models run fixture --depth ci
 go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12
 go -C tools run ./models/cmd/models run airlock --depth ci
@@ -122,8 +121,6 @@ For source and patch headers, the validator reads UTF-8 and treats CRLF and lone
 It does not run the model checkers.
 `list` validates the manifest and prints each model and its settings, including the effective bounds for the five TLC run kinds and the entry transpile, and a fault module's effective `samples` and `steps`.
 `list --json` validates the manifest and prints its data without adding defaults.
-`reads` prints the generated CI input globs for the manifest.
-The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
 `build-go [model...]` builds the ordinary Go test binaries for the named models, or for every model, and starts them without running any tests. A CI leg that restores this cache reuses compiled packages that did not change. If a binary imports a module through an absolute replacement, `run` recompiles its test main because the scratch path changes (see [Scratch trees](#scratch-trees)). The cache fill does not build fuzz binaries. No workflow at this head runs `build-go`.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
@@ -400,10 +397,12 @@ tool_settings=$(go -C tools run ./models/cmd/models tools) && {
 The `exhaustive` stage runs TLC only with `MODELS_JAVA=1`, with `$JAVA_HOME/bin` first on `PATH`.
 A family that the stage or property filters exclude does not cause `run` to install Java.
 The stage transpiles each entry it checks to TLA+ once, with `quint compile --target=tlaplus --invariant true`, and runs TLC itself on that module for each check: the combined hold run, each property and each rerun.
-One Apalache server serves every transpile of a `run`: the run starts `apalache-mc server` from the pinned Apalache on a free local port it picks, never Apalache's default `8822`, when the first transpile needs it, gives each transpile that port with `--server-endpoint`, and stops the server when the run ends, also on an interrupt or a limit.
+One Apalache server serves every transpile of a `run`: the run starts `apalache-mc server --port=0` from the pinned Apalache when the first transpile needs it so the kernel chooses the port, never Apalache's default `8822`, reads the assigned port from the child process's own listening socket in `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` and `tcp6`, gives each transpile that owned port with `--server-endpoint`, and stops the server when the run ends, also on an interrupt or a limit.
 The wait for the server's start counts in the bound of the transpile that waits for it (see [TLC time bounds](#tlc-time-bounds)).
 Standard error says when the server accepts connections and, when it stops, how many transpiles it served and its CPU time, or that its CPU is unknown where the wait for it failed; the server's CPU is in no check's `cpu`, as it was in none when Quint started a server for each transpile.
-A port another process holds, a server that exits before it accepts a connection, and a transpile that fails while its server exits or stops accepting connections give `NORESULT` naming the server, not a verdict on the model; the next transpile starts another server and standard error names the one that exited.
+A server that exits before it serves, or that does not own listening sockets on exactly one port that accepts a connection within the transpile bound (as where the kernel has no free port to give it), gives `NORESULT` naming its PID, its requested port `0` and what each look at its sockets saw, never a verdict on the model.
+Another process's listener alone changes nothing: the server asks the kernel for a port of its own, and the run never takes another process's listener for the server's.
+A transpile that fails while its server exits, no longer owns a listening socket on its port, or stops accepting connections gives `NORESULT` naming the server's PID, its assigned port and the reason, not a verdict on the model; the next transpile starts another server, and standard error names the one that failed or exited.
 Each TLC run reads a wrapper module that extends the transpiled one and defines the one operator that `quint verify --backend=tlc` would generate for that check (`q_inv`, `q_temporalProps` or `q_noObservation0`), and a config that names it, so TLC prints what it prints under `quint verify`.
 A wrapper is named `<n>_run`, for the entry's nth run. A Quint module name cannot begin with a digit, so a wrapper never replaces the transpiled module.
 An entry is a scratch tree, a main file and a module, so the temporal module and each fault's patched tree get a transpile of their own.
@@ -455,11 +454,9 @@ If your build namespace requires a build class, pass `--node-selector 'cloud.goo
 3. Add the protocol, owner, properties, fault patches and bounds to the manifest.
 4. Run `go -C tools run ./models/cmd/models validate`.
 5. Inspect the entry with `go -C tools run ./models/cmd/models list`.
-6. Regenerate the CI read list with `go -C tools run ./models/cmd/models reads > tests/models/reads.txt`.
 
-The tools module's tests validate the manifest and compare the generated list with the committed file.
-The text-checks job runs these tests when a change touches `tests/models/` or a listed input.
-A missing path uses its nearest existing parent directory so the job still runs for a deletion or rename.
+The tools module's tests validate the manifest.
+The text-checks job runs these tests, `//tools/...` being among its Bazel targets, when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
 
 Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.
@@ -469,5 +466,7 @@ For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
 The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
-Declare the repository files the test reads with `//ci:reads` comments after the package clause.
+Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
+The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
+The [lock test's target](../../packages/envoy/modelreplay/fixturelock/BUILD.bazel) names `//tests/models:fixture/fixture.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/fixturelock`.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.

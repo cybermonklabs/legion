@@ -1,0 +1,75 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fault",
+    srcs = [
+        "envoy.go",
+        "fault.go",
+        "kubernetes.go",
+        "nats.go",
+        "postgres.go",
+        "proc.go",
+        "provider.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/fault",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/roleholder",
+        "//packages/envoy/tlsalert",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+    ],
+)
+
+go_test(
+    name = "fault_test",
+    srcs = [
+        "boundary_reads_flow_test.go",
+        "boundary_reads_forms_r3_test.go",
+        "boundary_reads_forms_test.go",
+        "boundary_reads_kube_status_test.go",
+        "boundary_reads_test.go",
+        "envoy_test.go",
+        "envoy_unreadable_test.go",
+        "fault_test.go",
+        "kubernetes_test.go",
+        "nats_test.go",
+        "postgres_test.go",
+        "proc_test.go",
+        "provider_test.go",
+        "rules_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon:tree",  # keep
+    ],
+    embed = [":fault"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/controller",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtypes",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/runtime/schema",
+        "@org_golang_x_sys//unix",
+        "@org_golang_x_tools//go/cfg",
+    ],
+)

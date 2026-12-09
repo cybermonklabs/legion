@@ -71,9 +71,9 @@ func FromJSON(b []byte) (*Node, error) {
 }
 
 func (j *jsonNode) toNode() *Node {
-	n := &Node{Type: j.Type, Attrs: j.Attrs, Text: j.Text}
+	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
 	for _, m := range j.Marks {
-		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: m.Attrs})
+		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
 	}
 	for _, c := range j.Content {
 		n.Children = append(n.Children, c.toNode())
@@ -132,7 +132,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"generated-indented-code-g22-g6846-round6", "generated-indented-code-g22-g7356-round6",
 		"generated-indented-code-g22-g7786-round6", "generated-indented-code-g22-g7832-round6",
 		"generated-indented-code-g22-g9407-round6", "generated-indented-code-g22-g9654-round6",
-		"generated-indented-code-g22-g9908-round6", "heading-line-breaks", "headings", "hr", "html-declarations", "html",
+		"generated-indented-code-g22-g9908-round6", "hard-break-before-inline-html-then-a-paragraph",
+		"hard-breaks-before-inline-html", "heading-line-breaks", "headings", "hr", "html-declarations", "html",
 		"image-alt-line-ends", "image-delimiters", "image", "indented-code-after-a-closed-callout",
 		"indented-code-ending-in-a-whitespace-line-with-no-line-feed", "indented-code-tab-lines",
 		"indented-code-trailing-whitespace-lines", "indented-delimiter-rows-before-setext-underlines",
@@ -157,7 +158,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"marks-on-hard-breaks", "marks-on-images", "marks-on-inline-html", "marks", "mention", "nested-code",
 		"nested-empty-items", "nested-marks", "nul-characters", "nul-in-a-directive-attribute",
 		"nul-in-a-fence-info-string", "nul-in-a-link-destination", "nul-in-an-image",
-		"ordered-list-prefixes",
+		"ordered-list-prefixes", "ordered-sublists-starting-at-1-under-words",
 		"outer-fence-closing-unclosed-inner-blocks", "overlapping-marks", "paragraphs", "quote-with-lazy-lines",
 		"quoted-callouts-holding-an-unclosed-fence", "quoted-definition-fences-over-two-blank-lines",
 		"quoted-definition-first-items", "quoted-definition-items", "quoted-definitions-ending-in-lists",
@@ -178,7 +179,9 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"quoted-typed-block-list-ends", "quoted-unclosed-fence-at-the-document-end", "quotes-nested-100-deep",
 		"reply-quoting-a-block", "requirements-tasks-and-checks", "setext-underlines-after-delimiter-like-lines",
 		"softbreak", "strikethrough-run-lengths", "tab-indented-list-markers", "table-cell-pipes",
-		"table-header-rows-of-other-cell-counts", "table-then-setext-underline", "table", "tables-then-empty-items",
+		"table-header-only", "table-header-rows-of-other-cell-counts", "table-padded-row-then-full-table",
+		"table-then-setext-underline", "table",
+		"tables-then-empty-items",
 		"task-markers", "tasks", "tight-quote-markers-with-a-tab-at-the-item-content",
 		"twice-quoted-item-callout-fence-ending-in-a-blank-line", "typed-block-definitions-before-a-lone-tag-line",
 		"typed-block-in-a-quote-ending-in-blank-lines", "typed-block-items-before-a-container",

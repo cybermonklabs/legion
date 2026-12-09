@@ -45,6 +45,39 @@ export const AskOptionSchema = z.strictObject(askOptionFields).readonly();
 
 export type AskOption = z.output<typeof AskOptionSchema>;
 
+/** A text's wording in its kind's fields: an issue's `title` and spec (`body`), an ask's question
+ *  (`body`), `options` and choice (`multiple`), and any other kind's `body`. */
+export const textWordingFields = {
+  title: z.string().optional(),
+  body: z.string(),
+  options: z.array(AskOptionSchema).optional(),
+  multiple: z.boolean().optional(),
+};
+
+export const TextWordingSchema = z.strictObject(textWordingFields).readonly();
+
+/** The states of a rewrite: a person's Rewrite that runs, a text whose wording is a rewrite, and
+ *  a person's Rewrite that failed or was not applied, which left the text as it was. */
+export const TEXT_REWRITE_STATES = ["rewriting", "rewritten", "failed"] as const;
+
+/** Whose rewrite it is: a person's Rewrite. */
+export const TEXT_REWRITE_BY = ["person"] as const;
+
+/** The `rewrite` an ask's read carries where a rewrite of it runs, was written or failed: its
+ *  `state`, whose rewrite it is (`by`), when it started, was written or failed (`at`), the
+ *  wording before it (`original`), and why a failed one failed
+ *  (`reason`, which the card shows only as the badge's tooltip). Absent where no rewrite touched
+ *  the text, and on every event payload. */
+export const textRewriteFields = {
+  state: z.enum(TEXT_REWRITE_STATES),
+  by: z.enum(TEXT_REWRITE_BY),
+  at: z.string(),
+  original: TextWordingSchema,
+  reason: z.string().optional(),
+};
+
+export const TextRewriteSchema = z.strictObject(textRewriteFields).readonly();
+
 export const askAnswerFields = {
   /** The part the ask's current answer is stored as, read as an option's `id` is and never
    *  written by a caller; a superseded answer, which no part of the ask holds, carries none. */
@@ -190,13 +223,10 @@ export const askFields = {
    *  ask's thread, or null when nobody has replied. Who spoke last; whose turn it is comes from
    *  `waiting_on`. Absent on every other ask read. */
   last_reply: AskLastReplySchema.nullable().optional(),
-  /** The three stored fields of a hand-on, carried by every ask read and by every ask payload as
-   *  the row carries them: whom the ask waits on, who handed it there and when. `asked_of` is
-   *  null until somebody hands the ask on, and a null one waits on the assignee of its issue,
-   *  else, while the issue holds nobody or the ask stands on a project document, on the default
-   *  assignee of its project, which every project names; a hand-on back to the issue's assignee
-   *  nulls it again and still writes `asked_of_by` and `asked_of_at`, so an ask card can say who
-   *  gave it back.
+  /** The stored recipient and last hand-on attribution, carried by every ask read and payload.
+   *  `asked_of` can be set at creation or by a hand-on. When null, the ask follows its issue's
+   *  assignee or its project's default assignee. A hand-on to the issue's assignee nulls it and
+   *  still writes `asked_of_by` and `asked_of_at`, so an ask card can say who gave it back.
    *
    *  `waiting_on_person` - the person the server resolved the ask to, `asked_of`, else the
    *  issue's assignee, else the project's default assignee - is deliberately absent: it is
@@ -218,6 +248,12 @@ export const askFields = {
    *  `block_artifact`: its current slug and primary flag, not a snapshot from when the request
    *  opened. Present only alongside `approval`. */
   approval_artifact: AskAnchorArtifactSchema.optional(),
+  /** The ask's rewrite where one runs, was written or failed (`TextRewriteSchema`): from its
+   *  newest `ask.edited` where that edit is a rewrite, or from a person's Rewrite that runs or
+   *  failed. Present on ask reads (inbox rows, ask lists, the ask detail, the issue detail's
+   *  `open_asks`) alone; absent on `ask.*` event payloads, where `ask.edited`'s own `rewrite` is
+   *  the record of the edit instead. */
+  rewrite: TextRewriteSchema.optional(),
 };
 
 export const AskSchema = z.strictObject(askFields).readonly();
@@ -262,6 +298,18 @@ export const AskFollowerSchema = z
   .strictObject({ session_id: z.string(), since: z.string() })
   .readonly();
 
+/** `scope_artifact_id` is the document whose question map the event changes: the ask's scope at
+ *  the write, the document its block is on, else the one its anchor names, else the one that owns
+ *  it, else its issue's spec. It is one id, the ask's own document, not every map that holds a
+ *  copy of the ask. Every `ask.*` event that a build with this field writes holds it, and so does
+ *  every `/api/v2` ask answer; an event written before it, or during a rollout by a process of the
+ *  release before, holds none, and neither does an event of an ask on no document (an issue's ask
+ *  whose issue holds no spec), so every reader takes it as optional.
+ *  `/api/v1`'s ask answers never carry it. */
+export const askScopeFields = {
+  scope_artifact_id: z.string().optional(),
+};
+
 /** Every `ask.*` event payload is the ask row, flat, plus what the write moved in the reference
  *  graph. `restored` is true on the `ask.opened` or `ask.answered` settlement appends when an edit
  *  restores a decision block it retracted: the ask returns to the state it had, and no one answered
@@ -276,6 +324,7 @@ export const askEventPayloadFields = {
   ...referenceChangesFields,
   ...threadLoginsFields,
   restored: z.boolean().optional(),
+  ...askScopeFields,
 };
 
 export const WrittenAskEventPayloadSchema = z.strictObject(askEventPayloadFields).readonly();
@@ -321,15 +370,69 @@ export const WrittenAskEditEventPayloadSchema = z
      *  writes (a named version, an upload, an edit) moves the request to its agent whatever text
      *  it stores. A quiet move
      *  changes only the version the request names, so its event, like a human's unnamed
-     *  `artifact.version`, carries `notify: false` and reaches no follower. Absent on every other
-     *  edit, the first move after an opening or a hand-back included, even when a thread reply
-     *  left the request waiting on its agent, unless that move keeps the request waiting on the
-     *  human. */
+     *  `artifact.version`, carries `notify: false` and reaches no follower. Every rewrite's edit is
+     *  quiet too, so a rewrite starts no turn of any agent. Absent on every other edit, the first
+     *  move after an opening or a hand-back included, even when a thread reply left the request
+     *  waiting on its agent, unless that move keeps the request waiting on the human. */
     quiet: z.literal(true).optional(),
+    /** On the `ask.edited` of a rewrite: whose rewrite it is (`by`: a
+     *  person's Rewrite), who asked for it and why, whether it read the asking session's answer to
+     *  Dispatch's side question (`agent_answer`), and the message that keeps that question and its
+     *  answer on the session's own conversation (`question_message`, absent where none was sent).
+     *  `previous` holds the original wording; the edit is Dispatch's own. Absent on every other
+     *  edit. This key replaces the read-only `rewrite` of the ask row, which no payload carries. */
+    rewrite: z
+      .strictObject({
+        by: z.enum(TEXT_REWRITE_BY),
+        asked_by: ActorSchema,
+        reason: z.string(),
+        agent_answer: z.boolean().optional(),
+        question_message: z.string().optional(),
+      })
+      .optional(),
   })
   .readonly();
 
 export type AskEditEventPayload = z.output<typeof WrittenAskEditEventPayloadSchema>;
+
+/** The payload of `ask.rewriting` (a person's Rewrite started) and `ask.rewrite_failed` (it
+ *  failed or was not applied): the ask, its owner, its `rewrite` as a read now carries it, and
+ *  the ask's scope, as every `ask.*` event names it (`askScopeFields`).
+ *  Both are quiet: no session gets them as a card, and an open page follows the rewrite on them.
+ *  A rewrite that is applied ends with the ask's quiet `ask.edited` instead. */
+export const askRewriteEventPayloadFields = {
+  id: z.string(),
+  issue_key: z.string().nullable(),
+  artifact_id: z.string().nullable(),
+  rewrite: TextRewriteSchema,
+  ...askScopeFields,
+};
+
+export const WrittenAskRewriteEventPayloadSchema = z
+  .strictObject(askRewriteEventPayloadFields)
+  .readonly();
+
+export type AskRewriteEventPayload = z.output<typeof WrittenAskRewriteEventPayloadSchema>;
+
+/** What a reader of the bus makes of an `ask.rewriting` or `ask.rewrite_failed` payload: the ask
+ *  and its rewrite's state, each optional, with `state` and `by` open strings, so a state or a
+ *  kind a later release adds costs an older reader nothing but that value. */
+export const AskRewriteEventPayloadSchema = z.object({
+  id: askRewriteEventPayloadFields.id.optional(),
+  issue_key: askRewriteEventPayloadFields.issue_key.optional(),
+  artifact_id: askRewriteEventPayloadFields.artifact_id.optional(),
+  rewrite: z
+    .object({
+      state: z.string().optional(),
+      by: z.string().optional(),
+      at: textRewriteFields.at.optional(),
+      reason: textRewriteFields.reason,
+    })
+    .optional(),
+  // The document whose question map the event changes (askScopeFields): a frame written before
+  // the field, or by a process of the release before during a rollout, carries none.
+  scope_artifact_id: askScopeFields.scope_artifact_id,
+});
 
 /**
  * The fields a reader of the bus makes of an `ask.*` payload: the ones Dispatch clients render,
@@ -418,6 +521,9 @@ const inboundAskEventPayloadFields = {
   asked_of_by: askFields.asked_of_by.optional(),
   asked_of_at: askFields.asked_of_at.optional(),
   thread_logins: threadLoginsFields.thread_logins,
+  // The document whose question map the event changes (askScopeFields): a frame written before
+  // the field, or by a process of the release before during a rollout, carries none.
+  scope_artifact_id: askScopeFields.scope_artifact_id,
 };
 
 export const AskEventPayloadSchema = z.intersection(
@@ -447,12 +553,14 @@ export const AskEditEventPayloadSchema = z.object({
 export const AskEditedEventPayloadSchema = AskEditEventPayloadSchema;
 
 // AskFollowerEventPayload is the wire payload of ask.follower_added and
-// ask.follower_removed: which session joined or left which ask, and who did it. The
-// removed event also reaches the removed session's own topic directly.
+// ask.follower_removed: which session joined or left which ask, and who did it, and the ask's
+// question map document (askScopeFields). The removed event also reaches the removed session's
+// own topic directly.
 export const askFollowerEventPayloadFields = {
   ask_id: z.string(),
   session_id: z.string(),
   by: ActorSchema,
+  ...askScopeFields,
 };
 
 export const WrittenAskFollowerEventPayloadSchema = z
@@ -465,4 +573,5 @@ export const AskFollowerEventPayloadSchema = z.object({
   ask_id: askFollowerEventPayloadFields.ask_id.optional(),
   session_id: askFollowerEventPayloadFields.session_id.optional(),
   by: InboundBySchema.optional(),
+  scope_artifact_id: askScopeFields.scope_artifact_id,
 });

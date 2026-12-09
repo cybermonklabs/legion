@@ -19,27 +19,69 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
+// passState is a repository's row of merge_window_passes as a pass reads it. watched is its
+// watched_at, or the pass's now where the repository has no row yet: whichever pass write first
+// inserts the row stores that time, and no later write moves it.
 type passState struct {
 	completed, pending string
 	retryAt            time.Time
+	mintRetryAt        time.Time
+	mintGiveWaySince   time.Time
 	failures           int
 	observe            bool
+	watched            time.Time
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
 	var s passState
-	var retry *time.Time
-	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures,
+	var retry, mintRetry, mintGiveWay *time.Time
+	// watched_at is when the window began reading repo. For a repository never read whole the
+	// window counts GitHubReadBound from this stored time, so every replica posts one verdict.
+	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures, watched_at,
+		mint_retry_at, mint_give_way_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3))
-		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.observe)
+		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
+		&mintRetry, &mintGiveWay, &s.observe)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return s, nil
+		return passState{watched: now}, nil
 	}
 	if retry != nil {
 		s.retryAt = *retry
 	}
+	if mintRetry != nil {
+		s.mintRetryAt = *mintRetry
+	}
+	if mintGiveWay != nil {
+		s.mintGiveWaySince = *mintGiveWay
+	}
 	return s, err
+}
+
+// recordMintRetry changes only the fresh mint's cooldown, never the publication retry.
+// A cached token's publication does not call it.
+func (e *Evaluator) recordMintRetry(lease *pgxpool.Conn, m *member, retry *time.Time) {
+	_, err := lease.Exec(m.ctx, `insert into merge_window_passes (repo, watched_at, mint_retry_at)
+		values ($1,$2,$3) on conflict (repo) do update set mint_retry_at=excluded.mint_retry_at`,
+		m.repo, m.state.watched, retry)
+	if err != nil {
+		m.log.Error("dispatch: merge window: record the check-token mint retry", "error", err)
+	}
+}
+
+// beginGiveWayMint spends the unread gap's one fresh mint before HTTP, under the pass's lease.
+// It stores the gap's original start, which keeps PostgreSQL's timestamp precision across replicas.
+func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
+	if m.mintGiveWaySince.IsZero() {
+		return nil
+	}
+	_, err := lease.Exec(m.ctx, `insert into merge_window_passes (repo, watched_at, mint_give_way_since)
+		values ($1,$2,$3) on conflict (repo) do update set mint_give_way_since=excluded.mint_give_way_since`,
+		m.repo, m.state.watched, m.mintGiveWaySince)
+	if err != nil {
+		return fmt.Errorf("record the give-way mint attempt: %w", err)
+	}
+	return nil
 }
 
 func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int) time.Time {
@@ -53,7 +95,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		return time.Time{}
 	}
 	if due.IsZero() {
-		due = e.clock().Now().Add(min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute))
+		due = e.clock().Now().Add(passBackoff(failures))
 	}
 	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
@@ -62,9 +104,19 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 	return due
 }
 
+// passBackoff is how long a repository waits after an incomplete pass, failures being the failed
+// passes before it: five seconds, doubled at each, up to a minute.
+func passBackoff(failures int) time.Duration {
+	return min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute)
+}
+
 // reservePost serializes a rolling budget on the installation, not on a token, repository or
-// process. Its transaction ends before HTTP. Ambiguous transport failures keep the reservation.
-func (e *Evaluator) reservePost(ctx context.Context, installation string, now time.Time) (int64, time.Time, error) {
+// process: it reserves an attempt while the installation's attempts of the last minute are fewer
+// than perMinute and those of the last hour fewer than perHour, PostsPerMinute and PostsPerHour for
+// every post but a patch of a cap wait's numbers, which gets half of each (CapWaitPostsPerMinute,
+// CapWaitPostsPerHour). Its transaction ends before HTTP. Ambiguous transport failures keep the
+// reservation.
+func (e *Evaluator) reservePost(ctx context.Context, installation string, now time.Time, perMinute, perHour int) (int64, time.Time, error) {
 	if installation == "" {
 		return 0, time.Time{}, fmt.Errorf("check-write token has no installation scope")
 	}
@@ -87,7 +139,7 @@ func (e *Evaluator) reservePost(ctx context.Context, installation string, now ti
 			order by attempted_at desc offset $4 limit 1),
 		(select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$3
 			order by attempted_at desc offset $5 limit 1)`,
-		installation, now.Add(-time.Hour), now.Add(-time.Minute), PostsPerHour-1, PostsPerMinute-1).Scan(&hour, &minute)
+		installation, now.Add(-time.Hour), now.Add(-time.Minute), perHour-1, perMinute-1).Scan(&hour, &minute)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -115,12 +167,20 @@ type repositoryToken struct {
 	expires time.Time
 }
 
-func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cache *map[string]repositoryToken, mint func(context.Context, string, string) (string, time.Time, error)) (string, error) {
+// cachedRepoToken peeks at a repository's live token without minting one.
+func (e *Evaluator) cachedRepoToken(repo string, cache *map[string]repositoryToken) string {
 	e.mu.Lock()
 	cached := (*cache)[repo]
 	e.mu.Unlock()
 	if e.clock().Now().Before(cached.expires.Add(-time.Minute)) {
-		return cached.value, nil
+		return cached.value
+	}
+	return ""
+}
+
+func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cache *map[string]repositoryToken, mint func(context.Context, string, string) (string, time.Time, error)) (string, error) {
+	if cached := e.cachedRepoToken(repo, cache); cached != "" {
+		return cached, nil
 	}
 	value, expires, err := mint(ctx, owner, name)
 	if err != nil {
@@ -135,12 +195,25 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 	return value, nil
 }
 
-// A memo keeps only the current pass's needed answers. Successful answers survive unrelated
-// wakes; errors other than the deterministic stale-stack result are retried with pass backoff.
+// A memo holds one repository's worker answers at one base, the default branch's head, at which
+// an answer never changes. answers keeps only the conflict answers the last pass that asked the
+// worker needed (ask); carries keeps every forward-merge answer whose pair's To, and whose base
+// where it is not the memo's, is still the head of a pull request of the snapshot (carry). A
+// stacked layer's pairs are asked at the head of the layer below it, so carries keys each answer
+// by the base it was asked at too, and a memo never resets for a lower layer's head. Successful
+// answers survive unrelated wakes; errors other than the deterministic stale-stack result are
+// retried with pass backoff.
 type workerMemo struct {
 	base    string
-	carries map[conflicts.ForwardMergePair]bool
+	carries map[carryKey]conflicts.ForwardMergeAnswer
 	answers Answers
+}
+
+// carryKey is a forward-merge pair and the base the worker was asked it at: the head of the base
+// branch of the pull request whose pair it is (baseHeads).
+type carryKey struct {
+	Base string
+	Pair conflicts.ForwardMergePair
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {
@@ -151,7 +224,7 @@ func (e *Evaluator) memo(repo, base string) *workerMemo {
 	}
 	m := e.work[repo]
 	if m == nil || m.base != base {
-		m = &workerMemo{base: base, carries: map[conflicts.ForwardMergePair]bool{}, answers: Answers{}}
+		m = &workerMemo{base: base, carries: map[carryKey]conflicts.ForwardMergeAnswer{}, answers: Answers{}}
 		e.work[repo] = m
 	}
 	return m

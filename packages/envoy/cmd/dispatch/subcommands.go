@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,11 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 // subcommand is an argument envoy-dispatch takes in place of serving. run gets the arguments
@@ -56,6 +59,14 @@ var subcommands = []subcommand{
 	{"backfill-graph-store", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},
+	// kept for one release: decisions-step
+	{"restore-answered-asks", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return runDecisionsStep(ctx, "restore-answered-asks", false, args, env, stdout, stderr)
+	}},
+	// kept for one release: decisions-step
+	{"convert-decisions", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return runDecisionsStep(ctx, "convert-decisions", true, args, env, stdout, stderr)
+	}},
 	{"rebuild-refs", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		serverURL := loadServerURL(env)
 		origins, err := rebuildRefsOrigins(env, serverURL)
@@ -77,6 +88,15 @@ var subcommands = []subcommand{
 	{"backfill-files", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.Open, stdout)
 	}},
+	{"lens-kind-add", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{"premortem-convert", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
 	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
@@ -86,6 +106,7 @@ var subcommands = []subcommand{
 	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{"merge-window-tail", mergeWindowTail},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
@@ -143,20 +164,17 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeOpenAPIDocument runs `envoy-dispatch openapi` over the OpenAPI document of each version of
-// the API (api.RenderOpenAPI). With no flag it writes each document where the repository commits
-// it, found from the working directory; --check writes nothing at all — it renders each document
-// to memory and holds its committed artifact to it, printing, for each that differs, a unified
-// diff and then the line that names the file stale and the command that fixes it, the convention
-// packages/contracts/scripts/gen-go.ts follows for every file it generates, and exiting 1.
-// --version 1 or 2 takes that version's document alone, and --out <path>, which needs it, names
-// the file to write, or with --check to compare, in place of the committed one (- writes stdout).
+// writeOpenAPIDocument emits each version's committed path/component entries and
+// ignored JSON aggregate. --check compares the entries, detecting changed, missing
+// and extra files without writing. --version selects one version; --out selects
+// a complete document instead of entries (- writes stdout). An explicit --out
+// with --check retains the complete-document comparison and unified diff.
 func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("openapi", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	version := flags.Int("version", 0, "the version of the API whose document alone to write or check: 1 or 2; both where it is left out")
-	out := flags.String("out", "", "write the --version document to this path instead of the committed one (- for stdout); with --check, the file compared")
-	check := flags.Bool("check", false, "compare each committed document with a fresh render, write nothing, and exit 1 on a difference")
+	out := flags.String("out", "", "write the --version document to this path instead of its entries (- for stdout); with --check, compare this file")
+	check := flags.Bool("check", false, "compare committed entries with a fresh render, write nothing, and exit 1 on a difference")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -192,6 +210,19 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fix = fmt.Sprintf("envoy-dispatch openapi --version %d --out %s", file.Version, path)
 		}
+		if *out == "" {
+			if *check {
+				if err := openapifiles.Check(path, file.Bytes); err != nil {
+					fmt.Fprintln(stderr, err)
+					stale = true
+				}
+				continue
+			}
+			if err := openapifiles.Write(path, file.Bytes); err != nil {
+				fmt.Fprintf(stderr, "openapi: %v\n", err)
+				return 1
+			}
+		}
 		switch {
 		case *check:
 			committed, err := os.ReadFile(path)
@@ -214,7 +245,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			fmt.Fprint(stdout, diff)
-			fmt.Fprintf(stderr, "%s is stale: run `%s` and commit the result.\n", path, fix)
+			fmt.Fprintf(stderr, "%s is stale: run `%s`.\n", path, fix)
 			stale = true
 		case path == "-":
 			if _, err := stdout.Write(file.Bytes); err != nil {
@@ -234,11 +265,8 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// committedOpenAPIPath finds where the repository commits the document at relative, a path from
-// the repository root, by walking up from the working directory to the first directory that holds
-// its parent directory, so `openapi` reads and writes the same file whether it is run from the
-// repository root or from a package in it, and writes a document the repository does not hold
-// yet where it belongs.
+// committedOpenAPIPath locates an aggregate's output path beside its committed
+// entry directory by walking up to the repository's schemas directory.
 func committedOpenAPIPath(relative string) (string, error) {
 	directory, err := os.Getwd()
 	if err != nil {
@@ -263,13 +291,15 @@ func committedOpenAPIPath(relative string) (string, error) {
 // build (schemanodes.InstallFromStore), as the server's boot does beside its own migration run,
 // so a subcommand that parses, renders or writes a document holds it to the store's types rather
 // than to the file this binary embeds. It reports each failure on out under the subcommand's
-// label. The caller closes the returned store's pool.
+// label. The caller closes the returned store's pool. The install opens one of the pool's
+// transactions, so its context is marked for the pool's nested-acquire guard
+// (store.WithTransactionTracking), as every entry point of the pool's transactions marks its own.
 func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	database, ok := openMigratedWithoutBlockSchema(ctx, label, databaseURL, out)
 	if !ok {
 		return nil, false
 	}
-	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
 		fmt.Fprintf(out, "%s: install the block schema from the store: %v\n", label, err)
 		database.Pool.Close()
 		return nil, false
@@ -278,9 +308,10 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 }
 
 // openMigratedWithoutBlockSchema opens the database a DB subcommand works on and brings it to the
-// current schema, and installs no block schema. backfill-files opens its database here: it moves
-// file bytes and parses no document, so the store's types are nothing it reads, and a store whose
-// types this build cannot install is no reason for it to refuse. It reports each failure on out
+// current schema, and installs no block schema. backfill-files and keyword-versions-restore open
+// their database here: the one moves file bytes and the other writes keyword versions' vectors,
+// and neither parses a document, so the store's types are nothing they read, and a store whose
+// types this build cannot install is no reason for them to refuse. It reports each failure on out
 // under the subcommand's label. The caller closes the returned store's pool.
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
@@ -300,14 +331,66 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
-// gatedDocumentService is the document service a backfill command writes through: a store and a
+// openUnmigrated opens the database a dry run works on without writing to it: where this
+// binary's migrations are not all applied (store.Census, which migrates nothing and reads in a
+// read-only transaction), it refuses on out under the subcommand's label, since applying them is a
+// write; otherwise it opens the store and installs its block schema, as openMigrated does after
+// its migration run. The caller closes the returned store's pool.
+//
+// kept for one release: decisions-step
+func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
+	if strings.TrimSpace(databaseURL) == "" {
+		fmt.Fprintln(out, label+": DATABASE_URL is required")
+		return nil, false
+	}
+	report, err := store.Census(ctx, databaseURL)
+	if err != nil {
+		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
+		return nil, false
+	}
+	if report.Fresh || len(report.Pending) > 0 {
+		owed := "every migration of this build"
+		if !report.Fresh {
+			names := make([]string, len(report.Pending))
+			for index, entry := range report.Pending {
+				names[index] = entry.Migration.Name
+			}
+			owed = strings.Join(names, ", ")
+		}
+		fmt.Fprintf(out, "%s: --dry-run writes nothing, and the database has %s still to apply; run %s without --dry-run, or boot a server of this build, first\n",
+			label, owed, label)
+		return nil, false
+	}
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
+		return nil, false
+	}
+	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
+		fmt.Fprintf(out, "%s: install the block schema from the store: %v\n", label, err)
+		database.Pool.Close()
+		return nil, false
+	}
+	return database, true
+}
+
+// gatedDocumentService is the document service a maintenance command writes through: a store and a
 // broker, the server's origins (rebuildRefsOrigins), and the form gate of The Spec that specRoots
 // names (api.NewSpecForm), the same gate the server sets on its own. A settlement the command
 // runs, of a document a server left owing one, so carries a person's approval as the server's
 // settlement would, and carries none over a text that breaks the form. A value of specRoots that
 // is no list of issue keys is reported on out under label, and the service is shut down.
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins})
+//
+// dryRun builds the service with its compaction queue shut (docs.Deps.NoCompactionQueue): no load
+// or commit through it schedules a compaction, which would commit on a transaction of its own that
+// a dry run's rollback does not reach.
+func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
+	// kept for one release: decisions-step
+	dryRun bool,
+	label string, out io.Writer) (*docs.Service, bool) {
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
+		// kept for one release: decisions-step
+		NoCompactionQueue: dryRun})
 	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {
 		fmt.Fprintf(out, "%s: %v\n", label, err)
 		_ = service.Shutdown(context.Background())
@@ -316,13 +399,19 @@ func gatedDocumentService(database *store.Store, specRoots string, origins text.
 	return service, true
 }
 
+// backfillBlockIDs runs `envoy-dispatch backfill-block-ids`: it prints one line for each document
+// it read (writeBlockIDBackfillReport), and where it read none, one line saying so (`documents=0`),
+// so a run that owed nothing reads apart from one that printed nothing.
 func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-block-ids", out)
+	service, ok := gatedDocumentService(database, specRoots, origins,
+		// kept for one release: decisions-step
+		false,
+		"backfill-block-ids", out)
 	if !ok {
 		return 1
 	}
@@ -331,6 +420,9 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 	if err != nil {
 		fmt.Fprintf(out, "backfill-block-ids: %v\n", err)
 		return 1
+	}
+	if len(reports) == 0 {
+		fmt.Fprintln(out, "backfill-block-ids: documents=0")
 	}
 	exitCode := 0
 	for _, report := range reports {
@@ -345,10 +437,13 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 // tuples of every comment, document block and block reference written before the node and
 // tuple store existed, the node of every issue, document, ask and message written before its
 // kind's writer wrote one, and the project of every comment and block node written before a node
-// named its project, in batches, one transaction each (graphcensus.Backfill). It appends no
-// event of its own: a fact whose row's own event cannot be found carries the store's sentinel
-// as its cause. It is safe to run again: a row that already names its node is left alone, so a
-// run interrupted anywhere carries on from where it stopped.
+// named its project, in batches, one transaction each (graphcensus.Backfill). It also retracts
+// each prevented_by a process of the release before left asserted at a check it dropped or at a
+// check of a document it retired, which this build retracts when it drops or retires one, and
+// prints how many on its `kind=prevented_by_retracted` line. It appends no event of its own: a
+// fact whose row's own event cannot be found carries the store's sentinel as its cause. It is safe
+// to run again: a row that already names its node is left alone, and a tuple already retracted is
+// read no more, so a run interrupted anywhere carries on from where it stopped.
 //
 // A block's parent is left to the block index: the run marks each document it touched owed
 // one, and `census --store` reads a difference on every backfilled block until that
@@ -360,7 +455,9 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 		return 1
 	}
 	defer database.Pool.Close()
-	report, err := graphcensus.Backfill(ctx, database, out)
+	// Each batch is one of the pool's transactions, marked for its nested-acquire guard as the
+	// decisions step marks the same batches under its boot and its tick.
+	report, err := graphcensus.Backfill(store.WithTransactionTracking(ctx), database, out)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-graph-store: %v\n", err)
 		return 1
@@ -373,13 +470,157 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 	return 0
 }
 
+// runDecisionsStep runs `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` (name,
+// convert false) and `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` (convert
+// true): the decisions step by hand (docs.DecisionStep.RunByHand) over the issues of one project.
+// Each migrates the database as every database subcommand does (openMigrated), waits for the
+// step's lock, runs the step's first two phases - the backfill of the rows the release before
+// wrote and the catch-up of what another build appended - and then its third phase for the
+// project, whatever DISPATCH_TEST_HOLD_DECISIONS_STEP says, and only on a fleet of this binary's
+// own build (buildCommit), as a server's step compares its own commit: the restore of every
+// answered ask that left an issue's spec alone, or, for convert-decisions, the rewrite of the
+// project's gated steps without `decisions`, that restore, and the conversion of each issue's
+// decisions document into the spec, which retires the document once it holds no section. It
+// writes the documents through the service the backfill commands write through
+// (gatedDocumentService), with the server's origins (rebuildRefsOrigins), as the server's step
+// writes them through the server's own.
+//
+// --dry-run writes nothing: it applies no migration and refuses, with exit 1, a database that
+// has one of this build's migrations still to apply (openUnmigrated), refuses one whose rows the
+// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs no catch-up, runs the
+// third phase with the rewrite of the gated steps and each issue's transaction rolled back, and
+// writes through a document service that schedules no compaction of the documents the phase reads
+// (gatedDocumentService's dryRun).
+//
+// It prints one line for each issue it touched (writeDecisionIssue), one for each issue it left
+// with nothing written because a document of it owes its block index, which the block-index
+// reconciliation indexes before a later run takes the issue (`issue=… left: …`), and one for each
+// issue whose transaction failed, and where it touched, left and failed none, one line saying so
+// (`issues=0`), so a run that owed nothing reads apart from one that printed nothing, and a run
+// that still owes an issue never says nothing was owed. It exits 1 on such a left issue, on such a
+// failure, on another build live, or on any other error, 2 on a usage error or a --project the
+// projects table holds no row of under that exact key, which it refuses before any phase runs, and
+// 0 otherwise.
+//
+// kept for one release: decisions-step
+func runDecisionsStep(ctx context.Context, name string, convert bool, args []string, env settingValues, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	project := flags.String("project", "", "the key of the project whose issues the step runs over (required)")
+	dryRun := flags.Bool("dry-run", false, "print what the step would do and write nothing; refused while a migration or the step's first phase is owed")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() > 0 || strings.TrimSpace(*project) == "" {
+		fmt.Fprintf(stderr, "%s: usage: envoy-dispatch %s --project <KEY> [--dry-run]\n", name, name)
+		return 2
+	}
+	origins, err := rebuildRefsOrigins(env, loadServerURL(env))
+	if err != nil {
+		fmt.Fprintf(stdout, "%s: %v\n", name, err)
+		return 1
+	}
+	open := openMigrated
+	if *dryRun {
+		open = openUnmigrated
+	}
+	database, ok := open(ctx, name, env.get("DATABASE_URL"), stdout)
+	if !ok {
+		return 1
+	}
+	defer database.Pool.Close()
+	key := strings.TrimSpace(*project)
+	var known bool
+	if err := database.Pool.QueryRow(ctx, `select exists(select 1 from projects where key = $1)`, key).Scan(&known); err != nil {
+		fmt.Fprintf(stdout, "%s: read the project %q: %v\n", name, key, err)
+		return 1
+	}
+	if !known {
+		fmt.Fprintf(stderr, "%s: the database holds no project %q; --project takes a project's key as the projects table holds it\n", name, key)
+		return 2
+	}
+	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins,
+		// kept for one release: decisions-step
+		*dryRun,
+		name, stdout)
+	if !ok {
+		return 1
+	}
+	defer documents.Shutdown(context.Background())
+	step := docs.NewDecisionStep(database, buildCommit, slog.New(slog.NewTextHandler(stderr, nil)))
+	step.UseDocuments(documents)
+	pass, err := step.RunByHand(ctx, key, convert, *dryRun)
+	for _, issue := range pass.Done {
+		writeDecisionIssue(stdout, name, issue, *dryRun)
+	}
+	for _, left := range pass.Left {
+		fmt.Fprintf(stdout, "%s: issue=%s left: %v\n", name, left.Issue, left.Reason)
+	}
+	for _, failure := range pass.Failed {
+		fmt.Fprintf(stdout, "%s: issue=%s failed: %v\n", name, failure.Issue, failure.Err)
+	}
+	if err != nil {
+		fmt.Fprintf(stdout, "%s: %v\n", name, err)
+		return 1
+	}
+	if len(pass.Left) > 0 || len(pass.Failed) > 0 {
+		return 1
+	}
+	if len(pass.Done) == 0 {
+		fmt.Fprintf(stdout, "%s: issues=0 project=%s dry_run=%t\n", name, key, *dryRun)
+	}
+	return 0
+}
+
+// writeDecisionIssue prints the one line of what the decisions step did to issue: how many
+// answered asks it restored, how many of them it moved out of the decisions document and how many
+// took a new block id; how many it declined because a person removed their block, from the spec
+// or, for an ask it would move, from the decisions document while the step ran, each as
+// ask@person@v<version>; what became of the document's sections; whether it retired the
+// document; the versions it wrote; what became of the spec's approval; and each approval it
+// superseded, with the asks, as their nodes and their blocks, whose restore superseded it.
+//
+// kept for one release: decisions-step
+func writeDecisionIssue(w io.Writer, name string, issue docs.DecisionIssue, dryRun bool) {
+	moved, renamed := 0, 0
+	for _, ask := range issue.Restored {
+		if ask.From != "" {
+			moved++
+		}
+		if ask.NewID {
+			renamed++
+		}
+	}
+	declined := make([]string, 0, len(issue.Declined))
+	for _, ask := range issue.Declined {
+		declined = append(declined, fmt.Sprintf("%s@%s@v%d", ask.Ask, ask.Person, ask.Version))
+	}
+	superseded := make([]string, 0, len(issue.Superseded))
+	for _, approval := range issue.Superseded {
+		superseded = append(superseded, fmt.Sprintf("%s/review=%s/approved_version=%d/asks=%s/nodes=%s",
+			approval.Document, approval.Approval.ReviewID, approval.Approval.ApprovedVersion,
+			strings.Join(approval.Asks, ","), strings.Join(approval.Nodes, ",")))
+	}
+	approval := issue.SpecApproval
+	if approval == "" {
+		approval = "none"
+	}
+	fmt.Fprintf(w, "%s: issue=%s restored=%d moved=%d new_ids=%d declined=%d declined_asks=%s decisions=%d readings=%d dropped=%d removed=%d left=%d retired=%t spec_version=%d decisions_version=%d other_versions=%d spec_approval=%s superseded=%s dry_run=%t\n",
+		name, issue.Issue, len(issue.Restored), moved, renamed, len(issue.Declined), strings.Join(declined, ","),
+		issue.Decisions, issue.Readings, issue.Dropped, issue.Removed, issue.Left,
+		issue.Retired, issue.SpecVersion, issue.DecisionsVersion, issue.OtherVersions, approval, strings.Join(superseded, ";"), dryRun)
+}
+
 func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-anchor-blocks", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-anchor-blocks", out)
+	service, ok := gatedDocumentService(database, specRoots, origins,
+		// kept for one release: decisions-step
+		false,
+		"backfill-anchor-blocks", out)
 	if !ok {
 		return 1
 	}
@@ -500,6 +741,84 @@ func bucketlessProcesses(ctx context.Context, database *store.Store) ([]string, 
 		named = append(named, fmt.Sprintf("%s (%s, started %s)", process.ID, build, process.StartedAt.UTC().Format(time.RFC3339)))
 	}
 	return named, nil
+}
+
+// keywordVersionsRestoreUsage is what `envoy-dispatch keyword-versions-restore -h` prints.
+const keywordVersionsRestoreUsage = `usage: envoy-dispatch keyword-versions-restore
+The rollback of the keyword table's spec vectors (migration 20261202072449): it writes each issue version
+that the keyword fill's pass stored with its spec's vector once (marked 'version' in
+search_text_versions_spec) whole again, ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C'),
+and deletes its mark in the same statement, in batches of at most 200 rows and 2 MB of vectors, each one
+transaction that first waits, for 1 s at most, for a batch of the keyword fill or of its pass under way;
+then it deletes every 'row' mark. A mark of a table a reset has since emptied, whose token is not the
+keyword fill's cursor row's, it deletes and writes no row.
+Run it before a rollback to a build before that migration, and roll back only once it exits 0 with failed=0.
+It prints the line keyword-versions-restore: written=<n> failed=<n> stale=<n>, stale counting the marks of
+a table a reset emptied that it deleted and wrote no row for, with failed_rows= naming the first ten
+versions it could not write (whose spec version's vector is gone, or whose rebuilt whole vector's parts
+reach the 1,000,000-byte size guard): each keeps its narrowed vector and its mark, and the run exits 1.
+Where it refuses or stops, a second line says why, and the run exits 1.
+It refuses, with exit 1, while a live server process of this build serves and no process of an earlier
+build is in the fleet, since that process's pass would narrow each version again: start a process of the
+build you roll back to first, whose row holds that pass, or stop every process, then run it again.
+It opens and migrates the database DATABASE_URL names, and can be run again at any time.
+`
+
+// keywordVersionsRestore runs `envoy-dispatch keyword-versions-restore`, the rollback of the keyword
+// table's spec vectors (textversions.RestoreSpecVectors): it writes each issue version the pass
+// narrowed whole again and deletes every mark, so a build that reads no narrowed version reads each
+// one whole. It prints a line of the rows it wrote, the rows it could not write with the first of
+// them named, and the marks of a table a reset emptied it deleted and wrote no row for, and a
+// second line where it refused or stopped, and exits 1
+// when any is left, when the run stopped, or when it refused because a live process of this build
+// would narrow again (textversions.RestoreRefusedError), which it names. A write to out that fails
+// exits 1 too, since what it prints is the run's whole report.
+// It writes keyword versions alone, never a document, so it installs no block schema
+// (openMigratedWithoutBlockSchema).
+func keywordVersionsRestore(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
+	flags := flag.NewFlagSet("keyword-versions-restore", flag.ContinueOnError)
+	flags.SetOutput(out)
+	var usageErr error
+	flags.Usage = func() { _, usageErr = fmt.Fprint(out, keywordVersionsRestoreUsage) }
+	if err := flags.Parse(args); err != nil {
+		if usageErr != nil {
+			return 1
+		}
+		return 2
+	}
+	if flags.NArg() > 0 {
+		if _, err := fmt.Fprintf(out, "keyword-versions-restore: unexpected argument %q; it takes none\n", flags.Arg(0)); err != nil {
+			return 1
+		}
+		return 2
+	}
+	database, ok := openMigratedWithoutBlockSchema(ctx, "keyword-versions-restore", databaseURL, out)
+	if !ok {
+		return 1
+	}
+	defer database.Pool.Close()
+	restore, err := textversions.RestoreSpecVectors(ctx, database)
+	report := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=%d", restore.Written, restore.Failed, restore.Stale)
+	if len(restore.FailedRows) > 0 {
+		report += " failed_rows=" + strings.Join(restore.FailedRows, ",")
+	}
+	code := 0
+	var refused *textversions.RestoreRefusedError
+	switch {
+	case errors.As(err, &refused):
+		report += fmt.Sprintf("\nkeyword-versions-restore: refused: %v. Start a process of the build you roll back to, whose row holds "+
+			"their pass, or stop each of them, then run keyword-versions-restore again", err)
+		code = 1
+	case err != nil:
+		report += fmt.Sprintf("\nkeyword-versions-restore: stopped: %v", err)
+		code = 1
+	case restore.Failed > 0:
+		code = 1
+	}
+	if _, err := fmt.Fprintln(out, report); err != nil {
+		return 1
+	}
+	return code
 }
 
 // loadServerURL resolves the dashboard origin exactly as the server does, for a subcommand
