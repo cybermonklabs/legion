@@ -110,7 +110,7 @@
  *  OPTIONAL-value letter as much as a REQUIRED one, since Playwright leaves commander's
  *  `_combineFlagAndOptionalValue` at its default, true (:53651). Any other letter is a flag, and
  *  commander reads the rest of the token again as a token of its own, `-<rest>` (`activeGroup`,
- *  :55126), through every rule of its loop (:55086-55118), the separator and the long options
+ *  :55126), through every rule of its loop (:55086-55160), the separator and the long options
  *  included. So where no letter takes a value, a cluster ends in the token its rest spells:
  *  `-xg` takes the title after it as `-g` would, `-xj` takes the `1`, and `-xu` takes a path as
  *  its mode and leaves `--list` alone. In the same way `-x-output` is `-x --output` and takes the
