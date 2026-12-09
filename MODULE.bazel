@@ -66,3 +66,6 @@ bun_install(
     bun = "@bun//:bun",
     package_json = "//:package.json",
 )
+
+# Native tools bind the existing manifest's rows when a target needs them.
+ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")

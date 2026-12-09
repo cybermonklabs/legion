@@ -873,7 +873,7 @@ def invocation(arguments):
     if command == "test":
         argv.append("--nozip_undeclared_test_outputs")
     if inputs["GO_CPU_EXEC"]:
-        argv.extend([f"--run_under={options.workspace}/{inputs['GO_CPU_EXEC']} --bazel",
+        argv.extend([f"--run_under=//bazel/tools:with_tools {options.workspace}/{inputs['GO_CPU_EXEC']} --bazel",
                      f"--test_env=GO_CPU_DIR={options.go_cpu_dir}", "--test_env=GITHUB_JOB",
                      "--test_env=GITHUB_ACTION", f"--sandbox_writable_path={options.go_cpu_dir}"])
     if options.keep_going:

@@ -16,6 +16,7 @@ manifests, patches/ and .bun-version), so a change to any of them reaches it.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/tools:defs.bzl", "tool_attributes")
 
 _PINS = [
     "@bun//:bun",
@@ -55,7 +56,7 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, tools, checkout = False, git_index = False, store_in_copy = False, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -71,7 +72,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if not install:
             fail("%s: store_in_copy places the install's store, so it takes install = True" % name)
         options.append("--store-in-copy")
-    env = dict(env or {})
+    tools = tool_attributes(tools)
+    env = dict(env or {}) | tools.env
     if before:
         # Bazel expands Make variables in env: each $ of the script is written $$ for it.
         env["BUN_RUNNER_BEFORE"] = before.replace("$", "$$")
@@ -85,7 +87,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         srcs = ["//bazel/bun:runner.sh"],
         # A file a target names twice (a package glob and a shared list both holding it) is
         # named once: Bazel refuses a label given twice in one attribute.
-        data = {label: None for label in data + _PINS + (_INSTALL if install else [])}.keys(),
+        data = {label: None for label in data + _PINS + (_INSTALL if install else []) + tools.data}.keys(),
         args = [
             "$(rlocationpath @bun//:bun)",
             "$(rlocationpath @bun_deps//:package.json)" if install else "-",
@@ -112,6 +114,7 @@ def bun_test(
         store_in_copy = False,
         env = None,
         tags = None,
+        tools = [],
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -136,10 +139,11 @@ def bun_test(
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.
       tags: Bazel's tags.
+      tools: the tools of bazel/tools/defs.bzl the tests run.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, tools, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, **kwargs)
 
 def bun_script_test(
         name,
@@ -152,6 +156,7 @@ def bun_script_test(
         before = None,
         env = None,
         tags = None,
+        tools = [],
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -168,10 +173,11 @@ def bun_script_test(
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
       tags: Bazel's tags.
+      tools: the tools of bazel/tools/defs.bzl the step runs.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, tools, **kwargs)

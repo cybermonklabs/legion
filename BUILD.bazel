@@ -611,6 +611,7 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
         "//bazel/sh:all_files",
+        "//bazel/tools:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
         "//packages/claude-envoy:all_files",

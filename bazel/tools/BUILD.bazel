@@ -1,0 +1,33 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load(":defs.bzl", "go_sdk_tool")
+
+# The run-under command of every test (.bazelrc): the tools a target's env names, made absolute and
+# first on PATH (with-tools.sh, defs.bzl).
+sh_binary(
+    name = "with_tools",
+    srcs = ["with-tools.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# The go command, and gofmt beside it, of the Go SDK Bazel fetched for go.work's go line: the `go`
+# tool of defs.bzl, for a target that runs them by name.
+go_sdk_tool(
+    name = "go",
+    visibility = ["//visibility:public"],
+)
+
+# A file at the SDK root, projected through the native output-group mechanism. The go binding's
+# GOROOT directory variable resolves its containing directory in the target's runfiles.
+filegroup(
+    name = "go_root",
+    srcs = [":go"],
+    output_group = "root_file",
+    visibility = ["//visibility:public"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

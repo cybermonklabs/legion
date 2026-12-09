@@ -36,6 +36,7 @@ load(
     _go_test = "go_test",
 )
 load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/tools:defs.bzl", "tool_attributes")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -76,11 +77,13 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], **kwargs):
+def go_test(name, data = [], tools = [], env = {}, **kwargs):
     all_files()
+    held = tool_attributes(tools)
     _go_test(
         name = name,
-        data = data + [":all_files", "//:bazel_pins"],
+        data = data + [":all_files", "//:bazel_pins"] + held.data,
+        env = env | held.env if held.env else env,
         **kwargs
     )
 
@@ -129,10 +132,11 @@ def go_vet_darwin(name, data = [], tags = []):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, run in the checkout by the host go (step_test), so its
-    data are what that go reads: the module's tree, go_build_tags.py, //:go_work (the root go.work
-    and the module files it binds, which choose the toolchain and each module's version) and the
-    trees of the other modules this one imports through go.work.
+    off the module's own build constraints, run in the checkout (step_test) by the go of the Go SDK
+    the target holds, first on its PATH (bazel/tools/defs.bzl), so its data are what that go reads:
+    the module's tree, go_build_tags.py, //:go_work (the root go.work and the module files it
+    binds, which choose the toolchain and each module's version) and the trees of the other modules
+    this one imports through go.work.
 
     Args:
       name: the target's name.
@@ -163,4 +167,5 @@ def go_vet_darwin(name, data = [], tags = []):
             "no-sandbox",
             "requires-network",
         ],
+        tools = ["go"],
     )

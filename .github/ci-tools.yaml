@@ -139,8 +139,8 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 tools:
-  - # The row's key: what a call site names, and what every log line and refusal says.
-    name: crane
+  # The row's key: what a call site names, and what every log line and refusal says.
+  - name: crane
     # The version string, without the leading `v` its release tag carries.
     version: 0.22.1
     # The one 64-hex sha256 both paths check, written bare: no `sha256:` prefix, because this one

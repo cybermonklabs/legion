@@ -991,7 +991,7 @@ check "absent environment inputs use exactly the action's declared defaults" \
   "$(is "$defaults_status/$(cmp -s "$invocation_dir/default.argv" "$invocation_dir/argv" && echo true || echo false)/$(cat "$invocation_dir/stderr")" '0/true/')"
 run_invocation test "" "" ".github/scripts/go-cpu-exec.py" --go-cpu-dir "/cpu dir"
 check "CPU wrapper and its environment/sandbox arguments are separate argv elements, with run_under kept whole" \
-  "$(is "$invocation_out" '["test","--config=ci","--nozip_undeclared_test_outputs","--run_under=/checkout root/.github/scripts/go-cpu-exec.py --bazel","--test_env=GO_CPU_DIR=/cpu dir","--test_env=GITHUB_JOB","--test_env=GITHUB_ACTION","--sandbox_writable_path=/cpu dir","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+  "$(is "$invocation_out" '["test","--config=ci","--nozip_undeclared_test_outputs","--run_under=//bazel/tools:with_tools /checkout root/.github/scripts/go-cpu-exec.py --bazel","--test_env=GO_CPU_DIR=/cpu dir","--test_env=GITHUB_JOB","--test_env=GITHUB_ACTION","--sandbox_writable_path=/cpu dir","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
 run_invocation test "--host_jvm_args=-Xmx1g" "--config=race" "" \
   --output_base "/output base" --batch --keep_going \
   --execution_log_compact_file "/out dir/execution.log" --profile "/out dir/profile.json"
@@ -1366,7 +1366,7 @@ check "the stand-in sees the same complete test argv as the action's former asse
 run_action_step "$run" "$SUCCEEDED" 1 false success COMMAND=build STARTUP_FLAGS=--host_jvm_args=-Xmx1g \
   FLAGS=--config=race GO_CPU_EXEC=.github/scripts/go-cpu-exec.py
 printf '%s\0' --host_jvm_args=-Xmx1g build --config=ci --config=race \
-  "--run_under=$action_root/.github/scripts/go-cpu-exec.py --bazel" \
+  "--run_under=//bazel/tools:with_tools $action_root/.github/scripts/go-cpu-exec.py --bazel" \
   "--test_env=GO_CPU_DIR=$run/go-test-events/cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION \
   "--sandbox_writable_path=$run/go-test-events/cpu" \
   "--build_event_json_file=$run/bazel-test/daemon-go-legs-1/bep.json" \

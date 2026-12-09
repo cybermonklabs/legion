@@ -16,7 +16,7 @@ _BUN_ARCH = {
     "x86_64": "x64",
 }
 
-def _tool_row(text, name):
+def tool_row(text, name):
     """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
 
     The rows are flat `key: value` lines under `  - name: <name>`, which a line reader reads;
@@ -47,7 +47,7 @@ def _bun_toolchain_impl(rctx):
     if rctx.os.name != "linux" or not arch:
         fail("bun_toolchain: no Bun row of .github/ci-tools.yaml is for %s on %s" % (rctx.os.name, rctx.os.arch))
     name = "bun-linux-" + arch
-    row = _tool_row(rctx.read(rctx.attr.ci_tools), name)
+    row = tool_row(rctx.read(rctx.attr.ci_tools), name)
     if not row or not row.get("digest") or not row.get("npm_package") or not row.get("npm_member"):
         fail("bun_toolchain: .github/ci-tools.yaml has no row %s with a digest, an npm_package and an npm_member" % name)
     if row.get("version") != version:

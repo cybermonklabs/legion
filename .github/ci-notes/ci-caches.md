@@ -909,6 +909,26 @@ A job whose build needs an external repository the shared entry lacks downloads 
 `bazel-superseded` needs `bazel-units`, `bazel-repository` and `bazel`, and pipes the per-platform repository bases and per-job disk bases to `.github/scripts/cache-superseded.sh commit-batch bazel-`.
 For the shared keys (`bazel-repository-<os>-<arch>`), the trailing `-` separates architectures; for the disk keys (`bazel-disk-<os>-<arch>-[<job>]`), the brackets stop one job's id from starting another's (such as `envoy-go` and `envoy-go-race`).
 
+### Native tools at test runtime
+
+The shell, Go and Bun macros accept an explicit `tools` list through the shared `tool_attributes` in `bazel/tools/defs.bzl`.
+Their default list is empty: existing targets keep their runner's tools, install and environment unless they request a binding.
+The `go` binding is `//bazel/tools:go`, with the SDK selected by the existing `go_sdk.from_file(go_work = "//:go.work")` extension, not a second version or installer.
+Each `go_vet_darwin` target requests it and runs that SDK's `go` from its runfiles.
+The same binding sets `GOROOT` to the declared SDK root through the `go_root` output-group filegroup and the normalizer's directory handling.
+That target environment overrides a host `GOROOT` forwarded by `.bazelrc`; targets without the Go binding keep the existing forwarding.
+
+`.bazelrc` runs tests under `//bazel/tools:with_tools`.
+It resolves declared tool paths, prepends executable directories to `PATH` in their declared order, normalizes explicit file and directory variables, and execs the downstream command.
+When a CI step requests CPU recording, `bazel/bazel-select.sh invocation` composes that wrapper before the existing CPU wrapper, so CPU recording sees the normalized tools.
+The action consumes that shared argv without assembling another command.
+
+`MODULE.bazel` exposes the reusable `ci_tool` repository rule without instantiating additional tools.
+It reads the existing manifest through the single `tool_row` reader in `bazel/bun/repositories.bzl`.
+It checks Bazel's native repository cache before fetching and permits another declared source only on transport failure.
+A successfully transferred wrong digest refuses repository preparation rather than trying a mirror.
+This tool binding changes neither affected-target selection nor CI's test-result cache policy.
+
 ### Native evidence readers
 
 `tools/bazelci/bep.Read` and `ReadFile` return no usable stream on a parse or read error.
