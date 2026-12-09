@@ -1614,6 +1614,12 @@ var teardown = context.WithValue(context.Background(), teardownKey{}, true)
 // its bound (shared.dropping), with the drop's statement before the drop has sent one. The drop is
 // timed as a drop span of no test's, marked background since no test waits for it, which names
 // how many statements it sent.
+//
+// Diagnostic only (a branch that never merges): for a test's database, it first reads what the
+// database took in writes (testdb.ReadWrites), whether the recorder is set or unset, and attaches
+// the attributes only where the span records. The current set-and-unset scenarios compare that
+// read too, with none of their work omitted. This census classifies tests, not a timing cut: its
+// reads add work and are no saving. dropThenForce keeps its existing bounds and drop statements.
 func goDrop(database string, template bool) {
 	kind, what := "test", "isolated database"
 	if template {
@@ -1629,6 +1635,12 @@ func goDrop(database string, template bool) {
 	shared.drops.Go(func() {
 		span := testdbcost.Start(nil, "drop", "storetest.dropThenForce", testdbcost.String("database", kind),
 			testdbcost.Bool("background", true), testdbcost.DB(database))
+		if !template {
+			writes := testdb.ReadWrites(teardown, shared.admin, databaseURL(shared.server, database), database)
+			if span != nil {
+				span.Set(writes...)
+			}
+		}
 		failure, attempts := dropThenForce(database, statement, what, span)
 		span.Set(testdbcost.Int("attempts", attempts))
 		var failed error

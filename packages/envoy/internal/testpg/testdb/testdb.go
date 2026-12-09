@@ -51,8 +51,9 @@ import (
 // cleanup's drop ends where DropContext's context ends.
 //
 // It times the create and the drop as testdbcost spans of t's (packages/envoy/testdbcost): the
-// create from before its connection until the turn of JIT off, and the drop in the cleanup. Neither
-// span sends a statement.
+// create from before its connection until the turn of JIT off, and the drop in the cleanup. The
+// create span sends no statement; the diagnostic drop reads the database's writes in both recorder
+// modes and attaches the attributes only where its span records (ReadWrites).
 func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	return databaseOn(t, nil, adminURL, template, prefix, set...)
@@ -97,6 +98,10 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 			conn, err := acquireAdmin(t, pool, adminURL, server.Host, name)
 			if err == nil {
 				defer conn.release()
+				writes := ReadWrites(context.Background(), conn.Conn, DatabaseURL(*server, name), name)
+				if drop != nil {
+					drop.Set(writes...)
+				}
 				if err = Drop(ctx, conn.Conn, name, drop); err != nil {
 					err = fmt.Errorf("drop the test database on %s: %w", server.Host, err)
 				}
@@ -554,6 +559,81 @@ func adminExec(conn *pgx.Conn, host, statement string) error {
 		return fmt.Errorf("%s on %s: %w", statement, host, err)
 	}
 	return nil
+}
+
+// Querier is the admin handle ReadWrites reads on: a *pgx.Conn or a pgx pool.
+type Querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// writesPoll and writesWait are how often, and for how long at most, ReadWrites polls for the
+// database's backends to end before it reads what they wrote; writesBound bounds the whole read,
+// its connect to the database included.
+const (
+	writesPoll  = 10 * time.Millisecond
+	writesWait  = 2 * time.Second
+	writesBound = 10 * time.Second
+)
+
+// ReadWrites reads what name, a test's database, took in writes, as attributes of its drop span,
+// before the drop: DatabaseOn's and storetest's (goDrop). admin is a connection to another database
+// of the server, and databaseURL names name itself.
+//
+//   - backends_left: the backends still attached once it has polled pg_stat_activity every
+//     writesPoll for writesWait at most, 0 normally. A backend writes its statistics before it
+//     leaves pg_stat_activity, so once none is left the counters below hold every write.
+//   - tuples_inserted, tuples_updated, tuples_deleted: pg_stat_database's counters, read on admin.
+//     A new database's start at zero. A row written into a catalog counts, so a table the test
+//     creates reads as inserts.
+//   - sequence_blocks: the blocks of the database's sequences read or hit, read on a connection of
+//     its own to databaseURL, closed before it returns. A nextval moves a sequence in place, which
+//     no tuple counter counts, but it touches the sequence's block.
+//
+// A read that fails records writes = "not read: <why>" beside what it read before, and the caller
+// drops the database as it would have.
+//
+// Diagnostic only (a branch that never merges): callers read in both recorder modes and attach
+// the attributes only where a span records. The current set-and-unset scenarios compare these
+// statements too, with none omitted. This census classifies tests, not a timing cut: its reads
+// add work and are no saving.
+func ReadWrites(ctx context.Context, admin Querier, databaseURL, name string) []testdbcost.Attr {
+	ctx, cancel := context.WithTimeout(ctx, writesBound)
+	defer cancel()
+	var left int64
+	for waited := time.Now(); ; time.Sleep(writesPoll) {
+		if err := admin.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = $1", name).Scan(&left); err != nil {
+			return []testdbcost.Attr{notRead("count the backends", err)}
+		}
+		if left == 0 || time.Since(waited) >= writesWait {
+			break
+		}
+	}
+	attrs := []testdbcost.Attr{testdbcost.Int64("backends_left", left)}
+	var inserted, updated, deleted int64
+	if err := admin.QueryRow(ctx, "select tup_inserted, tup_updated, tup_deleted from pg_stat_database where datname = $1",
+		name).Scan(&inserted, &updated, &deleted); err != nil {
+		return append(attrs, notRead("read pg_stat_database", err))
+	}
+	attrs = append(attrs, testdbcost.Int64("tuples_inserted", inserted), testdbcost.Int64("tuples_updated", updated),
+		testdbcost.Int64("tuples_deleted", deleted))
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return append(attrs, notRead("connect to the database", err))
+	}
+	var blocks int64
+	err = conn.QueryRow(ctx, "select coalesce(sum(blks_hit + blks_read), 0)::bigint from pg_statio_all_sequences").Scan(&blocks)
+	if closed := conn.Close(ctx); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return append(attrs, notRead("read pg_statio_all_sequences", err))
+	}
+	return append(attrs, testdbcost.Int64("sequence_blocks", blocks))
+}
+
+// notRead is the attribute a failed ReadWrites records: what it was doing and the error.
+func notRead(step string, err error) testdbcost.Attr {
+	return testdbcost.String("writes", "not read: "+step+": "+err.Error())
 }
 
 // readingBound bounds a reading of a server's counters, connect included (ServerReading).

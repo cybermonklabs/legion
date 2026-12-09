@@ -46,6 +46,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/envoy/testpool"
@@ -111,7 +112,8 @@ func PlainDatabase(t testing.TB, prefix string) string {
 //
 // It times the create as a testdbcost span of t's (packages/envoy/testdbcost), from before its
 // admin connection until the turn of JIT off, and the drop it answers as another
-// (dropDatabase). Neither span sends a statement.
+// (dropDatabase). The create span sends no statement; the diagnostic drop reads the database's
+// writes in both recorder modes (readWrites).
 func create(t testing.TB, dsn, prefix string) (string, func(context.Context) error, error) {
 	admin, err := DatabaseURL(dsn, "postgres")
 	if err != nil {
@@ -223,7 +225,13 @@ func DropTemplate(ctx context.Context, admin Execer, name, key string) error {
 // dropDatabase is Drop timed as a drop span of t's (nil for a drop no test owns) for the helper
 // key names, with attrs (database=test or template, background=true for a drop no test waits
 // for), the database's name and how many forced drops it sent (attempts): from before its first
-// forced drop until its last attempt ended, whatever it answered. The span sends no statement.
+// forced drop until its last attempt ended, whatever it answered.
+//
+// Diagnostic only (a branch that never merges): for a test's database (database=test), it first
+// reads what the database took in writes (readWrites), whether the recorder is set or unset, and
+// attaches the attributes only where the span records. The current set-and-unset scenarios
+// compare that read along with every other statement; none is exempt. This census classifies
+// tests, not a timing cut: its reads add work and are no saving.
 func dropDatabase(ctx context.Context, t testing.TB, admin Execer, name, key string, attrs ...testdbcost.Attr) (err error) {
 	var (
 		attempt  int
@@ -233,6 +241,12 @@ func dropDatabase(ctx context.Context, t testing.TB, admin Execer, name, key str
 	)
 	span := testdbcost.Start(t, "drop", key, attrs...)
 	span.Set(testdbcost.DB(name))
+	if usedByATest(attrs) {
+		writes := readWrites(ctx, admin, name)
+		if span != nil {
+			span.Set(writes...)
+		}
+	}
 	defer func() {
 		span.Set(testdbcost.Int("attempts", attempt))
 		span.End(err)
@@ -301,6 +315,93 @@ func holdingBackends(ctx context.Context, admin Execer, name string) string {
 		return ""
 	}
 	return backends
+}
+
+// usedByATest is whether attrs name a test's database (database=test), whose writes a drop reads,
+// rather than a template (database=template), which no test writes into and which refuses
+// connections once made.
+func usedByATest(attrs []testdbcost.Attr) bool {
+	for _, attr := range attrs {
+		if attr.Key == "database" {
+			return attr.Value == "test"
+		}
+	}
+	return false
+}
+
+// writesPoll and writesWait are how often, and for how long at most, readWrites polls for the
+// database's backends to end before it reads what they wrote; writesBound bounds the whole read,
+// its connect to the database included.
+const (
+	writesPoll  = 10 * time.Millisecond
+	writesWait  = 2 * time.Second
+	writesBound = 10 * time.Second
+)
+
+// readWrites reads what the database name took in writes, as attributes of its drop span, before
+// the drop (dropDatabase; diagnostic only):
+//
+//   - backends_left: the backends still attached once it has polled pg_stat_activity every
+//     writesPoll for writesWait at most, 0 normally. A backend writes its statistics before it
+//     leaves pg_stat_activity, so once none is left the counters below hold every write.
+//   - tuples_inserted, tuples_updated, tuples_deleted: pg_stat_database's counters, read on admin.
+//     A new database's start at zero. A row written into a catalog counts, so a table the test
+//     creates reads as inserts.
+//   - sequence_blocks: the blocks of the database's sequences read or hit, read on a connection of
+//     its own to the database, closed before the drop. A nextval moves a sequence in place, which
+//     no tuple counter counts, but it touches the sequence's block.
+//
+// A read that fails records writes = "not read: <why>" beside what it read before, and the drop
+// goes on as it would have. admin is a *pgx.Conn or a pgx pool, whose connection settings name the
+// server the database is on; any other admin is not read.
+func readWrites(ctx context.Context, admin Execer, name string) []testdbcost.Attr {
+	var config *pgx.ConnConfig
+	switch admin := admin.(type) {
+	case *pgx.Conn:
+		config = admin.Config()
+	case *pgxpool.Pool:
+		config = admin.Config().ConnConfig
+	default:
+		return []testdbcost.Attr{notRead("name the server", fmt.Errorf("an admin of type %T names no connection settings", admin))}
+	}
+	config.Database = name
+	ctx, cancel := context.WithTimeout(ctx, writesBound)
+	defer cancel()
+	var left int64
+	for waited := time.Now(); ; time.Sleep(writesPoll) {
+		if err := admin.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = $1", name).Scan(&left); err != nil {
+			return []testdbcost.Attr{notRead("count the backends", err)}
+		}
+		if left == 0 || time.Since(waited) >= writesWait {
+			break
+		}
+	}
+	attrs := []testdbcost.Attr{testdbcost.Int64("backends_left", left)}
+	var inserted, updated, deleted int64
+	if err := admin.QueryRow(ctx, "select tup_inserted, tup_updated, tup_deleted from pg_stat_database where datname = $1",
+		name).Scan(&inserted, &updated, &deleted); err != nil {
+		return append(attrs, notRead("read pg_stat_database", err))
+	}
+	attrs = append(attrs, testdbcost.Int64("tuples_inserted", inserted), testdbcost.Int64("tuples_updated", updated),
+		testdbcost.Int64("tuples_deleted", deleted))
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return append(attrs, notRead("connect to the database", err))
+	}
+	var blocks int64
+	err = conn.QueryRow(ctx, "select coalesce(sum(blks_hit + blks_read), 0)::bigint from pg_statio_all_sequences").Scan(&blocks)
+	if closed := conn.Close(ctx); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return append(attrs, notRead("read pg_statio_all_sequences", err))
+	}
+	return append(attrs, testdbcost.Int64("sequence_blocks", blocks))
+}
+
+// notRead is the attribute a failed readWrites records: what it was doing and the error.
+func notRead(step string, err error) testdbcost.Attr {
+	return testdbcost.String("writes", "not read: "+step+": "+err.Error())
 }
 
 // dropDeadlineError keeps the PostgreSQL error that explains why the drop was retried, and names
