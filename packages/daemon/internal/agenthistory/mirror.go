@@ -58,7 +58,7 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 		return Entry{}, "its session id is not one the registry can key"
 	}
 	if !agentTokenOfRole(row.Token, row.Project, row.Issue, row.Role) {
-		return Entry{}, fmt.Sprintf("its token %s is not the one its project, issue and role build", row.Token)
+		return Entry{}, fmt.Sprintf("its token %s names no agent of role %s on project %s and issue %s", row.Token, row.Role, row.Project, row.Issue)
 	}
 	if row.Harness != runtime.BackendOmp && row.Harness != runtime.BackendClaude {
 		return Entry{}, fmt.Sprintf("its harness %q is neither omp nor claude", row.Harness)

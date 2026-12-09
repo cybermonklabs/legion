@@ -79,6 +79,17 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(again, legacy) {
 		t.Fatalf("rewritten old payload decoded as %+v, error %v; want %+v", again, err, legacy)
 	}
+	t.Run("claim of another issue", func(t *testing.T) {
+		other := want
+		other.Claim = "legion-legion-legion-209-implementer-2"
+		row, err := NewOutboxRow("LEGION-208", other, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+		if err == nil || !strings.Contains(err.Error(), string(other.Claim)) {
+			t.Errorf("NewOutboxRow error = %v; want a refusal naming %s", err, other.Claim)
+		}
+		if !reflect.DeepEqual(row, OutboxRow{}) {
+			t.Errorf("NewOutboxRow returned %+v; want no row for another issue's claim", row)
+		}
+	})
 }
 
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {

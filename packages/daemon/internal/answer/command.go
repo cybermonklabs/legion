@@ -174,6 +174,7 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // included, on any provider, listed model or model override. It refuses a listed model or model
 // override whose mapping has a key that is not a string. A present, non-null modelOverrides must
 // also be an object with string keys.
+// A present, non-null headers value must also be an object with string keys at each level.
 func (e *Engine) routes() ([]byte, error) {
 	raw, err := os.ReadFile(e.answers.RoutesFile)
 	if err != nil {
@@ -198,7 +199,9 @@ func (e *Engine) routes() ([]byte, error) {
 		original, _ := route["apiKey"].(string)
 		route["baseUrl"] = endpoint.BaseURL
 		route["apiKey"] = command
-		rekey(route["headers"], original, command)
+		if err := rekey(route["headers"], original, command); err != nil {
+			return nil, fmt.Errorf("answer: answers.routes_file %s: provider %s: %w", e.answers.RoutesFile, provider, err)
+		}
 		if err := currentToolDeclarations(route); err != nil {
 			return nil, fmt.Errorf("answer: answers.routes_file %s: provider %s: %w", e.answers.RoutesFile, provider, err)
 		}
@@ -293,6 +296,7 @@ func (e *Engine) keyCommand(credential config.AnswerCredential) (string, error) 
 // It applies the current-tool declaration policy (routes).
 // It refuses a model mapping with a key that is not a string.
 // It refuses present compat values that are not objects with string keys, null included.
+// It refuses present, non-null headers that are not objects with string keys.
 // It leaves values that are not mappings unchanged.
 func (e *Engine) bound(model any, original, command string) error {
 	if _, ok := model.(map[any]any); ok {
@@ -304,7 +308,9 @@ func (e *Engine) bound(model any, original, command string) error {
 	}
 	fields["maxTokens"] = e.answers.Bounds.OutputTokens
 	delete(fields, "omitMaxOutputTokens")
-	rekey(fields["headers"], original, command)
+	if err := rekey(fields["headers"], original, command); err != nil {
+		return err
+	}
 	return currentToolDeclarations(fields)
 }
 
@@ -318,7 +324,7 @@ func currentToolDeclarations(fields map[string]any) error {
 	}
 	values, ok := compat.(map[string]any)
 	if !ok {
-		return errors.New("compat is not an object")
+		return errors.New("compat is not an object with string keys")
 	}
 	values["supportsMidConversationToolChanges"] = false
 	return nil
@@ -326,16 +332,21 @@ func currentToolDeclarations(fields map[string]any) error {
 
 // rekey hands command to each header of headers whose value is original, the routes file's own
 // apiKey for the provider.
-func rekey(headers any, original, command string) {
+// It refuses present, non-null headers that are not objects with string keys.
+func rekey(headers any, original, command string) error {
 	fields, ok := headers.(map[string]any)
-	if !ok || original == "" {
-		return
+	if headers != nil && !ok {
+		return errors.New("headers is not an object with string keys")
+	}
+	if original == "" {
+		return nil
 	}
 	for name, value := range fields {
 		if value == original {
 			fields[name] = command
 		}
 	}
+	return nil
 }
 
 // listOf is value as a YAML sequence's items, none for anything else.

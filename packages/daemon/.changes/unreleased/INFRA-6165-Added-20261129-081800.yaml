@@ -10,6 +10,7 @@ body: |-
   The engine refuses a routes file whose `compat` on a provider, a listed model or a model override is present and is not an object with string keys, `null` included.
   It also refuses a listed model or model override whose mapping has a key that is not a string.
   A present, non-null `modelOverrides` must be an object with string keys.
+  A present, non-null `headers` value on a provider, listed model or model override must also be an object with string keys.
   Each refusal names the file, the provider and the model (when applicable).
   Requests declare only currently offered tools, not inactive declarations restored from the session, including on otherwise-unlisted built-ins and unpriced fallbacks; the engine still refuses unpriced model calls.
   The narrow override leaves thinking-binding controls unchanged.

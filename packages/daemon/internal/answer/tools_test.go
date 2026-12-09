@@ -385,9 +385,10 @@ func TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools(t *testing.T) {
 	}
 }
 
-// TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject checks New refuses a present non-object
-// compat at each route level. It also checks model and modelOverrides mappings with keys that are
-// not strings. The error names the file, provider and model (when applicable).
+// TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject checks New refuses a present compat that
+// is not an object with string keys at each route level. It also checks model, modelOverrides and
+// headers mappings with keys that are not strings.
+// The error names the file, provider and model (when applicable).
 // No model request is sent.
 // Valid compat maps are covered by TestAnswerRouteVariantsDeclareOnlyCurrentTools.
 func TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject(t *testing.T) {
@@ -405,6 +406,8 @@ func TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject(t *testing.T) {
 		{name: "listed model non-string key", add: "    models:\n      - id: " + listed + "\n        1: x\n", model: listed, problem: "mapping has a key that is not a string"},
 		{name: "model override non-string key", add: "    modelOverrides:\n      " + api.model + ":\n        1: x\n", model: api.model, problem: "mapping has a key that is not a string"},
 		{name: "modelOverrides non-string key", add: "    modelOverrides:\n      1: x\n", problem: "modelOverrides is not an object with string keys"},
+		{name: "provider headers non-string key", add: "    headers:\n      1: x\n      x-api-key: agents-own-key\n", problem: "headers is not an object with string keys"},
+		{name: "listed model headers non-string key", add: "    models:\n      - id: " + listed + "\n        headers:\n          1: x\n          x-api-key: agents-own-key\n", model: listed, problem: "headers is not an object with string keys"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFile(t, r.answers.RoutesFile, builtInRoutes(api, r.stand.baseURL())+tc.add)
@@ -415,7 +418,7 @@ func TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject(t *testing.T) {
 			}
 			problem := tc.problem
 			if problem == "" {
-				problem = "compat is not an object"
+				problem = "compat is not an object with string keys"
 			}
 			want := []string{r.answers.RoutesFile, "provider " + api.provider, problem}
 			if tc.model != "" {
