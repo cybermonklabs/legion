@@ -175,8 +175,9 @@ require (
 // their features.
 //
 // This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
-// for GO-2026-6278), so this module requires it too. A later gorilla version causes ygo's closing
-// handshake to end on a reset (see the fork's RELEASE_NOTES.md).
+// for GO-2026-6278), so the replacement below holds it even though require selects a later version.
+// A later gorilla version causes ygo's closing handshake to end on a reset (see the fork's
+// RELEASE_NOTES.md).
 //
 // Runtime constraints relied on by Dispatch:
 // - A commit never waits on a room's persistence worker while that worker runs; an update that
@@ -189,6 +190,7 @@ require (
 //   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
 //   write fails while input is still accepted, ygo stops writing and keeps reading for at most
 //   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
+//
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
