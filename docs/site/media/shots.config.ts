@@ -4,7 +4,7 @@
 // `<section>/shots.config.ts` (the Legion section's: `legion/shots.config.ts`).
 import type { Locator, Page } from "@playwright/test";
 
-import { type DispatchWorkspace, expect, seedDispatchWorkspace } from "./harness";
+import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
 import type { ShotSet } from "./shot-runner";
 
 async function inboxPaneReady(page: Page): Promise<void> {
@@ -16,14 +16,16 @@ async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
 }
 
-/** The Inbox drawer, open over the project's issues: the Inbox that keeps each question's card in
- *  its own row at every width, under the same priority bands. */
+const inboxDrawer = (page: Page) => page.getByRole("dialog", { name: "Inbox" });
+
+/** The Inbox drawer, open over the project's issues, under the Inbox page's priority bands. Each
+ *  row opens as its question's card at a press, one row at a time; every other row stays a short
+ *  row. */
 async function inboxDrawerReady(page: Page): Promise<Locator> {
   await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press("i");
-  const drawer = page.getByRole("dialog", { name: "Inbox" });
-  await expect(drawer.getByRole("article", { name: "Urgency: Blocking" })).toBeVisible();
+  const drawer = inboxDrawer(page);
   await expect(drawer.getByRole("button", { name: /^P1 \(1\)/ })).toBeVisible();
   return drawer;
 }
@@ -46,6 +48,13 @@ async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
   ).toBeVisible();
 }
 
+/** The issue sidebar's Review group, drawn with what it holds: it says "Loading…" until what
+ *  stands above it has settled (`IssueSidebarGroups.tsx`'s `useSettledAboveIt`). */
+async function reviewGroupSettled(page: Page): Promise<void> {
+  await expect(page.locator('[data-issue-sidebar] [data-testid="issue-review"]')).toBeVisible();
+  await expect(page.locator("[data-issue-sidebar] [data-approval-loading]")).toHaveCount(0);
+}
+
 const spec = (seeded: DispatchWorkspace) => `/issues/${seeded.issues.workflow}/spec`;
 
 const dispatch: ShotSet<DispatchWorkspace> = {
@@ -54,37 +63,72 @@ const dispatch: ShotSet<DispatchWorkspace> = {
   shots: [
     {
       id: "inbox",
-      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.",
+      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and on the right the selected question's card, holding the spec the question was written in, open at the question's section.",
       route: "/",
       viewport: "desktop",
       theme: "light",
       ready: inboxPaneReady,
-      steps: async (page) => {
+      steps: async (page, seeded) => {
         // The age is the one part of a short row that is neither the owner link nor a control,
         // so the click reaches the row itself (`e2e/inbox-pane.ts`'s `selectRow`).
-        await signInRow(page).locator("time").first().click();
-        await expect(signInRow(page)).toHaveAttribute("data-inbox-selected", "true");
-        const pane = page.getByTestId("inbox-pane");
-        await expect(pane).toContainText("Local testing workflow");
+        const row = signInRow(page);
+        await row.locator("time").first().click();
+        await expect(row).toHaveAttribute("data-inbox-selected", "true");
+        await expect(row).toBeInViewport();
+        const askId = await row.getAttribute("data-inbox-row");
+        const { listIssueAsks } = await dispatchApi();
+        const asks = await listIssueAsks(seeded.issues.workflow);
+        const blockId = asks.find((ask) => ask.id === askId)?.block_id;
+        if (!blockId) {
+          throw new Error(`the sign-in row ${askId} names no block of ${seeded.issues.workflow}`);
+        }
+        // The question's card stands around the live document its block is in, and that block
+        // draws no card of its own (`ReadingPane.tsx`'s `DecisionBody`). The card with no
+        // document in it is the fall-back this shot is not of.
+        const card = page.getByTestId("inbox-pane").locator(`[data-ask-card="${askId}"]`);
+        await expect(card.locator("[data-ask-question]")).toContainText("Which sign-in path?");
+        const source = card.getByRole("article", { exact: true, name: "Document" });
+        await expect(source).toHaveAttribute("data-document-drawn", "true");
         await expect(
-          pane.locator("[data-dispatch-ask-block] article[data-testid^=ask-]")
+          source.getByRole("heading", { level: 1, name: "Local testing workflow" })
         ).toBeVisible();
+        const block = source.locator(`[data-dispatch-ask-block="${blockId}"]`);
+        await expect(block).toContainText("Which sign-in path?");
+        await expect(block).toBeInViewport();
       },
     },
     {
       id: "ask-card",
-      alt: "An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.",
+      alt: "An ask card in the Inbox drawer, its row opened: the question, its two options and Other, the answer field, and Answer.",
       route: "/projects/CORE/issues",
       viewport: "desktop",
-      // The drawer keeps each question's card in its own row at every width; the Inbox page draws
-      // a question's card in its reading column or view instead. This shot is of the drawer's.
+      // The drawer opens one row at a time as its question's card, and the other rows stay short
+      // rows; the Inbox page draws a question's card in its reading column or view instead. This
+      // shot is of the drawer's open row.
       size: { height: 900, width: 1024 },
       theme: "light",
       ready: async (page) => {
         const drawer = await inboxDrawerReady(page);
-        await expect(signInRow(drawer).locator("[data-ask-answer]")).toBeVisible();
+        await expect(signInRow(drawer)).toBeVisible();
       },
-      element: (page) => signInRow(page.getByRole("dialog", { name: "Inbox" })),
+      steps: async (page) => {
+        const drawer = inboxDrawer(page);
+        const askId = await signInRow(drawer).getAttribute("data-inbox-row");
+        const row = drawer.locator(`[data-inbox-row="${askId}"]`);
+        const card = row.locator(`article[data-ask-card="${askId}"]`);
+        // A press on the row's own age opens it, and a press on a row already open closes it
+        // (`e2e/inbox-drawer.ts`'s `openDrawerRow`).
+        if (!(await card.isVisible())) await row.locator("time").first().click();
+        // The spec's block asks it at urgency high (`e2e/workspace.ts`'s `workflowSpec`).
+        await expect(card).toHaveAccessibleName("Urgency: High");
+        await expect(card.locator("[data-ask-question]")).toContainText("Which sign-in path?");
+        for (const option of [/^Cookie/, /^Header/, /^Other$/]) {
+          await expect(card.getByRole("radio", { name: option })).toBeVisible();
+        }
+        await expect(card.getByRole("textbox", { exact: true, name: "Your answer" })).toBeVisible();
+        await expect(card.getByRole("button", { exact: true, name: "Answer" })).toBeVisible();
+      },
+      element: (page) => signInRow(inboxDrawer(page)),
     },
     {
       id: "issue-spec",
@@ -92,7 +136,10 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       route: spec,
       viewport: "desktop",
       theme: "light",
-      ready: specReady,
+      ready: async (page, seeded) => {
+        await specReady(page, seeded);
+        await reviewGroupSettled(page);
+      },
     },
     {
       id: "margin-thread",
@@ -199,7 +246,10 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       route: (seeded) => `/issues/${seeded.issues.workflow}/spec`,
       viewport: "desktop",
       theme: "light",
-      ready: specReady,
+      ready: async (page, seeded) => {
+        await specReady(page, seeded);
+        await reviewGroupSettled(page);
+      },
       steps: async (page) => {
         await page.locator("body").focus();
         await page.keyboard.press("Control+k");
