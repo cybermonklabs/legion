@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -180,7 +182,7 @@ func TestTreeConversationParentPrecedence(t *testing.T) {
 	})
 }
 
-// The batched classifier must retain CurrentOut/CurrentValue semantics, including malformed
+// The batched classifier retains standing relations and latest values, including malformed
 // tuple-writer errors. SQL seeds corrupt writers and fact combinations the write routes refuse.
 func TestTreeAskVoicesMatchCurrentFacts(t *testing.T) {
 	t.Parallel()
@@ -204,6 +206,9 @@ func TestTreeAskVoicesMatchCurrentFacts(t *testing.T) {
 	note := resolution(model.AskResolutionDeclined, "user", "  Keep it.\n")
 	state("person-answer", graphstore.TupleAnsweredBy, graphstore.KindSession, "agent", true)
 	state("person-answer", graphstore.TupleAnsweredBy, graphstore.KindPerson, "alice", true)
+	state("resolved-person-answer", graphstore.TupleAnswerState, graphstore.KindValue, asks.StateResolved, true)
+	state("resolved-person-answer", graphstore.TupleAnsweredBy, graphstore.KindPerson, "alice", true)
+	state("resolved-person-answer", graphstore.TupleResolution, graphstore.KindValue, resolution(model.AskResolutionDeclined, "session", ""), true)
 	state("retracted-answer", graphstore.TupleAnsweredBy, graphstore.KindPerson, "alice", true)
 	state("retracted-answer", graphstore.TupleAnsweredBy, graphstore.KindPerson, "alice", false)
 	state("value-answer", graphstore.TupleAnsweredBy, graphstore.KindValue, "alice", true)
@@ -215,7 +220,6 @@ func TestTreeAskVoicesMatchCurrentFacts(t *testing.T) {
 	state("retracted-note", graphstore.TupleResolution, graphstore.KindValue, note, false)
 	state("replaced-note", graphstore.TupleResolution, graphstore.KindValue, note, true)
 	state("replaced-note", graphstore.TupleResolution, graphstore.KindValue, "{}", true)
-	state("bad-resolution", graphstore.TupleResolution, graphstore.KindValue, "not JSON", true)
 	corrupt := func(id string) {
 		t.Helper()
 		seedExec(t, database, "malformed tuple writer "+id, `
@@ -225,7 +229,7 @@ func TestTreeAskVoicesMatchCurrentFacts(t *testing.T) {
 	corrupt("person-question")
 	corrupt("person-comment")
 	var comments []model.Comment
-	var asks []treeAsk
+	var questions []treeAsk
 	var want []model.Comment
 	for _, test := range []struct {
 		id                         string
@@ -236,6 +240,7 @@ func TestTreeAskVoicesMatchCurrentFacts(t *testing.T) {
 		{"person-comment", false, true, true},
 		{"open", false, false, false},
 		{"person-answer", false, false, true},
+		{"resolved-person-answer", false, false, true},
 		{"retracted-answer", false, false, false},
 		{"value-answer", false, false, false},
 		{"person-note", false, false, true},
@@ -244,7 +249,6 @@ func TestTreeAskVoicesMatchCurrentFacts(t *testing.T) {
 		{"other-resolution", false, false, false},
 		{"retracted-note", false, false, false},
 		{"replaced-note", false, false, false},
-		{"bad-resolution", false, false, false},
 	} {
 		id := test.id
 		author, poster := model.Actor{Kind: "session", ID: "agent"}, model.Actor{Kind: "session", ID: "agent"}
@@ -255,25 +259,35 @@ func TestTreeAskVoicesMatchCurrentFacts(t *testing.T) {
 			poster.Kind = "user"
 		}
 		comment := model.Comment{ID: "comment-" + id, AskID: &id, Author: poster}
-		comments, asks = append(comments, comment), append(asks, treeAsk{id: id, author: author})
+		comments, questions = append(comments, comment), append(questions, treeAsk{id: id, author: author})
 		if test.voiced {
 			want = append(want, comment)
 		}
 	}
-	got, err := b.conversationComments(comments, asks)
+	got, err := b.conversationComments(comments, questions)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("current ask voices: got %v, want %v: %v", got, want, err)
 	}
+	t.Run("malformed-resolution-is-refused", func(t *testing.T) {
+		state("bad-resolution", graphstore.TupleResolution, graphstore.KindValue, "not JSON", true)
+		id := "bad-resolution"
+		_, err := b.conversationComments(
+			[]model.Comment{{ID: "comment-" + id, AskID: &id, Author: model.Actor{Kind: "session", ID: "agent"}}},
+			[]treeAsk{{id: id, author: model.Actor{Kind: "session", ID: "agent"}}})
+		if !errors.Is(err, asks.ErrNodeAnswerUnreadable) {
+			t.Fatalf("malformed resolution must fail with ErrNodeAnswerUnreadable: %v", err)
+		}
+	})
 	// Validate all relation writers even when one asserted far end already names a person.
 	corrupt("person-answer")
 	_, singleErr := graphstore.CurrentOut(b.ctx, database.Pool, graphstore.KindAsk, "person-answer", []string{graphstore.TupleAnsweredBy})
 	if singleErr == nil {
 		t.Fatal("the individual reader accepted a malformed tuple writer")
 	}
-	_, err = b.conversationComments(comments, asks)
-	wantError := fmt.Sprintf("read who answered ask person-answer of %s: %v", b.key, singleErr)
-	if err == nil || err.Error() != wantError {
-		t.Fatalf("batched tuple error: got %v, want %s", err, wantError)
+	_, err = b.conversationComments(comments, questions)
+	var writerError *json.UnmarshalTypeError
+	if !errors.As(err, &writerError) {
+		t.Fatalf("batched tuple reader must reject a malformed writer: %v", err)
 	}
 }
 
@@ -695,17 +709,6 @@ func treeHandTuple(kind string, from, to refs.Target) model.IssueTreeTuple {
 	return model.IssueTreeTuple{Kind: kind, From: model.IssueTreeEnd{Kind: from.Kind, ID: from.ID}, To: model.IssueTreeEnd{Kind: to.Kind, ID: to.ID}}
 }
 
-// treeWorkResponse adds work evidence to the real response recorder. It can fail a work budget
-// immediately, before a faulty speculative planner allocates an exponential state graph.
-type treeWorkResponse struct {
-	*httptest.ResponseRecorder
-	observe func(int, int)
-}
-
-func (w *treeWorkResponse) treePlannerWork(states, pending int) {
-	w.observe(states, pending)
-}
-
 // treeHandPage answers alice the page of walk cursor names, nil for the first, as GET
 // /api/v1/issues/{key}/tree answers it under the node bound maxNodes.
 func treeHandPage(t *testing.T, walk *issueTreeWalk, cursor *string, maxNodes int, observe ...func(int, int)) *httptest.ResponseRecorder {
@@ -720,11 +723,12 @@ func treeHandPage(t *testing.T, walk *issueTreeWalk, cursor *string, maxNodes in
 	}
 	answer := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+walk.key+"/tree", nil)
-	if len(observe) == 0 {
-		(&server{}).writeIssueTreePage(answer, request, walk, asked, maxNodes)
-	} else {
-		(&server{}).writeIssueTreePage(&treeWorkResponse{ResponseRecorder: answer, observe: observe[0]}, request, walk, asked, maxNodes)
+	served := &server{}
+	planner := newTreePagePlanner(served, request.Context(), wantsDisplayTrees(request), walk, asked, maxNodes)
+	if len(observe) != 0 {
+		planner.onVisit = func() { observe[0](planner.states, planner.pending) }
 	}
+	served.writeIssueTreePage(answer, request, planner)
 	return answer
 }
 
@@ -1470,7 +1474,7 @@ func testTreeBatchedTailDisplayReads(t *testing.T) {
 	request.Header.Set("Dispatch-Trees", "1")
 	counter.take()
 	answer := httptest.NewRecorder()
-	served.writeIssueTreePage(answer, request, walk, treeQuery{reader: treeReaderDigest(model.Actor{Kind: "user", ID: "alice"})}, 2)
+	served.writeIssueTreePage(answer, request, newTreePagePlanner(served, request.Context(), wantsDisplayTrees(request), walk, treeQuery{reader: treeReaderDigest(model.Actor{Kind: "user", ID: "alice"})}, 2))
 	page := apitest.TreeJSON(t, apitest.TreeAnswer{Status: answer.Code, Body: answer.Body.Bytes()})
 	if len(page.Nodes) != 1 || len(page.Nodes[0].TextTree) == 0 || page.Remaining == nil || *page.Remaining != 2*count {
 		t.Fatalf("short page with complete requested trees and exact tail count: %v remaining %v", treeHandIDs(page), page.Remaining)
@@ -1494,7 +1498,7 @@ func testTreeBatchedTailDisplayReads(t *testing.T) {
 		t.Fatal("invalid batch continuation")
 	}
 	answer = httptest.NewRecorder()
-	served.writeIssueTreePage(answer, request, walk, treeQuery{reader: position.Reader, cursor: &position}, 2)
+	served.writeIssueTreePage(answer, request, newTreePagePlanner(served, request.Context(), wantsDisplayTrees(request), walk, treeQuery{reader: position.Reader, cursor: &position}, 2))
 	next := apitest.TreeJSON(t, apitest.TreeAnswer{Status: answer.Code, Body: answer.Body.Bytes()})
 	if !slices.Equal(treeHandIDs(next), []string{"batch-000", "BATCH/doc-000"}) {
 		t.Fatalf("display continuation: %v", treeHandIDs(next))
@@ -1530,7 +1534,7 @@ func testTreeBatchedTailDisplayReads(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/PREFETCH-1/tree", nil)
 		request.Header.Set("Dispatch-Trees", "1")
 		answer := httptest.NewRecorder()
-		served.writeIssueTreePage(answer, request, walk, treeQuery{reader: treeReaderDigest(model.Actor{Kind: "user", ID: "alice"})}, 2)
+		served.writeIssueTreePage(answer, request, newTreePagePlanner(served, request.Context(), wantsDisplayTrees(request), walk, treeQuery{reader: treeReaderDigest(model.Actor{Kind: "user", ID: "alice"})}, 2))
 		page := apitest.TreeJSON(t, apitest.TreeAnswer{Status: answer.Code, Body: answer.Body.Bytes()})
 		if !slices.Equal(treeHandIDs(page), []string{"prefetch-head"}) || page.Remaining == nil || *page.Remaining != 3 {
 			t.Fatalf("prefetch page: %v remaining %v", treeHandIDs(page), page.Remaining)

@@ -62,7 +62,8 @@ func (s *server) getIssueTree(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeIssueTreePage(w, r, walk, asked, min(cmp.Or(s.deps.TreePageNodes, contracts.TreePageMaxNodes), contracts.TreePageMaxNodes))
+	planner := newTreePagePlanner(s, r.Context(), wantsDisplayTrees(r), walk, asked, min(cmp.Or(s.deps.TreePageNodes, contracts.TreePageMaxNodes), contracts.TreePageMaxNodes))
+	s.writeIssueTreePage(w, r, planner)
 }
 
 // issueTreeWalk is one comment page of an issue's tree, walked: its nodes in the walk's order

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -139,97 +140,41 @@ func (b *issueTreeBuilder) conversationComments(comments []model.Comment, asks [
 	return conversation, nil
 }
 
-// voiceAskThreads reads answered_by for all unvoiced, non-person-authored ask threads, then
-// resolution only for those with no person answer. It retains CurrentOut's per-end latest
-// assertion and tuple validation, and CurrentValue's single latest value, retracted or not.
+// voiceAskThreads admits a person's standing answered_by even on a resolved ask, then reads
+// resolutions for the remaining threads. The asks boundary owns fact reads and value decoding.
 func (b *issueTreeBuilder) voiceAskThreads(ids []string, voiced map[string]bool) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	answerError := func(id string, err error) error {
-		return fmt.Errorf("read who answered ask %s of %s: %w", id, b.key, err)
-	}
-	rows, err := b.s.deps.Store.Pool.Query(b.ctx, `
-		select seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted
-		from (`+graphstore.CurrentTupleRead(`t.from_id, t.to_kind, t.to_id`,
-		`t.seq, t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.at, t.who, t.source_event, t.legacy_source_seq, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = any($1::text[])
-			and t.kind = '`+graphstore.TupleAnsweredBy+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) newest
-		where asserted
-		order by from_id, to_kind, to_id`, ids)
+	facts, err := asks.ReadNodeAnswerFacts(b.ctx, b.s.deps.Store.Pool, ids, []string{graphstore.TupleAnsweredBy})
 	if err != nil {
-		return answerError(ids[0], fmt.Errorf("read current relations out of %s/%s: %w", graphstore.KindAsk, ids[0], err))
-	}
-	// Keep errors by ask until its turn below: an earlier resolution failure must still
-	// precede a later ask's malformed tuple, as in the individual readers.
-	var answerErrors map[string]error
-	for rows.Next() {
-		var tuple graphstore.Tuple
-		var who []byte
-		if err := rows.Scan(&tuple.Seq, &tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind,
-			&tuple.ToID, &tuple.At, &who, &tuple.SourceEvent, &tuple.LegacySourceSeq, &tuple.Asserted); err != nil {
-			rows.Close()
-			return answerError(tuple.FromID, fmt.Errorf("read tuple: %w", err))
-		}
-		if err := json.Unmarshal(who, &tuple.Who); err != nil {
-			if answerErrors[tuple.FromID] == nil {
-				if answerErrors == nil {
-					answerErrors = map[string]error{}
-				}
-				answerErrors[tuple.FromID] = fmt.Errorf("decode tuple writer: %w", err)
-			}
-		}
-		if tuple.ToKind == graphstore.KindPerson {
-			voiced["ask:"+tuple.FromID] = true
-		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return answerError(ids[0], fmt.Errorf("read tuples: %w", err))
+		return fmt.Errorf("read the answerers of asks of %s: %w", b.key, err)
 	}
 	var unresolved []string
 	for _, id := range ids {
-		if answerErrors[id] != nil {
-			// CurrentOut validates every tuple before the person-answer shortcut.
-			break
+		for _, fact := range facts[id] {
+			if fact.ToKind == graphstore.KindPerson {
+				voiced["ask:"+id] = true
+			}
 		}
 		if !voiced["ask:"+id] {
 			unresolved = append(unresolved, id)
 		}
 	}
-	resolutions := map[string]string{}
-	if len(unresolved) > 0 {
-		rows, err := b.s.deps.Store.Pool.Query(b.ctx, `
-			select from_id, to_id from (`+graphstore.CurrentTupleRead(`t.from_id`,
-			`t.from_id, t.to_id, t.asserted`,
-			`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = any($1::text[])
-				and t.kind = '`+graphstore.TupleResolution+`' and t.to_kind = '`+graphstore.KindValue+`'`)+`) newest
-			where asserted`, unresolved)
-		if err != nil {
-			return fmt.Errorf("read attribute %s of %s/%s: %w", graphstore.TupleResolution, graphstore.KindAsk, unresolved[0], err)
-		}
-		for rows.Next() {
-			var id, written string
-			if err := rows.Scan(&id, &written); err != nil {
-				rows.Close()
-				return fmt.Errorf("read attribute %s of %s/%s: %w", graphstore.TupleResolution, graphstore.KindAsk, id, err)
-			}
-			resolutions[id] = written
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return fmt.Errorf("read attribute %s of %s/%s: %w", graphstore.TupleResolution, graphstore.KindAsk, unresolved[0], err)
-		}
+	facts, err = asks.ReadNodeAnswerFacts(b.ctx, b.s.deps.Store.Pool, unresolved, []string{graphstore.TupleResolution})
+	if err != nil {
+		return fmt.Errorf("read the resolutions of asks of %s: %w", b.key, err)
 	}
-	for _, id := range ids {
-		if err := answerErrors[id]; err != nil {
-			return answerError(id, err)
+	for _, id := range unresolved {
+		var answer asks.NodeAnswer
+		for _, fact := range facts[id] {
+			if err := answer.Read(fact.Kind, fact.ToID); err != nil {
+				return fmt.Errorf("read the resolution of ask %s of %s: %w", id, b.key, err)
+			}
 		}
-		var resolution model.AskResolution
-		if err := json.Unmarshal([]byte(resolutions[id]), &resolution); err == nil &&
-			resolution.Kind == model.AskResolutionDeclined && treePersonAuthor(resolution.Actor) && strings.TrimSpace(resolution.Reason) != "" {
+		resolution := answer.Resolution
+		if resolution != nil && resolution.Kind == model.AskResolutionDeclined &&
+			treePersonAuthor(resolution.Actor) && strings.TrimSpace(resolution.Reason) != "" {
 			voiced["ask:"+id] = true
 		}
 	}
@@ -328,7 +273,7 @@ func (b *issueTreeBuilder) commentsOnReturnedText(comments, conversation []model
 // its ask (ask_id). It answers false for a comment that names none of them, which stands where
 // the existing comment loader places it, its document or its issue. The block a reply names
 // (replies_to_block) is never its parent: the tree answers it as the reply's pointer
-// (issueTreeBuilder.resolveReplyBlocks). The shared loaders' ordering stays unchanged.
+// (issueTreeBuilder.resolveReplyBlocks).
 func treeCommentParent(comment model.Comment) (refs.Target, bool) {
 	switch {
 	case comment.Answers != nil:

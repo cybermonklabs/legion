@@ -126,6 +126,7 @@ go_library(
         "issue_summary.go",
         "issue_tree_conversation.go",
         "issue_tree_page.go",
+        "issue_tree_planner.go",
         "issue_tree_read.go",
         "item_blocks.go",
         "json_members.go",

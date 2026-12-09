@@ -1,9 +1,11 @@
 package asks
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,6 +46,60 @@ type NodeFact struct {
 	Kind   string `json:"kind"`
 	ToKind string `json:"to_kind"`
 	ToID   string `json:"to_id"`
+}
+
+// ReadNodeAnswerFacts reads the requested answer facts of several ask nodes, without gating
+// standing facts on answer_state. Relations retain every asserted far end and use the store's
+// tuple decoder; values use NodeAnswerTuples' latest-value rule. The caller decodes values with
+// NodeAnswer.Read. No fact is read for an empty id list or kind list.
+func ReadNodeAnswerFacts(ctx context.Context, q graphstore.Queryer, ids, kinds []string) (map[string][]NodeFact, error) {
+	if len(ids) == 0 || len(kinds) == 0 {
+		return nil, nil
+	}
+	facts := make(map[string][]NodeFact, len(ids))
+	var relations, values []string
+	for _, kind := range kinds {
+		switch {
+		case slices.Contains(answerRelationKinds[:], kind):
+			relations = append(relations, kind)
+		case slices.Contains(answerValueKinds[:], kind):
+			values = append(values, kind)
+		}
+	}
+	if len(relations) != 0 {
+		tuples, err := graphstore.CurrentOutMany(ctx, q, graphstore.KindAsk, ids, relations)
+		if err != nil {
+			return nil, err
+		}
+		for _, tuple := range tuples {
+			facts[tuple.FromID] = append(facts[tuple.FromID], NodeFact{Kind: tuple.Kind, ToKind: tuple.ToKind, ToID: tuple.ToID})
+		}
+	}
+	if len(values) == 0 {
+		return facts, nil
+	}
+	rows, err := q.Query(ctx, `
+		select asked.id, f.kind, f.to_kind, f.to_id
+		from unnest($1::text[]) asked(id)
+		cross join lateral (`+NodeAnswerTuples(`asked.id`)+`) f
+		where f.asserted and f.to_kind = '`+graphstore.KindValue+`' and f.kind = any($2::text[])
+		order by asked.id, f.kind`, ids, values)
+	if err != nil {
+		return nil, fmt.Errorf("read ask node answer values: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var fact NodeFact
+		if err := rows.Scan(&id, &fact.Kind, &fact.ToKind, &fact.ToID); err != nil {
+			return nil, fmt.Errorf("read an ask node answer value: %w", err)
+		}
+		facts[id] = append(facts[id], fact)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read ask node answer values: %w", err)
+	}
+	return facts, nil
 }
 
 // ReadNodeAnswer decodes NodeAnswerColumn, or answers which of its facts does not parse

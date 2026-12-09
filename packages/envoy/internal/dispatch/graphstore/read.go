@@ -73,6 +73,27 @@ func CurrentOut(ctx context.Context, q Queryer, fromKind, fromID string, kinds [
 	return scanTuples(rows)
 }
 
+// CurrentOutMany is CurrentOut for several source nodes of one kind, in source-id order.
+// It shares the tuple decoder, so a malformed writer fails the whole batch as it fails one read.
+func CurrentOutMany(ctx context.Context, q Queryer, fromKind string, fromIDs, kinds []string) ([]Tuple, error) {
+	if len(fromIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select `+tupleColumns+` from (
+			`+CurrentTupleRead(`t.from_id, t.kind, t.to_kind, t.to_id`, tupleColumns,
+		`t.from_kind = $1 and t.from_id = any($2::text[]) and t.to_kind <> '`+KindValue+`'
+				and ($3::text[] is null or t.kind = any($3::text[]))`)+`
+		) newest
+		where asserted
+		order by from_id, kind, to_kind, to_id
+	`, fromKind, fromIDs, kindList(kinds))
+	if err != nil {
+		return nil, fmt.Errorf("read current relations out of %s nodes: %w", fromKind, err)
+	}
+	return scanTuples(rows)
+}
+
 // CurrentIn answers, for each (kind, from_kind, from_id) into one node, the newest tuple, while
 // that newest one asserts (CurrentTupleRead). It reads through graph_tuples_as_of_in, which holds
 // a node's inbound tuples by kind, and sorts the node's tuples it reaches; no index keys the far
