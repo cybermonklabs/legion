@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// What the two rows here prove together is Acceptance A1 of dispatch://INFRA-1530: a fact held
-// well past its acknowledgement window is delivered once and prepared once at the two-second
+// The two rows here prove together that a fact held well past its acknowledgement window is
+// delivered once and prepared once at the two-second
 // window these rows keep, because consumeMessage reports it in progress while its handler runs
 // (keepInProgress; the delivery mechanism: ConsumerSpec.HandlerLimit's comment in consume.go).
 // That is why the first row's window is sized above the delays measured for those signals, and
@@ -33,8 +33,8 @@ import (
 // at least one. Nothing but the keeper publishes a signal there, so an empty window is a keeper
 // that did not report the held fact, whatever JetStream went on to do about it.
 //
-// The other two assertions are what that signal buys, and they are what A1 is worth having: every
-// event of the backlog is prepared exactly once, and the consumer's delivered count equals the
+// The other two assertions are what that signal buys: every event of the backlog is prepared
+// exactly once, and the consumer's delivered count equals the
 // backlog, so a redelivered copy shows even when the daemon dropped it as a duplicate and no
 // second preparation did. Neither of them fails reliably when the keeper is gone, and the reason
 // is the daemon's own client. It asks for one message at a time (jetstream.PullMaxMessages with
@@ -58,8 +58,8 @@ import (
 // window expires and the redelivery lands in it the moment the server makes it.
 //
 // Both rows hold the first of a backlog of three events rather than one message alone, because a
-// backlog is what the daemon pays the cost on in production as well (dispatch://INFRA-456), and it
-// lets the first row assert what A1 asks of every event rather than of one.
+// backlog is what the daemon pays the cost on in production as well, and it lets the first row
+// assert the claim for every event rather than for one.
 
 // heldBacklog is how many Dispatch issue events each row publishes, each under a key of its own.
 const heldBacklog = 3
@@ -153,7 +153,7 @@ func publishIssueEvent(t *testing.T, js jetstream.JetStream, key string, id int)
 // they differ only in their name and the window they give a delivery.
 func issueConsumer(t *testing.T, stream jetstream.Stream, durable string, ackWait time.Duration) jetstream.Consumer {
 	t.Helper()
-	consumer, err := stream.CreateOrUpdateConsumer(context.Background(), jetstream.ConsumerConfig{
+	consumer, err := stream.CreateOrUpdateConsumer(requestContext(t), jetstream.ConsumerConfig{
 		Durable:       durable,
 		FilterSubject: "notifications.dispatch.issue.>",
 		AckPolicy:     jetstream.AckExplicitPolicy,
@@ -186,9 +186,9 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// period as a third of the window (spec.AckWait/3 in consume.go), so at two seconds the
 	// period is 667 ms and 1333 ms of the window are left after the first report is due.
 	//
-	// What that has to cover is measured. The campaign of dispatch://INFRA-1113 measured, at a
-	// 200 ms window: the largest trip of an acknowledgement to the server 516.8 ms, the largest
-	// lateness of the keeper's own report 337 ms, and the largest trip of a progress report
+	// What that has to cover is measured. At a 200 ms window, the largest measured trip of an
+	// acknowledgement to the server was 516.8 ms, the largest lateness of the keeper's own report
+	// 337 ms, and the largest trip of a progress report
 	// 158.6 ms. A late first report costs both of the last two, because the report is made late
 	// and then travels: its worst case is the sum, 495.6 ms. A reader at another period composes
 	// each path from end to end and never takes the larger of its parts, because taking the
@@ -216,19 +216,19 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// goroutine and a socket that are not scheduled: a starved goroutine is late by the time it
 	// waits, whatever interval it was waiting for. The keeper's clock starts at the entry of the
 	// callback consumeConsumer passes to Consume: from that entry to the keeper's start —
-	// lagWatch.observe and decodeMessage — was at most 1.544 ms, measured in this pod under 16
-	// busy loops on 2 CPUs over 3 runs of 200 deliveries, whose worst values were 372 µs,
-	// 1.544 ms and 264 µs. The library's own dispatch into that callback (nats.go v1.55.0 calls
-	// it from jetstream/pull.go's Consume handler) and the server-to-client hop before it are outside that figure
-	// and are unmeasured. At consumerSpec's 200 ms this row is not sound: measured in this pod at
-	// the base commit, under 16 busy loops on 2 CPUs, it failed 11 of 300 runs, each failure a
-	// delivery too many with one event prepared twice, while the control below passed 300 of 300.
+	// lagWatch.observe and decodeMessage — was measured at most 1.544 ms under 16 busy loops on
+	// 2 CPUs over 3 runs of 200 deliveries, whose worst values were 372 µs, 1.544 ms and 264 µs.
+	// The library's own dispatch into that callback (nats.go v1.55.0 calls it from
+	// jetstream/pull.go's Consume handler) and the server-to-client hop before it are outside
+	// that figure and are unmeasured. At consumerSpec's 200 ms this row is not sound: under the
+	// same load it failed 11 of 300 runs, each failure a delivery too many with one event
+	// prepared twice, while the control below passed 300 of 300.
 	//
 	// The hold below is three windows, so six seconds, and the limit on the next line is far
 	// above it.
 	spec.AckWait = 2 * time.Second
-	// The hold must cost the handling nothing but time: this row is the progress signal's, and the
-	// limit that cuts a handler which never ends is R2's.
+	// The hold must cost the handling nothing but time: this row is the progress signal's, not
+	// the limit's.
 	spec.HandlerLimit = time.Minute
 	var mu sync.Mutex
 	prepared := map[string]int{}
@@ -241,7 +241,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 		prepared[issue.Key]++
 		return issue, nil
 	}
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(requestContext(t), js, pool, spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -288,11 +288,12 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// so a copy JetStream made and the daemon dropped as a duplicate would show even though no
 	// second preparation did. The two-second window set above is what makes this exact count
 	// sound, and the comment on it says what sized it.
-	item, err := stream.Consumer(context.Background(), dispatchConsumerName(spec.Project))
+	read := requestContext(t)
+	item, err := stream.Consumer(read, dispatchConsumerName(spec.Project))
 	if err != nil {
 		t.Fatalf("read the Dispatch consumer: %v", err)
 	}
-	info, err := item.Info(context.Background())
+	info, err := item.Info(read)
 	if err != nil {
 		t.Fatalf("read the Dispatch consumer's info: %v", err)
 	}
@@ -310,10 +311,9 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 // window and the same hold of three windows. What sized that window is the window comment in the
 // row above: a third of it, 667 ms, is when that row's keeper owes its first report, 495.6 ms is
 // the largest delay on the report path, 516.8 ms is the acknowledgement's own trip, and the
-// acknowledgement path's composition, 667 + 337 + 516.8 = 1520.8 ms, is what binds. The campaign
-// of dispatch://INFRA-1113 measured those delays. This consumer reports nothing in progress, by
-// design, so here the window alone says when the server makes the held message due again, and
-// this consumer's own open request takes it the moment the server does.
+// acknowledgement path's composition, 667 + 337 + 516.8 = 1520.8 ms, is what binds. This consumer
+// reports nothing in progress, by design, so here the window alone says when the server makes the
+// held message due again, and this consumer's own open request takes it the moment the server does.
 func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSignal(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
@@ -363,7 +363,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSign
 		return entered[first] >= 2 && len(entered) == heldBacklog
 	})
 
-	info, err := consumer.Info(context.Background())
+	info, err := consumer.Info(requestContext(t))
 	if err != nil {
 		t.Fatalf("read the control consumer's info: %v", err)
 	}
@@ -379,8 +379,8 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSign
 	}
 }
 
-// What the three rows below prove together is Acceptance A2 of dispatch://INFRA-1530: the progress
-// signal stops the moment the handler it was reporting for ends, it stops before the message's one
+// The three rows below prove together that the progress signal stops the moment the handler it
+// was reporting for ends, it stops before the message's one
 // terminal call so a nak keeps the retry it asked for, and a handler that never ends is cut at
 // HandlerLimit with its message naked and delivered again.
 
@@ -605,7 +605,7 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	spec.HandlerLimit = time.Minute
 	held := &heldNak{hold: spec.AckWait/3 + 100*time.Millisecond}
 	spec.Logger = slog.New(slog.NewTextHandler(held, nil))
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(requestContext(t), js, pool, spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -672,7 +672,7 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	// until 30 s before the test binary's deadline), so a limit that never cuts fails the row
 	// instead of holding it.
 	spec.HandlerLimit = 600 * time.Millisecond
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(requestContext(t), js, pool, spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -713,11 +713,10 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	mu.Lock()
 	cut, again, by := cutAt.Sub(entered[0]), entered[1].Sub(entered[0]), cutBy
 	mu.Unlock()
-	// The cut is timed to the first handling's context end, which the limit alone brings. A bound
-	// on the redelivery also held what comes after the cut: the failure's record, written to
-	// Postgres, and the redelivery's own way back to the handler. A slow store crossed it, 1.227 s
-	// against 1.2 s (Job legion-ci-intakepar-ab-xnw6n, run poolfix-r2), so the redelivery is held
-	// from below alone.
+	// The cut is timed to the first handling's context end, which the limit alone brings. An upper
+	// bound on the redelivery would also include what comes after the cut — the failure record
+	// written to Postgres and the redelivery's round trip back to the handler — which a slow store
+	// can exceed, so the redelivery is bounded from below alone.
 	if !errors.Is(by, context.DeadlineExceeded) || cut > 2*spec.HandlerLimit {
 		t.Errorf("the handler that never ends was cut %s after its first delivery began, by %v, want its %s handler limit's deadline within that limit: the limit is the only thing that ends this handling",
 			cut, by, spec.HandlerLimit)
@@ -742,10 +741,8 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 const heldFactLine = "an intake fact outlived its acknowledgement window and was held in progress while it ran"
 
 // This line reports a slow fact even after the bounded stage sample ends. The consumer-lag warning
-// beside it (lagWatch) speaks five minutes late and names no duration. The issue's after-merge
-// check reads the line in production
-// (dispatch://INFRA-1530), so a change that dropped it, or that left its attributes behind, would
-// go unnoticed until that deploy; hence a row of its own, under the name the check selects.
+// beside it (lagWatch) speaks five minutes late and names no duration. No other assertion checks
+// this line or its attributes, so they have a row of their own.
 //
 // Its count is of log lines rather than of deliveries, and what makes it sound at consumerSpec's
 // 200 ms window, which this row keeps, is the delivery mechanism (ConsumerSpec.HandlerLimit's
@@ -761,7 +758,7 @@ func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *tes
 	// Far above the hold below, so the limit cuts nothing: a cut handler is the warn line beside
 	// this one, and that is the row above's claim.
 	spec.HandlerLimit = time.Minute
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(requestContext(t), js, pool, spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

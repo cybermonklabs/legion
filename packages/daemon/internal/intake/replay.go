@@ -130,7 +130,7 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 	var claim record.IntakeReplayClaim
 	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		claim, err = record.NewStore().ClaimIntakeReplay(ctx, tx, g.spec.Project, selector, replayBatch, g.spec.HandlerLimit, g.spec.Now())
+		claim, err = record.NewStore().ClaimIntakeReplay(ctx, tx, g.spec.Project, selector, replayBatch, g.spec.HandlerLimit, g.spec.Clock.Now())
 		return err
 	}); err != nil {
 		return ReplayAnswer{}, err
@@ -168,7 +168,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		g.spec.Logger.Log(context.Background(), level, line,
 			append(attributes, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)...)
 	}
-	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Now}),
+	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
 	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
@@ -192,7 +192,7 @@ func (g *GiveUps) noFact(ctx context.Context, replayed ReplayedGiveUp, caller st
 	var closed bool
 	err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		closed, err = record.NewStore().CloseIntakeGiveUp(ctx, tx, g.spec.Project, replayed.ID, record.IntakeNoFact, caller, g.spec.Now())
+		closed, err = record.NewStore().CloseIntakeGiveUp(ctx, tx, g.spec.Project, replayed.ID, record.IntakeNoFact, caller, g.spec.Clock.Now())
 		return err
 	})
 	if err == nil && !closed {
@@ -212,7 +212,7 @@ func (g *GiveUps) noFact(ctx context.Context, replayed ReplayedGiveUp, caller st
 func (g *GiveUps) failed(ctx context.Context, replayed ReplayedGiveUp, cause error) ReplayedGiveUp {
 	replayed.Outcome, replayed.Error = ReplayFailed, cause.Error()
 	if err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().FailIntakeReplay(ctx, tx, g.spec.Project, replayed.ID, replayed.Error, g.spec.Now())
+		_, err := record.NewStore().FailIntakeReplay(ctx, tx, g.spec.Project, replayed.ID, replayed.Error, g.spec.Clock.Now())
 		return err
 	}); err != nil {
 		g.spec.Logger.Warn("intake: the error of a failed replay was not kept; the give-up keeps its earlier error, and its claim until the claim goes stale",
@@ -244,7 +244,7 @@ func (g *GiveUps) Discard(ctx context.Context, selector record.IntakeSelector, c
 	var ids []int64
 	if err := g.write(store.ForConcurrentWorker(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		ids, err = record.NewStore().DiscardIntakeGiveUps(ctx, tx, g.spec.Project, selector, caller, reason, g.spec.HandlerLimit, g.spec.Now())
+		ids, err = record.NewStore().DiscardIntakeGiveUps(ctx, tx, g.spec.Project, selector, caller, reason, g.spec.HandlerLimit, g.spec.Clock.Now())
 		return err
 	}); err != nil {
 		return nil, err

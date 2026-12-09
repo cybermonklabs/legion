@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -76,7 +77,7 @@ func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, int
 	handlers ...intake.Handler) *intake.GiveUps {
 	t.Helper()
 	spec := intake.ConsumerSpec{Project: testDispatchProject, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now: func() time.Time { return giveUpsNow }, PrepareRepository: prepare}
+		Clock: clocktest.New(giveUpsNow), PrepareRepository: prepare}
 	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
 		handlers...)
 	if err != nil {

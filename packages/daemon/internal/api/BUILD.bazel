@@ -342,6 +342,7 @@ go_test(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",

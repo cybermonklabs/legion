@@ -49,7 +49,7 @@ func TestABacklogIsDeliveredOnceWhileEachFactTakesItsAcknowledgementWindow(t *te
 	// cancelling the handling, so the fact's transaction fails on the cancelled context and the
 	// handling naks the message as the consumer stops.
 	spec.AckWait = testwait.Remaining(t)
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(requestContext(t), js, pool, spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
