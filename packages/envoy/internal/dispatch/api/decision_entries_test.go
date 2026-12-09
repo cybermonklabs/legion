@@ -1518,8 +1518,8 @@ func compatDecisionTree(t *testing.T, handler http.Handler, key, blockID string)
 // A decision's entry carries its own words, which the read renders alone from the block it reads
 // off its version, so it draws their tree, and the tree of the old decisions member's copy, in
 // the grammar that render wrote, never in this build's input grammar: the words `$x$` of a block
-// read off a version a math renderer stamped are a formula, and those of a version this release's
-// base renderer stamped are the text `$x$`, on a build that creates math and on one that does not.
+// read off a version a math renderer stamped are a formula, and those of a version a base
+// renderer stamped are the text `$x$`, on a build that creates math and on one that does not.
 // The words call no note, so the read finds no footnote for them, and reads them in that grammar
 // all the same.
 func TestTheDecisionsReadDrawsADecisionsWordsInTheGrammarTheirRenderWrote(t *testing.T) {

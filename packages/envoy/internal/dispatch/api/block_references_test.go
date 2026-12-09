@@ -1563,14 +1563,13 @@ func stampVersion(t *testing.T, database *store.Store, artifactID string, number
 	}
 }
 
-// eachBuildAndStamp runs read once for each build, one that creates no math and one that creates
-// it (pmdoc.CreateStagedForTest), and for each stamp of version number of artifactID, this
-// release's base renderer's and the math renderer's, with that stamp written on the version
-// (stampVersion). formula is whether a reader of that stamp reads `$x$` as a formula.
+// eachBuildAndStamp runs read under both creation policies (pmdoc.CreateStagedForTest off and on)
+// with version number of artifactID stamped 4, a legacy base stamp fixed because RendererVersion
+// changes, then MathRendererVersion (100). formula is whether that stamp reads `$x$` as a formula.
 func eachBuildAndStamp(t *testing.T, database *store.Store, artifactID string, number int, read func(t *testing.T, formula bool)) {
 	t.Helper()
 	for _, creating := range []bool{false, true} {
-		for _, stamp := range []*int{new(pmdoc.RendererVersion), new(pmdoc.MathRendererVersion)} {
+		for _, stamp := range []*int{new(4), new(pmdoc.MathRendererVersion)} {
 			t.Run("creating "+strconv.FormatBool(creating)+", stamp "+strconv.Itoa(*stamp), func(t *testing.T) {
 				if creating {
 					defer pmdoc.CreateStagedForTest()()
@@ -1591,8 +1590,8 @@ func graphTreesRead(t *testing.T, handler http.Handler, target string) graphRefe
 // A document block's text and the text a pin to version 1 recorded are the block's stored text,
 // cut from version 1's markdown, so the reference graph's read draws each in the grammar of that
 // version's renderer stamp, not in this build's input grammar: the bytes `$x$` are a formula where
-// a math renderer stamped the version and the text `$x$` where this release's base renderer did,
-// on a build that creates math and on one that does not.
+// a math renderer stamped the version and the text `$x$` where a base renderer did, on a build
+// that creates math and on one that does not.
 func TestAGraphReadDrawsADocumentBlocksTextAndPinInTheGrammarOfTheirVersion(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
 	_, handler, database, served := browserDocumentServer(t)
@@ -1622,8 +1621,8 @@ func TestAGraphReadDrawsADocumentBlocksTextAndPinInTheGrammarOfTheirVersion(t *t
 // the edge from the block, and the excerpt version 1's write stored on the document's mention,
 // on the edge from the document, which the read lists where the document's blocks are not
 // indexed. The reference graph's read draws both in the grammar of version 1's renderer stamp:
-// the bytes `$x$` are a formula where a math renderer stamped it and the text `$x$` where this
-// release's base renderer did, on a build that creates math and on one that does not.
+// the bytes `$x$` are a formula where a math renderer stamped it and the text `$x$` where a base
+// renderer did, on a build that creates math and on one that does not.
 func TestAGraphReadDrawsADocumentBlocksExcerptsInTheGrammarOfTheirVersion(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
 	_, handler, database, served := browserDocumentServer(t)

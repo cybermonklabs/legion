@@ -436,9 +436,9 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 // draws its tree in the grammar of the version that text was cut from: at the latest version, the
 // block's stored excerpt at its changed version (GET .../blocks/{block_id}), and at a pinned one,
 // the latest text at or below the pin (a reference read of `#b-<prefix>@v1`). The bytes `$x$` are a
-// formula where a math renderer stamped version 1 and the text `$x$` where this release's base
-// renderer did, on a build that creates math and on one that does not; the other candidate's first
-// line holds no `$` and is drawn in either.
+// formula where a math renderer stamped version 1 and the text `$x$` where a base renderer did,
+// on a build that creates math and on one that does not; the other candidate's first line holds
+// no `$` and is drawn in either.
 func TestAnAmbiguousBlockPrefixDrawsEachFirstLineInTheGrammarOfItsVersion(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process's creation policy.
 	fixture := newIDPrefixFixture(t)
