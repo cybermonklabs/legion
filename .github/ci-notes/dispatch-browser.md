@@ -190,6 +190,20 @@ for the same reason and `skipped` in the four slots for alone, multiprocess, vis
 `continue-on-error` and 5 minutes, the merge job's 240 + 37 s, and posts no ci-ok report: a failure
 of it is the red check `dispatch-browser-pr / merge-references` and nothing a verdict reads.
 
+## The three inputs of this workflow
+
+`lane`: which projects run, and over which rows: `pull-request` for `chromium`, `iphone` and the two stubbed projects, held to the rows tagged `@pr`, and after them the reference rows, `chromium` alone over the spec files the `references)` arm of .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full` for every project, the `-alone` ones and the two-process job among them, over every row.
+Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job `pull-request`, its dispatch-browser job and the nightly's `full`.
+The shard job reads it for the browser step of its lane, and the jobs only one lane runs read it to skip themselves; no job reads it to install a browser, since the image the shard and alone jobs run in carries all three engines.
+In a call that passes ci-ok-changes, the shard job's browser step runs the job's own unit whatever the value; in a call that passes none, the value names the leg's target, and a value that names no target fails that step before it starts a row.
+
+`job`: the id of the job that calls this file: dispatch-browser or dispatch-browser-pr of ci.yaml, or dispatch-browser of the nightly.
+GitHub names each job of this file `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs under it; every artifact name starts with it, so callers that share a run upload and download none of each other's; and the merge job's ci-ok report, where its caller asks for one, names it.
+
+`ci-ok-changes`: `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the merge job with ci-ok's report (.github/actions/ci-ok-report), as every job of ci.yaml ends, for the job that calls this file, and the units of that job ci.yaml's first job listed (outputs.bazel_units), which decide the legs that run.
+Empty for the nightly workflow, which reports no check and lists no unit, so every leg of its lane runs its target by name.
+
+
 ## Why GOPROXY falls through to direct
 
 A `|` between proxy entries makes a go command fall through to the next source after ANY error,
@@ -339,6 +353,7 @@ dashboard instead of running `bun run build:web`. The action writes to
 `packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
 `dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
 `packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
+The placement body is `.github/scripts/dispatch-browser-place-dashboard.sh`; every job that downloads the dashboard runs it.
 
 The first read uses `actions/download-artifact` and has a two-minute limit. In
 [run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
@@ -683,6 +698,7 @@ size and digest from it.
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
 shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
 for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
+The step's body is `.github/scripts/dispatch-browser-place-binaries.sh`, which the shard and alone jobs both run.
 
 ## Shard executable bits
 
@@ -1581,6 +1597,8 @@ visual job reads it. Two processes fit in it: it is testlimits.FullSizeServerCon
 sized for eight (testlimits.MaxProcessesAtOnce), with the server's superuser reserve on top.
 The binaries job publishes the same limit for the shard and alone jobs, whose containers have no Go.
 `e2e/harness-postgres.ts` reads that output through `DISPATCH_E2E_PG_CONNECTIONS` instead of compiling the helper there.
+The multiprocess, embedder, ask-card, stub-values and visual jobs run `.github/scripts/dispatch-browser-connections.sh`.
+The binaries job keeps the same text inline: rule 17 of `.github/scripts/ci_workflow_rules.py` holds it to the text ci-caches.yaml's fill runs.
 
 
 ## Two builds
