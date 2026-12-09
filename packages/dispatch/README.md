@@ -245,68 +245,65 @@ machine with no container.
 
 A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout").
 `bun run e2e:layout` runs it over the review corpus and a stress layer (`e2e/layout-seed.ts`).
-`e2e/layout-routes.ts` defines the routes and their browser setup. It includes every reviewed
-route and routes excluded only from pixel comparisons or scans. It also covers the new issue
-page, the project board, the project page and its Architecture tab, plus `delivery-not-set-up`
-and `sign-in`. The check reads the plain load and each named state (the Peek drawer open, rows or
-agents selected, the issues table searched for the stress issue, whose row the plain load's
-window does not draw, Dashboard's tiles opened, the Inbox's first item opened and left, and the
-stress layer's approval of a spec and its Verification document opened by its own row, whatever
-item the Inbox lists first). A state is read once what it opened is drawn. Pair states run only
-at comparison widths.
-It samples 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 768, 1024, 1279 and
-1664 px on the new issue page, where open Details must not overlap the column above 761 px.
-From 1280 px, `measureWidths` reads the space beside the rails and panels, the column's
-24 px insets, capped blocks, and exempt box widths (compared at 1440 and 3840 px).
+`e2e/layout-routes.ts` defines 46 routes, including every reviewed page and each delivered new issue-page preset.
+The document route seeds real anchored threads, and its browser actions open Reply with an unsent draft for sidebar-preservation readings.
+One `LayoutCase` descriptor supplies the title, route, reading mode and scrollbar context to execution, timeout accounting and listing readers.
+The 46 standard cases and two pair-only cases all retain `@pr`.
+The check reads each plain load and named reader state on a fresh document.
+Shared widths are 360, 900, 1280, 1440, 1920, 2560 and 3840 px.
+Every new issue-page route also reads 390, 760, 761, 762, 768, 1024, 1279, 1631 and 1664 px.
+The property sidebar follows the body through 760 px, folds above it from 761 to 1279 px, and reserves its own sticky, nonshrinking 22rem column from 1280 px.
+Its button and `Shift+M` change no horizontal body allocation; the key is inert outside the middle band.
+Rail-inclusive P excludes an open external comment drawer and chooses the shared 14/24 px inset at 48rem.
+Rail-inclusive B is the measured allocation beside the property sidebar, before Contents.
+The instrument checks the actual column, boxed header children, view-row root, fold band and sidebar edges, never the `display: contents` header's box.
+It deducts each occupied horizontal region once and does not deduct today's internal sidebar again.
+`issue-conversation-new` and `issue-document-new` use classic scrollbars for unmodified width, inset, sidebar, comment-preservation and drawer-resize readings.
+Those standard cases run no equal-B comparison or controlled tuple host.
+Their comparisons run only in `issue-conversation-new matches equal-B layout @pr` and `issue-document-new matches equal-B layout @pr`, using the default hidden-scrollbar context.
+Other route cases keep their comparisons in that default context too.
+Every candidate and reference asserts `clientWidth === innerWidth` before measurement.
+Live pairs derive B from the sidebar's actual allocation at 1280, 1440 and 1631 px.
+Ten in-flow fixtures cover 768/384 through 3840/3456 viewport/B inputs and set the reference viewport to the measured B.
+The fixture sets only its host's flex basis before the real components' first layout and inserts a real complementary flex sibling before paint.
+Both unmodified loads validate P, B, root font, rail and inset before reference-only shell inset, navigation/rail and existing touch-floor normalization.
+Every drawn body/Contents descendant stays in the comparison, including the Plan chart, Verification rows and Conversation foot, with a 1 px threshold.
+Contents readings cover proportional width, clamps, remaining body room, first paint, Outline switching and focus.
+Whole-text readings require painted last-word Range rectangles inside every clipping ancestor before and after B changes, with no MoreWords control.
+From 1280 px, `measureWidths` also reads capped blocks and compares exempt box widths at 1440 and 3840 px.
 The check compares matching in-flow blocks at least 480 px wide at 2560 and 3840 px.
 It reports a block that grows by less than 1 px and differs from its content width by more than 1 px.
-At 3840 px it judges the measured `block` or `flow-root` parent instead when a block in its flow
-has computed `width: auto` and `max-width: none` and fills its content box within 1 px.
-It measures content width on a hidden copy at 3840 px. It skips blocks marked `data-keeps-width`
-and their descendants.
-At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
-`measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table or a board's
-lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed
-layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
-group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
-control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
-Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,
-which is marked `data-layout-more`; so each child must be one chip, since a child that draws
-several chips still counts as one and its group can show more chips than its cap and pass. The
-rows are
-`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
-recorded as every stubbed row's are, and the document and live sockets beside the HAR
-(`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
-a change to the stress layer. Before the next width, the row moves the pointer to the viewport
-origin so a resize does not open a link preview at the previous click's position.
-The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds
-its licence), the faces CI resolves for them: the root's
-`Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
-in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
-`JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run
-in `en-US` and UTC, so a run on any machine measures the text CI measures.
-`e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
-case, and holds the instrument to reporting the one and not the other.
-`e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
-360 and 1280 px, and each issue tab whole inside its list and the viewport.
-`e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
-and 1440 px, from its loading skeleton to its document's text, and fails on a frame whose content
-is shorter than one before it: a reader's place in it never moves (point 6). It then resizes the
-window and the reading column, fails where either step changed no height of the box, and fails on
-any `error` event the window takes, as a `ResizeObserver` that resizes what it watches can raise.
-A row fails on every breach a reading finds, each named by the locator the row prints (for a page
-that scrolls sideways, that of the deepest element past the viewport), on a group the route must
-mark and the page does not, and on a page whose own region drew fewer than 100 elements (or the
-route's own `minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in
-the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
-page.
+At 3840 px it judges the measured `block` or `flow-root` parent instead when a block in its flow has computed `width: auto` and `max-width: none` and fills its content box within 1 px.
+It measures intrinsic width on an inert, hidden, out-of-flow copy in the same inherited and container-query context.
+The copy removes physical and logical maximum/minimum width constraints and flex shrinking, and is removed in the same frame.
+A constrained copy is an invalid reading, never evidence that a capped block is content-sized.
+It skips blocks marked `data-keeps-width` and their descendants.
+At each width `e2e/layout-check.ts` waits for `waitForRouteSettled` and runs `measureLayout` in the page.
+It refuses sideways page scroll, unexplained internal sideways scroll, unmarked clipping, invalid counted groups, missing required groups and pages below their route's element floor.
+Each direct child of `data-layout-group` is one entry except its single `data-layout-more` control.
+The rows run in `e2e/layout-rule.stub.e2e.ts` against recorded HTTP answers and document/live socket frames.
+`bun run e2e:stub:record -- layout-rule.stub` re-records them after a seed or read changes.
+Keep each HAR, scene and socket companion from one completed recording run.
+Before the next width the row moves the pointer to the viewport origin so resizing opens no stale link preview.
+For the before-fix sidebar source `76564d209d98f13c5fba8c01b60f0544b383893d`, apply `e2e/layout-sidebar-baseline.patch` after copying the proof harness and seed files.
+That overlay supplies markers and plain rail-inclusive P/B hosts only; it leaves the source's caps, inset classes, viewport queries, fixed Contents widths and text cut unchanged.
+Record all required route/case HAR, scene and socket companions before treating a failing browser assertion as baseline evidence.
+The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds its licence), the faces CI resolves for them: the root's `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and diagrams' `JetBrains Mono` in DejaVu Sans Mono.
+A reading fails if any pinned face does not load.
+The rows run in `en-US` and UTC, so a run on any machine measures the text CI measures.
+`e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed case and requires the instrument to report the former and not the latter.
+`e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at 360 and 1280 px, and each issue tab whole inside its list and viewport.
+`e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360 and 1440 px, from its loading skeleton to its document's text, and fails when its content becomes shorter than an earlier frame.
+It then resizes the window and reading column, requires both steps to change the box's height, and refuses any window `error` event, including a `ResizeObserver` loop.
+A row fails on every breach, each named by its measured locator, on every missing required group, and when its own region draws fewer than 100 elements or the route's stated `minElements`.
+For sideways page scroll the diagnostic identifies the deepest element past the viewport.
+Nothing lets a breach through: a page that breaks the rule is fixed in the change that finds it.
+`e2e/__tests__/layout-routes.test.ts` holds the route inventory to every reviewed page and delivered preset.
 
-Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
-removes one the page already shows at every width outside a closed disclosure, and leaves a
-property that seems to serve no reader in place until that page's owner decides otherwise and the
-decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
-marks they show, because a reader chooses an item by them.
+Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details, or the issue page's responsive sidebar.
+It removes a property the page already shows at every width outside a closed disclosure.
+A property that seems to serve no reader stays until that page's owner decides otherwise and the decision is recorded.
+A list row, card, table cell, settings row and status bar keep their marks because a reader chooses an item by them.
 
 ## Phone check
 

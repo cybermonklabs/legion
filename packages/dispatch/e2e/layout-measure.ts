@@ -89,9 +89,21 @@ export type LayoutBreachKind = LayoutBreach["kind"] | "group-missing";
  *  3840 px. See `ISSUE_PAGE_WIDTHS` in `layout-routes.ts` for the new issue page's extra samples. */
 export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920, 2560, 3840] as const;
 
-interface HorizontalBox {
+export interface HorizontalBox {
   readonly left: number;
   readonly right: number;
+}
+
+export interface FrameReading {
+  readonly viewport: number;
+  readonly clientWidth: number;
+  readonly rem: number;
+  readonly page: HorizontalBox;
+  readonly body: HorizontalBox;
+  readonly rail: number;
+  readonly sidebar: number;
+  readonly comment: number;
+  readonly contents: number;
 }
 
 export interface WidthReading {
@@ -103,6 +115,7 @@ export interface WidthReading {
     readonly width: number;
     /** The max-content border-box width, read only for a block that did not grow. */
     readonly contentWidth?: number;
+    readonly intrinsicError?: string;
     /** The parent this block fills, and whether normal block flow gives the block its width. */
     readonly fillingParent?: {
       readonly key: string;
@@ -114,6 +127,7 @@ export interface WidthReading {
   readonly column?: {
     readonly space: HorizontalBox;
     readonly content: HorizontalBox;
+    readonly inset?: number;
   };
   readonly caps: readonly {
     readonly selector: string;
@@ -121,16 +135,24 @@ export interface WidthReading {
     readonly parentWidth: number;
   }[];
   readonly overlays: readonly { readonly selector: string; readonly width: number }[];
-  readonly detailsOverlap?: {
+  readonly frames?: FrameReading;
+  readonly insets?: readonly {
+    readonly selector: string;
+    readonly content: HorizontalBox;
+    readonly space: HorizontalBox;
+    readonly expected: number;
+  }[];
+  readonly allocationErrors?: readonly string[];
+  readonly panelOverlaps?: readonly {
+    readonly selector: string;
     readonly columnRight: number;
-    readonly detailsLeft: number;
-  };
+    readonly panelLeft: number;
+  }[];
   readonly missing: readonly string[];
 }
 
 export interface WidthReadingOptions {
   readonly expectColumn?: boolean;
-  readonly detailsOpen?: boolean;
   /** The 2560 px block widths by key, supplied only for the 3840 px comparison. */
   readonly grownFrom?: Readonly<Record<string, number>>;
 }
@@ -138,7 +160,6 @@ export interface WidthReadingOptions {
 /** Reads the width rule inside the page. Like `measureLayout`, this closes over nothing. */
 export function measureWidths({
   expectColumn = false,
-  detailsOpen = false,
   grownFrom,
 }: WidthReadingOptions = {}): WidthReading {
   const viewport = window.innerWidth;
@@ -151,9 +172,8 @@ export function measureWidths({
   const overlays: WidthReading["overlays"][number][] = [];
   const reading: WidthReading = { blocks, caps, missing, overlays };
   const wide = viewport >= 1280;
-  const detailsBeside = detailsOpen && viewport > 761;
-  if (!wide && !detailsBeside) return reading;
-
+  const newPage = document.querySelector("[data-issue-page]") !== null;
+  if (!wide && !newPage) return reading;
   const boxOf = (el: Element | null): DOMRect | undefined => {
     if (!el?.checkVisibility({ visibilityProperty: true })) return undefined;
     const box = el.getBoundingClientRect();
@@ -226,21 +246,29 @@ export function measureWidths({
 
   const columnBox = boxOf(column);
   const details = viewport > 761 ? boxOf(document.querySelector(detailsMarker)) : undefined;
-  if ((expectColumn || detailsBeside) && columnBox === undefined) missing.push(columnMarker);
-  if (detailsBeside && details === undefined) missing.push(detailsMarker);
-  const detailsOverlap =
-    detailsBeside &&
-    details !== undefined &&
-    columnBox !== undefined &&
-    details.left < columnBox.right &&
-    columnBox.left < details.right
-      ? {
-          columnRight: columnBox.right + window.scrollX,
-          detailsLeft: details.left + window.scrollX,
-        }
-      : undefined;
-  if (!wide) return { ...reading, detailsOverlap };
-
+  if (expectColumn && columnBox === undefined) missing.push(columnMarker);
+  const panelOverlaps: NonNullable<WidthReading["panelOverlaps"]>[number][] = [];
+  for (const selector of [detailsMarker, "[data-issue-sidebar-slot]"]) {
+    const panel = document.querySelector(selector);
+    const box = boxOf(panel);
+    // Internal sidebars are part of the measured column, not another external gutter.
+    if (panel === null || column?.contains(panel) || box === undefined || columnBox === undefined)
+      continue;
+    if (selector === detailsMarker && viewport <= 761) continue;
+    if (selector !== detailsMarker && (!newPage || viewport < 1280)) continue;
+    if (
+      box.left < columnBox.right &&
+      columnBox.left < box.right &&
+      box.top < columnBox.bottom &&
+      columnBox.top < box.bottom
+    ) {
+      panelOverlaps.push({
+        selector,
+        columnRight: columnBox.right + window.scrollX,
+        panelLeft: box.left + window.scrollX,
+      });
+    }
+  }
   const signInCardSelector = 'main > section:has(a[href="/auth/start"])';
   const overlaySelector = [
     '[role="dialog"]',
@@ -270,11 +298,11 @@ export function measureWidths({
       width: box.width,
     });
   }
-  if (column === null || columnBox === undefined) return { ...reading, detailsOverlap };
+  if (column === null || columnBox === undefined) return { ...reading, panelOverlaps };
 
   const totalWidth = (selectors: string): number =>
     [...document.querySelectorAll(selectors)].reduce((sum, el) => sum + (boxOf(el)?.width ?? 0), 0);
-  const space = {
+  let space = {
     left: totalWidth(
       '[data-testid="app-shell"] > aside[aria-label="Navigation"]:not([role="dialog"]), ' +
         '[data-testid="sidebar-rail"], [data-testid="icon-rail"], [data-testid="issue-contents"]:not([role="dialog"])'
@@ -286,7 +314,110 @@ export function measureWidths({
       ) -
       (details?.width ?? 0),
   };
-
+  let frames: FrameReading | undefined;
+  const allocationErrors: string[] = [];
+  const insets: NonNullable<WidthReading["insets"]>[number][] = [];
+  let inset = 24;
+  if (newPage) {
+    const pageFrame = boxOf(document.querySelector("[data-page-frame]"));
+    const bodyFrame = boxOf(document.querySelector("[data-body-frame]"));
+    const sidebarElement = document.querySelector("[data-issue-sidebar-slot]");
+    const sidebarBox = boxOf(sidebarElement);
+    const rem = pixels(getComputedStyle(document.documentElement).fontSize);
+    const rail = totalWidth('[data-testid="icon-rail"]');
+    const contents = totalWidth('[data-testid="issue-contents"]:not([role="dialog"])');
+    // A sidebar above the body, inside this column, or out of flow reserves no horizontal room.
+    const sidebarStyle = sidebarElement === null ? undefined : getComputedStyle(sidebarElement);
+    const beside =
+      viewport >= 1280 &&
+      sidebarElement !== null &&
+      sidebarBox !== undefined &&
+      !column.contains(sidebarElement) &&
+      !sidebarElement.contains(column) &&
+      sidebarStyle?.position !== "fixed" &&
+      sidebarStyle?.position !== "absolute" &&
+      sidebarBox.top < columnBox.bottom &&
+      columnBox.top < sidebarBox.bottom;
+    const sidebar = beside ? sidebarBox.width : 0;
+    const comment = details?.width ?? 0;
+    if (pageFrame === undefined) missing.push("[data-page-frame]");
+    if (bodyFrame === undefined) missing.push("[data-body-frame]");
+    if (pageFrame !== undefined && bodyFrame !== undefined) {
+      const horizontal = (box: DOMRect): HorizontalBox => ({
+        left: box.left + window.scrollX,
+        right: box.right + window.scrollX,
+      });
+      frames = {
+        viewport,
+        clientWidth: document.documentElement.clientWidth,
+        rem,
+        rail,
+        sidebar,
+        comment,
+        contents,
+        page: horizontal(pageFrame),
+        body: horizontal(bodyFrame),
+      };
+      inset = pageFrame.width >= 48 * rem ? 24 : 14;
+      space = {
+        left: bodyFrame.left + window.scrollX + rail + contents,
+        right: bodyFrame.right + window.scrollX,
+      };
+      const near = (actual: number, expected: number, what: string) => {
+        if (Math.abs(actual - expected) > 1)
+          allocationErrors.push(`${what}: measured ${actual} px, expected ${expected} px`);
+      };
+      if (rem !== 16) allocationErrors.push(`root font: measured ${rem} px, expected 16 px`);
+      near(pageFrame.left, 0, "P left edge (rail-inclusive)");
+      near(pageFrame.width, document.documentElement.clientWidth - comment, "P allocation");
+      near(bodyFrame.left, pageFrame.left, "B left edge (rail-inclusive)");
+      const fixture = document.querySelector("[data-layout-proof-allocation]");
+      const fixtureWidth = boxOf(fixture)?.width ?? 0;
+      near(bodyFrame.width, pageFrame.width - sidebar - fixtureWidth, "B allocation");
+      const expectedRail = viewport >= 768 ? 56 : 0;
+      near(rail, expectedRail, "navigation rail");
+      const addInset = (el: Element, selector: string, room: HorizontalBox) => {
+        const box = boxOf(el);
+        if (box !== undefined)
+          insets.push({
+            selector,
+            content: contentBox(box, getComputedStyle(el)),
+            space: room,
+            expected: inset,
+          });
+      };
+      const outerRoom = {
+        left: pageFrame.left + window.scrollX + rail,
+        right: pageFrame.right + window.scrollX,
+      };
+      for (const selector of [
+        "[data-identity-block]",
+        "[data-issue-header-inset]",
+        "[data-issue-view-row]",
+        "[data-sidebar-fold-band]",
+      ]) {
+        const boxes = [...document.querySelectorAll(selector)];
+        if (
+          boxes.length === 0 &&
+          selector !== "[data-sidebar-fold-band]" &&
+          selector !== "[data-issue-header-inset]"
+        )
+          missing.push(selector);
+        for (const el of boxes) addInset(el, selector, outerRoom);
+      }
+      if (
+        sidebarElement !== null &&
+        sidebarBox !== undefined &&
+        !sidebarElement.hasAttribute("data-sidebar-fold")
+      ) {
+        const style = getComputedStyle(sidebarElement);
+        addInset(sidebarElement, "[data-issue-sidebar-slot]", {
+          left: sidebarBox.left + window.scrollX + pixels(style.borderLeftWidth),
+          right: sidebarBox.right + window.scrollX - pixels(style.borderRightWidth),
+        });
+      }
+    }
+  }
   // Both widths load the same route, data and state. CSS reflow changes the boxes, not their
   // DOM order, so the child indices from the column identify the element across fresh loads.
   const blockKeyOf = (el: Element): string => {
@@ -308,22 +439,42 @@ export function measureWidths({
     }
     return key;
   };
-
-  const contentWidthOf = (el: Element, parent: Element): number => {
+  const contentWidthOf = (
+    el: Element,
+    parent: Element
+  ): {
+    contentWidth?: number;
+    intrinsicError?: string;
+  } => {
     const copy = el.cloneNode(true) as HTMLElement;
     copy.removeAttribute("id");
     for (const child of copy.querySelectorAll("[id]")) child.removeAttribute("id");
     copy.setAttribute("inert", "");
     copy.setAttribute("aria-hidden", "true");
     copy.style.cssText +=
-      "position:absolute!important;visibility:hidden!important;pointer-events:none!important;" +
-      "width:max-content!important;max-width:none!important;min-width:0!important;" +
-      "left:0!important;top:0!important";
-    // The same parent preserves the inherited styles and container queries. Read and remove
-    // the out-of-flow copy synchronously so it never draws.
+      ";position:absolute!important;visibility:hidden!important;pointer-events:none!important;" +
+      "width:max-content!important;inline-size:max-content!important;" +
+      "max-width:none!important;max-inline-size:none!important;" +
+      "min-width:0!important;min-inline-size:0!important;flex:none!important;" +
+      "left:0!important;right:auto!important;top:0!important;bottom:auto!important";
+    // Same inherited and container-query context; read and remove before the next frame.
     parent.append(copy);
     try {
-      return copy.getBoundingClientRect().width;
+      const style = getComputedStyle(copy);
+      const invalid =
+        style.maxWidth !== "none" ||
+        style.maxInlineSize !== "none" ||
+        pixels(style.minWidth) !== 0 ||
+        pixels(style.minInlineSize) !== 0 ||
+        style.flexShrink !== "0" ||
+        /(^|\s)(size|inline-size|strict)(\s|$)/.test(style.contain) ||
+        copy.scrollWidth > copy.clientWidth + 1;
+      const width = copy.getBoundingClientRect().width;
+      if (invalid || !Number.isFinite(width) || width <= 0)
+        return {
+          intrinsicError: `invalid intrinsic copy: width ${width}, max-width ${style.maxWidth}, max-inline-size ${style.maxInlineSize}, contain ${style.contain}, scroll ${copy.scrollWidth}/${copy.clientWidth}`,
+        };
+      return { contentWidth: width };
     } finally {
       copy.remove();
     }
@@ -365,10 +516,10 @@ export function measureWidths({
     const content = contentBox(holder.getBoundingClientRect(), holderStyle);
     const parentWidth = content.right - content.left;
     const baseline = grownFrom?.[key];
-    let contentWidth: number | undefined;
+    let intrinsic: { contentWidth?: number; intrinsicError?: string } = {};
     let fillingParent: WidthReading["blocks"][number]["fillingParent"];
     if (baseline !== undefined && box.width - baseline < 1) {
-      contentWidth = contentWidthOf(el, parent);
+      intrinsic = contentWidthOf(el, parent);
       const scrollX = window.scrollX;
       if (
         Math.abs(box.left + scrollX - content.left) <= 1 &&
@@ -380,21 +531,20 @@ export function measureWidths({
         const computed = blockFlow ? el.computedStyleMap?.() : undefined;
         const width = computed?.get("width");
         const maxWidth = computed?.get("max-width");
+        const maxInlineSize = computed?.get("max-inline-size");
         fillingParent = {
-          autoWidth:
-            width !== undefined && width instanceof CSSKeywordValue && width.value === "auto",
+          autoWidth: width instanceof CSSKeywordValue && width.value === "auto",
           blockFlow,
           key: blockKeyOf(holder),
           noMaxWidth:
-            maxWidth !== undefined &&
             maxWidth instanceof CSSKeywordValue &&
-            maxWidth.value === "none",
+            maxWidth.value === "none" &&
+            maxInlineSize instanceof CSSKeywordValue &&
+            maxInlineSize.value === "none",
         };
       }
     }
-    blocks.push({ contentWidth, fillingParent, key, selector, width: box.width });
-    // Absolute, fixed and floated boxes are left out above, so this box is in flow, and the
-    // holder is its flex container when it is a flex item.
+    blocks.push({ ...intrinsic, fillingParent, key, selector, width: box.width });
     if (
       parentWidth - box.width > 1 &&
       (pureLength(el, "max-width") !== undefined || widthCaps(el, style, holderStyle))
@@ -404,8 +554,11 @@ export function measureWidths({
   }
   return {
     ...reading,
-    column: { content: contentBox(columnBox, getComputedStyle(column)), space },
-    detailsOverlap,
+    column: { content: contentBox(columnBox, getComputedStyle(column)), space, inset },
+    frames,
+    insets,
+    allocationErrors,
+    panelOverlaps,
   };
 }
 

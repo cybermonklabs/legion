@@ -304,7 +304,10 @@ export function IssueHeader({
       />
       {/* What the page says in answer to a write of the reader's, under the line it came from:
           drawn only while there is one, so the header is its three lines otherwise. */}
-      <div className={`flex min-w-0 flex-col gap-1 empty:hidden ${framePageInset}`}>
+      <div
+        className={`flex min-w-0 flex-col gap-1 empty:hidden ${framePageInset}`}
+        data-issue-header-inset="refusals"
+      >
         {/* A refusal a sidebar row holds, while the page has folded that sidebar away (from 761
             to 1279 px, `SidebarFold`): its words under the state line, named by its row
             ("Repository: …"), with no Retry, which nothing here can press, as today's header

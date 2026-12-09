@@ -29,6 +29,8 @@ import {
   stubProjectNames,
   tagged,
 } from "../configurations";
+import { layoutCases } from "../layout-routes";
+import { recordingFor } from "../stub/recordings";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
@@ -117,6 +119,15 @@ test(
         "never written for. Append ` @pr` to its title."
     ).toEqual([]);
     expect(stubbed.length).toBeGreaterThan(0);
+    const layoutRows = stubbed.filter(({ file }) => file.endsWith("layout-rule.stub.e2e.ts"));
+    expect(layoutRows.map(({ title }) => title).sort()).toEqual(
+      layoutCases.map(({ title }) => title).sort()
+    );
+    expect(layoutRows.every(({ project }) => project === "stub")).toBe(true);
+    for (const extension of [".har", ".scene.json", ".sockets.json"]) {
+      const keys = layoutRows.map((row) => recordingFor(row, extension));
+      expect(new Set(keys).size).toBe(layoutCases.length);
+    }
   },
   rowLimit("listing")
 );

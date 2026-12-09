@@ -165,7 +165,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       <HeaderSlot {...props} sidebarFolded={sidebarFolded} sidebarRefusals={sidebarRefusals.rows} />
       <ViewRowSlot {...props} />
       {folded ? (
-        <div className={framePageInset}>
+        <div className={framePageInset} data-sidebar-fold-band="">
           <SidebarFold
             groups={SIDEBAR_FOLD_GROUPS}
             onOpenChange={setSidebarOpen}
@@ -179,31 +179,46 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           the Conversation between the two widths (step 9's review, fix 1). The sidebar's own
           column still begins at 1280 (`xl:` on the `aside` below), where it is no longer
           folded. */}
-      <div className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start">
-        <IssueContentsPane {...props} />
-        {/* The column carries no `data-issue-body`: that is the body's own mark, which tells it
-            from a view drawn in its place (`slots/body.tsx`, `StageSlot`), and on the column it
-            stood over a view's rows too. The column is `issue-column`. */}
+      <div
+        className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start"
+        data-issue-body-row=""
+      >
+        {/* A plain measurement host, not a frame-query provider: the baseline keeps its
+            original P queries, insets, Contents widths and text cut. Include the existing
+            rail room in this box without changing where any real child is laid out. */}
         <div
-          className={`flex min-h-dvh flex-1 flex-col pt-2.5 ${pageColumn} ${framePageInset}`}
-          data-page-column=""
-          data-testid="issue-column"
-          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+          className="min-w-0 flex-1"
+          data-body-frame=""
+          data-layout-proof-host=""
+          style={{ marginInlineStart: "calc(-1 * var(--issue-rail-width,0px))" }}
         >
-          <StageSlot {...props} />
-          {/* What references the issue, at the foot of the page (the design's 11.3), under the
-              body and over the box the reader writes in, which sticks to the screen's foot. The
-              outline's last row already carries 12 px under it (`IssueTree.tsx`'s `mb-3`), so
-              12 px here is the 24 px a reader sees above it, a step of the spacing scale; its
-              own 24 px made 36 px, which is no step of it (step 9's review, fix 22).
-              At 760 px and below the sidebar stands after the body (the design's 11.2), so the
-              page's foot is under it and this stands there instead: in the body's column it
-              came between the body and the sidebar, which is no foot of anything (the triage's
-              item 42). */}
-          {issue.data === undefined || afterTheBody ? null : (
-            <IssueReferencedBy issue={issue.data} room="mt-3" />
-          )}
-          <FootSlot {...props} />
+          <div className="flex min-w-0 flex-col items-stretch pl-[var(--issue-rail-width,0px)] lg:flex-row lg:items-start">
+            <IssueContentsPane {...props} />
+            {/* The column carries no `data-issue-body`: that is the body's own mark, which tells it
+                from a view drawn in its place (`slots/body.tsx`, `StageSlot`), and on the column it
+                stood over a view's rows too. The column is `issue-column`. */}
+            <div
+              className={`flex min-h-dvh flex-1 flex-col pt-2.5 ${pageColumn} ${framePageInset}`}
+              data-page-column=""
+              data-testid="issue-column"
+              {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+            >
+              <StageSlot {...props} />
+              {/* What references the issue, at the foot of the page (the design's 11.3), under the
+                  body and over the box the reader writes in, which sticks to the screen's foot. The
+                  outline's last row already carries 12 px under it (`IssueTree.tsx`'s `mb-3`), so
+                  12 px here is the 24 px a reader sees above it, a step of the spacing scale; its
+                  own 24 px made 36 px, which is no step of it (step 9's review, fix 22).
+                  At 760 px and below the sidebar stands after the body (the design's 11.2), so the
+                  page's foot is under it and this stands there instead: in the body's column it
+                  came between the body and the sidebar, which is no foot of anything (the triage's
+                  item 42). */}
+              {issue.data === undefined || afterTheBody ? null : (
+                <IssueReferencedBy issue={issue.data} room="mt-3" />
+              )}
+              <FootSlot {...props} />
+            </div>
+          </div>
         </div>
         {folded ? null : (
           <aside

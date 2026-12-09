@@ -49,7 +49,7 @@ import { asUser } from "./users";
 
 /**
  * The new issue page's frame (part D): the icon
- * rail, Details beside the page, the Contents pane and the Outline sheet, the view row and its
+ * rail, responsive property sidebar, retained comment drawer, Contents pane and Outline sheet, the view row and its
  * chords, the frame's skeleton, and the guards that today's shell is what every other reader
  * and every other page still gets. Every row but the preference-off guard turns the new page on
  * (`phase`, `withIssuePage`).
@@ -134,7 +134,9 @@ async function boxOf(
 
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
 // conversation list @phone".
-test("the frame draws an icon rail, Details and the Contents pane @phone", async ({ browser }) => {
+test("the frame draws an icon rail, the responsive sidebar and the Contents pane @phone", async ({
+  browser,
+}) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
     await gotoIssue(page, `/issues/${key}/conversation`);
@@ -216,6 +218,18 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
     const sidebar = await boxOf(issueSidebar(page), "the sidebar");
     const body = await boxOf(page.locator("[data-issue-body]").first(), "the page's body");
     expect(sidebar.x, "the sidebar does not stand beside the body").toBeGreaterThan(body.x);
+    const bodyColumn = await boxOf(page.getByTestId("issue-column"), "the body column");
+    expect(sidebar.x, "the sidebar covers the body's column").toBeGreaterThanOrEqual(
+      bodyColumn.x + bodyColumn.width
+    );
+    await expect(
+      page.getByTestId("issue-details-control"),
+      "the retired property opener is mounted"
+    ).toHaveCount(0);
+    await expect(
+      page.locator("[data-issue-sidebar-slot]").getByLabel("Resize margin"),
+      "the property sidebar has a resize handle"
+    ).toHaveCount(0);
     expect(
       (await boxOf(issuePage(page), "the page")).width,
       "the sidebar took a column off the page"
@@ -245,6 +259,18 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
       page.locator("aside[data-issue-sidebar-slot]"),
       "the sidebar's column"
     );
+    expect(sidebarColumn.width, "the sidebar reserves exactly 22rem").toBe(22 * 16);
+    const sidebarFit = await page.locator("aside[data-issue-sidebar-slot]").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        position: style.position,
+        shrink: style.flexShrink,
+        scroll: style.overflowY,
+        maxHeight: style.maxHeight,
+      };
+    });
+    expect(sidebarFit).toMatchObject({ position: "sticky", shrink: "0", scroll: "auto" });
+    expect(sidebarFit.maxHeight).not.toBe("none");
     expect(await stageWidth(page), "the stage does not fill the column beside the pane").toBe(
       issueColumnWidth(viewport, { pane: pane.width, rail: rail.width }) - sidebarColumn.width
     );
@@ -349,11 +375,11 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
     await expect(issueSidebar(page), "the phone draws no sidebar").toBeVisible();
     await expect(sidebarFold(page), "the phone folds the sidebar's groups away").toHaveCount(0);
     const phoneSidebar = await boxOf(issueSidebar(page), "the sidebar");
-    const phoneBody = await boxOf(page.locator("[data-issue-body]").first(), "the page's body");
+    const phoneBody = await boxOf(page.locator("[data-body-frame]"), "the allocated body");
     expect(
       Math.round(phoneSidebar.y),
       "the sidebar does not stand after the body at 390 px"
-    ).toBeGreaterThanOrEqual(Math.round(phoneBody.y));
+    ).toBeGreaterThanOrEqual(Math.round(phoneBody.y + phoneBody.height));
     await focusThePage(page);
     await page.keyboard.press("Shift+M");
     await expect(
@@ -373,8 +399,8 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
     await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
 
-    // At each of R10's widths, Details closed and open, nothing is wider than the window, the
-    // rail and the view row are whole, and no scrolling box of the frame scrolls sideways.
+    // At each width, with the sidebar's groups closed and open where they fold, the frame's
+    // rail, view row, sidebar and Contents remain whole and never scroll sideways.
     for (const width of WIDTHS) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
@@ -396,10 +422,10 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
         if (open) {
-          await assertNoSidewaysScroll(marginShell(page), `Details at ${width} px`);
+          await assertNoSidewaysScroll(issueSidebar(page), `the property groups at ${width} px`);
           await assertNoSidewaysScroll(
-            marginShell(page).getByTestId("margin-sheet"),
-            `Details' scrolling box at ${width} px`
+            page.locator("[data-issue-sidebar-slot]"),
+            `the sidebar slot at ${width} px`
           );
           await closeDetails(page);
         }

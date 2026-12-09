@@ -84,6 +84,7 @@ export function IssuePropertiesRow({
           ? "mt-3 pb-2 max-md:gap-x-3"
           : `border-b pt-1 pb-2 @min-[761px]/frame:gap-x-3 @min-[761px]/frame:pb-2 ${framePageInset} ${pageLineBorder}`
       } ${pageMutedText}`}
+      data-issue-header-inset={part === "state" ? undefined : "properties"}
       data-testid={part === "pull" ? "issue-pull-line" : "issue-state-actions"}
     >
       {drawsState ? (

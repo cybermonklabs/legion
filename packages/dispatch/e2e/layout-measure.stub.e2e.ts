@@ -903,7 +903,7 @@ test("a layout reading reports each breach once and fails where it must @pr", as
   expect(failures, "steps that failed").toEqual([]);
 });
 
-// SLOW(>=2s): six self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
+// SLOW(>=2s): instrument self-tests share one row so the pull-request lane keeps its 350-case bound.
 test("the width rule finds what R1 forbids @pr", async ({ context }) => {
   const failures: string[] = [];
   const step = layoutStepRunner(context, failures);
@@ -930,6 +930,7 @@ test("the width rule finds what R1 forbids @pr", async ({ context }) => {
       expect(full.column).toEqual({
         content: { left: 320, right: 1512 },
         space: { left: 296, right: 1536 },
+        inset: 24,
       });
       expect(judgeWidths(place, full)).toEqual([]);
       await page.addStyleTag({ content: "main { max-width: 900px; }" });
@@ -1252,100 +1253,175 @@ test("the width rule finds what R1 forbids @pr", async ({ context }) => {
     }
   );
 
-  // Keep the Details cases in one pull-request row. Each step sets its own fixture.
-  await step("the issue layout readings find Details overlap and moved boxes", async (page) => {
-    await test.step("Details clears the column from 762 px but can cover the phone page", () =>
-      checkDetailsColumnFixture(page));
-    await test.step("header and view controls clear one another and the Details box", () =>
-      checkDetailsControlsFixture(page));
-    await test.step("whole-page movement is allowed but a 2 px change inside it fails", () =>
+  await step("sidebar allocations and header controls use their real boxes", async (page) => {
+    await test.step("an internal sidebar is not deducted as an external gutter", () =>
+      checkSidebarColumnFixture(page));
+    await test.step("header and view controls clear each other and the sidebar", () =>
+      checkSidebarControlsFixture(page));
+    await test.step("body movement is allowed but a 2 px descendant change fails", () =>
       checkIssueBoxFixture(page));
   });
+
+  await step(
+    "intrinsic probes remove logical caps and reject size-contained copies",
+    async (page) => {
+      await page.setViewportSize({ height: 900, width: 2560 });
+      await page.setContent(`
+      <style>body { margin: 0 } main { padding: 24px }</style>
+      <main data-page-column>
+        <button id="focus">Keep focus</button>
+        <div style="display:flex"><div><div id="logical" style="max-inline-size:1000px;min-width:600px;flex-shrink:1">
+          ${"A long intrinsic line must escape its logical maximum inline size. ".repeat(8)}
+        </div></div></div>
+        <div id="contained" style="contain:inline-size;width:600px">A size-contained intrinsic copy is invalid.</div>
+      </main>`);
+      await page.locator("#focus").focus();
+      const narrow = await page.evaluate(measureWidths, {});
+      await page.setViewportSize({ height: 900, width: 3840 });
+      const wide = await page.evaluate(measureWidths, {
+        grownFrom: Object.fromEntries(narrow.blocks.map(({ key, width }) => [key, width])),
+      });
+      const logical = wide.blocks.find(({ selector }) => selector === '[id="logical"]');
+      expect(logical?.contentWidth).toBeGreaterThan(1000);
+      expect(logical?.intrinsicError).toBeUndefined();
+      expect(
+        wide.blocks.find(({ selector }) => selector === '[id="contained"]')?.intrinsicError
+      ).toContain("invalid intrinsic copy");
+      const failures = judgeGrowth({ route: "intrinsic-fixture", width: 3840 }, narrow, wide);
+      expect(failures.some(({ message }) => message.includes('[id="logical"]'))).toBe(true);
+      expect(failures.some(({ message }) => message.includes("invalid intrinsic copy"))).toBe(true);
+      await expect(page.locator("#focus")).toBeFocused();
+      expect(await page.locator('[inert][aria-hidden="true"]').count()).toBe(0);
+    }
+  );
 
   expect(failures, "steps that failed").toEqual([]);
 });
 
-async function checkDetailsColumnFixture(page: Page): Promise<void> {
-  await page.setViewportSize({ height: 900, width: 762 });
+async function checkSidebarColumnFixture(page: Page): Promise<void> {
+  await page.setViewportSize({ height: 900, width: 1440 });
   await page.setContent(`
     <style>
-      body { margin: 0; }
-      aside { position: fixed; inset: 0 0 0 auto; width: 384px; }
-      @media (max-width: 761px) { aside { width: 100%; } }
+      body { margin:0 }
+      [data-testid="icon-rail"] { position:fixed; width:56px; height:900px }
+      main { margin-left:56px; padding:24px }
+      [data-issue-sidebar-slot] { width:352px; height:100px }
     </style>
-    <main data-page-column>Column</main>
-    <aside data-testid="desktop-margin-shell" data-details>Details</aside>
+    <aside data-testid="icon-rail"></aside>
+    <main data-page-column><div>Today's column</div><aside data-issue-sidebar-slot>Internal sidebar</aside></main>
   `);
-  const options = { detailsOpen: true };
-  const overlapping = await page.evaluate(measureWidths, options);
-  expect(overlapping.detailsOverlap).toEqual({ columnRight: 762, detailsLeft: 378 });
-  await page.setViewportSize({ height: 900, width: 761 });
-  expect((await page.evaluate(measureWidths, options)).detailsOverlap).toBeUndefined();
-  await page.setViewportSize({ height: 900, width: 762 });
-  await page.addStyleTag({ content: "main { margin-right: 384px; }" });
-  expect((await page.evaluate(measureWidths, options)).detailsOverlap).toBeUndefined();
+  const internal = await page.evaluate(measureWidths, { expectColumn: true });
+  expect(internal.column).toEqual({
+    content: { left: 80, right: 1416 },
+    space: { left: 56, right: 1440 },
+    inset: 24,
+  });
+  expect(internal.panelOverlaps).toEqual([]);
+  expect(judgeWidths({ route: "internal-sidebar", width: 1440 }, internal)).toEqual([]);
+  // An external overlaid sidebar must still be reported, not treated as an internal allocation.
+  await page.setContent(`
+    <style>
+      body { margin:0 }
+      [data-testid="icon-rail"] { position:fixed; top:0; width:56px; height:900px }
+      main { height:900px }
+      [data-page-column], [data-identity-block], [data-issue-view-row] {
+        box-sizing:border-box; margin-left:56px; padding:24px
+      }
+      [data-issue-sidebar-slot] {
+        box-sizing:border-box; position:fixed; top:0; right:0; width:352px; height:900px; padding:24px
+      }
+    </style>
+    <aside data-testid="icon-rail"></aside>
+    <div data-page-frame><div data-issue-page>
+      <div data-identity-block>Identity</div>
+      <div data-issue-view-row>View row</div>
+      <div data-body-frame><main data-page-column>Body</main></div>
+      <aside data-issue-sidebar-slot>Sidebar</aside>
+    </div></div>
+  `);
+  const overlaid = await page.evaluate(measureWidths, { expectColumn: true });
+  expect(overlaid.missing).toEqual([]);
+  expect(overlaid.allocationErrors).toEqual([]);
+  expect(judgeWidths({ route: "overlaid-sidebar", width: 1440 }, overlaid)).toHaveLength(1);
+  expect(overlaid.panelOverlaps).toEqual([
+    {
+      selector: "[data-issue-sidebar-slot]",
+      columnRight: 1440,
+      panelLeft: 1088,
+    },
+  ]);
 }
 
-async function checkDetailsControlsFixture(page: Page): Promise<void> {
-  await page.setViewportSize({ height: 900, width: 900 });
+async function checkSidebarControlsFixture(page: Page): Promise<void> {
+  await page.setViewportSize({ height: 900, width: 1440 });
   await page.setContent(`
     <style>
-      body { margin: 0; }
-      button, [role="button"] { box-sizing: border-box; width: 100px; height: 28px; }
-      [data-issue-header] { display: contents; }
-      [data-filter-row] { position: relative; height: 32px; top: 32px; }
-      [data-testid="header"] { position: absolute; top: 0; left: 0; }
-      [data-testid="view"] { position: absolute; top: -32px; left: 100px; }
-      aside { position: fixed; top: 0; bottom: 0; left: 200px; width: 384px; }
+      body { margin:0 } button, [role="button"] { box-sizing:border-box; width:100px; height:28px }
+      [data-issue-header] { display:contents }
+      [data-filter-row] { position:relative; height:32px; top:32px }
+      [data-testid="header"] { position:absolute; top:0; left:0 }
+      [data-testid="view"] { position:absolute; top:-32px; left:100px }
+      [data-body-frame] { margin-top:32px; width:1088px; height:1000px }
+      [data-page-column] { width:1088px; height:1000px }
+      aside { position:sticky; top:64px; margin-left:1088px; margin-top:-1000px;
+        width:352px; max-height:836px; height:900px; overflow-y:auto; flex-shrink:0 }
     </style>
     <main data-issue-page>
-      <header data-issue-header>
-        <button data-testid="header"><span role="button">Nested</span></button>
-      </header>
+      <header data-issue-header><button data-testid="header"><span role="button">Nested</span></button></header>
       <div data-filter-row><button data-testid="view">View</button></div>
+      <div data-body-frame><div data-page-column data-testid="issue-column">Body</div></div>
+      <aside data-issue-sidebar-slot>Sidebar</aside>
     </main>
-    <aside data-testid="desktop-margin-shell" data-details>Details</aside>
   `);
   const options = { controls: true };
   expect(await page.evaluate(measureIssueGeometry, options)).toMatchObject({
     missing: [],
     overlaps: [],
+    problems: [],
   });
   await page.addStyleTag({
-    content: '[data-testid="view"] { left: 98px; top: -6px; } aside { left: 197px; }',
+    content:
+      '[data-testid="view"] { left:98px; top:-6px } aside { position:fixed; left:197px; top:0; margin:0 }',
   });
   const reading = await page.evaluate(measureIssueGeometry, options);
-  expect(reading.overlaps).toEqual([
-    {
-      first: {
-        box: { height: 28, width: 100, x: 0, y: 0 },
-        selector: expect.stringContaining('button[data-testid="header"]'),
-      },
-      height: 2,
-      kind: "controls",
-      second: {
-        box: { height: 28, width: 100, x: 98, y: 26 },
-        selector: expect.stringContaining('button[data-testid="view"]'),
-      },
-      width: 2,
+  expect(reading.overlaps).toHaveLength(3);
+  expect(reading.overlaps).toContainEqual(
+    expect.objectContaining({
+      first: expect.objectContaining({
+        selector: expect.stringContaining('[data-testid="issue-column"]'),
+      }),
+      second: expect.objectContaining({ selector: "[data-issue-sidebar-slot]" }),
+      kind: "sidebar",
+      width: 352,
+      height: 772,
+    })
+  );
+  expect(reading.overlaps).toContainEqual({
+    first: {
+      box: { height: 28, width: 100, x: 0, y: 0 },
+      selector: expect.stringContaining('button[data-testid="header"]'),
     },
-    {
-      first: {
-        box: { height: 28, width: 100, x: 98, y: 26 },
+    second: {
+      box: { height: 28, width: 100, x: 98, y: 26 },
+      selector: expect.stringContaining('button[data-testid="view"]'),
+    },
+    height: 2,
+    kind: "controls",
+    width: 2,
+  });
+  expect(reading.overlaps).toContainEqual(
+    expect.objectContaining({
+      first: expect.objectContaining({
         selector: expect.stringContaining('button[data-testid="view"]'),
-      },
-      height: 28,
-      kind: "details",
-      second: {
-        box: { height: 900, width: 384, x: 197, y: 0 },
-        selector: '[data-testid="desktop-margin-shell"][data-details]',
-      },
+      }),
+      second: expect.objectContaining({ selector: "[data-issue-sidebar-slot]" }),
+      kind: "sidebar",
       width: 1,
-    },
-  ]);
+    })
+  );
   // A boxless scope with no drawn controls, or with its marker removed, still fails.
   const hiddenHeader = await page.addStyleTag({
-    content: '[data-testid="header"] { display: none; }',
+    content: '[data-testid="header"] { display:none }',
   });
   expect((await page.evaluate(measureIssueGeometry, options)).missing).toEqual([
     "[data-issue-header]",
@@ -1364,7 +1440,7 @@ async function checkDetailsControlsFixture(page: Page): Promise<void> {
 async function checkIssueBoxFixture(page: Page): Promise<void> {
   const tree = `
     <style>body { margin: 0; } main { width: 300px; } article { height: 40px; }</style>
-    <main data-issue-page>
+    <main data-issue-page data-body-frame>
       <article><button data-testid="shifted">Go</button></article>
       <p>Another box</p>
     </main>

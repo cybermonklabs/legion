@@ -68,6 +68,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   return (
     <div
       className={`border-b ${framePageInset} ${pageLineBorder} ${pagePaperBg} @max-[761px]/frame:sticky @max-[761px]/frame:top-0 @max-[761px]/frame:z-[19]`}
+      data-issue-view-row=""
       ref={row}
     >
       <IssuePresets

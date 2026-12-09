@@ -83,6 +83,7 @@ import {
   ARCHITECTURE_REPO,
   type LayoutSeed,
   STRESS_LABELS,
+  WHOLE_TEXT,
 } from "./layout-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { dateIssueBack, setNextIssueNumber } from "./seed";
@@ -421,8 +422,41 @@ export async function seedLayoutStress({
   if (verification === undefined) {
     throw new Error(`seedLayoutStress: ${issue} has no verification.md to add a check to`);
   }
-  // The claim holder's edit opens no delayed human edit notice that can change Details
-  // between the two loads of a comparison.
+  // The existing review document keeps its content and coverage, and gains the anchored threads
+  // the preservation route reads. Whole-text nodes belong in the primary spec, which the actual
+  // Conversation and Verification tree reads.
+  const primary = (await getIssue(issue)).artifacts?.find((artifact) => artifact.primary);
+  if (primary === undefined) throw new Error("The whole-text fixture has no primary spec");
+  await editArtifact(
+    primary.id,
+    {
+      ops: [
+        {
+          after: "end",
+          op: "insert",
+          markdown: `:::requirement{#r-layout-text}\n${WHOLE_TEXT}\n:::\n\n:::decision{#d-layout-text shaped="dispatch://${issue}/spec#b-r-layout-text"}\n${WHOLE_TEXT}\n:::\n`,
+        },
+      ],
+    },
+    sessionActor(stressSession(0))
+  );
+  // The recording seed makes these writes; browser readers only open controls and type drafts.
+  const documentComment = await createComment(issue, {
+    anchor: { artifact: review.issueArtifactSlug, quote: "Every route of the router is reviewed" },
+    body: "Keep this anchored thread and its Reply control beside the document.",
+  });
+  const documentCommentOther = await createComment(
+    issue,
+    {
+      anchor: { artifact: review.issueArtifactSlug, quote: "A page is read once it is drawn" },
+      body: "Keep the second anchored thread mounted through every sidebar disclosure.",
+    },
+    { login: "bob" }
+  );
+  const documentMark = documentComment.anchor?.mark_id;
+  if (typeof documentMark !== "string" || documentMark === "")
+    throw new Error("The real document comment has no persisted anchor mark");
+  // The claim holder's edit opens no delayed human-edit notice between paired loads.
   await editArtifact(
     verification.id,
     {
@@ -430,8 +464,8 @@ export async function seedLayoutStress({
         {
           after: "block:c-ready",
           markdown:
-            `:::check{#c-long-path serves="dispatch://${issue}/artifact/${review.issueArtifactSlug}#b-r2" surface="cli" run="bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
-            "Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::",
+            `:::check{#c-long-path serves="dispatch://${issue}/artifact/${review.issueArtifactSlug}#b-r2 dispatch://${issue}/spec#b-r-layout-text" surface="cli" run="bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
+            `Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n\n${WHOLE_TEXT}\n:::`,
           op: "insert",
         },
       ],
@@ -688,6 +722,11 @@ export async function seedLayoutStress({
     agentSession: live.session_id,
     inboxApproval: approvalRequest.ask.id,
     issueThread: thread.id,
+    documentComment: documentComment.id,
+    documentCommentOther: documentCommentOther.id,
+    documentMark,
+    wholeTextStatement: `${primary.slug}#b-r-layout-text`,
+    wholeTextDecision: `${primary.slug}#b-d-layout-text`,
     // A clock read, after every write: the rows pin the page clock a minute past it.
     seededAt: new Date().toISOString(),
   };

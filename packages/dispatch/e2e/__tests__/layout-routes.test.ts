@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { PRESET_ORDER } from "../../web/src/features/issue-page/page-words";
-import { layoutRoutes, layoutUnread } from "../layout-routes";
+import { layoutReadsOf, layoutWidthsOf } from "../layout-check";
+import { BODY_FRAME_TUPLES, layoutCases, layoutRoutes, layoutUnread } from "../layout-routes";
 import { reviewRoutes } from "../review-routes";
 
 describe("the layout layer's route list", () => {
@@ -24,25 +25,18 @@ describe("the layout layer's route list", () => {
     expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
   });
 
-  test("samples the Details boundary and wider widths on the new issue page routes", () => {
-    const names = layoutRoutes
-      .filter((route) => route.extraWidths !== undefined)
-      .map((route) => route.name);
-    expect(names).toEqual([
-      "issue-spec-outline",
-      "issue-dashboard-new",
-      "issue-conversation-new",
-      "issue-verification-new",
-      "issue-plan-new",
-      "issue-decisions-new",
-      "issue-threads-new",
-    ]);
-    for (const name of names) {
-      const route = layoutRoutes.find((candidate) => candidate.name === name);
-      expect(route?.prepare).toBeDefined();
-      expect(route?.extraWidths).toEqual([761, 762, 768, 1024, 1279, 1664]);
-      expect(route?.states?.map((state) => state.name)).toContain("details-open-new");
+  test("covers every responsive sidebar boundary on all eight delivered new-page routes", () => {
+    const routes = layoutRoutes.filter(({ newIssuePage }) => newIssuePage);
+    expect(layoutRoutes).toHaveLength(46);
+    expect(routes).toHaveLength(8);
+    for (const route of routes) {
+      expect(route.prepare).toBeDefined();
+      expect(layoutWidthsOf(route)).toEqual([
+        360, 390, 760, 761, 762, 768, 900, 1024, 1279, 1280, 1440, 1631, 1664, 1920, 2560, 3840,
+      ]);
     }
+    const document = routes.find(({ documentComments }) => documentComments);
+    expect(document?.name).toBe("issue-document-new");
   });
 
   for (const preset of PRESET_ORDER) {
@@ -51,52 +45,34 @@ describe("the layout layer's route list", () => {
     });
   }
 
-  test("reads the chart, the Verification rows and the pinned foot with and without Details", () => {
-    const states = Object.fromEntries(
-      layoutRoutes.flatMap((route) =>
-        (route.states ?? [])
-          .filter((state) => state.details === "pair" || state.details === "pinned-foot-pair")
-          .map((state) => [route.issueView, state.name])
-      )
-    );
-    expect(states).toEqual({
-      conversation: "details-open-conversation-foot",
-      plan: "details-open-plan-chart",
-      verification: "details-open-verification-rows",
-    });
-  });
-
-  test("resizes Conversation's open Details with the mouse, keyboard and viewport", () => {
-    const route = layoutRoutes.find((candidate) => candidate.name === "issue-conversation-new");
+  test("emits 46 standard cases and exactly two additional default pair cases", () => {
+    expect(layoutCases).toHaveLength(48);
+    expect(new Set(layoutCases.map(({ title }) => title)).size).toBe(48);
+    expect(layoutCases.every(({ title }) => title.endsWith(" @pr"))).toBe(true);
     expect(
-      route?.states?.map(({ act, details, name, widths }) => ({ act, details, name, widths }))
-    ).toEqual([
-      { act: undefined, details: "open", name: "details-open-new", widths: undefined },
-      {
-        act: expect.any(Function),
-        details: "pinned-foot-pair",
-        name: "details-open-conversation-foot",
-        widths: undefined,
-      },
-      {
-        act: expect.any(Function),
-        details: "open",
-        name: "details-dragged-wide",
-        widths: [1280, 1440],
-      },
-      {
-        act: expect.any(Function),
-        details: "open",
-        name: "details-keyed-wide",
-        widths: [1280, 1440],
-      },
-      {
-        act: expect.any(Function),
-        details: "open",
-        name: "details-wide-then-window-narrowed",
-        widths: [1280],
-      },
+      layoutCases.filter(({ scrollbar }) => scrollbar === "classic").map(({ route }) => route.name)
+    ).toEqual(["issue-conversation-new", "issue-document-new"]);
+    const paired = layoutCases.filter(({ mode }) => mode === "pairs");
+    expect(paired.map(({ title }) => title)).toEqual([
+      "issue-conversation-new matches equal-B layout @pr",
+      "issue-document-new matches equal-B layout @pr",
     ]);
+    expect(paired.every(({ scrollbar }) => scrollbar === "default")).toBe(true);
+    for (const preset of ["plan", "verification", "conversation"]) {
+      const route = layoutRoutes.find(({ issueView }) => issueView === preset);
+      expect(route?.bodyStates?.length).toBeGreaterThan(0);
+      const comparisons = layoutCases
+        .filter((entry) => entry.route === route)
+        .flatMap(layoutReadsOf)
+        .filter(({ kind }) => kind === "pair");
+      expect(
+        comparisons.filter((read) => read.kind === "pair" && read.body !== undefined)
+      ).toHaveLength((route?.bodyStates?.length ?? 0) * BODY_FRAME_TUPLES.length);
+      if (preset === "conversation")
+        expect(comparisons.some((read) => read.kind === "pair" && read.state.pinnedFoot)).toBe(
+          true
+        );
+    }
   });
 
   test("keeps the reviewed states beside the width rule's new conditions", () => {

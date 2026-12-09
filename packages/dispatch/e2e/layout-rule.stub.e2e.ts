@@ -13,7 +13,7 @@
  *  `bun run e2e:stub:record -- layout-rule.stub`. */
 import { expectTimeout } from "./expect-timeout";
 import { checkLayout, layoutRowTimeoutMs } from "./layout-check";
-import { layoutRoutes } from "./layout-routes";
+import { layoutCases } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
 import { stubbed } from "./stub/stub-test";
@@ -26,26 +26,20 @@ const stubTest = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
 // a reading measures would move with the host's; these pin them, as `going-operators.e2e.ts`
 // pins its time zone.
 stubTest.use({ locale: "en-US", timezoneId: "UTC" });
-
-// playwright-core/lib/coreBundle.js adds --hide-scrollbars for headless: true. The three
-// c-details resize states need a classic scrollbar to take room from the Conversation page.
+// Only the two unmodified rows reserve a classic scrollbar. Every pair uses the default context.
 const testWithClassicScrollbar = stubTest.extend({
   launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
 });
 
-for (const route of layoutRoutes) {
-  const test = route.name === "issue-conversation-new" ? testWithClassicScrollbar : stubTest;
-  // SLOW(>=2s): a fresh load at each sampled width and state, settled and measured.
-  test(`${route.name} breaks no layout rule from 360 to 3840 px @pr`, async ({
-    page,
-    scene,
-  }, testInfo) => {
-    // The budget follows the row's readings (`layoutRowTimeoutMs`): twice a reading's cost on CI.
-    test.setTimeout(layoutRowTimeoutMs(route));
+for (const layoutCase of layoutCases) {
+  const test = layoutCase.scrollbar === "classic" ? testWithClassicScrollbar : stubTest;
+  // SLOW(>=2s): fresh candidate/reference loads and reader actions at the descriptor's widths.
+  test(layoutCase.title, async ({ page, scene }, testInfo) => {
+    test.setTimeout(layoutRowTimeoutMs(layoutCase));
     const keep = await routeLayoutSockets(page, testInfo);
     await answerIssueReadMarks(page);
     try {
-      await checkLayout(page, route, scene);
+      await checkLayout(page, layoutCase, scene);
     } finally {
       // A recording run keeps what the sockets carried even when the row's own judgement fails,
       // as its HAR is kept: a recording is made before the judgement that reads it.

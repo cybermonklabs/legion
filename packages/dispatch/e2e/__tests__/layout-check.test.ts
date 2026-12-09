@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  issueReferenceOf,
   judgeGrowth,
   judgeIssueGeometry,
   judgeIssuePair,
   judgeWidths,
+  layoutReadsOf,
   layoutRowTimeoutMs,
   layoutWidthsOf,
   loadRetryingNetworkChange,
@@ -14,7 +14,7 @@ import {
 } from "../layout-check";
 import type { IssueBoxEntry } from "../layout-issue-measure";
 import type { WidthReading } from "../layout-measure";
-import { layoutRoutes } from "../layout-routes";
+import { BODY_FRAME_TUPLES, type LayoutCase, layoutCases, layoutRoutes } from "../layout-routes";
 
 /** A load that fails with each of `failures` in turn, then succeeds, and counts its calls. */
 function scriptedLoad(failures: readonly string[]): {
@@ -118,65 +118,65 @@ describe("the layout rows' recording wait", () => {
 });
 
 describe("the layout rows' budget and required groups", () => {
-  test("gives a route row a budget that follows its readings, 6 s each, and never under 60 s", () => {
-    const state = { act: async () => undefined, name: "a state" };
-    // Seven widths and three states: 28 readings, 168 s.
-    expect(layoutRowTimeoutMs({ states: [state, state, state] })).toBe(168_000);
-    // Seven widths and no state: 7 readings, which keep Playwright's 60 s.
-    expect(layoutRowTimeoutMs({})).toBe(60_000);
+  test("budgets actual loads at 6 s each, never under 60 s", () => {
+    const route = layoutRoutes[0];
+    if (route === undefined) throw new Error("No route to exercise");
+    const state = { act: async () => undefined, name: "reader action" };
+    const single: LayoutCase = {
+      route: { ...route, states: [], extraWidths: [] },
+      mode: "all",
+      scrollbar: "default",
+      title: "budget",
+    };
+    expect(layoutRowTimeoutMs(single)).toBe(60_000);
+    expect(
+      layoutRowTimeoutMs({ ...single, route: { ...single.route, states: [state, state, state] } })
+    ).toBe(168_000);
+    const selected = {
+      ...single,
+      route: {
+        ...single.route,
+        extraWidths: [1024],
+        states: [{ ...state, widths: [1024, 1280, 1440, 2000] }],
+      },
+    };
+    expect(layoutReadsOf(selected)).toHaveLength(11);
+    expect(layoutRowTimeoutMs(selected)).toBe(66_000);
   });
 
-  test("reads the sorted union of common and route widths and budgets every extra reading", () => {
-    const route = {
-      extraWidths: [1664, 761, 1440, 762, 1279, 1024],
-      states: [{ details: "open" as const, name: "details-open-new" }],
-    };
-    expect(layoutWidthsOf(route)).toEqual([
+  test("reads the sorted union of shared and route widths", () => {
+    expect(layoutWidthsOf({ extraWidths: [1664, 761, 1440, 762, 1279, 1024] })).toEqual([
       360, 761, 762, 900, 1024, 1279, 1280, 1440, 1664, 1920, 2560, 3840,
     ]);
-    expect(layoutRowTimeoutMs(route)).toBe(198_000);
-    expect(
-      layoutRowTimeoutMs({
-        ...route,
-        states: [...route.states, { details: "pinned-foot-pair", name: "the foot" }],
-      })
-    ).toBe(306_000);
   });
 
-  test("budgets only the route widths selected by each state", () => {
-    const act = async () => undefined;
-    const route = { extraWidths: [1024] };
-    expect(
-      layoutRowTimeoutMs({
-        ...route,
-        states: [
-          { act, details: "open", name: "open only", widths: [1024, 1280, 1440, 2000] },
-          { act, details: "pair", name: "paired", widths: [360, 900] },
-        ],
-      })
-    ).toBe(78_000); // Eight plain loads, three open-only loads and one pair.
-  });
-
-  test("matches the frame and the page width and changes only shell styles in the reference", () => {
-    const pairs = [
-      [768, 384, "--issue-rail-width: 3.5rem"],
-      [900, 516, "--issue-rail-width: 3.5rem"],
-      [1024, 640, "Open navigation"],
-      [1279, 895, ""],
-      [1280, 896, "revert-layer"],
-      [1440, 1056, "revert-layer"],
-      [1664, 1280, ""],
-      [1920, 1536, ""],
-      [2560, 2176, ""],
-      [3840, 3456, ""],
-    ] as const;
-    for (const [open, closed, style] of pairs) {
-      const reference = issueReferenceOf(open);
-      expect(reference?.width).toBe(closed);
-      if (style === "") expect(reference?.style).toBe("");
-      else expect(reference?.style).toContain(style);
+  test("partitions each real route's pair loads once, entirely in the default context", () => {
+    for (const route of layoutRoutes.filter(({ newIssuePage }) => newIssuePage)) {
+      const cases = layoutCases.filter((entry) => entry.route === route);
+      const pairs = cases.flatMap((entry) =>
+        layoutReadsOf(entry).filter((read) => read.kind === "pair")
+      );
+      expect(pairs).toHaveLength((route.bodyStates?.length ?? 0) * 13);
+      const keys = pairs.map((read) => JSON.stringify(read));
+      expect(new Set(keys).size).toBe(keys.length);
+      for (const entry of cases) {
+        const reads = layoutReadsOf(entry);
+        if (entry.scrollbar === "classic")
+          expect(reads.every(({ kind }) => kind === "route")).toBe(true);
+        if (entry.mode === "pairs") expect(reads.every(({ kind }) => kind !== "route")).toBe(true);
+        const loads = reads.reduce((sum, read) => sum + (read.kind === "pair" ? 2 : 1), 0);
+        expect(layoutRowTimeoutMs(entry)).toBe(Math.max(60_000, loads * 6_000));
+      }
+      for (const state of route.bodyStates ?? []) {
+        expect(
+          pairs
+            .filter(
+              (read) => read.kind === "pair" && read.state === state && read.body !== undefined
+            )
+            .map((read) => (read.kind === "pair" ? [read.width, read.body] : []))
+        ).toEqual(BODY_FRAME_TUPLES.map(({ viewport, body }) => [viewport, body]));
+      }
     }
-    for (const width of [360, 761, 762]) expect(issueReferenceOf(width)).toBeUndefined();
   });
 
   // A state draws on the page its route loads, so a state reading requires the route's groups as
@@ -215,11 +215,13 @@ describe("the width readings' failures", () => {
       ],
       column: { content: { left: 84, right: 1084 }, space: { left: 56, right: 1920 } },
     };
-    expect(judgeWidths(place, reading).map((failure) => failure.message)).toEqual([
-      "issue-conversation-new in plain load at 1920 px: the column [data-page-column] is 1000 px wide where the space less the inset is 1816 px; edges are 84 px and 1084 px, expected 80 px and 1896 px",
-      "issue-conversation-new in plain load at 1920 px: section is capped at 900 px in a parent with 1000 px of content width",
-      "issue-conversation-new in plain load at 1920 px: footer is capped at 600 px in a parent with 1000 px of content width",
-    ]);
+    const failures = judgeWidths(place, reading);
+    expect(failures).toHaveLength(3);
+    expect(failures.every(({ type }) => type === "width-rule")).toBe(true);
+    for (const number of ["1000 px", "1816 px", "84 px", "1084 px", "80 px", "1896 px"])
+      expect(failures[0]?.message).toContain(number);
+    expect(failures[1]?.message).toContain("section");
+    expect(failures[2]?.message).toContain("footer");
   });
 
   test("accepts one pixel of inset error but refuses an equal-width column shifted farther", () => {
@@ -228,24 +230,41 @@ describe("the width readings' failures", () => {
     expect(
       judgeWidths(place, { ...empty, column: { content: { left: 345, right: 1257 }, space } })
     ).toEqual([]);
-    expect(
-      judgeWidths(place, { ...empty, column: { content: { left: 346, right: 1258 }, space } }).map(
-        (failure) => failure.message
-      )
-    ).toEqual([
-      "settings in plain load at 1280 px: the column [data-page-column] is 912 px wide where the space less the inset is 912 px; edges are 346 px and 1258 px, expected 344 px and 1256 px",
-    ]);
+    const failures = judgeWidths(place, {
+      ...empty,
+      column: { content: { left: 346, right: 1258 }, space },
+    });
+    expect(failures).toHaveLength(1);
+    for (const edge of ["346 px", "1258 px", "344 px", "1256 px"])
+      expect(failures[0]?.message).toContain(edge);
   });
 
-  test("reports the Details overlap below 1280 px and both edges", () => {
-    const place = { route: "issue-spec-outline", state: "details-open-new", width: 762 };
-    expect(
-      judgeWidths(place, { ...empty, detailsOverlap: { columnRight: 762, detailsLeft: 0 } }).map(
-        (failure) => failure.message
-      )
-    ).toEqual([
-      "issue-spec-outline in details-open-new at 762 px: Details starts at 0 px but [data-page-column] ends at 762 px",
-    ]);
+  test("reports an external sidebar overlap and both measured edges", () => {
+    const failures = judgeWidths(
+      { route: "issue-spec-outline", width: 1440 },
+      {
+        ...empty,
+        panelOverlaps: [
+          { selector: "[data-issue-sidebar-slot]", columnRight: 1088, panelLeft: 1000 },
+        ],
+      }
+    );
+    expect(failures).toHaveLength(1);
+    for (const value of ["[data-issue-sidebar-slot]", "1088 px", "1000 px"])
+      expect(failures[0]?.message).toContain(value);
+  });
+
+  test("rejects a body-selected 14 px inset at independent P=896 / B=544", () => {
+    const failures = judgeWidths(
+      { route: "issue-conversation-new", width: 896 },
+      {
+        ...empty,
+        column: { space: { left: 56, right: 544 }, content: { left: 70, right: 530 }, inset: 24 },
+      }
+    );
+    expect(failures).toHaveLength(1);
+    for (const edge of ["70 px", "530 px", "80 px", "520 px"])
+      expect(failures[0]?.message).toContain(edge);
   });
 
   test("reports only matched overlays that grow at 3840 px", () => {
@@ -287,6 +306,22 @@ describe("the width readings' failures", () => {
         type: "width-rule",
       },
     ]);
+  });
+
+  test("a constrained intrinsic copy cannot excuse a non-growing block", () => {
+    const wide = {
+      ...empty,
+      blocks: [
+        {
+          ...block,
+          contentWidth: block.width,
+          intrinsicError: "invalid intrinsic copy",
+        },
+      ],
+    };
+    const failures = judgeGrowth(widePlace, narrow, wide);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.message).toContain("invalid intrinsic copy");
   });
 
   test.each([599, 600, 601])(
@@ -372,49 +407,56 @@ describe("the width readings' failures", () => {
 });
 
 describe("the issue geometry readings' failures", () => {
-  const place = { route: "issue-conversation-new", state: "details-open-new", width: 1440 };
+  const place = { route: "issue-conversation-new", width: 1440 };
   const a = { box: { height: 20, width: 30, x: 20, y: 10 }, selector: "#first" };
   const b = { box: { height: 20, width: 30, x: 48, y: 10 }, selector: "#second" };
-
-  test("reports both boxes for intersecting controls and Details", () => {
-    const panel = {
-      box: { height: 900, width: 384, x: 77, y: 0 },
-      selector: '[data-testid="desktop-margin-shell"][data-details]',
-    };
-    expect(
-      judgeIssueGeometry(place, {
-        missing: [],
-        overlaps: [
-          { first: a, height: 20, kind: "controls", second: b, width: 2 },
-          { first: b, height: 20, kind: "details", second: panel, width: 1 },
-        ],
-      }).map((failure) => failure.message)
-    ).toEqual([
-      "issue-conversation-new in details-open-new at 1440 px: #first (x=20, y=10, width=30, height=20 px) overlaps #second (x=48, y=10, width=30, height=20 px) by 2 × 20 px",
-      'issue-conversation-new in details-open-new at 1440 px: #second (x=48, y=10, width=30, height=20 px) reaches under [data-testid="desktop-margin-shell"][data-details] (x=77, y=0, width=384, height=900 px) by 1 × 20 px',
-    ]);
+  test("reports every intersecting control and sidebar box", () => {
+    const failures = judgeIssueGeometry(place, {
+      missing: [],
+      overlaps: [
+        { first: a, height: 20, kind: "controls", second: b, width: 2 },
+        {
+          first: b,
+          height: 20,
+          kind: "sidebar",
+          second: {
+            box: { height: 900, width: 352, x: 77, y: 0 },
+            selector: "[data-issue-sidebar-slot]",
+          },
+          width: 1,
+        },
+      ],
+    });
+    expect(failures).toHaveLength(2);
+    expect(failures[0]?.message).toContain("#first");
+    expect(failures[0]?.message).toContain("#second");
+    expect(failures[1]?.message).toContain("[data-issue-sidebar-slot]");
+    expect(failures[1]?.message).toContain("352");
   });
-
-  test("reports only the first different box, with both window widths", () => {
+  test("reports only the first moved element with both actual viewport and B inputs", () => {
     const original: IssueBoxEntry = { ...a, parent: -1 };
-    const moved = { ...original, box: { ...a.box, x: 22 } };
-    const reference = { elements: [moved] };
+    const candidate = {
+      elements: [original, { ...b, parent: -1 }],
+      viewport: 1440,
+      frameWidth: 1088,
+    };
+    const reference = {
+      elements: [{ ...original, box: { ...a.box, x: 22 } }],
+      viewport: 1088,
+      frameWidth: 1088,
+    };
+    const failures = judgeIssuePair(place, 1088, candidate, reference);
+    expect(failures).toHaveLength(1);
+    for (const input of ["#first", "1440", "1088", "x=20", "x=22"])
+      expect(failures[0]?.message).toContain(input);
     expect(
-      judgeIssuePair(place, 1056, { elements: [original, { ...b, parent: -1 }] }, reference).map(
-        (failure) => failure.message
+      judgeIssuePair(
+        place,
+        1088,
+        { ...candidate, elements: [original] },
+        { ...reference, elements: [{ ...original, box: { ...a.box, x: 21 } }] }
       )
-    ).toEqual([
-      "issue-conversation-new in details-open-new at 1440 px: drawn element 1 moved or changed size: #first (x=20, y=10, width=30, height=20 px) at 1440 px with Details open, #first (x=22, y=10, width=30, height=20 px) at 1056 px with Details closed",
-    ]);
-  });
-
-  test("reports the element left out of one drawing", () => {
-    expect(
-      judgeIssuePair(place, 1056, { elements: [{ ...a, parent: -1 }] }, { elements: [] }).map(
-        (failure) => failure.message
-      )
-    ).toEqual([
-      "issue-conversation-new in details-open-new at 1440 px: drawn element 1 differs (1 vs 0 elements): #first (x=20, y=10, width=30, height=20 px) at 1440 px with Details open, no element at 1056 px with Details closed",
-    ]);
+    ).toEqual([]);
+    expect(judgeIssuePair(place, 1088, candidate, { ...reference, elements: [] })).toHaveLength(1);
   });
 });

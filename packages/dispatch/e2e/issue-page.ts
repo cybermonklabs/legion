@@ -14,12 +14,10 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { withIssuePage } from "./issue-page-option";
-import { resetDatabase } from "./seed";
-import { asUser } from "./users";
 
 /**
  * How a browser row opens the new issue page and reads its frame: the
- * page's root, the view row, the icon rail, Details and the Contents pane and sheet.
+ * page's root, P/B measurement hosts, view row, icon rail, responsive sidebar and comment drawer.
  *
  * A browser row adds the helpers only its own rows read in a file of its own,
  * `e2e/issue-page-<part>.ts`; a helper the rows of more than one file read is kept here, once.
@@ -36,12 +34,16 @@ import { asUser } from "./users";
  *   `DisplayMenu.tsx`).
  * - **The icon rail** `nav[data-testid="icon-rail"]`, the shell's navigation on the new page
  *   from 768 px up (`IconRail.tsx`).
- * - **Details** `[data-testid="desktop-margin-shell"]` starts closed on each load. Above 761 px
- *   it stands beside the column. At 761 px and below it opens as a full-screen sheet with a
- *   shade. Its Close control is `[data-testid="details-close"]` (`features/margin/Margin.tsx`).
- * - **The Contents pane** `aside[data-testid="issue-contents"]` from 1024 px up with no view on,
- *   and below 1024 px the `button` named `CONTROL_LABELS.outline` beside the view control, which
- *   opens the same slot in `[data-testid="issue-outline-sheet"]` (`contents-frame.tsx`).
+ * - **The property sidebar** `[data-issue-sidebar-slot]`, beside the body from 1280 px,
+ *   folded above it from 761 to 1279 px, and after it through 760 px.
+ *   The middle-band button and Shift+M change no horizontal allocation.
+ * - **The retained comment drawer** `[data-testid="desktop-margin-shell"][data-details]`,
+ *   opened by a document mark rather than a property opener.
+ *   It remains resizable above 761 px and a full-screen modal sheet through 761 px.
+ *   Its Close is `[data-testid="details-close"]` (`features/margin/Margin.tsx`).
+ * - **The Contents pane** `aside[data-testid="issue-contents"]` and Outline sheet
+ *   `[data-testid="issue-outline-sheet"]` share the real Contents slot.
+ *   The layout proof measures their allocation independently of the window.
  */
 
 /** The size every row's page opens at. The `iphone` project runs each `@phone` row too, so a
@@ -89,6 +91,8 @@ export async function phase<T>(
   seed: () => Promise<T>,
   body: (page: Page, seeded: T) => Promise<void>
 ): Promise<void> {
+  // Route inventory readers import the locators without loading real-stack helpers.
+  const [{ resetDatabase }, { asUser }] = await Promise.all([import("./seed"), import("./users")]);
   const row = test.info();
   if (phasedRows.has(row)) {
     await resetDatabase();
@@ -197,7 +201,7 @@ export function iconRail(page: Page): Locator {
   return page.getByTestId("icon-rail");
 }
 
-/** The shell's margin: Details on the new page, and the column it always was on every other. */
+/** The shell's retained comment margin, separate from the issue's property sidebar. */
 export function marginShell(page: Page): Locator {
   return page.getByTestId("desktop-margin-shell");
 }

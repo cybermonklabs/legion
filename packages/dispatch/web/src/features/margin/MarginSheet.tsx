@@ -132,9 +132,9 @@ export interface MarginSheetModel {
     showResolved: boolean;
   };
   sheet: {
-    /** Back and Escape: refused while the thread's reply is out, until the send's deadline. Past
-     *  it they close the thread and the reply keeps its send; otherwise they drop the reply, its
-     *  draft and a refusal with it, as a Conversation phone thread's do. */
+    /** Back and Escape hold while the reply is out, until its deadline.
+     *  Closing then keeps the typed, refused or stopped draft for this thread;
+     *  reopening it restores that draft (`useMarginSheet.closeThread`). */
     closeThread: () => void;
     expanded: boolean;
     /** That reply is out: Back holds. */
