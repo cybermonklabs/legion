@@ -26,6 +26,8 @@ The focused row's facts show Recipients open; an ask card keeps that list behind
 Recipient entries wrap their route and reachability mark within the available width.
 A decision block names who asked and when above its question, including after the issue closes.
 At 760 px and below, "Referenced by" follows the issue's properties.
+Phone rows use the same pending-write and refusal notes as desktop rows, below the 56 px block.
+Snooze and hand-on keep their Retry controls there, as they do beside the reading pane.
 
 Reply previews use `reply.first_line_tree` when the replies read supplies it.
 An older server's response uses the existing client-rendering path.

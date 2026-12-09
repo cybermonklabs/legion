@@ -623,10 +623,9 @@ function RowWriteNote({
   return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
 }
 
-/** What an ask row says of the reader's writes while its card is not selected: the same holds,
- *  controls and refusal announcements beside the desktop column and below a phone row. Every
- *  control is drawn in `InAskRowContext`, so a refused Retry assigned to the row is announced
- *  there once, and later displays stay plain text (`AskRetryRefusals`). */
+/** What an ask's row says of the reader's writes of the ask while its card is not selected,
+ *  under the row beside the reading column (`AskShortRow`) and under a phone's row
+ *  (`PhoneAskRow`). */
 function AskRowWriteNotes({
   ask,
   ordinal,
@@ -648,15 +647,26 @@ function AskRowWriteNotes({
   const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
   const clarifications = useInboxWrites(AskClarificationWritesContext);
   const clarification = clarifications.of(ask.id);
+  // Dispatch's refusal of a head's or a card's own Retry of a kept write of this ask, which the
+  // Inbox holds with the ask (`AskRetryRefusals`): the row says it as it says a refused press of
+  // the same kind, while the column shows another question, or a phone its list. The answer's
+  // line says the card's Approve's too, which answers an approval request as the answer write
+  // does (`useAskAnswerForm`).
   const snoozeRefused = useHeldRefusalOf(snoozes.retries, ask.id);
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
   return (
     <>
-      {/* The opened item's head draws Snooze and Assign to me. While another item is selected,
-          the row draws them only for an out or refused press, or a kept snooze's refused Retry,
-          which the hold announces here only when it chose no surface outside the row. */}
+      {/* The opened item's head draws the Snooze and the Assign to me of the question it
+          shows, and a short row draws neither of its own. A snooze or an Assign to me of this
+          ask can be out or failed while the column shows another question, or a phone its list:
+          the reader moved the selection, or went back to the list, after pressing it in the head.
+          The row draws the control then, so its `Snoozing…` or `Assigning…`, its refusal and its
+          Retry stay on the row they are about. The row draws the Snooze too while the Inbox holds
+          Dispatch's refusal of the head's own Retry of a kept snooze of this ask. The row is the
+          one alert only when the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+          A remounted head may announce instead. Later row and head displays are plain text. */}
       {selected || !(snooze.pending || snooze.failed || snoozeRefused !== undefined) ? null : (
         <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
           <SnoozeControl
@@ -671,9 +681,17 @@ function AskRowWriteNotes({
           <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
         </div>
       )}
-      {/* The card's hand-on is a control here too; its answer (including Approve), decline and
-          question back are notes. A held refusal is the row's one alert only while the hold
-          assigns it here; drawing the card again ends that announcement, not the refusal. */}
+      {/* The same for the opened item's card, which draws the hand-on, the answer, the decline and
+          the question back of the question it shows: each can be out or failed while
+          the column shows another question, or a phone its list. The row draws the hand-on control
+          then, with its `Handing on…`, its refusal and its Retry, and a line for an answer, a decline
+          or a question back, which says it is out or why it failed. That Retry is the card's, once
+          the column, or a phone, shows the question again. So does a refusal the Inbox holds of the
+          card's own Retry of a kept hand-on, answer (including Approve) or question back:
+          the row says it as it says a refused press of the same kind. It is the one alert only when
+          the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
+          A remounted card or head may announce instead. Later row, card and head displays are plain
+          text. */}
       {selected || !(handOn.pending || handOn.failed || handOnRefused !== undefined) ? null : (
         <div className="pl-6">
           <AskHandOn ask={ask} assignee={ask.issue?.assignee ?? null} />
@@ -788,8 +806,9 @@ function AskShortRow({
   );
 }
 
-/** A kept Reply's refusal belongs to its ask thread's row while its card is not selected.
- *  Both row layouts read the same hold and use the same one-alert rule as an ask's row. */
+/** What an ask thread's row says of the reader's reply while its card is not selected, under
+ *  the row beside the reading column (`ThreadShortRow`) and under a phone's row
+ *  (`PhoneThreadRow`). */
 function ThreadRowWriteNote({
   selected,
   thread,
@@ -797,6 +816,14 @@ function ThreadRowWriteNote({
   selected: boolean;
   thread: MyReplyRow;
 }): ReactNode {
+  // The opened item draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
+  // (`AskReplyWritesContext`): it can be out or failed while the column shows another row, or a
+  // phone its list. The row then says it is out, or why it failed; the Retry is the card's, once
+  // the column, or a phone, shows the thread again. It says too Dispatch's refusal of the
+  // composer's own Retry of a kept reply, which the Inbox holds with the ask (`AskRetryRefusals`).
+  // The row is the one alert only when the hold chooses no surface for the subject
+  // (`HeldRetryRefusal.alert`).
+  // A remounted composer may announce instead. Later row and composer displays are plain text.
   const replies = useInboxWrites(AskReplyWritesContext);
   const reply = replies.of(thread.thread_id);
   const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);

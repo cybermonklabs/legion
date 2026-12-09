@@ -26,6 +26,7 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { displayTree } from "../../__tests__/display-trees";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -13665,7 +13666,11 @@ const RETRY_THREAD = replyRow("ask-done", {
 });
 
 /** The approval request A of the Inbox's Approve, and ask B beside it. */
-const RETRY_APPROVAL = approvalRow("ask-c", "CORE-3");
+// The server's two options and a drawn version (below): the card draws Approve from both.
+const RETRY_APPROVAL: InboxRow = {
+  ...approvalRow("ask-c", "CORE-3"),
+  options: [{ label: "Approve" }, { label: "Request changes" }],
+};
 const RETRY_APPROVAL_ROWS: readonly InboxRow[] = [RETRY_APPROVAL, RETRY_OTHER];
 
 const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
@@ -13772,11 +13777,26 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     name: "the Inbox's Approve (scope request-approval)",
     out: "Approving…",
     reads: () => {
-      const getInbox = spyOn(api, "getInbox").mockResolvedValue([...RETRY_APPROVAL_ROWS]);
-      const restore = mockReviewColumnReads(RETRY_APPROVAL_ROWS);
+      const markdown = "# Spec\n\nThe spec.\n";
+      const tree = displayTree(markdown);
+      if (tree === undefined) throw new Error("the Markdown engine parsed nothing");
+      const reads = [
+        spyOn(api, "getInbox").mockResolvedValue([...RETRY_APPROVAL_ROWS]),
+        mockAskReads(RETRY_APPROVAL_ROWS),
+        mockIssueReads(),
+        spyOn(api, "getArtifact").mockResolvedValue(REVIEWED_DOCUMENT),
+        spyOn(api, "getArtifactVersion").mockResolvedValue({
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: "2026-09-10T00:00:00Z",
+          markdown,
+          markdown_tree: tree,
+          named: false,
+          number: 4,
+          summary: null,
+        }),
+      ];
       return () => {
-        restore();
-        getInbox.mockRestore();
+        for (const read of reads) read.mockRestore();
       };
     },
     route: "/?group=none&item=ask-c",

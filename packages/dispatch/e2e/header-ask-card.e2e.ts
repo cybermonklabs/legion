@@ -42,11 +42,12 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { pageIds } from "./dismissed-seed";
 import { documentEditor, marginCard } from "./editor";
-import { listOf, listTrigger } from "./filters";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import { frameAndTask } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { handTo } from "./hand-on";
@@ -139,6 +140,7 @@ import {
 import { openDrawerRow } from "./inbox-drawer";
 import { openFilterFields } from "./inbox-filter";
 import {
+  backToList,
   dragDividerTo,
   inboxPane,
   inboxRow,
@@ -151,7 +153,7 @@ import { replyRowId } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { issueSidebar, sidebarFold } from "./issue-page";
 import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
-import { pendingWrites } from "./keyed-writes";
+import { answerTo, keptAges, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import {
@@ -11423,6 +11425,423 @@ test("row 58: the drawer's closed rows draw the mark checkbox and its open row d
       drawer.locator("[data-ask-card]"),
       `${named}: no card stands in the drawer once the row closes`
     ).toHaveCount(0);
+  }
+});
+
+// c-fixes, Verification v100: a phone row keeps the same write notes as the wide row, under its
+// two-line block. Each comparison reads the same write in the same tab at 1440 px and at
+// 390 px with touch; changing the width neither reloads nor writes the data.
+// @phone-only: the row supplies its own 1440 px reading, so the phone project runs both halves.
+// SLOW(>=2s): six held writes, their refusals, two row Retries and an interrupted write's reload.
+test("c-fixes v100: phone write notes match the wide list through sends and refusals @phone @phone-only", async ({
+  baseURL,
+  browser,
+}) => {
+  const { asks, thread } = await seedListOfThree();
+  expect(asks, "the seed holds two open questions").toHaveLength(2);
+  const [question, other] = asks;
+  if (question === undefined || other === undefined)
+    throw new Error("two open questions are needed");
+  expect((await getAsk(thread.askId)).ask.state, "the Reply row belongs to a settled ask").toBe(
+    "answered"
+  );
+  const cases: {
+    name: string;
+    seed: OpenAskSeed;
+    row: string;
+    method: "POST" | "PUT";
+    path: string;
+    code: string;
+    reason: string;
+    out: string;
+    rowControl?: "hand-on" | "snooze";
+    press: (page: Page, card: Locator) => Promise<void>;
+  }[] = [
+    {
+      code: "CAP_EXCEEDED",
+      method: "POST",
+      name: "answer",
+      out: "Answering…",
+      path: `/api/v1/asks/${question.askId}/answer`,
+      press: (_page, card) => answerFirstOption(card),
+      reason: "The answer's document would be too large to load.",
+      row: question.askId,
+      seed: question,
+    },
+    {
+      code: "DECLINE_INVALID",
+      method: "POST",
+      name: "decline",
+      out: "Declining…",
+      path: `/api/v1/asks/${question.askId}/decline`,
+      press: async (page, card) => {
+        await card.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }).tap();
+        const dialog = page.getByRole("dialog", { exact: true, name: ASK_DECLINE_WORDS.decline });
+        await dialog
+          .getByRole("textbox", { name: ASK_DECLINE_WORDS.note })
+          .fill("Not mine to say.");
+        await dialog.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }).tap();
+      },
+      reason: "Dispatch refused this decline.",
+      row: question.askId,
+      seed: question,
+    },
+    {
+      code: "COMMENT_INVALID",
+      method: "POST",
+      name: "question back",
+      out: "Asking back…",
+      path: `/api/v1/issues/${question.issueKey}/comments`,
+      press: async (_page, card) => {
+        await card.locator("[data-ask-answer]").fill("Which reading decides the cap?");
+        await card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back }).tap();
+      },
+      reason: "Dispatch refused this question back.",
+      row: question.askId,
+      seed: question,
+    },
+    {
+      code: "INVALID_SNOOZE",
+      method: "PUT",
+      name: "snooze",
+      out: "Snoozing…",
+      path: `/api/v1/me/asks/${question.askId}/snooze`,
+      press: (_page, card) =>
+        pickFromList(listTrigger(card, new RegExp(`^Snooze ${question.issueKey}\\b`)), "Tomorrow"),
+      reason: "snoozed_until must be in the future",
+      row: question.askId,
+      rowControl: "snooze",
+      seed: question,
+    },
+    {
+      code: "ASK_NOT_OPEN",
+      method: "PUT",
+      name: "hand-on",
+      out: "Handing on…",
+      path: `/api/v1/asks/${question.askId}/asked-of`,
+      press: (_page, card) => handTo(card, "bob"),
+      reason: "only open asks may be handed to another person",
+      row: question.askId,
+      rowControl: "hand-on",
+      seed: question,
+    },
+    {
+      code: "COMMENT_INVALID",
+      method: "POST",
+      name: "reply",
+      out: "Replying…",
+      path: `/api/v1/issues/${thread.issueKey}/comments`,
+      press: async (_page, card) => {
+        await card
+          .getByRole("textbox", { exact: true, name: "Reply" })
+          .fill("Please keep the cap.");
+        await card.getByRole("button", { exact: true, name: "Reply" }).tap();
+      },
+      reason: "Dispatch refused this reply.",
+      row: replyRowId(thread.askId),
+      seed: thread,
+    },
+  ];
+  const notesOf = (row: Locator) =>
+    row.locator(":scope > :not([data-inbox-phone-row]):not([data-inbox-compact-row])");
+  const readNote = async (row: Locator) => ({
+    alerts: await row.getByRole("alert").allTextContents(),
+    controls: await Promise.all(
+      (await row.getByRole("button").or(row.getByRole("combobox")).all()).map((control) =>
+        control.ariaSnapshot()
+      )
+    ),
+    text: (await notesOf(row).allTextContents()).map((words) => words.replace(/\s+/g, " ").trim()),
+  });
+  const readPhoneBoxes = (row: Locator) =>
+    row.evaluate((node) => {
+      const block = node.querySelector("[data-inbox-phone-row]");
+      if (block === null) throw new Error("the phone row has no two-line block");
+      const box = block.getBoundingClientRect();
+      const head = block.querySelector("[data-inbox-row-head]")?.getBoundingClientRect();
+      const text = block.querySelector('[data-inbox-row-line="two"]')?.getBoundingClientRect();
+      if (head === undefined || text === undefined) {
+        throw new Error("the phone row has no head line or text line");
+      }
+      return {
+        block: box.height,
+        headTop: head.top - box.top,
+        lineGap: text.top - head.bottom,
+        textBottom: text.bottom - box.top,
+        noteTops: [...node.children]
+          .filter((child) => child !== block)
+          .map((child) => child.getBoundingClientRect().top - box.bottom),
+        row: node.getBoundingClientRect().height,
+      };
+    });
+  const expectPhoneBlock = (
+    boxes: Awaited<ReturnType<typeof readPhoneBoxes>>,
+    named: string,
+    withNote: boolean
+  ) => {
+    expect(boxes.block, `${named}: the two lines stay one 56 px block`).toBe(56);
+    expect(boxes.headTop, `${named}: the head line stays inside the block`).toBeGreaterThanOrEqual(
+      0
+    );
+    expect(boxes.lineGap, `${named}: the text line stands below the head`).toBeGreaterThanOrEqual(
+      0
+    );
+    expect(boxes.textBottom, `${named}: the text line stays inside the block`).toBeLessThanOrEqual(
+      56
+    );
+    if (withNote) {
+      expect(boxes.noteTops.length, `${named}: a note stands under the block`).toBeGreaterThan(0);
+      for (const top of boxes.noteTops) {
+        expect(top, `${named}: each note starts below the 56 px block`).toBeGreaterThanOrEqual(0);
+      }
+      expect(boxes.row, `${named}: the note is outside the bounded two-line block`).toBeGreaterThan(
+        56
+      );
+    } else {
+      expect(boxes.row, `${named}: a row with no write out or refused is exactly 56 px`).toBe(56);
+      expect(boxes.noteTops, `${named}: the clean row draws no write note`).toEqual([]);
+    }
+  };
+
+  const phoneList = async (page: Page, row: Locator) => {
+    await at(page, 390);
+    await expect(row.locator("[data-inbox-phone-row]")).toBeAttached();
+    const shown = await settledState("the phone's opened item or list after the width change", [
+      ["opened", readingView(page)],
+      ["list", page.getByTestId("inbox-list")],
+    ]);
+    if (shown === "opened") await backToList(page);
+    await expect(row).toBeVisible();
+  };
+
+  for (const each of cases) {
+    // Mobile mode is off so changing to 1440 px reads that CSS width, not a mobile layout
+    // viewport. Touch stays on at both widths, including the phone's 390 px reading.
+    const context = await browser.newContext({
+      baseURL,
+      hasTouch: true,
+      isMobile: false,
+      viewport: { height: 900, width: 390 },
+    });
+    const first = Promise.withResolvers<void>();
+    const retry = Promise.withResolvers<void>();
+    try {
+      await signIn(context, "alice");
+      const page = await context.newPage();
+      const named = each.name;
+      await page.goto("/?assignee=everyone&group=none");
+      await expectInboxRead(page, `${named}: the Inbox read answers`);
+      await expect(page.locator("[data-inbox-row]"), `${named}: the seed's three rows`).toHaveCount(
+        3
+      );
+      expect(
+        await page.evaluate(() => ({
+          touch: matchMedia("(any-pointer: coarse)").matches && navigator.maxTouchPoints > 0,
+          width: innerWidth,
+        })),
+        `${named}: the phone reading is 390 px with touch`
+      ).toEqual({ touch: true, width: 390 });
+      const clean = inboxRow(page, other.askId);
+      await expect(clean, `${named}: the untouched question is in the list`).toBeVisible();
+      expectPhoneBlock(await readPhoneBoxes(clean), `${named}, untouched`, false);
+      await expect(
+        clean.getByRole("button"),
+        `${named}: the clean row holds no button`
+      ).toHaveCount(0);
+      const sent = watchWrites(page, each.method, each.path);
+      let requests = 0;
+      await page.route(`**${each.path}`, async (route) => {
+        if (route.request().method() !== each.method) return route.fallback();
+        requests += 1;
+        await (requests === 1 ? first.promise : retry.promise);
+        await route
+          .fulfill({ json: { code: each.code, error: each.reason }, status: 422 })
+          .catch(() => undefined);
+      });
+      await selectRow(page, each.row);
+      const card = inboxCard(page, each.seed.askId);
+      await expect(card, `${named}: the row opens its own card`).toBeVisible();
+      await each.press(page, card);
+      await expect.poll(() => sent.length, { message: `${named}: its request is held` }).toBe(1);
+      // Decline's modal holds its Cancel while the request is out. Browser Back leaves the
+      // opened item's history entry and unmounts the dialog, as Back from the reading strip
+      // does for the other five writes.
+      if (each.name === "decline") {
+        await page.goBack();
+        await expect(readingView(page)).toHaveCount(0);
+      } else {
+        await backToList(page);
+      }
+      await expect(
+        card,
+        `${named}: its card is gone before Dispatch refuses the write`
+      ).toHaveCount(0);
+      const row = inboxRow(page, each.row);
+      const compare = async (state: "out" | "refused") => {
+        await at(page, 1440);
+        await selectRow(page, other.askId);
+        await expect(row.locator("[data-inbox-compact-row]")).toBeVisible();
+        if (state === "out") {
+          await expect(row.getByText(each.out, { exact: true })).toBeVisible();
+          await expect(row.getByRole("alert")).toHaveCount(0);
+        } else {
+          await expect(row.getByRole("alert")).toHaveCount(1);
+        }
+        const wide = await readNote(row);
+        await phoneList(page, row);
+        if (state === "refused") {
+          await expect(
+            row.getByRole("alert"),
+            `${named}: the phone row draws Dispatch's refusal as its one alert`
+          ).toHaveCount(1);
+        }
+        return { boxes: await readPhoneBoxes(row), phone: await readNote(row), wide };
+      };
+      // Read the out state now, but compare it after the refusal's alert assertion. The omission
+      // control must reach and fail that alert assertion, not stop at an earlier missing out line.
+      const out = await compare("out");
+      const refused = answerTo(page, each.method, each.path);
+      first.resolve();
+      expect((await refused).status(), `${named}: Dispatch refuses the held request`).toBe(422);
+      const failure = await compare("refused");
+      expect(
+        out.phone,
+        `${named}: the phone out line and controls match the observed wide row`
+      ).toEqual(out.wide);
+      expect(
+        failure.phone,
+        `${named}: the phone refusal and control names match the wide row`
+      ).toEqual(failure.wide);
+      expectPhoneBlock(out.boxes, `${named}, out`, true);
+      expectPhoneBlock(failure.boxes, `${named}, refused`, true);
+      await expect(
+        row.getByText(each.out, { exact: true }),
+        `${named}: no out line replaces the refusal`
+      ).toHaveCount(0);
+      if (each.rowControl !== undefined) {
+        const control =
+          each.rowControl === "snooze"
+            ? row.locator("[data-inbox-snooze]")
+            : row
+                .locator(`[data-ask-hand-on="${each.seed.askId}"]`)
+                .getByRole("button", { name: "Hand this question to" });
+        await expect(control, `${named}: the phone row keeps the wide row's control`).toBeVisible();
+        const again = row.getByRole("button", { exact: true, name: "Retry" });
+        await expect(again, `${named}: its control keeps Retry`).toBeVisible();
+        const before = sent.length;
+        await again.tap();
+        await expect
+          .poll(() => sent.length, { message: `${named}: the row's Retry sends its write again` })
+          .toBe(before + 1);
+        expect(sent.at(-1)?.input, `${named}: Retry sends the same input`).toEqual(sent[0]?.input);
+        const refusedAgain = answerTo(page, each.method, each.path);
+        retry.resolve();
+        expect((await refusedAgain).status()).toBe(422);
+        await expect(row.getByRole("alert")).toHaveCount(1);
+      }
+    } finally {
+      first.resolve();
+      retry.resolve();
+      await context.close();
+    }
+  }
+
+  // A real interrupted answer, rather than a fabricated storage entry: the tab keeps each
+  // unanswered attempt, passes its own resume window, and reloads before its own Retry.
+  const context = await browser.newContext({
+    baseURL,
+    hasTouch: true,
+    isMobile: false,
+    viewport: { height: 900, width: 390 },
+  });
+  const release = Promise.withResolvers<void>();
+  try {
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    const path = `/api/v1/asks/${question.askId}/answer`;
+    const sent = watchWrites(page, "POST", path);
+    const reason = "The kept answer's document would be too large to load.";
+    let retrying = false;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      if (!retrying) return route.abort("internetdisconnected");
+      await release.promise;
+      await route
+        .fulfill({ json: { code: "CAP_EXCEEDED", error: reason }, status: 422 })
+        .catch(() => undefined);
+    });
+    await page.clock.install();
+    await page.goto("/?assignee=everyone&group=none");
+    await expectInboxRead(page, "kept answer: the Inbox read answers");
+    await selectRow(page, question.askId);
+    const card = inboxCard(page, question.askId);
+    await answerFirstOption(card);
+    await expect
+      .poll(() => sent.length, { message: "the original answer went out" })
+      .toBeGreaterThan(0);
+    await expect.poll(() => keptWrites(page), { message: "the tab keeps the answer" }).toBe(1);
+    await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+    await expect
+      .poll(async () => (await keptAges(page))[0]?.age, {
+        message: "the answer is older than a reload resumes on its own",
+      })
+      .toBeGreaterThan(KEPT_SEND_RESUME_MS);
+    await page.reload();
+    await expect(card.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    await expect(card.getByRole("alert"), "a reload's kept note is not an alert").toHaveCount(0);
+    const before = sent.length;
+    retrying = true;
+    await card.getByRole("button", { exact: true, name: "Retry" }).tap();
+    await expect
+      .poll(() => sent.length, { message: "the reloaded card retries the kept answer" })
+      .toBe(before + 1);
+    expect(sent.at(-1)?.key, "the kept Retry uses the original Idempotency-Key").toEqual(
+      sent[0]?.key
+    );
+    expect(sent[0]?.key, "the original answer has an Idempotency-Key").toEqual(expect.any(String));
+    await backToList(page);
+    await expect(card, "the kept Retry's card is gone before its refusal").toHaveCount(0);
+    const row = inboxRow(page, question.askId);
+    await at(page, 1440);
+    await selectRow(page, other.askId);
+    const widePending = await readNote(row);
+    await phoneList(page, row);
+    expect(
+      await readNote(row),
+      "the phone matches the wide row while the kept answer's own Retry is held"
+    ).toEqual(widePending);
+    await expect(
+      row.getByText("Answering…", { exact: true }),
+      "the kept answer's own Retry adds no out line to the phone row"
+    ).toHaveCount(0);
+    const refused = answerTo(page, "POST", path);
+    release.resolve();
+    expect((await refused).status(), "Dispatch refuses the kept answer's own Retry").toBe(422);
+    await expect(
+      row.getByRole("alert"),
+      "kept answer: the phone row draws the own Retry's refusal as its one alert"
+    ).toHaveText(reason);
+    const phoneRefusal = await readNote(row);
+    expectPhoneBlock(await readPhoneBoxes(row), "kept answer, refused own Retry", true);
+    await expect(
+      pendingWrites(page).getByRole("alert"),
+      "Pending changes does not announce the same refusal again"
+    ).toHaveCount(0);
+    await at(page, 1440);
+    await selectRow(page, other.askId);
+    await expect(row.getByRole("alert")).toHaveCount(1);
+    expect(
+      phoneRefusal,
+      "the phone's refused own Retry matches the observed wide row's text, alert and controls"
+    ).toEqual(await readNote(row));
+    await expect(
+      row.getByText("Answering…", { exact: true }),
+      "no out line replaces the kept Retry's refusal"
+    ).toHaveCount(0);
+  } finally {
+    release.resolve();
+    await context.close();
   }
 });
 
