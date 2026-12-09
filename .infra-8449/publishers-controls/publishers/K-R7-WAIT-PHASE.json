@@ -1,0 +1,12 @@
+{
+  "id": "K-R7-WAIT-PHASE",
+  "module": "packages/pi-shared",
+  "package": "src/phase-reminder.test.ts",
+  "test": "a notice the listener failed is published again by the run's next reminder, under the same key",
+  "form": "Bun",
+  "defect": "Discard the Retry-After floor in phase-reminder without altering worker reminder scheduling.",
+  "file": "packages/pi-shared/src/phase-reminder.ts",
+  "symbol": "tellArchitect",
+  "assertion_hint": "reportNotBefore",
+  "env": {}
+}

@@ -1,0 +1,12 @@
+{
+  "id": "K-R3-CUT-REMINDER",
+  "module": "packages/pi-shared",
+  "package": "src/phase-reminder.test.ts",
+  "test": "an unread refusal body leaves an architect reminder pending",
+  "form": "Bun",
+  "defect": "Settle an architect notice with a final-refusal ERROR after a marked unread-body 4xx instead of leaving it pending.",
+  "file": "packages/pi-shared/src/phase-reminder.ts",
+  "symbol": "finalRefusal",
+  "assertion_hint": "expect({ status, errors: errors.length }).toEqual",
+  "env": {}
+}

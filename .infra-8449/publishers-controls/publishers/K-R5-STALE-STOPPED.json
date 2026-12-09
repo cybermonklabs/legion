@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-STALE-STOPPED",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Write the parked decision and the disk notice's controller copy of a notice to a tree that stopped with its architect outside the row's lease.",
+  "file": "packages/daemon/internal/daemon/outbox.go",
+  "symbol": "outbox.deliverNotice",
+  "assertion_hint": "the run under a replaced lease changed the kept settlement (stopped_tree_parked_decision)",
+  "env": {}
+}

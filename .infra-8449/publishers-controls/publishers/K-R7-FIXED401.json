@@ -1,0 +1,12 @@
+{
+  "id": "K-R7-FIXED401",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Wrongly let a fixed-token coded 401 retry without invalidation evidence.",
+  "file": "packages/daemon/internal/notify/notify.go",
+  "symbol": "FinalRefusal",
+  "assertion_hint": "fixed-bearer coded 401 left the row queued",
+  "env": {}
+}

@@ -1,0 +1,12 @@
+{
+  "id": "K-R7-429-TELLER",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "a notice with any HTTP 429 is sent again after its named wait and then stored",
+  "form": "Bun",
+  "defect": "Treat a non-sender 429 as a final stall-notice refusal.",
+  "file": "packages/pi-legion/src/stall-teller.ts",
+  "symbol": "refusedForGood",
+  "assertion_hint": "expect(rig.waits",
+  "env": {}
+}

@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -368,7 +368,7 @@
+ 				r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
+ 					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
+ 			}
+-			if claims < 0 {
++			if claims != 0 {
+ 				return r.leasedSettle(ctx, reported.leased, settleLocks{kept: kept}, func(ctx context.Context, tx pgx.Tx) error {
+ 					if err := r.parkDecisionIn(ctx, tx, issue, root, notice, key, reported.row); err != nil {
+ 						return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)

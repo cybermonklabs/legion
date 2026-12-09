@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F8",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Delete Notice rows in DropOutboxRows without writing their logical terminal marker so a delayed exception revives the ended key.",
+  "file": "packages/daemon/internal/record/store.go",
+  "symbol": "Postgres.DropOutboxRows",
+  "assertion_hint": "drop_while_429_in_flight",
+  "env": {}
+}

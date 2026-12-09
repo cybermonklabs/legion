@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F5",
+  "module": "packages/daemon",
+  "package": "internal/record",
+  "test": "TestExpediteOutboxReportsWhetherItMovedARow",
+  "form": "Go",
+  "defect": "Use the old next_at > $2 predicate with a clamped target so ExpediteOutbox postpones an earlier expiry evaluation.",
+  "file": "packages/daemon/internal/record/store.go",
+  "symbol": "Postgres.ExpediteOutbox",
+  "assertion_hint": "keep-earlier-expiry",
+  "env": {}
+}

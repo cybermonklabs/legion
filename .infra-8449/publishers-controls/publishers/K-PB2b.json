@@ -1,0 +1,12 @@
+{
+  "id": "K-PB2b",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "a re-send whose wait ends past four minutes is not made, whatever the wait was set for",
+  "form": "Bun",
+  "defect": "Bypass both resend cap checks for rate failures.",
+  "file": "packages/pi-legion/src/stall-teller.ts",
+  "symbol": "resendNotice",
+  "assertion_hint": "expect(rig.waits)",
+  "env": {}
+}

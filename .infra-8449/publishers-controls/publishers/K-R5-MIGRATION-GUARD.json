@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-MIGRATION-GUARD",
+  "module": "packages/daemon",
+  "package": "internal/store",
+  "test": "TestTheOutboxRetryFloorMigrationPreservesPendingLogicalSends",
+  "form": "Go",
+  "defect": "Remove the future-floor guard from the migration way-back transaction so an unsafe downgrade silently drops live floors.",
+  "file": "packages/daemon/internal/store/migrations/20261209093533_outbox_retry_after.up.sql",
+  "symbol": "WayBack",
+  "assertion_hint": "unsafe way-back",
+  "env": {}
+}

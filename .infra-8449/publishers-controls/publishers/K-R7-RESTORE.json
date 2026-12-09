@@ -1,0 +1,12 @@
+{
+  "id": "K-R7-RESTORE",
+  "module": "packages/pi-shared",
+  "package": "src/phase-stall.test.ts",
+  "test": "a record an earlier build wrote, with no last message, still reads",
+  "form": "Bun",
+  "defect": "Drop reportNotBefore in the shared phase-stall parser.",
+  "file": "packages/pi-shared/src/phase-stall.ts",
+  "symbol": "phaseStallEntryFrom",
+  "assertion_hint": "reportNotBefore",
+  "env": {}
+}

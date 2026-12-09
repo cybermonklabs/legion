@@ -1,0 +1,12 @@
+{
+  "id": "K-PB3-FACTORY",
+  "module": "packages/pi-legion",
+  "package": "src/stall-teller.test.ts",
+  "test": "the production notice client checks its guard after credential acquisition",
+  "form": "Bun",
+  "defect": "Remove beforeSend() in the production stall-publisher factory.",
+  "file": "packages/pi-legion/src/stall-teller.ts",
+  "symbol": "createStallPublisher",
+  "assertion_hint": "expect(events).toEqual",
+  "env": {}
+}

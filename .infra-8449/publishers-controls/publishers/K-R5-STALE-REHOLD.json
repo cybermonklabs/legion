@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-STALE-REHOLD",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Queue the re-hold's copy, move its claims, and end and hand over a superseded catch-up without holding the leased row: the facts and the row's claims alone before the key, and the hand-over in a transaction of its own after it.",
+  "file": "packages/daemon/internal/daemon/notice_exceptions.go",
+  "symbol": "outbox.reholdNotice",
+  "assertion_hint": "the run under a replaced lease changed the kept settlement (stale_lease_receipt_timeout_rehold_changes_nothing/copy and /superseded)",
+  "env": {}
+}

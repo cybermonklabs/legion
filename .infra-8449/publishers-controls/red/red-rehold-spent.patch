@@ -1,0 +1,25 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -401,13 +401,15 @@
+ 		// (lingering, out of the workflow, waiting for its slot), nothing is written and the
+ 		// decisions wait KEPT for the root's next start or ready to name (CatchUpTheTreesOwed).
+ 		if claims != 0 {
+-			spent()
+-			if kept {
+-				if err := r.spentKept(ctx, issue, claims, key); err != nil {
+-					return err
++			return r.leasedSettle(ctx, reported.leased, settleLocks{kept: kept, handOver: kept}, func(ctx context.Context, tx pgx.Tx) error {
++				if kept {
++					if err := r.spentKeptIn(ctx, tx, issue, claims, key); err != nil {
++						return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", claims, issue, err)
++					}
+ 				}
+-			}
+-			return r.endReportedNotice(ctx, reported)
++				store.OnCommit(ctx, spent)
++				return r.endReportedNoticeIn(ctx, tx, reported)
++			})
+ 		}
+ 		spent()
+ 		if kept {

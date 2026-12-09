@@ -1,0 +1,52 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -18,7 +18,6 @@
+ 	"github.com/sjawhar/envoy/subjectforms"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+-	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/notify"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+@@ -439,11 +438,11 @@
+ 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+ 		// A run's own re-hold holds its row under its lease before it writes anything on the row's
+ 		// behalf (lockSettlement, then record.LockLeasedNotice, which takes the logical key too).
+-		if kept && claims != 0 {
+-			if err := intake.SerializeFacts(ctx, tx); err != nil {
+-				return err
+-			}
+-			if err := record.LockKeptClaims(ctx, tx, claims); err != nil {
++		if claims != 0 {
++			if err := r.lockSettlement(ctx, tx, reported.leased, settleLocks{kept: kept, handOver: kept}); err != nil {
++				return err
++			}
++			if _, err := record.LockLeasedNotice(ctx, tx, reported.leased); err != nil {
+ 				return err
+ 			}
+ 		}
+@@ -477,6 +476,11 @@
+ 				// enqueued on the root whose tree it states (workflow.QueueCatchUp), so the row's
+ 				// issue is that root. A receipt timeout marks no telling, so the told check
+ 				// supersededKeptIn makes answers no here unless an earlier run of this row published.
++				if kept && claims != 0 {
++					if err := r.supersededKeptIn(ctx, tx, claims, key); err != nil {
++						return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", claims, issue, err)
++					}
++				}
+ 				return nil
+ 			}
+ 		}
+@@ -509,11 +513,6 @@
+ 		return nil
+ 	}
+ 	if superseded {
+-		if kept && claims != 0 {
+-			if err := r.supersededKept(ctx, issue, claims, key); err != nil {
+-				return err
+-			}
+-		}
+ 		r.log.Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
+ 			"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
+ 	}

@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-STALE-TOLD",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Tell a published catch-up's kept decisions (settleTold) in a transaction of its own that never holds the row under its lease.",
+  "file": "packages/daemon/internal/daemon/parked_decision.go",
+  "symbol": "outbox.settleTold",
+  "assertion_hint": "the run under a replaced lease changed the kept settlement (published_catch_up_told)",
+  "env": {}
+}

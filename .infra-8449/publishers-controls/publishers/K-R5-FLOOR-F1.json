@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F1",
+  "module": "packages/daemon",
+  "package": "internal/record",
+  "test": "TestOutboxSendFloorsSurviveLogicalSendTransitions",
+  "form": "Go",
+  "defect": "Replace monotonic maximum with direct assignment in RetryOutbox so a shorter or nil wait shortens a live floor.",
+  "file": "packages/daemon/internal/record/outbox_send.go",
+  "symbol": "Postgres.RetryOutbox",
+  "assertion_hint": "monotonic-and-stale-lease",
+  "env": {}
+}

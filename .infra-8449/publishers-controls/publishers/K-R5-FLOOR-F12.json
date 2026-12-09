@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F12",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Copy a hook prompt's send floor onto the separately keyed undelivered-hook architect notice by issue instead of keeping it independent.",
+  "file": "packages/daemon/internal/daemon/hook_prompt.go",
+  "symbol": "outbox.tellHookPromptUndelivered",
+  "assertion_hint": "hook follow-up inherited its source's floor/key",
+  "env": {}
+}

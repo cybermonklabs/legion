@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-FLOOR-F9",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Omit the terminal-marker check in stillOwed and beforeRoleSend so a surviving kept sibling publishes under an ended key.",
+  "file": "packages/daemon/internal/daemon/notice_routing.go",
+  "symbol": "outbox.stillOwed",
+  "assertion_hint": "surviving_kept_claims_sibling_hands_over",
+  "env": {}
+}

@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2638,10 +2638,7 @@
+ 	}
+ 	notice, key := payload.Published(row.ID)
+ 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
+-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+-			return err
+-		}
+-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
++		if err := r.endUndelivered(ctx, row, tree.root.Key, payload, notice, key, architect, "it stopped with its finished tree"); err != nil {
+ 			return err
+ 		}
+ 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",

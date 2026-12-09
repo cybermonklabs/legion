@@ -1,0 +1,12 @@
+{
+  "id": "K18-daemon-held",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestAMergeForwardMessageTheStreamRefusesEndsTheRow",
+  "form": "Go",
+  "defect": "Remove deliverHeld's stream-refused end and bypass the generic final-refusal end for the same error. Remove the otherwise unused wire-constant import too.",
+  "file": "packages/daemon/internal/daemon/outbox.go",
+  "symbol": "outbox.refusedForGood",
+  "assertion_hint": "outbox rows left = 1, want the row the stream refused ended",
+  "env": {}
+}

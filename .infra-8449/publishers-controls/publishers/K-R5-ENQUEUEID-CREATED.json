@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-ENQUEUEID-CREATED",
+  "module": "packages/daemon",
+  "package": "internal/record",
+  "test": "TestEnqueueAndEnqueueIDKeepTheCreatedAtARowNames",
+  "form": "Go",
+  "defect": "Ignore row.CreatedAt in insertOutbox so EnqueueID silently drops a caller-supplied creation timestamp.",
+  "file": "packages/daemon/internal/record/store.go",
+  "symbol": "insertOutbox",
+  "assertion_hint": "stored created_at",
+  "env": {}
+}

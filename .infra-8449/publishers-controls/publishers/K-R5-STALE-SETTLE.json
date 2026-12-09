@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-STALE-SETTLE",
+  "module": "packages/daemon",
+  "package": "internal/daemon",
+  "test": "TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer",
+  "form": "Go",
+  "defect": "Let finishEndedNotice's settlement commit when EndNotice finds the row's lease lost, so a stale run forgets or hands over the decisions the replacing run's row claims.",
+  "file": "packages/daemon/internal/daemon/outbox_send.go",
+  "symbol": "outbox.finishEndedNotice",
+  "assertion_hint": "the finish under a replaced lease changed the kept settlement",
+  "env": {}
+}

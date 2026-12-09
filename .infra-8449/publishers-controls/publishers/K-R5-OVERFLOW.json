@@ -1,0 +1,12 @@
+{
+  "id": "K-R5-OVERFLOW",
+  "module": "packages/daemon",
+  "package": "internal/notify",
+  "test": "TestHTTPPublisherTellsTheConfirmedSendAnswersApart",
+  "form": "Go",
+  "defect": "Multiply BodySeconds by time.Second without saturating, causing duration overflow on huge positive body-only 429 waits.",
+  "file": "packages/daemon/internal/notify/notify.go",
+  "symbol": "RetryAfter",
+  "assertion_hint": "huge_body_only_sender_rate",
+  "env": {}
+}

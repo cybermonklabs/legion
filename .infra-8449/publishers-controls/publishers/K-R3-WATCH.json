@@ -1,0 +1,12 @@
+{
+  "id": "K-R3-WATCH",
+  "module": "packages/pi-legion",
+  "package": "src/controller-session.test.ts",
+  "test": "watched workflows: a stream-refused subscription reports 409 until it is accepted",
+  "form": "Bun",
+  "defect": "Report a hard-coded 503 in the watched subscription waiting notice even when the listener answered coded 409.",
+  "file": "packages/pi-legion/src/watched-workflows.ts",
+  "symbol": "subscribeWatchedTopic",
+  "assertion_hint": "expect(waiting[0]).toContain(\"409\")",
+  "env": {}
+}
