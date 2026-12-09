@@ -631,3 +631,33 @@ func TestNativeOwnerRequiresRecordedDiagnosticProvenance(t *testing.T) {
 		t.Fatalf("historic audit was rewritten: %q/%q, scope=%v,%v", auditedReason, auditedError, hasScope, err)
 	}
 }
+
+// TestAPerKeyGrantSignedForAnotherBrokerLeavesTheGrantListReadable: a per-key grant whose record
+// this broker cannot verify (made while BROKER_PUBLIC_URL named another address, or by a second
+// broker on the same database) does not take down the grant list of every person it is listed
+// to. PendingForApprover leaves such a record out and lists the rest
+// (TestNativePendingLeavesOutAnotherBrokerAndDismissesOwn); the grant list does too, so the
+// key's owner and the session's operator can still list and revoke their other grants.
+func TestAPerKeyGrantSignedForAnotherBrokerLeavesTheGrantListReadable(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	here, hereKey := newEnrollment(t, m.Store, "session", "here-"+t.Name(), new(outsider), nil)
+	_, listed := scopedGrant(t, m, here, hereKey, "DEEL_API_KEY")
+
+	there, thereKey := newEnrollment(t, m.Store, "session", "there-"+t.Name(), new(outsider), nil)
+	current := m.Audience
+	m.Audience = anotherBroker
+	_, other := scopedGrant(t, m, there, thereKey, "DEEL_API_KEY")
+	m.Audience = current
+
+	// The key's owner (fixtureOperator, DEEL_API_KEY's approver) and the sessions' operator.
+	for _, login := range []string{fixtureOperator, outsider} {
+		rows, err := m.GrantsForApprover(t.Context(), login)
+		if err != nil {
+			t.Fatalf("GrantsForApprover(%s) beside the grant %s signed for %s = %v; want the list answered without that grant", login, other, anotherBroker, err)
+		}
+		if !slices.ContainsFunc(rows, func(g ApproverGrant) bool { return g.GrantID == listed }) {
+			t.Fatalf("GrantsForApprover(%s) = %+v; want this broker's own grant %s on it", login, rows, listed)
+		}
+	}
+}
