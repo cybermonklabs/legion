@@ -506,7 +506,14 @@ pendingProcessTest(
         });
       }
       const token = await mintAgentToken("pending-process-inbox", "alice");
-      const cli = await runDispatch(["inbox"], stateDir, { token });
+      // Under the actual-process driver, the row runs the verified wrapper, candidate bundle
+      // and runtime package.json with the driver's validated PATH. An ordinary run keeps the
+      // repository entry and the Playwright worker's PATH.
+      const cli = await runDispatch(["inbox"], stateDir, {
+        token,
+        executable: pendingProcess?.dispatch_cli,
+        envPath: pendingProcess?.dispatch_cli_path,
+      });
       const cliLines = cli.stdout.split("\n");
       const cliUrls = [...cli.stdout.matchAll(/https?:\/\/[^\s]+\/approve\/[a-f0-9]+/g)]
         .map((match) => match[0])

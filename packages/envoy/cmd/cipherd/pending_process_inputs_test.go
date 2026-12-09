@@ -7,8 +7,11 @@ package main
 //ci:reads packages/dispatch/e2e/** pendingSource binds the browser adapter and named proof row
 //ci:reads packages/dispatch/web/** pendingSource binds the real web reader and pendingAssets identifies served output
 //ci:reads packages/dispatch/package.json pendingSource binds the external browser command
-//ci:reads packages/envoy-client/** pendingSource binds the installed client and Inbox consumer
-//ci:reads packages/contracts/** pendingSource binds shared row contracts
+//ci:reads packages/envoy-client/** pendingSource binds the dispatch command's source and Inbox consumer, and pendingBuildCLI bundles bin/dispatch.ts with scripts/build-dispatch-cli.sh
+//ci:reads packages/cipher-client/** pendingSource binds the broker client library the dispatch command bundles through envoy-client
+//ci:reads packages/pi-envoy/bin/dispatch pendingSource binds the shipped wrapper, and pendingBuildCLI installs it as envoy-cli/bin/dispatch
+//ci:reads packages/pi-envoy/package.json pendingSource binds the shipped runtime metadata, and pendingBuildCLI retains it as envoy-cli/package.json
+//ci:reads packages/contracts/** pendingSource binds shared row contracts, which the dispatch command bundles too
 //ci:reads docs/site/src/content/docs/broker/guides/** pendingSource binds the marked paging procedures
 //ci:reads bun.lock pendingSource binds browser and client dependency versions
 //ci:reads scripts/e2e/lib/** pendingSource binds the existing held-port stack helper
@@ -52,6 +55,51 @@ type pendingBinary struct {
 	Settings    map[string]string `json:"settings"`
 }
 
+// The installed dispatch command keeps the layout its package ships: the wrapper
+// bin/dispatch runs ../dist/dispatch.js with the bun on PATH, and package.json
+// supplies the host package identity. Paths are relative to the inputs directory.
+const (
+	pendingCLIWrapper       = "envoy-cli/bin/dispatch"
+	pendingCLIBundle        = "envoy-cli/dist/dispatch.js"
+	pendingCLIPackageJSON   = "envoy-cli/package.json"
+	pendingCLIWrapperSource = "packages/pi-envoy/bin/dispatch"
+	pendingCLIPackageSource = "packages/pi-envoy/package.json"
+	pendingCLIEntry         = "packages/envoy-client/bin/dispatch.ts"
+	pendingCLIScript        = "packages/envoy-client/scripts/build-dispatch-cli.sh"
+)
+
+// pendingCLI identifies the installed dispatch command beside the Go programs. A Bun
+// bundle has no Go build information. So the record keeps the three installed files and
+// their digests, the wrapper and package.json sources, the release bundle command's argv
+// and directory, the Bun that ran it, the candidate source and bun.lock digests,
+// and the digest of each input that Bun's
+// metafile names, node_modules files included. Bun writes a relative input name
+// relative to the command's directory.
+type pendingCLI struct {
+	Wrapper       string            `json:"wrapper"`
+	WrapperSource string            `json:"wrapper_source"`
+	WrapperSHA256 string            `json:"wrapper_sha256"`
+	Bundle        string            `json:"bundle"`
+	BundleSHA256  string            `json:"bundle_sha256"`
+	PackageJSON   string            `json:"package_json"`
+	PackageSource string            `json:"package_source"`
+	PackageSHA256 string            `json:"package_sha256"`
+	Command       []string          `json:"command"`
+	Directory     string            `json:"directory"`
+	Bun           pendingBun        `json:"bun"`
+	Candidate     string            `json:"candidate_sha256"`
+	Lock          string            `json:"bun_lock_sha256"`
+	Inputs        map[string]string `json:"bundle_inputs"`
+}
+
+// pendingBun is the bun that PATH resolves: the bundle command runs it, and so does
+// the installed wrapper, whose child environment restores the driver's PATH.
+type pendingBun struct {
+	Path     string `json:"path"`
+	SHA256   string `json:"sha256"`
+	Revision string `json:"revision"`
+}
+
 type pendingManifest struct {
 	Root            string                   `json:"source_root"`
 	Parent          string                   `json:"source_parent_commit"`
@@ -62,6 +110,7 @@ type pendingManifest struct {
 	Effective       string                   `json:"effective_sha256"`
 	Files           map[string]string        `json:"source_files"`
 	Binaries        map[string]pendingBinary `json:"binaries"`
+	CLI             *pendingCLI              `json:"dispatch_cli"`
 	BaselineSource  string                   `json:"baseline_source"`
 	ArchiveCommands [][]string               `json:"baseline_archive_commands"`
 	MustFail        map[string][]string      `json:"must_fail"`
@@ -128,7 +177,7 @@ func pendingSource(t testing.TB, root, overlay string) (string, map[string]strin
 		}
 	}
 	cmd := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-		"packages/envoy", "packages/dispatch/e2e", "packages/dispatch/web", "packages/dispatch/package.json", "packages/envoy-client", "packages/contracts", "bun.lock", "go.work", "go.work.sum", "docs/site/src/content/docs/broker/guides", "scripts/e2e/lib", "package.json")
+		"packages/envoy", "packages/dispatch/e2e", "packages/dispatch/web", "packages/dispatch/package.json", "packages/envoy-client", "packages/cipher-client", pendingCLIWrapperSource, pendingCLIPackageSource, "packages/contracts", "bun.lock", "go.work", "go.work.sum", "docs/site/src/content/docs/broker/guides", "scripts/e2e/lib", "package.json")
 	cmd.Dir = root
 	raw, err := cmd.Output()
 	if err != nil {
@@ -181,6 +230,121 @@ func pendingCopy(t testing.TB, from, to string) {
 	}
 }
 
+// pendingBunIdentity reads the bun that PATH resolves: its path, its digest and its
+// own --revision, which names its version and commit.
+func pendingBunIdentity(t *testing.T) pendingBun {
+	t.Helper()
+	path, err := exec.LookPath("bun")
+	if err != nil || !filepath.IsAbs(path) {
+		t.Fatal("no absolute bun on PATH (unjudged)")
+	}
+	cmd := exec.Command(path, "--revision")
+	cmd.Env = pendingEnv(t)
+	revision, err := cmd.Output()
+	if err != nil {
+		t.Fatal("bun --revision failed (unjudged)")
+	}
+	return pendingBun{Path: path, SHA256: pendingDigest(t, path), Revision: strings.TrimSpace(string(revision))}
+}
+
+// pendingBuildCLI bundles the candidate's dispatch command with the release bundle
+// command, run from packages/pi-envoy as that package's build and prepack run it. The
+// command writes only into a private build directory, and it has exited before
+// pendingInstallCLI copies anything. So no build runs while programfile.Write holds
+// the fork lock.
+func pendingBuildCLI(t *testing.T, root, out, candidate string, files map[string]string) *pendingCLI {
+	t.Helper()
+	bun := pendingBunIdentity(t)
+	build := filepath.Join(t.TempDir(), "envoy-cli-build")
+	if err := os.Mkdir(build, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	metafile := filepath.Join(build, "meta.json")
+	cmd := exec.Command("bash", filepath.Join(root, pendingCLIScript), build, metafile)
+	cmd.Dir, cmd.Env = filepath.Join(root, "packages/pi-envoy"), pendingEnv(t)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("release dispatch command bundle failed (unjudged): %v\n%s", err, output)
+	}
+	var meta struct {
+		Inputs map[string]json.RawMessage `json:"inputs"`
+	}
+	pendingReadJSON(t, metafile, &meta)
+	cli := &pendingCLI{Wrapper: pendingCLIWrapper, WrapperSource: pendingCLIWrapperSource, Bundle: pendingCLIBundle,
+		PackageJSON: pendingCLIPackageJSON, PackageSource: pendingCLIPackageSource,
+		Command: cmd.Args, Directory: cmd.Dir, Bun: bun, Candidate: candidate, Lock: files["bun.lock"], Inputs: map[string]string{}}
+	for name := range meta.Inputs {
+		cli.Inputs[name] = pendingDigest(t, pendingCLIInput(cli, name))
+	}
+	pendingInstallCLI(t, out, filepath.Join(root, pendingCLIWrapperSource), filepath.Join(build, "dispatch.js"), filepath.Join(root, pendingCLIPackageSource))
+	cli.WrapperSHA256 = pendingDigest(t, filepath.Join(out, pendingCLIWrapper))
+	cli.BundleSHA256 = pendingDigest(t, filepath.Join(out, pendingCLIBundle))
+	cli.PackageSHA256 = pendingDigest(t, filepath.Join(out, pendingCLIPackageJSON))
+	return cli
+}
+
+// pendingInstallCLI copies the wrapper, bundle and runtime package.json into out's
+// installed layout with the protected writer.
+func pendingInstallCLI(t *testing.T, out, wrapper, bundle, packageJSON string) {
+	t.Helper()
+	for _, file := range [][2]string{{wrapper, pendingCLIWrapper}, {bundle, pendingCLIBundle}, {packageJSON, pendingCLIPackageJSON}} {
+		to := filepath.Join(out, file[1])
+		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pendingCopy(t, file[0], to)
+	}
+}
+
+func pendingCLIInput(cli *pendingCLI, name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(cli.Directory, name)
+}
+
+// pendingCheckCLI makes the run unjudged when the installed dispatch command differs from
+// its record. That includes a manifest with no record, another layout or directory, a
+// missing or changed wrapper, bundle or package.json, and a changed candidate source,
+// bun.lock or bundle input. It also includes a different bun on PATH.
+// It reads every digest again. Build mode calls it after its builds, and run mode
+// calls it before any process starts.
+func pendingCheckCLI(t *testing.T, root, dir string, cli *pendingCLI, candidate string, files map[string]string) {
+	t.Helper()
+	if cli == nil {
+		t.Fatal("manifest has no installed dispatch command record, so build the inputs again (unjudged)")
+	}
+	if cli.Wrapper != pendingCLIWrapper || cli.WrapperSource != pendingCLIWrapperSource || cli.Bundle != pendingCLIBundle ||
+		cli.PackageJSON != pendingCLIPackageJSON || cli.PackageSource != pendingCLIPackageSource ||
+		cli.Directory != filepath.Join(root, "packages/pi-envoy") || cli.Candidate != candidate || cli.Lock != files["bun.lock"] ||
+		cli.WrapperSHA256 != files[pendingCLIWrapperSource] || cli.PackageSHA256 != files[pendingCLIPackageSource] {
+		t.Fatal("installed dispatch command layout/source/lock identity differs from the candidate (unjudged)")
+	}
+	if pendingBunIdentity(t) != cli.Bun {
+		t.Fatal("bun on PATH is not the Bun that built the installed dispatch command (unjudged)")
+	}
+	entry := false
+	for name, sum := range cli.Inputs {
+		path := pendingCLIInput(cli, name)
+		entry = entry || path == filepath.Join(root, pendingCLIEntry)
+		if pendingDigest(t, path) != sum {
+			t.Fatalf("dispatch command bundle input %s changed after its build (unjudged)", name)
+		}
+	}
+	if !entry {
+		t.Fatal("dispatch command record names no bundle input for its entry (unjudged)")
+	}
+	for _, file := range []struct {
+		path, sum  string
+		executable bool
+	}{{cli.Wrapper, cli.WrapperSHA256, true}, {cli.Bundle, cli.BundleSHA256, false}, {cli.PackageJSON, cli.PackageSHA256, false}} {
+		path := filepath.Join(dir, file.path)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || file.executable && info.Mode()&0o111 == 0 || pendingDigest(t, path) != file.sum {
+			t.Fatalf("missing/mismatched installed dispatch command file %s (unjudged)", file.path)
+		}
+	}
+}
+
 func pendingBinaryInfo(t testing.TB, path, directory string, command []string) pendingBinary {
 	t.Helper()
 	built, err := buildinfo.ReadFile(path)
@@ -208,7 +372,7 @@ func pendingBuildArgv(output, overlay, target string, flags []string) []string {
 func pendingBuild(t *testing.T, root, out, label, overlay, baselineDir string) pendingManifest {
 	t.Helper()
 	baseline := testbaseline.Commit(t)
-	candidate, _ := pendingSource(t, root, "")
+	candidate, candidateFiles := pendingSource(t, root, "")
 	effective, files := pendingSource(t, root, overlay)
 	manifest := pendingManifest{Root: root, Parent: releaseGit(t, root, "rev-parse", "HEAD"), Baseline: baseline,
 		Label: label, Overlay: overlay, Candidate: candidate, Effective: effective, Files: files,
@@ -244,12 +408,17 @@ func pendingBuild(t *testing.T, root, out, label, overlay, baselineDir string) p
 		manifest.BaselineSource = baselineDir
 		manifest.ArchiveCommands = [][]string{{"git", "-C", root, "archive", baseline, "packages/envoy"}, {"tar", "-x", "-C", baselineDir}}
 		manifest.Binaries["baseline-broker"] = pendingBinaryInfo(t, filepath.Join(bin, "baseline-broker"), module, pendingBuildArgv(built, "", "./cmd/cipherd", flags))
+		manifest.CLI = pendingBuildCLI(t, root, out, candidate, candidateFiles)
 	} else {
 		var head pendingManifest
 		pendingReadJSON(t, filepath.Join(baselineDir, "manifest.json"), &head)
 		pendingCopy(t, filepath.Join(baselineDir, "bin/baseline-broker"), filepath.Join(bin, "baseline-broker"))
 		manifest.BaselineSource, manifest.ArchiveCommands = head.BaselineSource, head.ArchiveCommands
 		manifest.Binaries["baseline-broker"] = head.Binaries["baseline-broker"]
+		// A control's overlay replaces only Go files, which the bundle never reads, so
+		// the control installs head's three command files. pendingCheckCLI reads them again.
+		manifest.CLI = head.CLI
+		pendingInstallCLI(t, out, filepath.Join(baselineDir, pendingCLIWrapper), filepath.Join(baselineDir, pendingCLIBundle), filepath.Join(baselineDir, pendingCLIPackageJSON))
 	}
 	// The driver links Client.Pending too. Build each control's driver from the SAME
 	// overlay as Dispatch; running the head driver would miss the mixed-prefix mutant.
@@ -267,6 +436,7 @@ func pendingBuild(t *testing.T, root, out, label, overlay, baselineDir string) p
 	if after, _ := pendingSource(t, root, overlay); after != effective {
 		t.Fatal("source changed during pending build")
 	}
+	pendingCheckCLI(t, root, out, manifest.CLI, candidate, candidateFiles)
 	pendingJSON(t, filepath.Join(out, "manifest.json"), manifest)
 	return manifest
 }
@@ -321,7 +491,7 @@ func pendingLoadInputs(t *testing.T, root, dir string) pendingManifest {
 	}
 	var manifest pendingManifest
 	pendingReadJSON(t, filepath.Join(dir, "manifest.json"), &manifest)
-	candidate, _ := pendingSource(t, root, "")
+	candidate, candidateFiles := pendingSource(t, root, "")
 	effective, _ := pendingSource(t, root, manifest.Overlay)
 	if manifest.Root != root || manifest.Candidate != candidate || manifest.Effective != effective || manifest.Baseline != testbaseline.Commit(t) || manifest.Label != os.Getenv("PENDING_LABEL") {
 		t.Fatal("source/baseline/control identity differs from retained build manifest")
@@ -347,6 +517,9 @@ func pendingLoadInputs(t *testing.T, root, dir string) pendingManifest {
 			t.Fatal("incomplete baseline/driver manifest")
 		}
 	}
+	// The browser row runs this installed command. Missing, changed or stale files make
+	// the run unjudged here, before any process starts. Nothing builds or installs it now.
+	pendingCheckCLI(t, root, dir, manifest.CLI, candidate, candidateFiles)
 	driver, err := os.Executable()
 	if err != nil || pendingDigest(t, driver) != manifest.Binaries["driver"].SHA256 {
 		t.Fatal("run this input's retained bin/driver, not a different assertion executable")

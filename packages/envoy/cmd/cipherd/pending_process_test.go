@@ -853,8 +853,12 @@ func pendingBrowser(t *testing.T, stack *pendingStack, ids []string, e *pendingE
 	for _, id := range ids {
 		requests = append(requests, seeded{id, stack.exports["AGENT_SECRETS_URL"] + "/approve/" + id, requestIDs[id]})
 	}
+	// The Inbox assertion runs the installed dispatch command that pendingLoadInputs
+	// verified before the stack started, never the repository entry. Its child restores
+	// the driver's validated PATH from this private input even if Playwright changes PATH.
+	cli := filepath.Join(stack.inputs, pendingCLIWrapper)
 	input := filepath.Join(t.TempDir(), "browser.json")
-	pendingJSON(t, input, map[string]any{"driver": "hotreadsprocess", "control_url": stack.front.server.URL, "requests": requests, "dispatch_url": stack.exports["DISPATCH_URL"], "broker_url": stack.exports["AGENT_SECRETS_URL"]})
+	pendingJSON(t, input, map[string]any{"driver": "hotreadsprocess", "control_url": stack.front.server.URL, "requests": requests, "dispatch_url": stack.exports["DISPATCH_URL"], "broker_url": stack.exports["AGENT_SECRETS_URL"], "dispatch_cli": cli, "dispatch_cli_path": os.Getenv("PATH")})
 	browserOut := filepath.Join(capture, "browser")
 	if err := os.MkdirAll(browserOut, 0o700); err != nil {
 		t.Fatal(err)
@@ -906,7 +910,7 @@ func pendingBrowser(t *testing.T, stack *pendingStack, ids []string, e *pendingE
 	}
 	terminal = terminal && pendingBrowserReport(t, filepath.Join(filepath.Dir(privateOutput), "playwright.json"), failedIDs)
 	if !terminal {
-		e.unknown(t, "browser/required-row", map[string]any{"command": browser.Args, "terminal": result, "result_present": decoded, "artifacts_complete": artifacts, "process_exited_zero": err == nil})
+		e.unknown(t, "browser/required-row", map[string]any{"command": browser.Args, "dispatch_cli": cli, "terminal": result, "result_present": decoded, "artifacts_complete": artifacts, "process_exited_zero": err == nil})
 		return
 	}
 	failed := result.Verdict == "FAIL"
@@ -915,7 +919,7 @@ func pendingBrowser(t *testing.T, stack *pendingStack, ids []string, e *pendingE
 		e.unknown(t, "browser/required-row", "browser exit and measured terminal verdict disagree")
 		return
 	}
-	e.row(t, "browser/required-row", true, map[string]any{"command": browser.Args, "terminal": result, "process_exited_zero": err == nil, "trace": "off: traces can contain authentication headers"})
+	e.row(t, "browser/required-row", true, map[string]any{"command": browser.Args, "dispatch_cli": cli, "terminal": result, "process_exited_zero": err == nil, "trace": "off: traces can contain authentication headers"})
 	for _, row := range result.Assertions {
 		e.row(t, "browser/"+row.ID, row.Verdict == "PASS", map[string]string{"result": "browser/assertions.json"})
 	}

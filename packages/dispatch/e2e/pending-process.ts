@@ -1,5 +1,7 @@
 /** The tagged actual-process driver owns this stack and its canonical 251-record corpus.
  * Both transports reach the same actual Dispatch Client.Pending reader.
+ * The Inbox assertion runs the installed `dispatch` command the driver names, not the
+ * repository entry.
  * This adapter starts no broker, issuer or Dispatch, and changes no normal harness fixture. */
 import { readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -12,6 +14,12 @@ interface PendingProcessInput {
   readonly control_url: string;
   readonly dispatch_url: string;
   readonly broker_url: string;
+  /** The absolute path of the installed `dispatch` command that the driver built and verified:
+   *  the shipped `bin/dispatch` wrapper, `../dist/dispatch.js` bundle and `../package.json`. */
+  readonly dispatch_cli: string;
+  /** The driver's PATH whose Bun identity it validated before startup.
+   *  The CLI child's environment restores it even if Playwright's launcher changes PATH. */
+  readonly dispatch_cli_path: string;
   readonly requests: readonly SeededRequest[];
 }
 
@@ -29,6 +37,10 @@ function suppliedInput(): PendingProcessInput | undefined {
     origin.hostname !== "127.0.0.1" ||
     input.dispatch_url !== process.env.PLAYWRIGHT_BASE_URL ||
     input.broker_url !== process.env.DISPATCH_E2E_AGENT_SECRETS_URL ||
+    typeof input.dispatch_cli !== "string" ||
+    !isAbsolute(input.dispatch_cli) ||
+    typeof input.dispatch_cli_path !== "string" ||
+    input.dispatch_cli_path.length === 0 ||
     input.requests.length !== 251 ||
     new Set(input.requests.map((row) => row.record_id)).size !== 251 ||
     !input.requests.every(

@@ -9,8 +9,14 @@ body: |-
   Extra actual brokers prove hidden-candidate fill and provider-failure refusal through
   the existing synthetic HTTP visibility provider, never a pending-response stand-in:
   no released Dispatch serves the access APIs yet. Build-only mode retains exact-candidate
-  causal controls and source
-  identities, without labelling working-copy binaries as their Git parent; run-only mode
+  causal controls and source identities, without labelling working-copy binaries as their
+  Git parent. It also installs the dispatch command as its package ships it: the shipped
+  wrapper beside the candidate bundle that the release bundle script builds, plus the
+  exact candidate runtime package.json. The record includes all three files' paths and
+  digests, the wrapper and metadata source paths, Bun identity and bundle-input digests.
+  The browser Inbox assertion runs that installed command with the driver's validated PATH
+  passed into the child's environment, even if Playwright's launcher changes PATH.
+  Run-only mode verifies all three command files before any process starts and
   builds nothing. Safe captures exclude authentication and unrestricted command output,
   and incomplete or unrelated failures cannot count as caught controls. An incomplete run's
   summary names its last setup step and any HTTP status received from a failed sign-in or token mint.

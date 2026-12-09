@@ -157,7 +157,10 @@ The driver supplies the owned-stack inputs to that row itself.
 Do not run the bare command above against a different stack and call it the driver's result.
 The row retains safe caller JSON and screenshots, and keeps authentication state outside its output directory.
 Only the three named screenshots and three caller-data JSON files leave the browser's private output directory.
-The installed Inbox capture projects exit status, approval URLs and the two 251-count assertions; it retains neither stdout nor stderr.
+The Inbox assertion runs the installed `dispatch` command at `PENDING_INPUTS/envoy-cli/bin/dispatch` as its own child process, never the repository's `bin/dispatch.ts`.
+That command runs with a private temporary home and state directory, a personal token minted for the signed-in test person, and only the Dispatch settings that `runDispatch` (`packages/dispatch/e2e/dispatch-cli.ts`) sets.
+It inherits no host configuration or credential.
+Its capture keeps the exit status, the approval URLs and the two 251-count assertions, and no stdout or stderr.
 The driver also checks Playwright's native report for exactly one executed row, no retries/skips, and only the declared measured assertion errors.
 Worker, fixture or global teardown errors make the browser proof UNKNOWN.
 Process mode disables Playwright traces because traces can contain authentication headers.
@@ -181,12 +184,29 @@ Export `TMPDIR`, `PENDING_SOURCE_ROOT`, `BASELINE_SHA` and `PENDING_POSTGRES_URL
 Build mode retains the baseline's git-archived source, source-file digests, build commands/settings and executable digests.
 It builds each program through `cmdtest`, and retains a test driver for head and each exact-candidate control.
 The supplied binary names are `broker`, `dispatch`, `dev-oidc-issuer`, `listener`, `agent-secrets`, `agent-secrets-helper`, `natsd`, `natsprobe`, `baseline-broker` and `driver`.
+Build mode also builds the installed `dispatch` command that the browser's Inbox assertion runs.
+It runs `packages/envoy-client/scripts/build-dispatch-cli.sh` from `packages/pi-envoy`, as that package's build and prepack run it, into a private build directory and with a Bun metafile.
+After that command exits, build mode retains three installed files with the protected copy helper:
+
+- The shipped wrapper `packages/pi-envoy/bin/dispatch` at `envoy-cli/bin/dispatch`.
+- The candidate bundle at `envoy-cli/dist/dispatch.js`.
+- The exact candidate `packages/pi-envoy/package.json` at `envoy-cli/package.json`, which supplies the command's runtime host package identity.
+
+Each control copies all three head artifacts, because a control's overlay changes only Go files, which the bundle does not read.
+The manifest's `dispatch_cli` record keeps all three files' paths and digests, with the wrapper and runtime metadata source paths.
+It also keeps the bundle command's argv and directory, the path, digest and `bun --revision` of the `bun` on `PATH`, the candidate source and `bun.lock` digests, and the digest of every input the metafile names, `node_modules` files included.
 Run mode requires the corresponding `PENDING_INPUTS/manifest.json`, verifies source/overlay/baseline/executable identity, and refuses any missing executable.
+Before any process starts, run mode also reads the `dispatch_cli` record and every digest it names again.
+A manifest without that complete record, a missing or changed wrapper, bundle or runtime `package.json`, a changed source file, lock or bundle input, or a different `bun` on `PATH` makes the run unjudged.
+The wrapper runs its bundle with the first `bun` on `PATH`.
+The driver writes that validated `PATH` into the private browser input as `dispatch_cli_path`.
+Only the owned row passes it through `runDispatch`'s `envPath` option, which restores the CLI child's `PATH` even if Playwright's launcher changes its worker's `PATH`.
+Ordinary E2E calls keep the worker's `process.env.PATH` and the repository entry.
 The working copy is identified by `candidate_sha256` and each control by `effective_sha256`, with every effective source-file digest retained.
 `source_parent_commit` records the checkout's Git parent, not a claim that the working copy equals that commit.
 Candidate programs are stamped `source-sha256-<effective_sha256>`; only the git-archived baseline is stamped with its actual commit.
-The source inventory includes the module, browser/client/contracts sources, guide procedures, workspace declarations and the existing held-port helpers.
-Run mode never falls back to a build.
+The source inventory includes the module, the browser, Envoy client, broker client (`packages/cipher-client`) and contracts sources, the shipped wrapper and runtime `package.json`, guide procedures, workspace declarations and the existing held-port helpers.
+Run mode never falls back to a build, an install or the repository's `dispatch` entry.
 
 Use that label's retained `bin/driver`: the driver and Dispatch must link the same client mutation.
 The commands below run both modes for every control; use a fresh `OUT` for a new build.
@@ -225,7 +245,7 @@ The field explains an UNKNOWN run and never changes its verdict.
 | `appended-mixed-prefix` | Skew: `new_then_old_complete` and `dispatch/new_then_old_complete`. Pending: none; all rows must pass. |
 
 The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete legacy answers, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
-The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed Envoy client/Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
+The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed `dispatch` command's Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
 Skew separately requires old-complete without a cursor, head/head/head and head/base prefix replacement through both the Go client and actual Dispatch, a full terminal 100-row page, whole-read later failure and cancellation errors on the frozen canonical corpus.
 Direct timestamp/state fixture preparation proves read semantics only; it is not evidence for an ending writer or notification.
 Each authentic seed pod logs in with a projected token bound to its own runtime ID and enrols itself under that login, as `agent-secrets enroll --pod` does, because the broker lets a pod's own token login enrol that pod alone.

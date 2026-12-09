@@ -41,6 +41,16 @@ export interface CliRun {
  * `options.stdin` is the bytes the command reads on its standard input, as a pipe hands them to a
  * `--content-file -`, and then the end of that input; without it the command's standard input is
  * ignored.
+ *
+ * `options.executable` is the absolute path of an installed `dispatch` command, which the row
+ * runs with `args` in place of the repository entry, in the same environment, with the same
+ * standard streams. An installed command is the package's `bin/dispatch` wrapper, which runs its
+ * `../dist/dispatch.js` bundle with the `bun` on `PATH`. The command is spawned with an argument
+ * list, and no shell reads it.
+ *
+ * `options.envPath` sets the child's `PATH`, defaulting to this worker's `process.env.PATH`.
+ * The owned process row passes the driver's validated PATH so the installed wrapper resolves
+ * that Bun even if Playwright's launcher changes its worker's PATH.
  */
 export function runDispatch(
   args: readonly string[],
@@ -49,13 +59,22 @@ export function runDispatch(
     token = e2eAgentToken,
     session = cliSession,
     stdin,
-  }: { readonly token?: string; readonly session?: string; readonly stdin?: Uint8Array } = {}
+    executable,
+    envPath = process.env.PATH ?? "",
+  }: {
+    readonly token?: string;
+    readonly session?: string;
+    readonly stdin?: Uint8Array;
+    readonly executable?: string;
+    readonly envPath?: string;
+  } = {}
 ): Promise<CliRun> {
-  const argv = [dispatchEntry, ...args];
+  const command = executable ?? "bun";
+  const argv = executable === undefined ? [dispatchEntry, ...args] : args;
   const options = {
     cwd: home,
     env: {
-      PATH: process.env.PATH ?? "",
+      PATH: envPath,
       HOME: home,
       DISPATCH_STATE_DIR: home,
       DISPATCH_HOST: "omp",
@@ -66,8 +85,8 @@ export function runDispatch(
   };
   const child =
     stdin === undefined
-      ? spawn("bun", argv, { ...options, stdio: ["ignore", "pipe", "pipe"] })
-      : spawn("bun", argv, { ...options, stdio: ["pipe", "pipe", "pipe"] });
+      ? spawn(command, argv, { ...options, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn(command, argv, { ...options, stdio: ["pipe", "pipe", "pipe"] });
   const finished = Promise.withResolvers<CliRun>();
   if (child.stdin !== null) {
     // A command that exits before it has read the whole input fails the row here rather than
