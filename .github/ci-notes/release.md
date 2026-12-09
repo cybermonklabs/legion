@@ -82,7 +82,13 @@ The build runs in the workspace the root go.work binds (`go env GOWORK` in packa
 one `godebug` line added to it changed the binary's default GODEBUG and its bytes.
 go.work and go.work.sum are in the list for that.
 The list is written here by hand; this is the command that prints its envoy packages, to be run from packages/daemon, once for each target .github/go-release-targets.json lists (a file a build constraint keeps to one target links its imports into that target's binary alone), whenever what the binary links moves:
-CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' | sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort Two checks hold the list.
+
+```sh
+CGO_ENABLED=0 GOOS='<os>' GOARCH='<arch>' go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
+  sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
+```
+
+Two checks hold the list.
 packages/daemon/cmd/legion/release_list_test.go (TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target and fails naming each package the list misses, with the targets that link it, or that no target links any longer.
 It fails too naming each module file the build reads that no listed path covers: the go.mod of each first-party module it links, and go.work.
 ci.yaml's lint job holds the list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) in every run whose plan requests //.github/scripts:check_legion_release_paths, a target of the lint configuration:
@@ -370,9 +376,14 @@ The tag names $GITHUB_SHA, the commit legion_build built, which is what every pa
 Build provenance for the archives a mise pin installs, which the "legion:
 Create GitHub release" step uploads exactly, so a downloaded asset is checked against a run of this workflow on main rather than against SHA256SUMS, which sits in the same mutable release.
 `--repo` alone accepts an archive any workflow of this repository attested, so the check pins the signer as docs/kubernetes.md ("Pin by digest, never by tag") does:
-gh attestation verify `legion-<os>-<arch>.tar.gz` --repo cybermonklabs/legion \
-    --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release.yaml@refs/heads/main \
-    --source-ref refs/heads/main --deny-self-hosted-runners and adds `--source-digest <the legion-v<version> tag's commit>` to pin the commit as well.
+
+```sh
+gh attestation verify 'legion-<os>-<arch>.tar.gz' --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release.yaml@refs/heads/main \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+Add `--source-digest <the legion-v<version> tag's commit>` to pin the commit as well.
 It runs after "legion: Tag release", so a run whose tag step refuses (the tag already names another commit) leaves no attestation for archives no release carries.
 
 ## What legion's GitHub release step does on a re-run
