@@ -6318,7 +6318,9 @@ function sectionsDrawn(session: string) {
         note(record.oldValue);
       }
     }
-    note(document.querySelector<HTMLElement>(`[data-agent-row="${session}"]`)?.dataset.agentSection);
+    note(
+      document.querySelector<HTMLElement>(`[data-agent-row="${session}"]`)?.dataset.agentSection
+    );
   };
   const observer = new MutationObserver(read);
   observer.observe(document.body, {
