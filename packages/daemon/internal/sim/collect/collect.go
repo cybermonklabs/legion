@@ -168,7 +168,7 @@ type Config struct {
 	// and corrects pod starts, teardowns and UID-specific replacement or absence observations.
 	// Every other in-reach log line stays where it stands, byte for byte. Files whose other
 	// lines differ, or whose pod lines change the issues named, are refused before any write.
-	// Pre-reach gate registrations and changes are added separately and change no git want.
+	// Pre-reach gate facts and outstanding slot grants are carried separately and change no git want.
 	// The provider's record, every answer of Dispatch and GitHub and every git verdict the
 	// directory holds are kept as any resume keeps them. It needs Resume, and a directory this
 	// collector marked whose log is whole.
@@ -222,6 +222,9 @@ type Collected struct {
 	// does not have, and MissingAncestors those of them on the parent chain of an issue it holds.
 	Issues                    int
 	Missing, MissingAncestors []string
+	// IssueTotalsUnavailable means first-read records are absent from a finished legacy
+	// directory. Issues and Missing then prove only partial totals. MissingAncestors stays known.
+	IssueTotalsUnavailable bool
 	// Repositories is each repository read, sorted, PullRequests how many pull requests of them
 	// the window holds, and Heads, Verdicts, Conflicts and Pairs what git read of them. Skipped
 	// is each repository the collection read nothing of, Unread each other input it could not
@@ -349,6 +352,8 @@ type collection struct {
 	lines         lineFacts
 	gates         []carriedGate
 	gatheredGates bool
+	slots         map[string]carriedSlotMove
+	gatheredSlots bool
 	issues        map[string]*issueFacts
 	// work is what the record this collection has written makes of the work the window holds:
 	// the issue each pull request is of, and the end of each stretch of each issue's recorded
@@ -394,6 +399,14 @@ type collection struct {
 	verdicts   map[commitPair]mergeVerdict
 	shared     verdictShare
 	collectors []string
+
+	// keptIssues holds first-read detail links, including those changed after the events'
+	// cutoff. finished names the complete input set a finished directory already holds.
+	keptIssues     map[string]issueRead
+	discovered     *issueDiscovery
+	closedDispatch *dispatchClosure
+	finished       *raw.RawManifest
+
 	// listing, where set, is the merges the git phase would make, which GitWants names: with it
 	// the phase makes no merge at all and reads each as clean, so it runs on as it will once
 	// the blobs those merges read are fetched (mergePairs).
@@ -491,6 +504,9 @@ func (c *collection) read(ctx context.Context) error {
 		return err
 	}
 	if err := c.writeCarriedGates(); err != nil {
+		return err
+	}
+	if err := c.writeCarriedSlots(); err != nil {
 		return err
 	}
 	return c.readGitHub(ctx)

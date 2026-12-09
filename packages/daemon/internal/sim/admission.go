@@ -119,6 +119,14 @@ const (
 	alwaysVerifyingChildClosed = true
 )
 
+// pastReviewSlotPhase says whether a slot at at needs a live binding under a rule that binds
+// past the review: accepting, retro and merging (record.PastReviewSlotPhase). The simulator
+// holds this set itself, beside the other fixed choices, so those phases stay the same whatever
+// the daemon's helper later names.
+func pastReviewSlotPhase(at phase.Phase) bool {
+	return at == phase.Accepting || at == phase.Retro || at == phase.Merging
+}
+
 // priorityP0 is the priority an issue admission starts outside the cap stands at, the one
 // Dispatch resolved for it where the window holds one and its own otherwise (IssueState.Priority,
 // record.Issue.StartsNow).
@@ -163,8 +171,9 @@ type slotRule struct {
 	// its work starts again from where it stopped when it comes back. It is also what makes an
 	// open child hold a parent whose phases have started at all: under a rule where it stops
 	// none, as under each recorded release, an open child holds only the first worker phase of
-	// a parent standing at admitted (run.holdsStarted). A wait on a link and a wait on a person
-	// stop the work of no rule (alwaysChildrenWaitStopsPhase).
+	// a parent standing at admitted (run.holdsStarted). A wait on a link stops the work of no
+	// rule (alwaysChildrenWaitStopsPhase). A genuine wait on a person runs as an explicit
+	// awaiting_person piece, not as a generic hold of a standing ask.
 	childrenWaitStopsPhase bool
 	// criteriaJoinsGate says whether a criteria row a tree root's architect registered joins the
 	// steps the tree's design gate waits on, where the deployment gates spec and not criteria
@@ -234,18 +243,18 @@ func (r slotRule) keepsSlotAt(state IssueState) bool {
 	if !r.keepsSlot(state.Phase) {
 		return false
 	}
-	if !r.bindsPastReview || !record.PastReviewSlotPhase(state.Phase) {
+	if !r.bindsPastReview || !pastReviewSlotPhase(state.Phase) {
 		return true
 	}
 	return state.Bound && !state.HeldForChildren
 }
 
-// linkWaitHolds says whether a wait on an unfinished blocked_by link stands over an issue that
-// stands at at under r: under a rule that binds a slot past the review, none does in accepting,
-// retro and merging, where the daemon judges a started issue to wait on nothing
-// (blockers' waitsOf), so it neither gives a slot back for one nor holds a start.
+// linkWaitHolds says whether an unfinished blocked_by link can hold an issue standing at at.
+// A rule that binds a slot past the review reads no such wait in accepting, retro or merging
+// (blockers' waitsOf). Past admitted, run.waitingOn also requires linkWaitGivesBack: a rule that
+// keeps the slot counts no link wait of a started issue, so it holds no later phase start.
 func (r slotRule) linkWaitHolds(at phase.Phase) bool {
-	return !r.bindsPastReview || !record.PastReviewSlotPhase(at)
+	return !r.bindsPastReview || !pastReviewSlotPhase(at)
 }
 
 // WaitStopsPhase answers whether a wait of the kind wait stops the work under way under r. An
@@ -471,9 +480,10 @@ func beforeTheStepPhase() []phase.Phase {
 
 // windowTwoRule is the rule release 19.57.3 ran: a started issue keeps its slot in every phase
 // of the workflow until the merger's ready mark inside merging, which that release's
-// awaiting_merge was; no wait on another issue gives the slot back; red checks, that release's
-// one path for a conflicting head, move the issue back to implementing; no open child stops a
-// started parent's phase or holds its acceptance, as in every release before #4592's; no P0
+// awaiting_merge was; no wait on another issue gives the slot back, and no link holds a later
+// start once worker phases have begun; red checks, that release's one path for a conflicting
+// head, move the issue back to implementing; no open child stops a started parent's phase or
+// holds its acceptance, as in every release before #4592's; no P0
 // issue starts outside the cap, as before #5488's; no close opens a retro after it, as before
 // #5630's; a conflict in testing or reviewing is acted on there as in any earlier phase, as
 // before #6233's; a tree's design gate waits on the steps the deployment gates alone, with no

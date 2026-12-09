@@ -10,10 +10,10 @@
 // line kinds the reader keeps.
 //
 // It also holds the raw directory layout (RawManifest, layout.go), the reader that turns a raw
-// directory into a compressed format-3 window file (Build, MatchKills), and two readings of the
-// raw facts that the spec asks of the record: the cause of each removal from a merge queue
-// (ClassifyRemoval), and the queue's settings over time with their source (ReadQueueSettings,
-// MostGroupsAtOnce).
+// directory into a compressed window file of the format window.Format names (Build, MatchKills),
+// and two readings of the raw facts that the spec asks of the record: the cause of each removal
+// from a merge queue (ClassifyRemoval), and the queue's settings over time with their source
+// (ReadQueueSettings, MostGroupsAtOnce).
 // Each of those outputs is another system's, so this package holds its own copy of each log
 // line's text and of each word another system writes, and takes of the daemon's own packages
 // only the window's format (internal/sim/window) and the signal definitions the daemon and the

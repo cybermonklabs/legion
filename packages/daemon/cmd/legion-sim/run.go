@@ -48,7 +48,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			}
 			if !(slowdown > 0) || math.IsInf(slowdown, 1) {
 				return usageError{fmt.Errorf("--slowdown %s is no factor: it is a finite number above 0, the slowdown for 42 more issues in flight",
-					strconv.FormatFloat(slowdown, 'g', -1, 64))}
+					sim.Number(slowdown))}
 			}
 			scenario, err := sim.ScenarioNamed(scenario)
 			if err != nil {
@@ -67,18 +67,23 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				conflicts, loops, lengths := fit.Drawn(models)
-				options.Conflicts, options.Loops, options.Lengths = &conflicts, loops, lengths
+				conflicts, loops, lengths, load := fit.Drawn(models)
+				options.Conflicts, options.Loops, options.Lengths, options.Load = &conflicts, loops, lengths, &load
 			}
 			report, err := sim.RunSeeds(w, options)
 			if err != nil {
 				return usageError{err}
 			}
+			output := struct {
+				sim.Report
+				RecordedR3 sim.DemandDiagnostic `json:"recordedR3"`
+			}{Report: report, RecordedR3: sim.RecordedDemandDiagnostics(w)}
 			if asJSON {
 				encoder := json.NewEncoder(stdout)
 				encoder.SetIndent("", "  ")
-				return encoder.Encode(report)
+				return encoder.Encode(output)
 			}
+			printDemandDiagnostic(stdout, "record", output.RecordedR3)
 			printRun(stdout, report)
 			return nil
 		},
@@ -89,10 +94,9 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd.Flags().StringVar(&merge, "merge", "recorded", "the merge rule to run under, with its parameters")
 	cmd.Flags().StringVar(&priority, "priority", "priority-first", "the priority rule to run under, with its parameters")
 	cmd.Flags().Uint64Var(&seed, "seed", 1, "the seed every draw of the run reads")
-	cmd.Flags().StringVar(&seeds, "seeds", "",
-		"the seeds to run, as 1-100, 7 or 1,4,9; one run a seed, each seed once, 10000 seeds at most")
+	cmd.Flags().StringVar(&seeds, "seeds", "", seedsHelp)
 	cmd.Flags().StringVar(&modelsPath, "models", "",
-		"a models file of `legion-sim fit`: every length and outcome of the work is drawn from it")
+		"a models file of `legion-sim fit`: lengths, outcomes, provider tokens and kills come from it")
 	cmd.Flags().StringVar(&scenario, "scenario", string(sim.ScenarioNone),
 		"the work of an issue the record never started: none, drawn or drawn-done")
 	cmd.Flags().Float64Var(&slowdown, "slowdown", 1,
@@ -106,6 +110,10 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 // run, and the bound is read before the seeds are held, so no text names a list too large for
 // the memory of the machine.
 const seedsBound = 10000
+
+// seedsHelp is the help of the --seeds flag of `run` and of `forecast`, which both read it with
+// seedsNamed.
+const seedsHelp = "the seeds to run, as 1-100, 7 or 1,4,9; one run a seed, each seed once, 10000 seeds at most"
 
 // seedsNamed is the seeds a run makes: those the text names, and the one seed otherwise. The
 // text is a whole number, a range `<from>-<to>` or a list of either separated by commas. A

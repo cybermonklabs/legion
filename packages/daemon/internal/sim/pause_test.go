@@ -106,8 +106,7 @@ func TestABootInsideAProjectPauseStartsNothing(t *testing.T) {
 	t.Parallel()
 	w := fixtureWindow(t, 2, fixtureIssue(t, "ACME-1", "11:05", work(t, phase.Planning, "11:05", "12:05")))
 	w.Pauses = projectPause(t, "10:50", "11:45")
-	w.DownSpans = []window.Span{{From: at(t, "11:00"), To: at(t, "11:20")}}
-	w.Boots = []window.Boot{{At: at(t, "11:20"), Started: at(t, "11:20")}}
+	daemonDown(t, &w, "11:00", "11:20")
 	got := runFixture(t, w, Options{Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seed: 1})
 	requireIssues(t, got, map[string]IssueResult{
 		"ACME-1": ran(t, "11:45", []string{"11:45-12:45"}, "12:45"),
@@ -214,12 +213,12 @@ func TestARootReadmittedInsideAProjectPauseGivesBackItsTreesSlotsOnlyUnderMain(t
 func TestARunNamesThePauseAssumptionOnlyForAPausedWindow(t *testing.T) {
 	t.Parallel()
 	const pauses = 32
-	if numbers := AssumptionsOf(pauseFixture(t, 3, "11:45"), false, false); !slices.Contains(numbers, pauses) {
+	if numbers := AssumptionsOf(pauseFixture(t, 3, "11:45"), AssumptionContext{}); !slices.Contains(numbers, pauses) {
 		t.Errorf("a run of a paused window names the assumptions %v; want %d among them", numbers, pauses)
 	}
 	w := pauseFixture(t, 3, "11:45")
 	w.Pauses = nil
-	if numbers := AssumptionsOf(w, false, false); slices.Contains(numbers, pauses) {
+	if numbers := AssumptionsOf(w, AssumptionContext{}); slices.Contains(numbers, pauses) {
 		t.Errorf("a run of a window with no pause names the assumptions %v; want no %d", numbers, pauses)
 	}
 }

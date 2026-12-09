@@ -2,8 +2,8 @@
 // merge and priority rules picked by name (internal/sim): a dev tool of its own, which the legion
 // CLI neither holds nor imports, with all of its state in memory. Its commands include `rules`,
 // which lists the rules a caller can pick, `build`, which turns a raw directory into a
-// compressed format-2 window file, and `run`, which runs one window file under one rule of each
-// kind.
+// compressed window file of the format window.Format names, and `run`, which runs one window
+// file under one rule of each kind.
 // Its command line keeps the rules cmd/legion's does, which packages/envoy/clitest checks: help
 // on every command, a usage error that names the word it refuses and exits 2, flags read after a
 // positional, and completion for each shell. The helpers below that keep them follow cmd/legion's
@@ -144,15 +144,15 @@ func newRulesCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 }
 
 // newBuildCommand is `legion-sim build --raw <dir> [--removal-reasons <file>] --out <file>`: it
-// reads a raw window directory into a format-2 gzip-compressed window file and prints its sha256
-// and size in bytes.
+// reads a raw window directory into a gzip-compressed window file of the format window.Format
+// names and prints its sha256 and size in bytes.
 func newBuildCommand(stdout io.Writer) *cobra.Command {
 	var rawDir, removalReasons, outPath string
 	cmd := &cobra.Command{
 		Use:   "build",
 		Short: "build a compressed window input file from a raw directory",
-		Long: "Read a raw window directory, verify its manifest and build a single gzip-compressed\n" +
-			"format-2 window file, printing its sha256 digest and size in bytes.",
+		Long: fmt.Sprintf("Read a raw window directory, verify its manifest and build a single gzip-compressed\n"+
+			"format-%d window file, printing its sha256 digest and size in bytes.", window.Format),
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error {
 			if rawDir == "" {

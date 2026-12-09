@@ -378,9 +378,9 @@ type Wait struct {
 	Told     bool      `json:"told,omitempty"`
 }
 
-// The kinds of wait a record holds of an issue (Wait.Kind), which the reader of a raw
-// directory writes and a run reads (sim's WaitHeld, WaitGate, WaitLink, WaitChildren and
-// WaitPerson).
+// The kinds of recorded wait (Wait.Kind). The simulator names the first four as admission
+// holds; WaitPerson remains the raw protocol's explicit person wait, run as an awaiting_person
+// piece, not as a hold inferred from every standing ask. WaitGate is read from the tree's gate.
 const (
 	WaitHeld     = "held"
 	WaitGate     = "gate"
@@ -389,9 +389,12 @@ const (
 	WaitPerson   = "person"
 )
 
-// The words that end a wait which both the reader and a run write (Wait.EndedBy): the blocker
-// is done, its link is gone, the children closed, the gate closed, the issue left the workflow,
-// its phase visit advanced, or the window's end cut a wait that never ended.
+// The words a run's scorecard counts a wait by (Wait.EndedBy, sim's EndedBy*): the blocker is
+// done, its link is gone, the children closed, the gate closed, the issue left the workflow, its
+// phase visit advanced, or the window's end cut a wait that never ended. The reader of a raw
+// directory writes each of them but EndedByChildrenClosed and EndedByWindowEnd: it writes
+// child_done or child_moved_out where the children closed, and open where the window's end cut
+// the wait, which a run reads as those two (sim's timeline.go).
 const (
 	EndedByBlockerDone    = "blocker_done"
 	EndedByLinkRemoved    = "link_removed"
@@ -400,6 +403,8 @@ const (
 	EndedByLeftWorkflow   = "left_workflow"
 	EndedByMovedOn        = "moved_on"
 	EndedByWindowEnd      = "window_end"
+	EndedByChildDone      = "child_done"
+	EndedByChildMovedOut  = "child_moved_out"
 )
 
 // PodSpan is one lifetime of an issue's pod: from the first launch of a role in it to the

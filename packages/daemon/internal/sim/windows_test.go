@@ -19,8 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// windowsDir is where the fixture windows of k1 live, one file for each row of the plan's list
-// "The windows of k1" (k1Rows).
+// windowsDir is where the fixture windows of k1 live, one file for each row of k1Rows.
 const windowsDir = "testdata/windows"
 
 // k1Row is one row of that list: the window file that holds the fact, the fact itself and the
@@ -31,7 +30,7 @@ type k1Row struct {
 	rules []string
 }
 
-// k1Rows is the list "The windows of k1" of the plan, one row for one fact.
+// k1Rows lists the fixture windows of k1, one row for each fact they hold.
 var k1Rows = []k1Row{
 	{
 		file:  "arrival-at-once-and-waiting",
@@ -65,7 +64,7 @@ var k1Rows = []k1Row{
 	},
 	{
 		file:  "ancestor-hold",
-		fact:  "an ancestor's hold holds a start at its recorded time",
+		fact:  "native main does not inherit an ancestor's own hold, while the record keeps its later child start",
 		rules: []string{"main"},
 	},
 	{

@@ -21,10 +21,15 @@ import (
 // This file is the forecast of the spec's R5: it runs a held-out window under the rule its
 // parts name and the settings of its queues in force, taking from that window only its
 // arrivals with their priorities and ranks, its dependencies, its queues' entries of other
-// projects and the forward phases of each issue's work, and every length and outcome, each
-// send-back and its rework among them, from models fitted on other windows. It runs the window
-// once more with its recorded lengths and outcomes, so that a reader sees which part of an
-// error comes from the models and which from the rule.
+// projects, the forward phases of each issue's work and the recorded openings and identities
+// of asks. Every length and outcome, each send-back and its rework and each answer among them,
+// comes from models fitted on other windows. Person pieces and approvals share one answer.
+// The provider's tokens and the memory guard's kills come from the fitted load rates on the
+// forecast's own work in flight. Of those two signals, the window gives only where it recorded
+// each, the project's provider limits, and the state before its start: the tokens of each
+// minute wholly before it and the kills before it.
+// It runs the window once more with its recorded lengths and outcomes, so that a reader sees
+// which part of an error comes from the models and which from the rule.
 
 // forecastMerge is the merge rule a forecast runs under: GitHub's own merge queue, with the
 // settings the held-out window holds in force and with each group's run, each removal's cause
@@ -123,6 +128,8 @@ type Result struct {
 	// each queue's settings it ran under.
 	Rules    []sim.RuleUsed          `json:"rules"`
 	Settings []sim.QueueSettingsUsed `json:"queueSettings,omitempty"`
+	// RecordedR3 is assumption-exposure metadata, not an extra row of R4.
+	RecordedR3 sim.DemandDiagnostic `json:"recordedR3"`
 	// Rows is every measure of R4 the window's record gives, and so none it cannot give
 	// (sim.Scorecard.WaitingPodHours); Largest the five with the largest relative errors,
 	// Signals each signal's rates, Conflicts the conflicts by phase and Agreement the
@@ -164,10 +171,10 @@ func Forecast(opts Options) (Result, error) {
 	if len(seeds) == 0 {
 		seeds = []uint64{1}
 	}
-	conflicts, loops, drawn := Drawn(opts.Models)
+	conflicts, loops, drawn, load := Drawn(opts.Models)
 	forecast, err := sim.RunSeeds(w, sim.Options{
 		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: line,
-		Seeds: seeds, Conflicts: &conflicts, Loops: loops, Lengths: drawn,
+		Seeds: seeds, Conflicts: &conflicts, Loops: loops, Lengths: drawn, Load: &load,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("fit: forecast %s: %w", opts.Window.Name, err)
@@ -190,8 +197,9 @@ func Forecast(opts Options) (Result, error) {
 		Unanswered:    forecast.Conflicts.Unanswered,
 		Distributions: forecast.Distributions,
 	}
+	out.RecordedR3 = card.DemandDiagnostics()
 	out.Rows = rowsOf(card, forecast, recorded)
-	out.Largest = largestOf(out.Rows, opts)
+	out.Largest = largestOf(out.Rows, opts, forecast.Assumptions)
 	out.Signals = signalRates(w, card, forecast, opts.Models.Load)
 	out.Agreement = agreementOf(w)
 	return out, nil
@@ -282,8 +290,9 @@ func unitOf(name string) float64 {
 }
 
 // largestOf is the five measures with the largest relative errors, each with the cause the
-// evidence holds and the assumptions of R3 that the miss puts in doubt.
-func largestOf(rows []Row, opts Options) []Miss {
+// evidence holds and the assumptions of R3 that the miss puts in doubt, of those the forecast's
+// own run rests on (applicable, sim.Report.Assumptions).
+func largestOf(rows []Row, opts Options, applicable []int) []Miss {
 	ranked := slices.Clone(rows)
 	slices.SortStableFunc(ranked, func(a, b Row) int {
 		switch {
@@ -304,7 +313,7 @@ func largestOf(rows []Row, opts Options) []Miss {
 			Measure:     row.Measure,
 			Relative:    row.Relative,
 			Cause:       causeOf(row, opts.Models, ownModels),
-			Assumptions: assumptionsOf(row.Measure),
+			Assumptions: assumptionsOf(row.Measure, applicable),
 		})
 	}
 	return out
@@ -358,12 +367,16 @@ func furthest(fitted, held []Parameter) (differing, bool) {
 }
 
 // assumptionsOf is the number of each assumption of R3 that the miss of the measure puts in
-// doubt: those that give a direction for the measure's own group, and, where no assumption
-// does, those that move every measure alike, so that each miss names at least one.
-func assumptionsOf(measure string) []int {
+// doubt, of the applicable ones the forecast's run rests on: those that give a direction for the
+// measure's own group, and, where no assumption does, those that move every measure alike, so
+// that each miss names at least one.
+func assumptionsOf(measure string, applicable []int) []int {
 	group := sim.GroupOf(measure)
 	var own, all []int
 	for _, each := range sim.Assumptions {
+		if !slices.Contains(applicable, each.Number) {
+			continue
+		}
 		names, every := false, false
 		for _, direction := range each.Directions {
 			names = names || direction.Measure == group
@@ -417,7 +430,7 @@ func conflictsByPhase(w window.Window, forecast sim.Report) []PhaseConflicts {
 // in flight, the merge queues' wait and the share of slot-hours with no worker in a turn from
 // the measures themselves, and the asks a person is waited on, which the held-out window
 // gives and no model moves.
-func signalRates(w window.Window, card sim.Scorecard, forecast sim.Report, load Load) []SignalRate {
+func signalRates(w window.Window, card sim.Scorecard, forecast sim.Report, load sim.LoadModel) []SignalRate {
 	hours := w.To.Sub(w.From).Hours()
 	means := summaries(forecast)
 	mean := func(name string) float64 { return means[name].Mean }

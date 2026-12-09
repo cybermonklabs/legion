@@ -52,6 +52,14 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	for tree := range trees {
 		if root := b.t.issues[tree]; root != nil {
 			addVisits(root)
+			for _, ev := range root.dispatch {
+				if ev.Issue != nil {
+					add(ev.At)
+				}
+			}
+			for _, leave := range root.leaves {
+				add(leave.At)
+			}
 			for _, g := range root.gates {
 				add(g.At)
 			}
@@ -67,6 +75,9 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	for _, key := range candidates {
 		child := b.t.issues[key]
 		addVisits(child)
+		for _, leave := range child.leaves {
+			add(leave.At)
+		}
 		for _, ev := range child.dispatch {
 			if ev.Issue != nil {
 				add(ev.At)
@@ -85,16 +96,8 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 		admitted := v != nil && v.phase == PhaseAdmitted
 		awaiting := v != nil && v.phase == PhaseAwaitingChildren
 		root := b.t.issues[treeOf(iss, at)]
-		live := root != nil && root.visitAt(at) != nil
-		if live {
-			for _, linger := range root.lingers {
-				if standsAt(linger.At, linger.Closed, at) {
-					live = false
-					break
-				}
-			}
-		}
-		if shown := b.dispatchStateAt(iss, at); shown != nil && OutOfWorkflow(shown.Status) {
+		live := root != nil && root.visitAt(at) != nil && !root.leftAt(at)
+		if live && iss != root && iss.leftAt(at) {
 			live = false
 		}
 		var proof time.Time
@@ -115,10 +118,10 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 			end := ""
 			switch {
 			case !hasChild:
-				end = "child_done"
+				end = window.EndedByChildDone
 				for _, key := range waiting.On {
 					if st := b.dispatchStateAt(b.t.issues[key], at); st != nil && st.Parent != iss.key {
-						end = "child_moved_out"
+						end = window.EndedByChildMovedOut
 					}
 				}
 			case !gate && v == visitWaiting:
@@ -149,18 +152,65 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 	}
 }
 
+// leftAt follows sim.leftByRecord (sim.exitBetween): daemon leaves, done moves and lingers
+// are authoritative. With none, a Dispatch exit reversed by active work in the same generation
+// is no exit, and returning to todo alone waits for readmission. Nothing at the entry's own
+// instant is an exit or a reversal, and the next entry fences the reading.
+func (iss *issueTrace) leftAt(at time.Time) bool {
+	entry := iss.entryAt(at)
+	if entry == nil {
+		return false
+	}
+	var until time.Time
+	for _, next := range iss.entries {
+		if next.At.After(at) {
+			until = next.At
+			break
+		}
+	}
+	var exit time.Time
+	first := func(moment time.Time) {
+		if moment.After(entry.At) && (until.IsZero() || moment.Before(until)) && (exit.IsZero() || moment.Before(exit)) {
+			exit = moment
+		}
+	}
+	for _, leave := range iss.leaves {
+		first(leave.At)
+	}
+	for _, linger := range iss.lingers {
+		first(linger.At)
+	}
+	for _, v := range iss.visits {
+		if v.out != nil && v.out.to == PhaseDone {
+			first(v.out.at)
+		}
+	}
+	if exit.IsZero() {
+		for _, ev := range iss.dispatch {
+			if ev.Issue == nil || !ev.At.After(entry.At) || !until.IsZero() && !ev.At.Before(until) {
+				continue
+			}
+			if OutOfWorkflow(ev.Issue.Status) {
+				first(ev.At)
+			} else if ev.Issue.Status != "todo" {
+				exit = time.Time{}
+			}
+		}
+	}
+	return !exit.IsZero() && !exit.After(at)
+}
+
 // childrenGateOpen reads the generation's registered steps. A notice proves the aggregate gate
-// open at its own moment, even when its registration is outside the supplied history. Verdicts
-// never create a row. Open/close lines take precedence over verdicts where the log holds them.
+// open at its own moment, even when its registration is outside the supplied history: from there
+// the gate is the aggregate's, which each later open or close line moves, until a registration
+// gives the steps their rows again. Verdicts never create a row. Open/close lines take precedence
+// over verdicts where the log holds them.
 func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) bool {
 	var since time.Time
 	if entry := root.entryAt(at); entry != nil {
 		since = entry.At
 	}
-	steps := b.t.gateSteps
-	if len(steps) == 0 {
-		steps = []string{DesignStepSpec}
-	}
+	steps := b.t.requiredGateSteps()
 	type row struct {
 		artifact         string
 		version          int
@@ -172,7 +222,9 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 		rows = append(rows, row{})
 	}
 	proven := !proof.IsZero() && !proof.Before(since)
-	aggregate := false
+	// aggregated says the notice's proof stands for the gate, and aggregateOpen whether the open
+	// and close lines since have left that gate open.
+	aggregated, aggregateOpen := false, false
 	for _, g := range root.gates {
 		if g.At.After(at) {
 			break
@@ -184,18 +236,14 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 			for i := range rows {
 				rows[i].open = true
 			}
-			aggregate = true
+			aggregated, aggregateOpen = true, true
 			proven = false
 		}
 		switch g.Kind {
 		case "registered":
-			step := g.Step
-			if step == "" {
-				step = DesignStepSpec
-			}
-			if i := slices.Index(steps, step); i >= 0 {
+			if i := slices.Index(steps, registeredStep(g)); i >= 0 {
 				rows[i] = row{g.Artifact, g.Version, true, g.Open}
-				aggregate = false
+				aggregated = false
 			}
 		case "opened", "closed":
 			for i := range rows {
@@ -204,8 +252,8 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 					rows[i].version = g.Version
 				}
 			}
-			if aggregate {
-				aggregate = g.Kind == "opened"
+			if aggregated {
+				aggregateOpen = g.Kind == "opened"
 			}
 		case "approved", "changes_requested":
 			if !b.t.gateLines {
@@ -221,8 +269,8 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 	if proven {
 		return true
 	}
-	if aggregate {
-		return true
+	if aggregated {
+		return aggregateOpen
 	}
 	for _, row := range rows {
 		if !row.registered || !row.open {

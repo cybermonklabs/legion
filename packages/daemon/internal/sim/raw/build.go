@@ -30,7 +30,7 @@ type BuildOptions struct {
 
 // Build reads the raw window directory rawDir, checks every file against raw.json's sha256
 // manifest, rebuilds the recorded timeline, resolved priorities, merge queue stays and git
-// verdicts, and returns the resulting Format-2 Window.
+// verdicts, and returns the resulting Window, of the format window.Format names.
 func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	data, err := readRawDir(rawDir)
 	if err != nil {
@@ -56,7 +56,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
 
-	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.events)
+	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.carriedSlots, data.events)
 	data.events = nil // the trace took them
 	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues)
 
@@ -70,10 +70,10 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
 	}
 	// The trace holds what the record says and the kills are matched: the daemon's own lines
-	// are read no further, and all that is left to read of them is whether the directory holds
-	// any at all, so they are released before the window is built.
-	hasLines := len(data.logLines) > 0
-	data.logLines = nil
+	// and the launcher's are read no further, and all that is left to read of them is whether
+	// the directory holds any at all, so they are released before the window is built.
+	hasLines, hasLauncher := len(data.logLines) > 0, len(data.launcher) > 0
+	data.logLines, data.launcher = nil, nil
 
 	w := window.Window{
 		Format:          window.Format,
@@ -194,10 +194,12 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 			w.Unreadable = append(w.Unreadable, unreadable...)
 			validationReasons = append(validationReasons, valReasons...)
 			// The repository is built and what the window holds of its inputs it holds itself:
-			// its pull requests, timelines, runs and git readings are released here, so that
-			// the build holds one repository's inputs at a time rather than every
-			// repository's at once. Its merges stay, which a cut history the collection
-			// recorded is weighed against once every repository is built.
+			// its pull requests, timelines, runs and git readings are released here. Every
+			// repository's inputs were read before the build began (readRawDir), and the
+			// renames and the head refs read them all, so the build starts holding them all;
+			// the release keeps every repository's inputs and every built repository from
+			// standing at once. Its merges stay, which a cut history the collection recorded is
+			// weighed against once every repository is built.
 			*repoData = rawRepoData{merges: repoData.merges}
 		}
 	}
@@ -229,8 +231,8 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	// Signals series: where the raw directory holds each signal, and the record of each.
 	w.Signals = buildSignals(
 		signalSpans(window.Span{From: reach, To: w.End()},
-			hasLines, len(data.launcher) > 0, data.provider),
-		data.provider, killMatch, signalAsks, data.launcher != nil)
+			hasLines, hasLauncher, data.provider),
+		data.provider, killMatch, signalAsks, hasLauncher)
 
 	// Validation section (only when removal reasons were matched/supplied).
 	if len(validationReasons) > 0 {
@@ -317,9 +319,10 @@ func readRemovalReasons(path string) ([]RemovalReasonEntry, string, error) {
 	return entries, hex.EncodeToString(sum[:]), nil
 }
 
-// resolveParts snaps each configured RawPart's start to the first `legion daemon started` boot
-// line at or after part.Start within the window's reach [Start, End], refusing any part that has
-// no matching boot line in the reach.
+// resolveParts matches each configured RawPart to the first completed boot at or after its start
+// within the window's reach. Its boundary is the trace's Boot.At: the first ProcessStart or
+// prompts BootStage, before admission reconciliation, not DaemonStarted readiness. A boot with
+// no process-start marker keeps its readiness boundary. A part with no matching boot is refused.
 func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, error) {
 	if len(manifest.Parts) == 0 {
 		return nil, errors.New("raw.json names no parts")
@@ -327,16 +330,33 @@ func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, erro
 	reachStart := manifest.From.Add(-time.Duration(manifest.Before)).UTC()
 	reachEnd := manifest.To.Add(time.Duration(manifest.After)).UTC()
 
-	var startedAt []time.Time
-	for _, line := range logLines {
-		if ds, ok := line.(DaemonStarted); ok {
-			t := ds.Time.UTC()
-			if !t.Before(reachStart) && !t.After(reachEnd) {
-				startedAt = append(startedAt, t)
-			}
+	ordered := logLines
+	byTime := func(a, b LogLine) int { return a.Head().Time.Compare(b.Head().Time) }
+	if !slices.IsSortedFunc(ordered, byTime) {
+		ordered = slices.Clone(logLines)
+		slices.SortStableFunc(ordered, byTime)
+	}
+	// A zero start distinguishes the trace's inferred first boot from a logged process start.
+	reader := traceBuilder{t: &traceResult{}}
+	type partBoot struct{ at, ready time.Time }
+	var boots []partBoot
+	matched := -1
+	for _, line := range ordered {
+		reader.readBoot(line)
+		if _, ready := line.(DaemonStarted); !ready {
+			continue
+		}
+		index := len(reader.t.boots) - 1
+		boot := &reader.t.boots[index]
+		at := boot.At.UTC()
+		if at.IsZero() || index == matched {
+			at = boot.Started.UTC()
+		}
+		matched = index
+		if !boot.Started.Before(reachStart) && !boot.Started.After(reachEnd) {
+			boots = append(boots, partBoot{at: at, ready: boot.Started.UTC()})
 		}
 	}
-	slices.SortFunc(startedAt, time.Time.Compare)
 
 	parts := make([]window.Part, len(manifest.Parts))
 	for i, rp := range manifest.Parts {
@@ -347,14 +367,14 @@ func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, erro
 		if i > 0 && target.Before(parts[i-1].From) {
 			target = parts[i-1].From
 		}
-		idx := slices.IndexFunc(startedAt, func(t time.Time) bool { return !t.Before(target) })
+		idx := slices.IndexFunc(boots, func(boot partBoot) bool { return !boot.ready.Before(target) })
 		if idx < 0 {
 			return nil, fmt.Errorf("part %d (%s, rule %s) starting at %s has no boot line in the window's reach [%s, %s]",
 				i+1, rp.Release, rp.Rule, rp.Start.UTC().Format(time.RFC3339),
 				reachStart.Format(time.RFC3339), reachEnd.Format(time.RFC3339))
 		}
 		parts[i] = window.Part{
-			From:    startedAt[idx],
+			From:    boots[idx].at,
 			Release: rp.Release,
 			Commit:  rp.Commit,
 			Rule:    rp.Rule,

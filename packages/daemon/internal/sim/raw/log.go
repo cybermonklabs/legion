@@ -540,7 +540,8 @@ type PodReleased struct {
 // PodGone is a UID-specific observation that an issue's pod is absent or replaced.
 // A round-ending line names the ended pod in its round, not necessarily in its pod field:
 // the latter can name the replacement. The runtime's replacement line names the ended UID
-// directly and the issue through its claim.
+// directly, and the issue through its claim, or as issue where the pod it replaced was an issue's
+// that no claim recorded a process in.
 type PodGone struct {
 	LineHead
 	Issue string
@@ -549,13 +550,13 @@ type PodGone struct {
 
 // ParseLogLine reads one daemon log line as the daemon's JSON handler writes it (one JSON object of
 // time, level, msg and the attributes; a Cloud Logging export's jsonPayload) as the type of its
-// kind. A line of a msg the reader does not keep (Keeps) is nil with no error. A line that is not
-// one JSON object, or has no time, is refused, and so is a line of a kind it keeps that lacks an
-// attribute its type reads or carries one of another JSON type. The attributes whose absence a
+// kind. A line of a msg the reader does not keep (logKindOf) is nil with no error. A line that is
+// not one JSON object, or has no time, is refused, and so is a line of a kind it keeps that lacks
+// an attribute its type reads or carries one of another JSON type. The attributes whose absence a
 // field's doc gives a meaning are the exceptions: TurnStarted.Delivery, TurnEnded.Outcome and
 // GuardKill.Cause, and ProcessEnded.DeathCause.
 //
-// So are the older shapes of two kinds, each read as the release that wrote it meant it:
+// So are the other shapes of three kinds, each read as the release that wrote it meant it:
 //
 //   - `workflow: design gate registered`: the oldest releases wrote issue, artifact, version, open
 //     and policy, later ones added changes_requested, and later ones replaced policy with step and
@@ -564,6 +565,8 @@ type PodGone struct {
 //     none.
 //   - `supervise: claim failed`: a line of a release that wrote no cause is read with
 //     CauseUnrecorded.
+//   - `sandbox runtime: the pod of a finished update round is replaced`: a line with no claim names
+//     its issue as issue.
 //
 // A line of a shape no release wrote — step or gated_steps without the other, or the two without
 // changes_requested — is refused as any line lacking a member it reads is.
@@ -759,9 +762,7 @@ var logKinds = []logKind{
 		read: readPodReleased},
 	{msg: "outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod",
 		read: readPodReleased},
-	{msg: "sandbox runtime: the pod of a finished update round is replaced", read: func(h LineHead, a *lineAttrs) LogLine {
-		return PodGone{LineHead: h, Issue: a.claim("claim").Issue, Pod: a.str("pod")}
-	}},
+	{msg: "sandbox runtime: the pod of a finished update round is replaced", read: readRuntimePodReplaced},
 	{msg: "supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue",
 		read: func(h LineHead, a *lineAttrs) LogLine {
 			return PodGone{LineHead: h, Issue: a.str("issue"), Pod: a.str("pod")}
@@ -772,6 +773,7 @@ var logKinds = []logKind{
 	{msg: "supervise: the pod this issue's update round was opened over is gone; the round is over", read: readRoundPodGone},
 	{msg: "supervise: no claim of this issue records a pod, and the issue's Sandbox no longer holds the pod its update round was opened over", read: readRoundPodGone},
 	{msg: "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed", read: readRoundPodGone},
+	{msg: "supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it", read: readRoundPodGone},
 	{msg: "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over", read: readRoundPodGone},
 }
 
@@ -822,6 +824,20 @@ func readProcessStop(h LineHead, a *lineAttrs) LogLine {
 // its releases wrote (PodReleased).
 func readPodReleased(h LineHead, a *lineAttrs) LogLine {
 	return PodReleased{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), Generation: a.generation("generation")}
+}
+
+// readRuntimePodReplaced reads the runtime's replacement of the pod of a finished update round,
+// whose pod is the UID it ended. The replacement of a claim's pod names the issue through its
+// claim, and that of an issue's pod that no claim records a process in, which legion-v22.21.1
+// first writes, names it as issue.
+func readRuntimePodReplaced(h LineHead, a *lineAttrs) LogLine {
+	var issue string
+	if a.has("claim") {
+		issue = a.claim("claim").Issue
+	} else {
+		issue = a.str("issue")
+	}
+	return PodGone{LineHead: h, Issue: issue, Pod: a.str("pod")}
 }
 
 // readRoundPodGone reads the round's own UID, even when pod or sandboxPod names its replacement.

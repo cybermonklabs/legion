@@ -114,8 +114,8 @@
           "inFlight.max": 2,
           "inFlight.hours": 2.5,
           "slotHours.inTurn": 2.5,
-          "lineWait.firstStart.medianMinutes": 30,
-          "lineWait.firstStart.p90Minutes": 60
+          "lineWait.firstStart.medianMinutes": 0,
+          "lineWait.firstStart.p90Minutes": 0
         }
       }
     ],

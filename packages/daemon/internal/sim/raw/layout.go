@@ -15,7 +15,8 @@ const RawFormat = 1
 //	<raw>/
 //	  raw.json                                 manifest and config (RawManifest), including sha256 of every raw file below
 //	  log.jsonl                                daemon structured log lines, one JSON object per line (ParseLogLine)
-//	  carried/gates.jsonl                      (optional) pre-reach gate lines and their gathered source digests (CarriedGateLine)
+//	  carried/gates.jsonl                      (optional) pre-reach gate lines and their gathered source digests (SourcedLine)
+//	  carried/slots.jsonl                      (optional) outstanding pre-reach grants, selected per issue (CarriedSlotLine)
 //	  launcher/log.jsonl                       (optional) issue pod launcher lines, one per line (ParseLauncherEntry)
 //	  events/<KEY>.jsonl                       each issue's Dispatch events, oldest first, one per line (ParseDispatchEvent)
 //	  settings/events.jsonl                    (optional) project settings events from Dispatch (ParseSettingsEvent)
@@ -104,8 +105,10 @@ type RawManifest struct {
 }
 
 // RawPart names one release part configured by the caller or collector.
-// Start is the earliest time for the part; Build aligns the part's actual From to the first
-// `legion daemon started` boot line at or after Start within the window's reach.
+// Start is the earliest time for the part. Build takes the first completed boot in the window's
+// reach whose `legion daemon started` readiness is at or after Start, and starts the part's From
+// at that boot's process start (Boot.At), before readiness; a boot with no process-start marker
+// starts it at readiness (resolveParts).
 type RawPart struct {
 	Start   time.Time `json:"start"`
 	Release string    `json:"release"`

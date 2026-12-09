@@ -3,6 +3,7 @@ package sim
 import (
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -15,15 +16,16 @@ import (
 
 // holderFacts is what a run knows at its own moment of one issue that holds a slot. A zero
 // moment is a fact that does not stand: the holder runs no work, nothing holds it, it waits on
-// nobody. A run finds at most one wait of a holder, the first its own walk meets (run.waitingOn),
-// so the precedence below decides between two waits only where a caller gives two.
+// nobody. Start eligibility supplies one wait (run.heldOf); an unfinished link can also supply
+// the issue fact even when it holds no start.
 type holderFacts struct {
 	// working is when the work under way began, which is a turn of one of the issue's roles.
 	working time.Time
-	// held is when the hold standing on the issue, or on an ancestor of it, began.
+	// held is when the hold standing on the issue began, or, under a caller's own rule, the hold
+	// standing on an ancestor of it (WaitHeld). An accepted ancestor's wait is none
+	// (WaitAcceptedAncestor).
 	held time.Time
-	// person is when its wait on a person began: an unanswered ask of it, or its design gate
-	// standing closed.
+	// person is when its explicit awaiting_person piece began, or its design gate closed.
 	person time.Time
 	// issue is when its wait on another issue began: an unfinished blocked_by link, or a child
 	// of it that is still open.
@@ -65,22 +67,37 @@ func (f holderFacts) state() (record.HolderState, time.Time) {
 }
 
 // holderFacts is what the run knows of the holder iss at the run's moment: the work it runs, the
-// wait that stands over it, the slot it holds and the end of the work it last ran. The wait is
-// the run's kept reading of it (run.heldOf): an issue holds a slot only for work the run runs of
-// it, so every holder keeps its readings (run.readReaders).
+// wait that stands over it, the slot it holds and the end of the work it last ran. Start waits
+// use the run's kept reading (run.heldOf). A standing unfinished link also counts as an issue
+// wait when it keeps the slot without holding a later start, as blockers.KeptWaits reads it.
+// An accepted ancestor's wait holds the start and is no fact of the holder's: the daemon holds
+// such an issue in its line (record.HeldUnderAccepted) and reads it as a holder with no held
+// phase (record.HolderStateOf), so it reads as a holder no start wait holds does: working while
+// a turn of it runs, and otherwise idle, or issue where a kept link stands.
 func (r *run) holderFacts(iss *issueRun) holderFacts {
 	facts := holderFacts{took: iss.slotSince, ended: iss.ended}
 	if iss.running {
-		facts.working = iss.since
+		if iss.standsAt() == phase.AwaitingPerson {
+			facts.person = iss.since
+		} else {
+			facts.working = iss.since
+			return facts
+		}
 	}
 	kind, since := r.heldOf(iss)
 	switch kind {
 	case WaitHeld:
 		facts.held = since
-	case WaitGate, WaitPerson:
+	case WaitGate:
 		facts.person = since
 	case WaitLink, WaitChildren:
 		facts.issue = since
+	default:
+		// No start wait holds the holder, or only an accepted ancestor does
+		// (WaitAcceptedAncestor), which is no fact of the holder's.
+		if facts.person.IsZero() {
+			facts.issue, _ = r.unfinishedLink(iss)
+		}
 	}
 	return facts
 }

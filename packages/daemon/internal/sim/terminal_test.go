@@ -88,6 +88,35 @@ func TestADispatchCloseAfterWorkedParkingKeepsItsOwnTime(t *testing.T) {
 	}
 }
 
+// The worked counterpart of an issue that Dispatch shows leaving done after the daemon's close
+// and reaching done again (TestDoneCountsTheIssuesThatStoodInTheLineAtTheirLastClose): the last
+// close counts on the record and on a run alike. ACME-1 implements from 10:00 to 11:00 and the
+// daemon takes it out of the workflow at done then; a person moves it back to in_progress in
+// Dispatch at 11:30 and to done again at 12:00, which no daemon line shows. The record and a run
+// that moves nothing count it done at 12:00, and neither counts it done at 11:45.
+func TestALaterDispatchCloseAfterAWorkedCloseCountsAsOnTheRecord(t *testing.T) {
+	t.Parallel()
+	issue := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Implementing, "10:00", "11:00"))
+	issue.Status = append(issue.Status,
+		window.StatusAt{At: at(t, "11:00"), Status: "done"},
+		window.StatusAt{At: at(t, "11:30"), Status: "in_progress"},
+		window.StatusAt{At: at(t, "12:00"), Status: "done"})
+	w := fixtureWindow(t, 1, issue)
+	for _, side := range []struct {
+		name string
+		tl   Timeline
+	}{{"the record", recordTimeline(w)}, {"the run", runTimeline(t, w, startedRun)}} {
+		if done := side.tl.Issues[issue.Key].Done; !done.Equal(at(t, "12:00")) {
+			t.Errorf("%s counts ACME-1 done at %s; want 12:00, its last close", side.name, clock(done))
+		}
+		earlier := side.tl
+		earlier.To = at(t, "11:45")
+		if got := Measure(earlier).Done; got != 0 {
+			t.Errorf("before its last close, %s gives done=%d; want 0", side.name, got)
+		}
+	}
+}
+
 func TestAParkedStageDoesNotBlockItsReopenedWork(t *testing.T) {
 	t.Parallel()
 	issue := fixtureIssue(t, "ACME-1", "10:00",
@@ -112,6 +141,31 @@ func TestAParkedStageDoesNotBlockItsReopenedWork(t *testing.T) {
 	requireIssues(t, runFixture(t, w, startedRun), map[string]IssueResult{
 		issue.Key: ran(t, "10:00", []string{"10:00-11:00", "12:00-12:30"}, "12:30"),
 	})
+}
+
+// A park leaves the workflow at its own moment whatever queue stay of its stage still stands:
+// the daemon gives back the slot of an issue that has left the workflow (record.NeedsSlot),
+// whatever its pull request does in the queue, and the stay plays on in its queue apart from the
+// issue, whose next stage it holds nothing of. ACME-1 implements from 10:00 to 11:00, and its
+// pull request 10 stands in the queue from 10:30 to 12:00, where a person takes it out; the
+// record parks ACME-1 at backlog at 11:00 and opens it again at 11:30 for an hour of work, done
+// at 12:30. The run parks it at 11:00 with its slot, starts it again at 11:30 and has it done at
+// 12:30, while the stay leaves the queue at 12:00 as recorded.
+func TestAParkLeavesWhateverQueueStayOfItsStageStillStands(t *testing.T) {
+	t.Parallel()
+	issue := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Implementing, "10:00", "11:00"),
+		work(t, phase.Implementing, "11:30", "12:30"))
+	issue.Timeline.Entries = []window.Entry{
+		{At: at(t, "10:00"), Tree: issue.Key, Generation: 1},
+		{At: at(t, "11:30"), Tree: issue.Key, Generation: 2, Reopen: true},
+	}
+	issue.Timeline.Leaves = []window.Leave{{At: at(t, "11:00"), Status: "backlog"}, {At: at(t, "12:30"), Status: "done"}}
+	w := queuedPull(t, issue, queueStay(t, "10:30", "12:00", "dequeued"))
+	requireIssues(t, runFixture(t, w, startedRun), map[string]IssueResult{
+		issue.Key: ran(t, "10:00", []string{"10:00-11:00", "11:30-12:30"}, "12:30"),
+	})
+	requireStays(t, w, startedRun, "10:30:00-12:00:00 removed:dequeued")
 }
 
 // Unfinished work enters the window in the state the record shows it in (assumption 6), however
@@ -248,22 +302,11 @@ func TestWindowEntryKeepsAKnownParkAfterAlreadyObservedWork(t *testing.T) {
 func queuedClose(t *testing.T, todo, entered, exited, closed string, held bool) window.Window {
 	t.Helper()
 	issue := fixtureIssue(t, "ACME-1", todo, work(t, phase.Implementing, "10:00", "11:00"))
-	issue.Repo = "acme/repo-1"
 	issue.Timeline.Leaves = []window.Leave{{At: at(t, closed), Status: "done"}}
 	if held {
 		issue.Holds = []window.HoldSpan{{Start: at(t, todo), End: at(t, "11:00")}}
 	}
-	w := fixtureWindow(t, 1, issue)
-	w.Repositories = map[string]*window.Repository{"acme/repo-1": {
-		BaseBranch: "main",
-		PullRequests: []window.PullRequest{{
-			Number: 10, Issue: issue.Key, Base: "main",
-			QueueStays: []window.QueueStay{{
-				Entered: at(t, entered), Exited: at(t, exited), Merged: true, ExitCause: "merged",
-			}},
-		}},
-	}}
-	return w
+	return queuedPull(t, issue, queueStay(t, entered, exited, "merged"))
 }
 
 // A recorded close keeps the time the record shows after the last obligation of its stage: the

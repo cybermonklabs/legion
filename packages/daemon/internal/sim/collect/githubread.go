@@ -870,10 +870,11 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 			return err
 		}
 		if !reused {
-			c.tried("timeline", fmt.Sprintf("%s#%d", r.name, number))
+			subject := fmt.Sprintf("%s#%d", r.name, number)
+			c.tried("timeline", subject)
 			pages, err = c.github.pages(ctx, r.owner, c.timelineURL(r.name, number))
 			if errors.Is(err, errNotFound) {
-				c.cannotRead("timeline", fmt.Sprintf("%s#%d", r.name, number), "http-404", "GitHub has no timeline of it")
+				c.cannotRead("timeline", subject, "http-404", "GitHub has no timeline of it")
 				continue
 			}
 			if err != nil {
@@ -1068,10 +1069,11 @@ func (c *collection) walkOf(ctx context.Context, r *repoReads, branch string) ([
 		"per_page": {strconv.Itoa(pageSize)},
 	}.Encode()
 	lacked := c.unreadCount()
-	c.tried("commits", r.name+":"+branch)
+	subject := r.name + ":" + branch
+	c.tried("commits", subject)
 	pages, err := c.github.pages(ctx, r.owner, first)
 	if errors.Is(err, errNotFound) {
-		c.cannotRead("commits", r.name+":"+branch, "http-404", "GitHub has no such branch")
+		c.cannotRead("commits", subject, "http-404", "GitHub has no such branch")
 		return nil, c.keepWalk(walkAnswer{Repo: r.name, Branch: branch, Unread: c.unreadSince(lacked)})
 	}
 	if err != nil {
@@ -1086,7 +1088,7 @@ func (c *collection) walkOf(ctx context.Context, r *repoReads, branch string) ([
 	// the window all the same: the walk is cut only where it ended inside the reach, with the
 	// commits before that moment unread.
 	if lacking != "" && len(walk) > 0 && walk[0].At.After(c.reach) {
-		c.cannotRead("commits", r.name+":"+branch, "cut-history",
+		c.cannotRead("commits", subject, "cut-history",
 			fmt.Sprintf("GitHub's listing since %s lacks the first parent %s, and the oldest commit it holds of the branch is of %s, "+
 				"after the window's reach at %s", stamp(c.reach.Add(-mergesMargin)), lacking, stamp(walk[0].At), stamp(c.reach)))
 	}
@@ -1127,12 +1129,13 @@ func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string
 		listing := c.repository(r.name).JoinPath("commits", commit.SHA, "pulls")
 		listing.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
 		lacked := c.unreadCount()
-		c.tried("commit-pulls", r.name+":"+commit.SHA)
+		subject := r.name + ":" + commit.SHA
+		c.tried("commit-pulls", subject)
 		pages, err := c.github.pages(ctx, r.owner, listing)
 		switch {
 		case errors.Is(err, errNotFound):
 			listed = commitPullsRead{notFound: true}
-			c.cannotRead("commit-pulls", r.name+":"+commit.SHA, "http-404", "GitHub lists no pull request of the commit")
+			c.cannotRead("commit-pulls", subject, "http-404", "GitHub lists no pull request of the commit")
 		case err != nil:
 			return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
 		default:
@@ -1211,10 +1214,11 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 		return nil
 	}
 	for _, branch := range r.branches {
-		c.tried("branch-rules", r.name+":"+branch)
+		rulesSubject := r.name + ":" + branch
+		c.tried("branch-rules", rulesSubject)
 		body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("rules", "branches", branch))
 		if errors.Is(err, errNotFound) {
-			c.cannotRead("branch-rules", r.name+":"+branch, "http-404", "GitHub has no rules of the branch")
+			c.cannotRead("branch-rules", rulesSubject, "http-404", "GitHub has no rules of the branch")
 			continue
 		}
 		if err != nil {
@@ -1229,7 +1233,8 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 		}
 		set := raw.RawRuleset{ReadAt: c.github.clock().UTC(), BranchRules: body}
 		ruleset := strconv.FormatInt(queue.RulesetID, 10)
-		c.tried("ruleset", r.name+":"+ruleset)
+		rulesetSubject := r.name + ":" + ruleset
+		c.tried("ruleset", rulesetSubject)
 		if body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("rulesets", ruleset)); err == nil {
 			set.Ruleset = body
 		} else if !errors.Is(err, errNotFound) {
@@ -1237,9 +1242,9 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 			if !errors.As(err, &refusal) {
 				return fmt.Errorf("collect: the ruleset %s of %s: %w", ruleset, r.name, err)
 			}
-			c.cannotRead("ruleset", r.name+":"+ruleset, fmt.Sprintf("http-%d", refusal.status), refusal.body)
+			c.cannotRead("ruleset", rulesetSubject, fmt.Sprintf("http-%d", refusal.status), refusal.body)
 		}
-		if err := c.readHistory(ctx, r, branch, ruleset, &set); err != nil {
+		if err := c.readHistory(ctx, r, ruleset, &set); err != nil {
 			return err
 		}
 		content, err := json.Marshal(set)
@@ -1259,7 +1264,7 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 // ruleset's own file holds is what the window lists among the inputs it lacks, with the status
 // and the message the reader reads out of it (raw.Build), so the collection names it nowhere
 // else.
-func (c *collection) readHistory(ctx context.Context, r *repoReads, branch, ruleset string, set *raw.RawRuleset) error {
+func (c *collection) readHistory(ctx context.Context, r *repoReads, ruleset string, set *raw.RawRuleset) error {
 	history := c.repository(r.name).JoinPath("rulesets", ruleset, "history")
 	history.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
 	pages, err := c.github.pages(ctx, r.owner, history)

@@ -69,7 +69,7 @@ func TestACollectorMetadataWriteFailureKeepsThePreviousCheckpoint(t *testing.T) 
 	cfg := fixture.cfg
 	cfg.Resume = true
 	cfg.Collector = newer
-	copyRawDirectory(t, out, uninterrupted)
+	copyRawDir(t, out, uninterrupted)
 	whole := cfg
 	whole.Out = uninterrupted
 	if _, err := Collect(context.Background(), whole); err != nil {

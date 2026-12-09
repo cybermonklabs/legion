@@ -246,7 +246,7 @@ type traceBuilder struct {
 // one trace, in the order of time. rawEvents is the trace's to take: the events of each issue
 // are merged into one list and the issue's own list is released as it is merged, so that the
 // events of a window of any size are held once and not twice.
-func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, rawEvents map[string][]readEvent) traceResult {
+func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, slots []carriedSlot, rawEvents map[string][]readEvent) traceResult {
 	start := manifest.From.Add(-time.Duration(manifest.Before))
 
 	held := make(map[string]bool)
@@ -326,6 +326,7 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 		b.onLine(filteredLines[j])
 		j++
 	}
+	b.seedCarriedSlots(slots)
 	b.finish()
 	b.unreadGateHistory()
 	return *b.t
@@ -754,8 +755,18 @@ func (b *traceBuilder) enter(iss *issueTrace, ev DispatchEvent, at time.Time) {
 	}
 	iss.entries = append(iss.entries, window.Entry{At: at, Tree: tree, Generation: gen, Reopen: len(iss.entries) > 0})
 	iss.visits = append(iss.visits, visit{phase: PhaseAdmitted, enter: at})
+	iss.endLinger(at)
 	if adopted {
 		b.named[entryRef{issue: iss.key, index: len(iss.entries) - 1}] = true
+	}
+}
+
+// endLinger ends at at the linger of the issue's tree that stands then, as the issue enters the
+// workflow again: the recorded releases' readmit of a root reopened while its tree lingers clears
+// the linger and writes no `workflow: linger closed the tree`.
+func (iss *issueTrace) endLinger(at time.Time) {
+	if n := len(iss.lingers); n > 0 && iss.lingers[n-1].Closed.IsZero() && !iss.lingers[n-1].At.After(at) {
+		iss.lingers[n-1].Closed = at
 	}
 }
 
@@ -797,6 +808,35 @@ func (b *traceBuilder) boot(at time.Time) {
 	b.t.boots = append(b.t.boots, window.Boot{At: at})
 }
 
+// readBoot is the shared reading of a process's start and readiness. A zero trace start leaves
+// Boot.At zero when the log holds no process-start marker, so a parts reader can use readiness
+// instead of the trace's inferred beginning of reach.
+func (b *traceBuilder) readBoot(line LogLine) {
+	switch line.(type) {
+	case StartFailure, GuardKill, MergeStateRead:
+		return
+	}
+	at := line.Head().Time
+	starts := false
+	switch l := line.(type) {
+	case ProcessStart:
+		starts = true
+	case BootStage:
+		starts = l.Stage == firstBootStage
+	}
+	switch {
+	case starts && (!b.starting || len(b.t.boots) == 0):
+		b.boot(at)
+	case !starts && len(b.t.boots) == 0:
+		b.boot(b.t.start)
+	}
+	b.starting = starts
+	b.last = at
+	if _, ready := line.(DaemonStarted); ready {
+		b.t.boots[len(b.t.boots)-1].Started = at
+	}
+}
+
 func (b *traceBuilder) onLine(line LogLine) {
 	at := line.Head().Time
 	if _, ok := line.(StartFailure); ok {
@@ -815,26 +855,10 @@ func (b *traceBuilder) onLine(line LogLine) {
 		return
 	}
 
-	starts := false
-	switch l := line.(type) {
-	case ProcessStart:
-		starts = true
-	case BootStage:
-		starts = l.Stage == firstBootStage
-	}
-	switch {
-	case starts && (!b.starting || len(b.t.boots) == 0):
-		b.boot(at)
-	case !starts && len(b.t.boots) == 0:
-		b.boot(b.t.start)
-	}
-	b.starting = starts
-	b.last = at
+	b.readBoot(line)
 
 	switch l := line.(type) {
 	case DaemonStarted:
-		boot := &b.t.boots[len(b.t.boots)-1]
-		boot.Started = at
 		b.noteCap(at, l.AdmissionCap)
 	case ProcessStop:
 		if boot := &b.t.boots[len(b.t.boots)-1]; boot.Stopped.IsZero() {
@@ -895,10 +919,16 @@ func (b *traceBuilder) onLine(line LogLine) {
 	case WaitsForChildren:
 		iss := b.issue(l.Issue)
 		b.reenter(iss)
+		if e := iss.entry(); e != nil && (at.Before(e.At) || l.Generation > 0 && l.Generation < e.Generation) {
+			break
+		}
 		b.generationIs(iss, l.Generation)
+		iss.movedInto(l.Tree, at)
 		iss.waits = append(iss.waits, window.Wait{Kind: window.WaitChildren, Start: at, Told: true})
 	case WaitsOnPerson:
 		iss := b.issue(l.Issue)
+		b.reenter(iss)
+		iss.movedInto(l.Tree, at)
 		wait := window.Wait{Kind: window.WaitPerson, Start: at, SinceSeq: l.SinceSeq, Reason: l.Reason}
 		wait.Ask, wait.Version = personWaitSubject(l.Reason)
 		if wait.Version > 0 {
@@ -1027,6 +1057,7 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 		b.unplaced("move", l.Issue, "moved out of %s while standing in no phase", l.From)
 		iss.entries = append(iss.entries, window.Entry{At: at, Tree: l.Tree, Generation: iss.generation() + 1, Reopen: true})
 		iss.visits = append(iss.visits, visit{phase: from, enter: at})
+		iss.endLinger(at)
 	case v.phase != from && v.enter.Before(b.t.start):
 		v.exit = b.t.start
 		iss.visits = append(iss.visits, visit{phase: from, enter: b.t.start, before: true})
@@ -1187,7 +1218,7 @@ func (b *traceBuilder) left(iss *issueTrace, at time.Time, status string) {
 		v.exit, v.left = at, true
 	}
 	if w := iss.openWait(window.WaitHeld); w != nil {
-		w.End, w.EndedBy = at, "left_workflow"
+		w.End, w.EndedBy = at, window.EndedByLeftWorkflow
 	}
 	if n := len(iss.mergeForwards); n > 0 && iss.mergeForwards[n-1].End.IsZero() {
 		iss.mergeForwards[n-1].End = at
@@ -1251,6 +1282,12 @@ func (b *traceBuilder) turnEnds(ref ClaimRef, at time.Time, by string, ownLine b
 }
 
 func (b *traceBuilder) finish() {
+	// The carried gate lines entered before every other fact, and a child's children wait reads
+	// its root's gates, whose key can sort after the child's: every issue's gates are in time
+	// order before any reader below takes them.
+	for _, iss := range b.t.issues {
+		slices.SortStableFunc(iss.gates, func(x, y window.GateEvent) int { return x.At.Compare(y.At) })
+	}
 	for _, key := range slices.Sorted(maps.Keys(b.reentering)) {
 		b.reenter(b.t.issues[key])
 	}
@@ -1263,7 +1300,6 @@ func (b *traceBuilder) finish() {
 	keys := slices.Sorted(maps.Keys(b.t.issues))
 	for _, key := range keys {
 		iss := b.t.issues[key]
-		slices.SortStableFunc(iss.gates, func(x, y window.GateEvent) int { return x.At.Compare(y.At) })
 		if len(iss.visits) > 0 && len(iss.dispatch) == 0 {
 			b.unplaced("entry", key, "%s runs in the workflow with no Dispatch events", key)
 		}
@@ -1381,9 +1417,9 @@ func (b *traceBuilder) slotKeptUntil(iss *issueTrace, from int) time.Time {
 // no slot, so it gives none. The slot runs from the later of the run's entry and the end of the
 // issue's last slot until the rule gives it back (slotKeptUntil, as inferSlots reads it); a slot
 // line after the start that gives the issue a slot before then shows it held none, and leaves it
-// without. An issue the slot puts in flight at the start has its link waits read again, since they
-// are read in flight alone, and one of them that stands at the start, which would have given the
-// slot back, takes it away again.
+// without. An issue whose flight the slot changes has its link waits read again, since they are
+// read in flight alone, and one of them that stands at the start, which would have given the slot
+// back, takes it away again.
 func (b *traceBuilder) inferStartSlots() {
 	from := b.t.from
 	rule := b.t.ruleAt(from)
@@ -1597,7 +1633,7 @@ func (b *traceBuilder) linkWaits(iss *issueTrace) {
 		if waiting != nil {
 			switch {
 			case !flying:
-				waiting.End, waiting.EndedBy = at, "left_workflow"
+				waiting.End, waiting.EndedBy = at, window.EndedByLeftWorkflow
 			case len(open) == 0:
 				waiting.End, waiting.EndedBy = at, window.EndedByBlockerDone
 				if st := b.dispatchStateAt(iss, at); st != nil {
@@ -1614,7 +1650,7 @@ func (b *traceBuilder) linkWaits(iss *issueTrace) {
 			}
 		}
 		if waiting == nil && flying && len(open) > 0 {
-			if v := iss.visitAt(at); v != nil && measuredPhase(v.phase) {
+			if v := iss.visitAt(at); v != nil && MeasuredPhase(v.phase) {
 				waiting = &window.Wait{Kind: window.WaitLink, Start: at, On: open}
 			}
 		}
@@ -1651,12 +1687,14 @@ func (b *traceBuilder) childrenAt(parent string, candidates []string, at time.Ti
 		if st.Status == "done" || st.Status == "icebox" {
 			continue
 		}
-		// ChildOpen reads a child that is a tree of its own from its record at every status.
-		// An ordinary child is read from its record only at backlog or triage.
-		if entry := child.entryAt(at); entry != nil &&
-			(entry.TreeAt(at) == key || st.Status == "backlog" || st.Status == "triage") &&
-			(child.visitAt(at) == nil || OutOfWorkflow(st.Status)) {
-			continue
+		// Phase moves establish an entry, but a leave also proves a daemon record where
+		// admission predates the reach. A Dispatch-only backlog child still holds its parent.
+		entry := child.entryAt(at)
+		if entry != nil && entry.TreeAt(at) == key || st.Status == "backlog" || st.Status == "triage" {
+			recorded := entry != nil || slices.ContainsFunc(child.leaves, func(l window.Leave) bool { return !l.At.After(at) })
+			if recorded && (entry == nil || child.leftAt(at)) {
+				continue
+			}
 		}
 		open = append(open, key)
 	}
@@ -1675,9 +1713,10 @@ func treeOf(iss *issueTrace, at time.Time) string {
 // movedInto records that a daemon line names tree as the tree iss stands in at at: where its
 // latest entry stood in another then, the entry keeps the tree it named and moves into tree
 // from at (window.Entry.Trees), so that no work of the entry before at reads the tree it moved
-// into. A line that names no tree, or an issue with no entry yet, records nothing.
+// into. A line that names no tree, or an issue with no entry yet, records nothing. An older line
+// cannot change the ownership of a later entry.
 func (iss *issueTrace) movedInto(tree string, at time.Time) {
-	if e := iss.entry(); e != nil && tree != "" && e.TreeAt(at) != tree {
+	if e := iss.entry(); e != nil && !at.Before(e.At) && tree != "" && e.TreeAt(at) != tree {
 		e.Trees = append(e.Trees, window.TreeAt{At: at, Tree: tree})
 	}
 }
@@ -1699,13 +1738,13 @@ func (b *traceBuilder) personWaitEnds(iss *issueTrace) {
 			}
 		}
 		if exit, left := iss.visitExitAfter(w.Start); !exit.IsZero() && (w.End.IsZero() || exit.Before(w.End)) {
-			w.End, w.EndedBy = exit, "moved_on"
+			w.End, w.EndedBy = exit, window.EndedByMovedOn
 			if left {
-				w.EndedBy = "left_workflow"
+				w.EndedBy = window.EndedByLeftWorkflow
 			}
 		}
 		if next := iss.nextWaitStart(w); !next.IsZero() && (w.End.IsZero() || next.Before(w.End)) {
-			w.End, w.EndedBy = next, "moved_on"
+			w.End, w.EndedBy = next, window.EndedByMovedOn
 		}
 	}
 }

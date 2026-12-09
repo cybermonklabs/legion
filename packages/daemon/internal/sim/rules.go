@@ -111,10 +111,10 @@ type IssueState struct {
 	// Returned says the issue has run work since it arrived: its work came back to the line.
 	Returned bool
 	// Waiting says the issue waits on something outside it: a hold, a design gate, another
-	// issue, its children or a person.
+	// issue, its children or an accepted ancestor.
 	Waiting bool
-	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink, WaitChildren or
-	// WaitPerson), "" where it waits on nothing.
+	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink, WaitChildren or, under a
+	// built-in rule, WaitAcceptedAncestor), "" where it waits on nothing.
 	WaitKind string
 	// Ready says the merger has marked the work the issue runs in merging ready: its own work
 	// is over and the issue waits in merging for the merge itself. A rule that gives the slot
@@ -330,7 +330,7 @@ type Queue struct {
 	// PullsChanged answers, after a call of Pulls, the place in its answer of each pull request
 	// whose head, rank, merge, predecessors or work (WorkAt, WorkSince, WorkStill, WorkStops) the
 	// run has changed since the last call of PullsChanged, in order; the place of each pull
-	// request stands from one call of Pulls to the next. The answer stands until the next step.
+	// request stands from one call of Pulls to the next. The answer is borrowed until Step returns.
 	// It is nil for a caller that keeps no such account, whose every pull request a rule reads
 	// afresh at each step.
 	PullsChanged func() []int
@@ -453,6 +453,9 @@ const (
 	// DrawCancelDelay is a capacity run's draw of the measured request-to-stop delay a cancelled
 	// job instance takes, among the observations of the cancelling act that stops it.
 	DrawCancelDelay DrawKind = "cancel-delay"
+	// DrawKill is the fitted Poisson kill process, independent of every
+	// existing stream and of how often an admission signal is read.
+	DrawKill DrawKind = "kill"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
@@ -477,6 +480,7 @@ var streams = map[DrawKind]uint64{
 	DrawHeldoutOutcome:    0x686f6f7574, // "hoout"
 	DrawJobTemplate:       0x6a6f627470, // "jobtp"
 	DrawCancelDelay:       0x636e636c64, // "cncld"
+	DrawKill:              0x6b696c6c73, // "kills"
 }
 
 // draws is a run's sources, one for each kind of draw.

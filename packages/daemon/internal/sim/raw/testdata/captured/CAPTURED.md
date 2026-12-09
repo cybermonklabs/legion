@@ -98,13 +98,14 @@ The idle release's line carries `issue`, `tree`, `generation` and `bundle`, the 
 The other two carry `issue`, `tree`, `generation`, `sandbox`, the Sandbox the teardown deleted, and `claims`, each claim's role and state as the text `store.ClaimStates` marshals to (`role=state`, space separated).
 Each is a one-entry array of `{jsonPayload}` with no timestamp, as the lines above that no log store took in are.
 
-The following nine samples were also written from the tags' own log calls, not read from a log store.
+The following eleven samples were also written from the tags' own log calls, not read from a log store.
 They retain each call's message and attribute names and types, with neutral UIDs and a moment of the fixtures' day.
-The supervisor calls are in `packages/daemon/internal/daemon/podupdate.go`; the runtime call is in `packages/daemon/internal/runtime/sandbox/drift.go`.
+The supervisor calls are in `packages/daemon/internal/daemon/podupdate.go`; the runtime calls are in `packages/daemon/internal/runtime/sandbox/drift.go`.
 
 | File | Function | Log call at each tag |
 |---|---|---|
 | `log/runtime-pod-replaced.json` | `ReplacePod` | `legion-v19.57.3`:368, `legion-v20.42.5`:461, `legion-v22.14.1`:452 |
+| `log/runtime-issue-pod-replaced.json` | `ReplaceIssuePod`, through `replaceRoundPod` | first written by `legion-v22.21.1`:522, the issue passed at :484; `main` at `b187459f`:881, the issue passed at :744; no such call in `legion-v22.16.2` or earlier |
 | `log/supervise-pod-absent.json` | `endRoundOverAGonePod` | `legion-v19.57.3`:994, `legion-v20.42.5`:1017, `legion-v22.14.1`:1233 |
 | `log/supervise-round-pod-replaced-earlier.json` | `replacePodForRound` | `legion-v19.57.3`:521 |
 | `log/supervise-round-pod-replaced.json` | `replacePodForRound` | `legion-v20.42.5`:639, `legion-v22.14.1`:822 |
@@ -112,11 +113,12 @@ The supervisor calls are in `packages/daemon/internal/daemon/podupdate.go`; the 
 | `log/supervise-round-pod-gone.json` | `reconcileIssuePodUpdate` | `legion-v20.42.5`:192, `legion-v22.14.1`:291 |
 | `log/supervise-round-sandbox-pod-gone.json` | `podlessRound` | `legion-v20.42.5`:916, `legion-v22.14.1`:1121; no such call in `legion-v19.57.3` |
 | `log/supervise-round-pod-lost-work.json` | `podWentWithoutItsRound` | `legion-v19.57.3`:963, `legion-v20.42.5`:986, `legion-v22.14.1`:1197 |
+| `log/supervise-round-pod-kept-volume.json` | `podWentWithoutItsRound`, where the issue's next launch keeps its volume | `legion-v22.16.2`:1293, `main` at `b187459f`:3646; no such call in `legion-v22.14.1` or earlier |
 | `log/supervise-round-pod-all-answered.json` | `endRoundOverAGonePod` | `legion-v19.57.3`:1003, `legion-v20.42.5`:1026, `legion-v22.14.1`:1242 |
 
 The round's `pod:<UID>` names the pod that ended.
-The `pod` or `sandboxPod` attribute can instead name its replacement, as the two `round-pod-gone` samples and the lost-work sample do.
-The runtime call names the ended UID in `pod` and the issue through `claim`.
+The `pod` or `sandboxPod` attribute can instead name its replacement, as the two `round-pod-gone` samples, the lost-work sample and the kept-volume sample do.
+The runtime calls name the ended UID in `pod`, and the issue through `claim` (`ReplacePod`) or as `issue` (`ReplaceIssuePod`, of a pod no claim records a process in).
 The absence call with no round names the ended UID in `pod`.
 Each sample is a one-entry array of `{jsonPayload}` with no export timestamp.
 

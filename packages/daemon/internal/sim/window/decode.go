@@ -18,12 +18,12 @@ import (
 // This file holds the fast reading of a window file's JSON text, the text Write writes, straight
 // into the window's own types: a run of one seed of a four-day window spent about as long
 // decoding the window with json/v2 as running it. It reads the text the way Read's json/v2
-// decoding does, under the options Read names, and gives up wherever the text holds anything
-// that decoding could read otherwise or refuse: a member no field names, a name that matches
-// only by case, a name given twice, a number with a fraction or an exponent where a whole
-// number stands, a time in any form but UTC, invalid UTF-8, or a fault of the JSON itself. Read
-// then decodes the same text with json/v2, so a window either reads the same both ways or
-// reads by json/v2 alone.
+// decoding does, under the options decodeJSONv2 names, and gives up wherever the text holds
+// anything that decoding could read otherwise or refuse: a member no field names, a name that
+// matches only by case, a name given twice, a number with a fraction or an exponent where a whole
+// number stands, a time in any form but UTC, invalid UTF-8, or a fault of the JSON itself.
+// decodeJSON then decodes the same text with json/v2, so a window either reads the same both ways
+// or reads by json/v2 alone.
 
 // A decodeKind is how the fast reading reads one Go type.
 type decodeKind uint8

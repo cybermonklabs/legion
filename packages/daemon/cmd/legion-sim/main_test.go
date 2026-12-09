@@ -237,7 +237,8 @@ func listedRules(out string) map[sim.Kind]map[string][]string {
 }
 
 // `legion-sim build --raw <dir> [--removal-reasons <file>] --out <file>` reads a raw window
-// directory, writes the gzip-compressed format-2 window file, and prints its sha256 and byte size.
+// directory, writes the gzip-compressed window file of the format window.Format names, and prints
+// its sha256 and byte size.
 func TestLegionSimBuildWritesAWindowAndPrintsSha256AndSize(t *testing.T) {
 	t.Parallel()
 	rawDir := filepath.Join("..", "..", "internal", "sim", "raw", "testdata", "raw", "r2-complete")

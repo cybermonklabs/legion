@@ -713,26 +713,27 @@ func mergeLoop(t *testing.T, trigger, cause string) (*window.Issue, window.PullR
 	iss.Timeline.Moves = []window.PhaseMove{sentBack(t, "11:00", phase.Merging, trigger, cause)}
 	reads(iss, stateRead(t, "10:50", firstPull, "h1", "c1", true))
 	return iss, pull(firstPull, "ACME-1", nil,
-		window.QueueStay{Entered: at(t, "10:40"), Exited: at(t, "10:55"), ExitCause: "conflict"},
-		window.QueueStay{Entered: at(t, "11:45"), Exited: at(t, "11:55"), Merged: true, ExitCause: "merged"})
+		queueStay(t, "10:40", "10:55", "conflict"),
+		queueStay(t, "11:45", "11:55", "merged"))
 }
 
-// The queue stays of the work a clean decision takes out go with it, but for a later stay of a
-// pull request whose earlier stay the run still plays: that is the pull request entering the
-// queue again, and the merge the piece the decision leaves standing ends in.
+// The queue stays of the work a clean decision takes out go with it where that work opened their
+// pull request, and a stay of a pull request opened before the loop stands: that is the pull
+// request entering the queue again, and the merge the piece the decision leaves standing ends in.
 //
-// ACME-1 is mergeLoop's under legion-v20.42.5, and its rework opened pull request 20, which stays
-// in the queue from 11:10 to 11:20 and is dequeued. The run's model decides the read clean, so
-// the conflict loop is no work of the run: 20's stay, of the rework alone, goes with it, while
-// 10's second stay stands, after its first, placed after the first merging at its recorded
+// ACME-1 is mergeLoop's under legion-v20.42.5, and its rework opened pull request 20 at 11:05,
+// which stays in the queue from 11:10 to 11:20 and is dequeued. The run's model decides the read
+// clean, so the conflict loop is no work of the run: 20's stay, of the rework alone, goes with it,
+// while 10's second stay stands, after its first, placed after the first merging at its recorded
 // offset from that merging's end, 11:45. The queue holds one removal, on the conflict after a
 // quarter of an hour, and one merge after ten minutes, and ACME-1 is done when 10 merges, at 11:55.
 func TestAConflictLoopTheRunDropsTakesTheQueueStaysOfItsWorkWithIt(t *testing.T) {
 	t.Parallel()
 	iss, first := mergeLoop(t, "conflict", "conflict")
-	w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule), first,
-		pull(secondPull, "ACME-1", nil,
-			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "11:20"), ExitCause: "dequeued"}))
+	opened := pull(secondPull, "ACME-1", nil,
+		queueStay(t, "11:10", "11:20", "dequeued"))
+	opened.Created = at(t, "11:05")
+	w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule), first, opened)
 	model := neverConflicts
 	got := runFixture(t, w, Options{
 		Admission: recordedRule, Merge: "recorded", Priority: "priority-first", Seed: 1, Conflicts: &model,

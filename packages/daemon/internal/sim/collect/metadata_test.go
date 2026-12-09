@@ -16,12 +16,13 @@ import (
 
 // A collection stopped as it wrote collect.json or raw.json, the collector's records of the
 // directory, leaves the write under a part name beside the whole record the directory held. A
-// resume removes these top-level metadata parts, reuses every input the
+// resume removes these top-level parts of the collector's records, reuses every input the
 // directory holds whole, and names the commits that wrote the directory, in order, in both
 // records: each commit a collection of the directory ran from, and no commit between them in the
-// collector's history. A second resume by the same commit names it no second time.
-// This test does not cover parts under collect-git/, which dropRecords removes at successful
-// completion.
+// collector's history. A second resume by the same commit names it no second time. A part under
+// the collector's own records (collectRecordDirs), such as a cut git record's, is not this
+// test's: the resume's scan passes over those directories, and the collection removes them when
+// it finishes (dropRecords).
 func TestAResumeRecoversCollectorMetadataPartFiles(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")

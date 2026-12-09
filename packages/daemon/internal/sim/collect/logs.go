@@ -56,8 +56,9 @@ type lineFacts struct {
 // directory and keeps what the daemon's lines name (lineFacts). A resume whose directory holds
 // one of the three files reads it rather than the gathered files it was made from: the file
 // holds the lines the collection kept, which name what they named when they were gathered. A
-// refresh of the gathered logs (Config.RefreshLogs) reads the daemon's and the launcher's lines
-// again from the files it is given (refreshLogs).
+// missing carried file is recovered from the gathered files' pre-reach facts (readDaemonLogs).
+// A refresh of the gathered logs (Config.RefreshLogs) reads the daemon's and the launcher's
+// lines again from the files it is given (refreshLogs).
 func (c *collection) readLogs() error {
 	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
 	if c.cfg.RefreshLogs {
@@ -66,7 +67,7 @@ func (c *collection) readLogs() error {
 	var digests gatheredDigests
 	// The manifests say what each gathered file must hash to, so they are read for the files
 	// this collection still has to gather and for no others.
-	gathers := !c.takes(raw.RawLogFile) ||
+	gathers := !c.takes(raw.RawLogFile) || !c.takes(raw.RawCarriedGatesFile) || !c.takes(raw.RawCarriedSlotsFile) ||
 		(len(c.cfg.LauncherLogs) > 0 && !c.takes(raw.RawLauncherFile)) ||
 		(c.cfg.Provider != "" && !c.takes(raw.RawProviderFile))
 	if gathers {
@@ -86,8 +87,18 @@ func (c *collection) readLogs() error {
 }
 
 // readDaemonLogs writes the daemon's lines of the inputs' reach, in time order, each once, and
-// keeps what they name.
+// keeps what they name. A resume takes each carried file where the directory holds it, and reads
+// the gathered files again for any missing pre-reach carry: a collection that stopped between
+// writing the log and its carried files left those facts in no file of the directory.
 func (c *collection) readDaemonLogs(digests gatheredDigests) error {
+	carried := true
+	for _, name := range []string{raw.RawCarriedGatesFile, raw.RawCarriedSlotsFile} {
+		_, held, err := c.reuse(name)
+		if err != nil {
+			return err
+		}
+		carried = carried && held
+	}
 	if lines, reused, err := c.reuseLines(raw.RawLogFile); err != nil {
 		return err
 	} else if reused {
@@ -101,8 +112,10 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				c.lines.keep(parsed)
 			}
 		}
-		_, _, err := c.reuse(raw.RawCarriedGatesFile)
-		return err
+		if carried {
+			return nil
+		}
+		return c.eachDaemonLine(digests, nil)
 	}
 	type kept struct {
 		at  time.Time
@@ -128,7 +141,8 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 // eachDaemonLine hands keep each of the daemon's lines of the inputs' reach in the files an
 // operator gathered, each file held to its manifest, in the order the files give them and each
 // once, the first copy of a line standing for every other: its bytes, which keep copies to hold
-// them past the call, the line it reads as, and its identity (lineIdentity).
+// them past the call, the line it reads as, and its identity (lineIdentity). Pre-reach gate facts
+// and outstanding slot grants go to their separate carried files. A nil keep gathers those alone.
 func (c *collection) eachDaemonLine(digests gatheredDigests,
 	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte),
 ) error {
@@ -137,14 +151,16 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 		return err
 	}
 	seen := map[[sha256.Size]byte]bool{}
-	c.gatheredGates = true
+	c.gatheredGates = c.cfg.RefreshLogs || !c.takes(raw.RawCarriedGatesFile)
+	c.gatheredSlots = c.cfg.RefreshLogs || !c.takes(raw.RawCarriedSlotsFile)
 	for _, file := range files {
 		want, err := wantedDigest(file, digests)
 		if err != nil {
 			return err
 		}
 		firstGate := len(c.gates)
-		sum, err := readElementsSource(file, want, true, func(file string, at int, element []byte) error {
+		var sum string
+		sum, err = readElementsSource(file, want, true, func(file string, at int, element []byte) error {
 			line, ok := daemonLine(element)
 			if !ok {
 				return nil
@@ -161,7 +177,17 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 				return nil
 			}
 			if when.Before(c.reach) {
-				c.carryGate(line, parsed)
+				if c.gatheredGates {
+					c.carryGate(raw.SourcedLine{Line: line}, parsed)
+				}
+				if c.gatheredSlots {
+					if err := c.carrySlots(line, parsed, &sum); err != nil {
+						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
+					}
+				}
+				return nil
+			}
+			if keep == nil {
 				return nil
 			}
 			identity, err := lineIdentity(line)

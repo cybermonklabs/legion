@@ -114,6 +114,99 @@ func TestUnderMainTheMergeEndsTheBindingAndTheRetroAfterItHoldsNoSlot(t *testing
 	})
 }
 
+// The binding ends where the run merges the pull request, and not where the merging ends while
+// its pull request still stands in the queue: the daemon keeps the slot in merging until the
+// merge (closeMerged). ACME-1's record, under legion-v20.42.5, runs its retro from 11:00 to 12:00
+// and merges from 12:00 to 12:30, with its pull request 10 in the queue from 12:10 to 12:25. The
+// daemon's own rule runs the retro beside the merge, so a run under `main` merges from 11:00 to
+// 11:30, the pull request entering the queue at 11:10 and merging at its recorded 12:25, and the
+// retro runs from 11:30 to 12:30. ACME-1 keeps the slot of its approval from the merging's end
+// to the merge at 12:25, and ACME-2 takes it there.
+func TestUnderMainTheBindingEndsAtTheMergeOfThePullRequest(t *testing.T) {
+	t.Parallel()
+	approved := fixtureIssue(t, "ACME-1", "10:00", approvedReview(t, "10:00", "11:00"),
+		work(t, phase.Retro, "11:00", "12:00"), mergedWork(t, "12:00", "12:30"))
+	approved.Repo = conflictRepo
+	w := withPulls(recordedBy(conflictWindow(t, 1, approved, waitingBehind(t, "10:30", "11:30")), recordedRule),
+		pull(firstPull, "ACME-1", nil, queueStay(t, "12:10", "12:25", "merged")))
+	got := runFixture(t, w, Options{Admission: "main+cap=1", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireIssues(t, got, map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-12:25"}, "12:30"),
+		"ACME-2": ran(t, "12:25", []string{"12:25-13:25"}, "13:25"),
+	})
+}
+
+// A merge of the issue's pull request before the issue reaches merging ends no binding: the
+// daemon takes a merge only where the issue stands in merging (workflow's merged and
+// awaitsMerge), tells the architect of an earlier one and keeps the binding, and its move into
+// merging takes that merge (startMove, closeMerged). ACME-1's approval at 11:00 binds its slot,
+// it accepts from 11:00 to 14:00 and merges from 14:00 to 14:30, and its pull request 10 stays in
+// the queue from 12:00 to 13:00, where it merges while ACME-1 accepts. Under `main` ACME-1 keeps
+// its slot past that merge until it reaches merging at 14:00, and ACME-2 takes the slot there.
+// Release 22.14.1 keeps no slot past the review, so ACME-2 takes it at the approval.
+func TestUnderMainAMergeBeforeMergingEndsTheBindingWhereTheIssueReachesMerging(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		admission string
+		want      map[string]IssueResult
+	}{
+		{
+			admission: "main+cap=1",
+			want: map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-14:00"}, "14:30"),
+				"ACME-2": ran(t, "14:00", []string{"14:00-15:00"}, "15:00"),
+			},
+		},
+		{
+			admission: "legion-v22.14.1+cap=1",
+			want: map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-11:00"}, "14:30"),
+				"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			},
+		},
+	} {
+		t.Run(row.admission, func(t *testing.T) {
+			t.Parallel()
+			approved := fixtureIssue(t, "ACME-1", "10:00", approvedReview(t, "10:00", "11:00"),
+				work(t, phase.Accepting, "11:00", "14:00"), mergedWork(t, "14:00", "14:30"))
+			approved.Repo = conflictRepo
+			w := withPulls(conflictWindow(t, 1, approved, waitingBehind(t, "10:30", "11:30")),
+				pull(firstPull, "ACME-1", nil, queueStay(t, "12:00", "13:00", "merged")))
+			got := runFixture(t, w, Options{Admission: row.admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			requireIssues(t, got, row.want)
+		})
+	}
+}
+
+// A merge before the approval is remembered through that approval: the binding it writes
+// ends when the issue reaches merging, not when its merging piece finishes. The recorded
+// release still gives the slot back at the approval, as it does for a later merge.
+func TestUnderMainAMergeBeforeApprovalEndsTheBindingAtTheMoveIntoMerging(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		admission string
+		released  string
+		done      string
+	}{
+		{"main+cap=1", "14:00", "15:00"},
+		{"legion-v22.14.1+cap=1", "11:00", "12:00"},
+	} {
+		t.Run(row.admission, func(t *testing.T) {
+			t.Parallel()
+			approved := fixtureIssue(t, "ACME-1", "10:00", approvedReview(t, "10:00", "11:00"),
+				work(t, phase.Accepting, "11:00", "14:00"), mergedWork(t, "14:00", "14:30"))
+			approved.Repo = conflictRepo
+			w := withPulls(conflictWindow(t, 1, approved, waitingBehind(t, "10:30", "11:30")),
+				pull(firstPull, approved.Key, nil, queueStay(t, "10:10", "10:45", "merged")))
+			got := runFixture(t, w, Options{Admission: row.admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-" + row.released}, "14:30"),
+				"ACME-2": ran(t, row.released, []string{row.released + "-" + row.done}, row.done),
+			})
+		})
+	}
+}
+
 // Under the daemon's own rule no wait on another issue gives a slot back in accepting, retro or
 // merging (blockers.waitsOf): an approved issue in accepting that takes a blocked_by link on an
 // unfinished issue at 12:00 keeps its slot and its work, and ACME-2 waits for the slot until the
@@ -308,7 +401,7 @@ func TestUnderMainTheMergeStartsAtTheLastStepsEndWithTheRetroBesideIt(t *testing
 			work(t, phase.Merging, "12:00", "12:30"))
 		iss.Repo = conflictRepo
 		w := conflictWindow(t, 2, iss)
-		stay := window.QueueStay{Entered: at(t, "12:10"), Exited: at(t, "12:25"), Merged: true, ExitCause: "merged"}
+		stay := queueStay(t, "12:10", "12:25", "merged")
 		return recordedBy(withPulls(w, pull(firstPull, "ACME-1", nil, stay)), "test-retro-after-close")
 	}
 	for _, each := range []struct {

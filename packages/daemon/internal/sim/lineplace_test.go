@@ -78,15 +78,15 @@ func TestTheLineRanksNewWorkByTheTreeTheDaemonNamesIt(t *testing.T) {
 // the root of the tree the daemon names it in.
 //
 // Over the window from 08:00 to 10:00, with one slot, ACME-1 holds the slot from before the
-// window's start for its implementing, which runs to 11:00, and ACME-2 stands in accepting from
-// 07:00 to 11:00 with no slot, both with no worker in a turn; so ACME-2 waits for a slot for the
-// whole window, the one pair of a holder and a waiting issue:
+// window's start for its implementing, which runs to 11:00, and ACME-2 stands in testing from
+// 07:00 to 11:00 with no slot, a phase v22.14.1 keeps a slot in, both with no worker in a turn;
+// so ACME-2 waits for a slot for the whole window, the one pair of a holder and a waiting issue:
 //
 //   - each in a tree of its own and with no earlier work, ACME-2, ranked A, stands above ACME-1,
 //     ranked B, in the work that never started: a share of 1;
 //   - with ACME-1 a member of ACME-3's tree, ranked b under ACME-5, ranked z, and ACME-2 a member
 //     of ACME-4's tree, ranked m, ACME-1 stands above: a share of 0;
-//   - with ACME-2's planning from 06:00 to 07:00 before its accepting, its work came back at 07:00,
+//   - with ACME-2's planning from 06:00 to 07:00 before its testing, its work came back at 07:00,
 //     and it stands above ACME-1, which has ended no earlier piece, whatever their ranks: a share
 //     of 1;
 //   - with ACME-1's planning from 06:00 to 06:30 before its implementing as well, both stand in
@@ -103,20 +103,20 @@ func TestARunAndItsRecordPlaceTheirIssuesInTheLineAlike(t *testing.T) {
 		{
 			name:       "each in a tree of its own",
 			holder:     []window.WorkSegment{work(t, phase.Implementing, "07:00", "11:00")},
-			waiter:     []window.WorkSegment{work(t, phase.Accepting, "07:00", "11:00")},
+			waiter:     []window.WorkSegment{work(t, phase.Testing, "07:00", "11:00")},
 			holderRank: "B", waitRank: "A", want: 1,
 		},
 		{
 			name:       "each a member of another tree",
 			holder:     []window.WorkSegment{work(t, phase.Implementing, "07:00", "11:00")},
-			waiter:     []window.WorkSegment{work(t, phase.Accepting, "07:00", "11:00")},
+			waiter:     []window.WorkSegment{work(t, phase.Testing, "07:00", "11:00")},
 			holderRank: "B", waitRank: "A", trees: true, want: 0,
 		},
 		{
 			name:   "the waiting issue's work came back",
 			holder: []window.WorkSegment{work(t, phase.Implementing, "07:00", "11:00")},
 			waiter: []window.WorkSegment{
-				work(t, phase.Planning, "06:00", "07:00"), work(t, phase.Accepting, "07:00", "11:00"),
+				work(t, phase.Planning, "06:00", "07:00"), work(t, phase.Testing, "07:00", "11:00"),
 			},
 			holderRank: "A", waitRank: "Z", want: 1,
 		},
@@ -126,7 +126,7 @@ func TestARunAndItsRecordPlaceTheirIssuesInTheLineAlike(t *testing.T) {
 				work(t, phase.Planning, "06:00", "06:30"), work(t, phase.Implementing, "06:30", "11:00"),
 			},
 			waiter: []window.WorkSegment{
-				work(t, phase.Planning, "06:00", "07:00"), work(t, phase.Accepting, "07:00", "11:00"),
+				work(t, phase.Planning, "06:00", "07:00"), work(t, phase.Testing, "07:00", "11:00"),
 			},
 			holderRank: "Z", waitRank: "A", want: 0,
 		},

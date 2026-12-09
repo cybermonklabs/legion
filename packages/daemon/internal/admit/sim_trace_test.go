@@ -2,6 +2,7 @@ package admit
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -928,6 +930,7 @@ var traceRun = sim.Options{Admission: record.MainRule.Name, Merge: "recorded", P
 // starts the same issues and takes back the same slots as the daemon's own admission pass, save
 // for the differences traceAllows names, each of which rests on one assumption of R3.
 func TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace(t *testing.T) {
+	t.Parallel()
 	steps := traceSteps()
 	daemon := daemonHolders(t, steps)
 	simulated := simulatedHolders(t, steps, traceRun)
@@ -1003,4 +1006,548 @@ func TestTheSimulatorStartsAndReleasesAsTheDaemonOnAFixedTrace(t *testing.T) {
 			})
 		}
 	})
+}
+
+// The issues of the accepted-ancestor comparison: the root of a live tree whose design gate stands
+// open, the member of that tree whose stand each case sets, and that member's child, released at
+// admitted, whose first phase is what the two sides decide. The child reaches todo at the hour
+// ancestorArrives, while the member stands where its case puts it.
+const (
+	ancestorRoot   = "LEGION-80"
+	ancestorParent = "LEGION-81"
+	ancestorChild  = "LEGION-82"
+	ancestorSpec   = "artifact-80"
+)
+
+const ancestorArrives = 2
+
+// ancestorStand is one place the member above the child stands in while the child waits for its
+// first phase, as the daemon's record holds it: a phase, or held from a phase for a reason.
+type ancestorStand struct {
+	name string
+	at   phase.Phase
+	hold *record.Hold
+}
+
+// ancestorStands is every stand the comparison reads: each phase the daemon writes; held from
+// each of them but held itself, for a reason that is not the children's; and held before the
+// retro for the issues beneath it (record.HoldForChildren) from retro and from merging, the two
+// phases the daemon holds a parent in for that reason.
+func ancestorStands() []ancestorStand {
+	var stands []ancestorStand
+	for _, at := range phase.All {
+		stands = append(stands, ancestorStand{name: "in " + string(at), at: at})
+	}
+	for _, from := range phase.All {
+		if from == phase.Held {
+			continue
+		}
+		stands = append(stands, ancestorStand{name: "held from " + string(from), at: phase.Held,
+			hold: &record.Hold{From: from, Reason: record.HoldEscalated}})
+	}
+	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
+		stands = append(stands, ancestorStand{name: "held from " + string(from) + " for its children", at: phase.Held,
+			hold: &record.Hold{From: from, Reason: record.HoldForChildren}})
+	}
+	return stands
+}
+
+// ancestorLineOffers says whether the daemon's own waiting line (record.Waiting) offers the child
+// its first phase while the member above it stands at stand. The tree runs under the workflow and
+// its gate stands open, so the one hold of the line's starting part that can leave the child out
+// is the member's or the root's acceptance (record.HeldUnderAccepted).
+func ancestorLineOffers(stand ancestorStand) bool {
+	root := lineIssue(ancestorRoot, ancestorRoot, "in_progress", phase.Admitted, "A")
+	above := lineIssue(ancestorParent, ancestorRoot, "in_progress", stand.at, "B")
+	above.Parent, above.Hold = new(ancestorRoot), stand.hold
+	child := lineIssue(ancestorChild, ancestorRoot, "todo", phase.Admitted, "C")
+	child.Parent = new(ancestorParent)
+	facts := record.LineFacts{
+		Lifecycles: map[string]treelifecycle.Lifecycle{ancestorRoot: {Tree: ancestorRoot, Authority: treelifecycle.AuthorityWorkflow}},
+		Gates: map[string]record.TreeGate{ancestorRoot: {Rows: map[record.DesignStep]record.DesignGate{
+			record.DesignStepSpec: {Issue: ancestorRoot, Step: record.DesignStepSpec, LatestVersion: 1,
+				ApprovedVersion: new(1), EverOpened: true},
+		}}},
+	}
+	line, _ := record.Waiting([]record.Issue{root, above, child}, nil, facts)
+	return slices.ContainsFunc(line, func(entry record.LineEntry) bool { return entry.Issue.Key == ancestorChild })
+}
+
+// ancestorWindow is the same stand as the simulator reads it: the root, its gate registered open
+// from hour 0; the member, in the root's tree from hour 0, moved into its stand at hour 1 and out
+// of it into done at hour 5, its hold, where it has one, standing over the same hours with the
+// reason the daemon writes for it; and the child, which reaches todo in the root's tree at hour
+// ancestorArrives and plans for an hour. The cap leaves a slot for each issue, so nothing but the
+// member's stand can keep the child from starting at its arrival.
+func ancestorWindow(stand ancestorStand) window.Window {
+	todo := func(key string, hour int) *window.Issue {
+		return &window.Issue{
+			Key: key, Project: testProject,
+			Status: []window.StatusAt{{At: traceAt(hour), Status: "todo"}},
+			Labels: []window.LabelsAt{{At: traceAt(hour), Labels: []string{"legion"}}},
+		}
+	}
+	root := todo(ancestorRoot, 0)
+	root.Gates = traceOpenedGate(ancestorSpec, 0)
+	above := todo(ancestorParent, 0)
+	above.Parents = []window.ParentLink{{Parent: ancestorRoot, From: traceAt(0)}}
+	above.Timeline = window.IssueTimeline{
+		Entries: []window.Entry{{At: traceAt(0), Tree: ancestorRoot, Generation: 1}},
+		Moves: []window.PhaseMove{
+			{At: traceAt(1), To: string(stand.at)},
+			{At: traceAt(5), From: string(stand.at), To: string(phase.Done)},
+		},
+	}
+	if stand.hold != nil {
+		above.Holds = []window.HoldSpan{{Start: traceAt(1), End: traceAt(5), From: string(stand.hold.From),
+			Reason: string(stand.hold.Reason), EndedBy: "released"}}
+	}
+	child := todo(ancestorChild, ancestorArrives)
+	child.Parents = []window.ParentLink{{Parent: ancestorParent, From: traceAt(0)}}
+	child.Timeline = window.IssueTimeline{
+		Entries:  []window.Entry{{At: traceAt(ancestorArrives), Tree: ancestorRoot, Generation: 1}},
+		Segments: []window.WorkSegment{traceWork(phase.Planning, ancestorArrives, ancestorArrives+1)},
+		Leaves:   []window.Leave{{At: traceAt(ancestorArrives + 1), Status: "done"}},
+	}
+	issues := map[string]*window.Issue{ancestorRoot: root, ancestorParent: above, ancestorChild: child}
+	return window.Window{
+		Format:       window.Format,
+		Project:      testProject,
+		From:         traceAt(0),
+		To:           traceAt(8),
+		TickInterval: window.Duration(time.Hour),
+		GateSteps:    []string{"spec"},
+		Caps:         []window.CapAt{{At: traceAt(-1), Cap: len(issues)}},
+		Issues:       issues,
+	}
+}
+
+// R13 holds the simulator's accepted-ancestor rule to the daemon's own waiting line as well, so
+// that the choices the simulator keeps for itself there — the phases it counts as accepted and
+// the reason of a hold before the retro for the issues beneath — cannot drift unseen from the
+// daemon's present ones (record.AcceptedPhase, record.HoldForChildren, read through
+// record.Accepted): for every stand of the member above a released child, the daemon's line
+// offers the child its first phase exactly where the simulator's run under the daemon's own rule
+// starts it at its arrival.
+func TestTheSimulatorHoldsAChildUnderAnAncestorWhereTheDaemonsLineDoes(t *testing.T) {
+	t.Parallel()
+	stands := ancestorStands()
+	held := 0
+	for _, stand := range stands {
+		t.Run(stand.name, func(t *testing.T) {
+			offers := ancestorLineOffers(stand)
+			if !offers {
+				held++
+			}
+			result, err := sim.Run(ancestorWindow(stand), traceRun)
+			if err != nil {
+				t.Fatalf("run the stand through the simulator under %+v: %v", traceRun, err)
+			}
+			starts := result.Issues[ancestorChild].FirstStart.Equal(traceAt(ancestorArrives))
+			if offers == starts {
+				return
+			}
+			daemon, simulated := "leaves the child out", "holds the child past its arrival"
+			if offers {
+				daemon = "offers the child its first phase"
+			}
+			if starts {
+				simulated = "starts the child at its arrival"
+			}
+			t.Errorf("with %s %s, the daemon's waiting line %s and the simulator's run under %s %s: "+
+				"the two must decide alike, so the simulator's accepted phases or its reason of a hold "+
+				"before the retro no longer read as the daemon's do", ancestorParent, stand.name, daemon,
+				record.MainRule.Name, simulated)
+		})
+	}
+	// The comparison above proves nothing unless the daemon's line holds the child under some of
+	// these stands and not under others: a simulator that never held the child, or always did,
+	// would pass it.
+	if held == 0 || held == len(stands) {
+		t.Fatalf("the daemon's waiting line leaves the child out under %d of the %d stands; the comparison "+
+			"needs a stand it holds the child under and one it does not", held, len(stands))
+	}
+}
+
+// The issues of the started-parent comparison: a tree root whose phases have started, and a child
+// its architect files under it in backlog, which the daemon holds no record of.
+const (
+	startedRoot      = "LEGION-85"
+	startedOpenChild = "LEGION-86"
+	startedSpec      = "artifact-85"
+)
+
+// startedPhases is every worker phase a started parent's next start can stand at and that only
+// an open child can hold there. The rest are left out because another rule than the one compared
+// decides them: at admitted and awaiting_person a parent's first worker phase waits on the
+// children-first rule (run.firstPhaseHold, record.ChildrenFirstCandidates); retro and merging
+// start once the daemon has accepted the issue, where its hold before the retro and the accepted
+// phases decide (run.retroHold); held stands on its own hold and awaiting_children on the very
+// wait; and done and verifying start nothing more.
+var startedPhases = []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing,
+	phase.Accepting, phase.Step}
+
+// startedDaemonHolds says whether the daemon's judgement of the started parents
+// (record.StartedParents) names a parent standing at at, in the workflow at the Dispatch status
+// a worker of that phase shows: whether an open child of it holds that start, which the admission
+// pass then stops it for (admit's childrenWaits).
+func startedDaemonHolds(at phase.Phase) bool {
+	parent := lineIssue(startedRoot, startedRoot, workflow.PhaseStatus(at), at, "A")
+	return slices.Contains(record.StartedParents([]record.Issue{parent}, nil), startedRoot)
+}
+
+// startedWindow is the same parent as the simulator reads it: the root reaches todo with its gate
+// registered open and enters its tree at hour 0, works one phase before at from hour 0 to hour 1
+// and at from hour 2 to hour 3, where the record shows it done; its architect files the child in
+// backlog at hour 1, Dispatch closes the child at hour 4, and the run runs no work of the child.
+// The phase before at is implementing, or planning where at is implementing, so the record walks
+// two different phases. The cap leaves a slot for each issue.
+func startedWindow(at phase.Phase) window.Window {
+	before := phase.Implementing
+	if at == phase.Implementing {
+		before = phase.Planning
+	}
+	root := &window.Issue{
+		Key: startedRoot, Project: testProject,
+		Status: []window.StatusAt{{At: traceAt(0), Status: "todo"}},
+		Labels: []window.LabelsAt{{At: traceAt(0), Labels: []string{"legion"}}},
+		Gates:  traceOpenedGate(startedSpec, 0),
+		Timeline: window.IssueTimeline{
+			Entries:  []window.Entry{{At: traceAt(0), Tree: startedRoot, Generation: 1}},
+			Segments: []window.WorkSegment{traceWork(before, 0, 1), traceWork(at, 2, 3)},
+			Leaves:   []window.Leave{{At: traceAt(3), Status: "done"}},
+		},
+	}
+	child := &window.Issue{
+		Key: startedOpenChild, Project: testProject,
+		Status:  []window.StatusAt{{At: traceAt(1), Status: "backlog"}, {At: traceAt(4), Status: "done"}},
+		Parents: []window.ParentLink{{Parent: startedRoot, From: traceAt(1)}},
+	}
+	issues := map[string]*window.Issue{startedRoot: root, startedOpenChild: child}
+	return window.Window{
+		Format:       window.Format,
+		Project:      testProject,
+		From:         traceAt(0),
+		To:           traceAt(8),
+		TickInterval: window.Duration(time.Hour),
+		GateSteps:    []string{"spec"},
+		Caps:         []window.CapAt{{At: traceAt(-1), Cap: len(issues)}},
+		Issues:       issues,
+	}
+}
+
+// R13 holds the phases in which an open child holds a started parent, which the simulator keeps
+// for itself (sim's openChildHolds), to the daemon's present ones (record.OpenChildHolds, read
+// through record.StartedParents): for every worker phase of startedPhases, the daemon names a
+// parent standing there among the started parents an open child holds exactly where the
+// simulator's run under the daemon's own rule holds the parent's start in that phase for its
+// child.
+// The daemon must also name no parent in every other phase but awaiting_children, where the
+// parent already stands stopped for the very wait. Those excluded phases get no simulator run:
+// other rules decide their starts, as startedPhases says, and would hide a widened native set.
+//
+// The run's times, from the window: the root's first piece starts at hour 0, when no child stands
+// under it, and runs out at hour 1, as the child's link begins, so the child cuts nothing of it
+// (run.cutPiece); the piece in the phase compared falls due at hour 2, its recorded offset. Where
+// an open child holds that start (run.startedHold), it waits until the child closes at hour 4,
+// runs to hour 5, and the root is done at hour 5; where none does, it runs from hour 2 to hour 3,
+// and the root is done at hour 3, where the record shows it done.
+func TestTheSimulatorHoldsAStartedParentForAnOpenChildWhereTheDaemonDoes(t *testing.T) {
+	t.Parallel()
+	held := 0
+	for _, at := range startedPhases {
+		t.Run(string(at), func(t *testing.T) {
+			daemon := startedDaemonHolds(at)
+			if daemon {
+				held++
+			}
+			result, err := sim.Run(startedWindow(at), traceRun)
+			if err != nil {
+				t.Fatalf("run the started parent through the simulator under %+v: %v", traceRun, err)
+			}
+			done := result.Issues[startedRoot].Done
+			if !done.Equal(traceAt(5)) && !done.Equal(traceAt(3)) {
+				t.Fatalf("the simulator's run under %s has %s done at %v, neither at %v, where its held start "+
+					"ends, nor at %v, where its unheld one ends: the window no longer runs as it says, so the "+
+					"comparison behind it reads another run", record.MainRule.Name, startedRoot, done, traceAt(5), traceAt(3))
+			}
+			simulated := done.Equal(traceAt(5))
+			if daemon == simulated {
+				return
+			}
+			daemonSays, simulatorSays := "leaves the parent out", "starts the parent's "+string(at)+" while the child is open"
+			if daemon {
+				daemonSays = "names the parent among the started parents an open child holds"
+			}
+			if simulated {
+				simulatorSays = "holds the parent's " + string(at) + " until the child closes"
+			}
+			t.Errorf("with %s standing at %s, the daemon's judgement of the started parents %s and the simulator's "+
+				"run under %s %s: the two must decide alike, so the simulator's phases in which an open child "+
+				"holds a started parent no longer read as the daemon's do", startedRoot, at, daemonSays,
+				record.MainRule.Name, simulatorSays)
+		})
+	}
+	for _, at := range phase.All {
+		if at == phase.AwaitingChildren || slices.Contains(startedPhases, at) {
+			continue
+		}
+		t.Run(string(at), func(t *testing.T) {
+			if startedDaemonHolds(at) {
+				t.Errorf("the daemon names a parent standing at %s among the started parents an open child "+
+					"holds, outside the simulator's fixed phases: the native set has widened", at)
+			}
+		})
+	}
+	// The comparison above proves nothing unless the daemon holds the parent in some of these
+	// phases and not in others (today step is the one it does not): a simulator that never held
+	// it, or always did, would pass it.
+	if held == 0 || held == len(startedPhases) {
+		t.Fatalf("the daemon names the parent among the started parents an open child holds in %d of the %d "+
+			"phases; the comparison needs a phase it holds the parent in and one it does not", held, len(startedPhases))
+	}
+}
+
+// R13 holds the past-review phases in which a slot needs a live binding, which the simulator
+// keeps for itself (sim's pastReviewSlotPhase), to the daemon's present ones
+// (record.PastReviewSlotPhase, read through record.MainRule.KeepsSlotAt): for every phase of
+// record.MainRule.KeepsSlotIn, an issue with no live binding keeps its slot exactly where the
+// simulator's pass under the daemon's own rule leaves an unbound holder its slot. With no wait,
+// stopped tree or ready mark, only the phase and its binding requirement can give the slot back.
+func TestTheSimulatorKeepsAnUnboundSlotWhereTheDaemonDoes(t *testing.T) {
+	t.Parallel()
+	main, err := sim.Pick[sim.AdmissionRule](sim.Rules, sim.Admission, record.MainRule.Name)
+	if err != nil {
+		t.Fatalf("pick the simulator's reading of the daemon's own admission rule: %v", err)
+	}
+	const key = "ACME-1"
+	kept := 0
+	for _, at := range record.MainRule.KeepsSlotIn {
+		t.Run(string(at), func(t *testing.T) {
+			holder := lineIssue(key, key, workflow.PhaseStatus(at), at, "A")
+			if holder.LiveSlotBinding() != nil {
+				t.Fatalf("the comparison needs an issue with no live slot binding; got %+v", holder)
+			}
+			daemon := record.MainRule.KeepsSlotAt(holder, at)
+			if daemon {
+				kept++
+			}
+			decision := main.Pass(sim.Pass{
+				At:      fixedNow,
+				Cap:     1,
+				Holding: []sim.IssueState{{Key: key, Phase: at, Slot: true}},
+			})
+			simulated := !slices.Contains(decision.Release, key)
+			if daemon == simulated {
+				return
+			}
+			daemonSays, simulatorSays := "gives the slot back", "gives the slot back"
+			if daemon {
+				daemonSays = "keeps the slot"
+			}
+			if simulated {
+				simulatorSays = "keeps the slot"
+			}
+			t.Errorf("with an unbound holder standing at %s, the daemon %s and the simulator's pass under %s %s: "+
+				"the two must decide alike, so the simulator's past-review binding phases no longer read as "+
+				"the daemon's do", at, daemonSays, record.MainRule.Name, simulatorSays)
+		})
+	}
+	// The comparison above proves nothing unless the daemon keeps the slot in some of these
+	// phases and not in others: a simulator that never kept it, or always did, would pass it.
+	if kept == 0 || kept == len(record.MainRule.KeepsSlotIn) {
+		t.Fatalf("the daemon keeps an unbound holder's slot in %d of the %d phases; the comparison needs "+
+			"a phase it keeps the slot in and one it does not", kept, len(record.MainRule.KeepsSlotIn))
+	}
+}
+
+// R13 holds the recorded word criteria, which the simulator keeps for itself
+// (sim's gateStepCriteria), to the daemon's gate behavior (record.TreeGate.Open): a closed row
+// registered under that word holds a member's first start where the native gate stays closed.
+// The row's step is saved input, not record.DesignStepCriteria, so changing the daemon's word
+// changes neither side's input. An open row and a closed row of another step also compare.
+func TestTheSimulatorReadsARecordedCriteriaRowAsTheDaemonsGateDoes(t *testing.T) {
+	t.Parallel()
+	const rootKey, memberKey = "LEGION-87", "LEGION-88"
+	open := 0
+	cases := []struct {
+		name string
+		step string
+		open bool
+	}{
+		{"criteria registered closed", "criteria", false},
+		{"criteria registered open", "criteria", true},
+		{"another step registered closed", "notes", false},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			root := traceRoot(rootKey, "A", "", 0, window.IssueTimeline{
+				Entries: []window.Entry{{At: traceAt(0), Tree: rootKey, Generation: 1}},
+			})
+			root.Gates = []window.GateEvent{
+				{At: traceAt(0), Kind: "registered", Artifact: "criteria-word-document", Step: row.step, Version: 1, Open: row.open},
+				{At: traceAt(0), Kind: "registered", Artifact: "criteria-word-spec", Step: "spec", Version: 1, Open: true},
+			}
+			gate := record.TreeGate{Steps: []record.DesignStep{"spec"}, Rows: map[record.DesignStep]record.DesignGate{}}
+			for _, event := range root.Gates {
+				step := record.DesignStep(event.Step)
+				native := record.DesignGate{Issue: rootKey, Step: step, ArtifactID: event.Artifact, LatestVersion: event.Version}
+				if event.Open {
+					native.ApprovedVersion = new(event.Version)
+				}
+				gate.Rows[step] = native
+			}
+			daemon := gate.Open()
+			if daemon {
+				open++
+			}
+			root.Gates = append(root.Gates, window.GateEvent{
+				At: traceAt(3), Kind: "opened", Artifact: "criteria-word-document", Version: 1,
+			})
+			member := &window.Issue{
+				Key: memberKey, Project: testProject,
+				Status:  []window.StatusAt{{At: traceAt(1), Status: "todo"}},
+				Parents: []window.ParentLink{{Parent: rootKey, From: traceAt(0)}},
+				Timeline: window.IssueTimeline{
+					Entries:  []window.Entry{{At: traceAt(1), Tree: rootKey, Generation: 1}},
+					Segments: []window.WorkSegment{traceWork(phase.Planning, 1, 2)},
+					Leaves:   []window.Leave{{At: traceAt(2), Status: "done"}},
+				},
+			}
+			w := window.Window{
+				Format: window.Format, Project: testProject, From: traceAt(0), To: traceAt(8),
+				GateSteps: []string{"spec"},
+				Caps:      []window.CapAt{{At: traceAt(-1), Cap: 2}},
+				Issues:    map[string]*window.Issue{rootKey: root, memberKey: member},
+			}
+			result, err := sim.Run(w, traceRun)
+			if err != nil {
+				t.Fatalf("run the recorded gate rows through the simulator under %+v: %v", traceRun, err)
+			}
+			start := result.Issues[memberKey].FirstStart
+			if !start.Equal(traceAt(1)) && !start.Equal(traceAt(3)) {
+				t.Fatalf("the member starts at %v, neither its arrival %v nor the row's opening %v: "+
+					"the comparison reads another hold", start, traceAt(1), traceAt(3))
+			}
+			simulated := start.Equal(traceAt(1))
+			if daemon != simulated {
+				t.Errorf("with %s, the daemon's gate is open: %t; the simulator starts the member at its arrival: %t; "+
+					"the recorded criteria word no longer reads as the daemon's does", row.name, daemon, simulated)
+			}
+		})
+	}
+	if open == 0 || open == len(cases) {
+		t.Fatalf("the daemon opens %d of the %d gates; the comparison needs one open and one closed", open, len(cases))
+	}
+}
+
+// approvalWordLengths gives the answer comparison its fixed draws: an hour for the architect,
+// planning and the answer, six hours for an unbound person piece, and no rework. Its window
+// holds no pull request, so the queue distributions are empty.
+type approvalWordLengths struct{}
+
+func (approvalWordLengths) Segment(at phase.Phase, _ *rand.Rand) sim.Work {
+	if at == phase.AwaitingPerson {
+		return sim.Work{Length: 6 * time.Hour}
+	}
+	return sim.Work{Length: time.Hour}
+}
+
+func (approvalWordLengths) SendBack(phase.Phase, *rand.Rand) (string, phase.Phase) {
+	return "", ""
+}
+
+func (approvalWordLengths) Stay(string, bool, *rand.Rand) (time.Duration, bool) {
+	return 0, false
+}
+
+func (approvalWordLengths) GroupRun(string, *rand.Rand) (time.Duration, bool) {
+	return 0, false
+}
+
+func (approvalWordLengths) Removal(string, *rand.Rand) string { return "" }
+
+func (approvalWordLengths) ReEnter(string, *rand.Rand) time.Duration { return 0 }
+
+func (approvalWordLengths) Answer(*rand.Rand) time.Duration { return time.Hour }
+
+func (approvalWordLengths) From(sim.Drawn) string {
+	return "the approval-word comparison's fixed draws"
+}
+
+// R13 holds the recorded approval word, which the simulator keeps for itself (sim's
+// askApproval), to the daemon's classification of a document's approval request
+// (record.RootAsk.GateRequestOf): the simulator binds an otherwise unambiguous person piece
+// naming that document to its ask's sampled answer exactly where the daemon names an approval
+// request of the document. Both sides read the same literal saved kind and artifact, not a
+// kind drawn from record.AskApproval, so a renamed native word changes no input.
+//
+// The architect runs from hour 0 to hour 1; the recorded wait begins then, as the ask opens.
+// Its sampled answer is hour 2, and planning takes one hour, ending at hour 3. A piece that
+// binds no answer takes the six-hour person draw instead and ends planning at hour 8. The spec
+// opens at hour 1.5, before either planning start, so it adds no other hold.
+func TestTheSimulatorReadsARecordedApprovalAsTheDaemonDoes(t *testing.T) {
+	t.Parallel()
+	const key, artifact = "LEGION-89", "approval-word-document"
+	approvals := 0
+	cases := []struct {
+		name     string
+		kind     string
+		artifact string
+	}{
+		{"approval of the waited document", "approval", artifact},
+		{"question", "question", ""},
+		{"approval of another document", "approval", "another-document"},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			ask := window.Ask{ID: "approval-word-ask", Kind: row.kind, Artifact: row.artifact,
+				Opened: traceAt(1), Answered: traceAt(10), State: "answered"}
+			daemon := (record.RootAsk{Kind: ask.Kind, Artifact: ask.Artifact}).GateRequestOf(artifact)
+			if daemon {
+				approvals++
+			}
+			root := traceRoot(key, "A", "", 0, window.IssueTimeline{
+				Entries: []window.Entry{{At: traceAt(0), Tree: key, Generation: 1}},
+				Segments: []window.WorkSegment{
+					traceWork(phase.Admitted, 0, 1),
+					traceWork(phase.AwaitingPerson, 1, 2),
+					traceWork(phase.Planning, 2, 3),
+				},
+				Waits:  []window.Wait{{Kind: window.WaitPerson, Start: traceAt(1), End: traceAt(2), Artifact: artifact, Version: 1}},
+				Leaves: []window.Leave{{At: traceAt(3), Status: "done"}},
+			})
+			root.Asks = []window.Ask{ask}
+			root.Gates = []window.GateEvent{{
+				At: traceAt(1).Add(30 * time.Minute), Kind: "registered", Artifact: artifact, Step: "spec", Version: 1, Open: true,
+			}}
+			w := window.Window{
+				Format: window.Format, Project: testProject, From: traceAt(0), To: traceAt(12),
+				GateSteps: []string{"spec"},
+				Caps:      []window.CapAt{{At: traceAt(-1), Cap: 1}},
+				Issues:    map[string]*window.Issue{key: root},
+			}
+			opts := traceRun
+			opts.Lengths = approvalWordLengths{}
+			result, err := sim.Run(w, opts)
+			if err != nil {
+				t.Fatalf("run the recorded ask through the simulator under %+v: %v", opts, err)
+			}
+			done := result.Issues[key].Done
+			if !done.Equal(traceAt(3)) && !done.Equal(traceAt(8)) {
+				t.Fatalf("planning ends at %v, neither %v after the sampled answer nor %v after the person draw: "+
+					"the comparison reads another wait", done, traceAt(3), traceAt(8))
+			}
+			simulated := done.Equal(traceAt(3))
+			if daemon != simulated {
+				t.Errorf("with %s, the daemon names an approval request of the document: %t; the simulator binds "+
+					"the wait to the sampled answer: %t; the recorded approval word no longer reads as the daemon's does",
+					row.name, daemon, simulated)
+			}
+		})
+	}
+	if approvals == 0 || approvals == len(cases) {
+		t.Fatalf("the daemon names %d of the %d asks as approval requests of the document; "+
+			"the comparison needs one it names and one it does not", approvals, len(cases))
+	}
 }

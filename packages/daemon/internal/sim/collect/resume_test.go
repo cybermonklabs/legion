@@ -329,7 +329,7 @@ func TestAResumeOfAFinishedDirectoryReadsAgainWhatGitFailedToGive(t *testing.T) 
 	if _, err := os.Stat(filepath.Join(whole, raw.RawManifestFile)); err != nil {
 		t.Fatalf("the collection wrote no %s, so this test resumes no finished directory: %v", raw.RawManifestFile, err)
 	}
-	copyRawDirectory(t, whole, finished)
+	copyRawDir(t, whole, finished)
 	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
 	content, failed := withGitErrors(t, readRaw(t, finished, gitFile), 10)
 	writeRaw(t, finished, gitFile, content)
@@ -415,6 +415,50 @@ func TestAResumeByAnotherCollectorNamesEachCommitThatWroteTheDirectory(t *testin
 	if !slices.Equal(held.Collectors, wrote) {
 		t.Errorf("%s names the collectors %v, want %v in that order, so a third collector that resumes the directory "+
 			"names all three", collectMarkerFile, held.Collectors, wrote)
+	}
+	for _, commit := range wrote {
+		if !strings.Contains(stderr.String(), commit) {
+			t.Errorf("the resume said\n%s\nwant %s among the commits it names as having written the directory",
+				stderr.String(), commit)
+		}
+	}
+}
+
+// A directory a collector finished before collections marked their directories holds the
+// manifest and no marker of its own. Its manifest names the collectors that wrote it, and a
+// resume by another collector carries those on with its own, as it carries on the collectors a
+// marker names, so the manifest and the marker it writes name each commit that wrote the
+// directory, in order.
+func TestAResumeOfAFinishedDirectoryWithNoMarkerNamesTheCollectorsOfItsManifest(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	removeRaw(t, out, collectMarkerFile)
+
+	newer := strings.Repeat("c", 40)
+	cfg := fixture.cfg
+	cfg.Resume, cfg.Collector = true, newer
+	var stderr bytes.Buffer
+	cfg.Stderr = &stderr
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resume by another collector: %v", err)
+	}
+
+	wrote := []string{fixture.cfg.Collector, newer}
+	var manifest raw.RawManifest
+	decodeRaw(t, readRaw(t, out, raw.RawManifestFile), &manifest)
+	if !slices.Equal(manifest.Collectors, wrote) {
+		t.Errorf("%s names the collectors %v, want %v in that order", raw.RawManifestFile, manifest.Collectors, wrote)
+	}
+	held, marked, err := readMarker(out)
+	if err != nil || !marked {
+		t.Fatalf("read %s: %v", collectMarkerFile, err)
+	}
+	if !slices.Equal(held.Collectors, wrote) {
+		t.Errorf("%s names the collectors %v, want %v in that order", collectMarkerFile, held.Collectors, wrote)
 	}
 	for _, commit := range wrote {
 		if !strings.Contains(stderr.String(), commit) {
@@ -592,23 +636,6 @@ func rawFiles(t *testing.T, dir string) map[string][]byte {
 	return files
 }
 
-// copyRawDirectory copies every file of one raw directory into another, which must not exist: a
-// test that reads a directory as the collection that stopped left it, and the directory an
-// uninterrupted collection leaves, needs the two, and the two collections of one window write
-// one directory, byte for byte.
-func copyRawDirectory(t *testing.T, from, to string) {
-	t.Helper()
-	for name, content := range rawFiles(t, from) {
-		file := filepath.Join(to, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, content, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // sameRawDirectories fails for each file one directory holds that the other does not, and each
 // whose bytes differ.
 func sameRawDirectories(t *testing.T, want, got string) {
@@ -639,9 +666,9 @@ func excerpt(content []byte) string {
 	return string(content)
 }
 
-// cutFile cuts the file after line lines and bytes bytes of the line that follows, as a stop
+// cutFile cuts the file after lines lines and partial bytes of the line that follows, as a stop
 // leaves a file a collector was writing.
-func cutFile(t *testing.T, path string, lines, bytes int) {
+func cutFile(t *testing.T, path string, lines, partial int) {
 	t.Helper()
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -649,16 +676,16 @@ func cutFile(t *testing.T, path string, lines, bytes int) {
 	}
 	at := 0
 	for range lines {
-		end := strings.IndexByte(string(content[at:]), '\n')
+		end := bytes.IndexByte(content[at:], '\n')
 		if end < 0 {
 			t.Fatalf("%s holds fewer than %d lines", path, lines)
 		}
 		at += end + 1
 	}
-	if at+bytes > len(content) {
-		t.Fatalf("%s is shorter than the %d lines and %d bytes the cut asks for", path, lines, bytes)
+	if at+partial > len(content) {
+		t.Fatalf("%s is shorter than the %d lines and %d bytes the cut asks for", path, lines, partial)
 	}
-	if err := os.WriteFile(path, content[:at+bytes], 0o644); err != nil {
+	if err := os.WriteFile(path, content[:at+partial], 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -49,6 +49,158 @@ func TestARuleThatStopsThePhaseStopsIt(t *testing.T) {
 	})
 }
 
+// Release 19.57.3 keeps the slot through a link wait, so the architect's send-back at 11:30
+// starts implementing at once. A rule that counts started link waits, and an opaque caller,
+// still hold that start until the link ends. The ordinary 12:30 due offset stays unchanged.
+func TestALinkWaitHoldsASendBackOnlyUnderARuleThatCountsStartedLinks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		admission string
+		waiter    IssueResult
+		next      IssueResult
+		starts    []string
+	}{
+		{
+			admission: "legion-v19.57.3",
+			waiter:    ran(t, "10:00", []string{"10:00-13:00"}, "13:00"),
+			next:      ran(t, "13:00", []string{"13:00-14:00"}, "14:00"),
+			starts:    []string{"10:00", "11:00", "11:30", "12:30"},
+		},
+		{
+			admission: "legion-v20.42.5",
+			waiter:    ran(t, "10:00", []string{"10:00-11:00", "12:15-12:45"}, "13:15"),
+			next:      ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			starts:    []string{"10:00", "11:00", "12:15", "12:45"},
+		},
+		{
+			admission: "test-cap+cap=1",
+			waiter:    ran(t, "10:00", []string{"10:00-11:00", "12:15-12:45"}, "13:15"),
+			next:      ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			starts:    []string{"10:00", "11:00", "12:15", "12:45"},
+		},
+	} {
+		t.Run(row.admission, func(t *testing.T) {
+			t.Parallel()
+			waiter := fixtureIssue(t, "ACME-1", "10:00",
+				work(t, phase.Implementing, "10:00", "11:00"),
+				work(t, phase.Accepting, "11:00", "11:30"),
+				work(t, phase.Implementing, "11:30", "12:00"),
+				work(t, phase.Accepting, "12:30", "13:00"))
+			waiter.Timeline.Moves = []window.PhaseMove{sentBack(t, "11:30", phase.Accepting, "backward", "send_back")}
+			waiter.BlockedBy = []window.BlockLink{{Blocker: "ACME-9", From: at(t, "11:15"), To: at(t, "12:15")}}
+			next := fixtureIssue(t, "ACME-3", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+			w := fixtureWindow(t, 1, waiter, next, fixtureIssue(t, "ACME-9", "10:00"))
+			opts := Options{Admission: row.admission, Merge: "recorded", Priority: "rank", Seed: 1}
+			r, err := prepare(w, opts)
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			r.loop()
+			got := r.result(opts)
+			requireIssues(t, got, map[string]IssueResult{
+				waiter.Key: row.waiter,
+				next.Key:   row.next,
+				"ACME-9":   ran(t, "", nil, ""),
+			})
+			starts := r.issues[waiter.Key].course.LineWaits
+			if len(starts) != len(row.starts) {
+				t.Fatalf("worker starts = %+v; want starts at %v", starts, row.starts)
+			}
+			for i, want := range row.starts {
+				if !starts[i].At.Equal(at(t, want)) {
+					t.Errorf("start %d = %s; want %s", i, clock(starts[i].At), want)
+				}
+			}
+			// Accepting opens no measured link wait. Implementing at 11:30 does, even
+			// under the rule that keeps the slot and starts the rework immediately.
+			requireWaitHours(t, got.Scorecard, map[string]WaitHours{
+				EndedByLinkRemoved: {Count: 1, Hours: 0.75},
+			})
+		})
+	}
+}
+
+// Starting admitted architect work does not exempt the first worker phase from its links.
+// Before any work starts the same link holds admission itself, under every kind of caller.
+func TestALinkWaitStillHoldsAdmissionAndTheFirstWorkerAfterArchitectWork(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		admission string
+		linkFrom  string
+		waiter    IssueResult
+		next      IssueResult
+		starts    []string
+	}{
+		{
+			name: "v19 before admission", admission: "legion-v19.57.3", linkFrom: "09:00",
+			waiter: ran(t, "12:15", []string{"12:15-14:15"}, "14:15"),
+			next:   ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			starts: []string{"12:15", "13:15"},
+		},
+		{
+			name: "v20 before admission", admission: "legion-v20.42.5", linkFrom: "09:00",
+			waiter: ran(t, "12:15", []string{"12:15-14:15"}, "14:15"),
+			next:   ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			starts: []string{"12:15", "13:15"},
+		},
+		{
+			name: "opaque before admission", admission: "test-cap+cap=1", linkFrom: "09:00",
+			waiter: ran(t, "12:15", []string{"12:15-14:15"}, "14:15"),
+			next:   ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			starts: []string{"12:15", "13:15"},
+		},
+		{
+			name: "v19 after architect", admission: "legion-v19.57.3", linkFrom: "10:30",
+			waiter: ran(t, "10:00", []string{"10:00-13:15"}, "13:15"),
+			next:   ran(t, "13:15", []string{"13:15-14:15"}, "14:15"),
+			starts: []string{"10:00", "12:15"},
+		},
+		{
+			name: "v20 after architect", admission: "legion-v20.42.5", linkFrom: "10:30",
+			waiter: ran(t, "10:00", []string{"10:00-10:30", "12:15-13:15"}, "13:15"),
+			next:   ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+			starts: []string{"10:00", "12:15"},
+		},
+		{
+			name: "opaque after architect", admission: "test-cap+cap=1", linkFrom: "10:30",
+			waiter: ran(t, "10:00", []string{"10:00-13:15"}, "13:15"),
+			next:   ran(t, "13:15", []string{"13:15-14:15"}, "14:15"),
+			starts: []string{"10:00", "12:15"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			waiter := fixtureIssue(t, "ACME-1", "10:00",
+				work(t, phase.Admitted, "10:00", "11:00"), work(t, phase.Planning, "11:00", "12:00"))
+			waiter.Gates = openedGate(t, "09:00")
+			waiter.BlockedBy = []window.BlockLink{{Blocker: "ACME-9", From: at(t, row.linkFrom), To: at(t, "12:15")}}
+			next := fixtureIssue(t, "ACME-3", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+			w := fixtureWindow(t, 1, waiter, next, fixtureIssue(t, "ACME-9", "10:00"))
+			opts := Options{Admission: row.admission, Merge: "recorded", Priority: "rank", Seed: 1}
+			r, err := prepare(w, opts)
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			r.loop()
+			requireIssues(t, r.result(opts), map[string]IssueResult{
+				waiter.Key: row.waiter,
+				next.Key:   row.next,
+				"ACME-9":   ran(t, "", nil, ""),
+			})
+			starts := r.issues[waiter.Key].course.LineWaits
+			if len(starts) != len(row.starts) {
+				t.Fatalf("phase starts = %+v; want starts at %v", starts, row.starts)
+			}
+			for i, want := range row.starts {
+				if !starts[i].At.Equal(at(t, want)) {
+					t.Errorf("start %d = %s; want %s", i, clock(starts[i].At), want)
+				}
+			}
+		})
+	}
+}
+
 // A child's filing is work of its parent, at its offset from the parent's start: a hold that
 // moves the parent's start moves the filing, and the child arrives that much later.
 func TestAChildsFilingMovesWithItsParentsStart(t *testing.T) {
@@ -117,6 +269,100 @@ func TestAReopenedIssueKeepsItsLaterWork(t *testing.T) {
 	requireIssues(t, got, map[string]IssueResult{
 		"ACME-1": ran(t, "10:00", []string{"10:00-11:00", "13:00-14:00"}, "14:00"),
 	})
+}
+
+// A generation may have left before its first observed work. Later housekeeping is no new
+// admission, and active status in the next generation cannot reverse the earlier exit.
+func TestRecordedWorkUsesItsGenerationsPreWorkExit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		change   func(*testing.T, *window.Issue)
+		start    string
+		exit     string
+		terminal disposition
+	}{
+		{name: "todo does not readmit"},
+		{name: "active status reverses the park", start: "08:00", change: func(_ *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+		}},
+		{name: "a daemon leave still wins", change: func(t *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+			in.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+		}},
+		{name: "a daemon linger still wins", change: func(t *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+			in.Timeline.Lingers = []window.Linger{{At: at(t, "07:30")}}
+		}},
+		{name: "a daemon done move still wins", change: func(t *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+			in.Timeline.Moves = []window.PhaseMove{{At: at(t, "07:30"), From: "admitted", To: "done"}}
+		}},
+		{name: "arrival fences a missing entry", change: func(_ *testing.T, in *window.Issue) {
+			in.Timeline.Entries = nil
+		}},
+		{name: "an exit at the entry instant stops no generation", start: "08:00", change: func(t *testing.T, in *window.Issue) {
+			in.Status[2].Status = "in_progress"
+			in.Timeline.Leaves = []window.Leave{{At: at(t, "06:00"), Status: "backlog"}}
+		}},
+		{name: "the next entry fences later active status", start: "09:30", change: func(t *testing.T, in *window.Issue) {
+			in.Timeline.Entries = append(in.Timeline.Entries,
+				window.Entry{At: at(t, "09:00"), Tree: in.Key, Generation: 2, Reopen: true})
+			in.Status = append(in.Status, window.StatusAt{At: at(t, "09:00:04"), Status: "in_progress"})
+			in.Timeline.Segments = append(in.Timeline.Segments,
+				window.WorkSegment{Phase: string(phase.Admitted), Start: at(t, "09:30"), EndedBy: "open"})
+		}},
+		{name: "an authoritative exit after first work stays terminal", start: "08:00", exit: "08:30", terminal: parked,
+			change: func(t *testing.T, in *window.Issue) {
+				in.Timeline.Leaves = []window.Leave{{At: at(t, "08:30"), Status: "backlog"}}
+			}},
+		{name: "work before the park keeps its exit", start: "06:30", exit: "07:00", terminal: parked,
+			change: func(t *testing.T, in *window.Issue) {
+				in.Timeline.Segments = []window.WorkSegment{work(t, phase.Admitted, "06:30", "06:45")}
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			in := fixtureIssue(t, "ACME-1", "06:00",
+				window.WorkSegment{Phase: string(phase.Admitted), Start: at(t, "08:00"), EndedBy: "open"})
+			in.Timeline.Entries = entered(t, in.Key, "06:00")
+			in.Status = append(in.Status,
+				window.StatusAt{At: at(t, "07:00"), Status: "backlog"},
+				window.StatusAt{At: at(t, "07:00:04"), Status: "todo"})
+			if row.change != nil {
+				row.change(t, in)
+			}
+			want := 0
+			if row.start != "" {
+				want = 1
+			}
+			end := at(t, "12:00")
+			iss := newIssueRun(in, end, nil)
+			if len(iss.stages) != want {
+				t.Fatalf("recorded stages = %d; want %d", len(iss.stages), want)
+			}
+			flights := recordedFlight(in, end)
+			if len(flights) != want {
+				t.Fatalf("recorded flights = %d; want %d", len(flights), want)
+			}
+			if want == 0 {
+				return
+			}
+			got := iss.stages[0]
+			if !got.recBase.Equal(at(t, row.start)) || got.entry != &in.Timeline.Entries[len(in.Timeline.Entries)-1] {
+				t.Errorf("stage starts at %s with entry %+v; want %s in the latest generation", got.recBase, got.entry, row.start)
+			}
+			if got.terminal != row.terminal || !got.exit.Equal(moment(t, row.exit)) {
+				t.Errorf("stage exit = %d at %s; want %d at %s", got.terminal, got.exit, row.terminal, row.exit)
+			}
+			if row.exit != "" {
+				end = at(t, row.exit)
+			}
+			if !flights[0].From.Equal(at(t, row.start)) || !flights[0].To.Equal(end) {
+				t.Errorf("recorded flight = %+v; want %s to %s", flights[0], row.start, end)
+			}
+		})
+	}
 }
 
 // A hold on an ancestor holds a start at the hold's own recorded time: the child starts when

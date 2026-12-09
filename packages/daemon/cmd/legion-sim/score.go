@@ -54,7 +54,20 @@ func newScoreCommand(stdout io.Writer) *cobra.Command {
 func printScorecard(stdout io.Writer, card sim.Scorecard) {
 	fmt.Fprintf(stdout, "source: %s\n", card.Source)
 	fmt.Fprintf(stdout, "from: %s\nto: %s\n", sim.Moment(card.From), sim.Moment(card.To))
+	printDemandDiagnostic(stdout, card.Source, card.DemandDiagnostics())
 	for _, measured := range sim.MeasuresOf(card) {
 		fmt.Fprintf(stdout, "%s: %s\n", measured.Name, sim.Number(measured.Value))
+	}
+}
+
+// printDemandDiagnostic labels assumption exposure separately from the measures of R4.
+func printDemandDiagnostic(stdout io.Writer, source string, diagnostic sim.DemandDiagnostic) {
+	fmt.Fprintf(stdout, "R3 %s unknown-binding issue-hours: %s\n", source, sim.Number(diagnostic.UnknownBindingIssueHours))
+	if diagnostic.FirstDay != nil {
+		fmt.Fprintf(stdout, "R3 %s first-day unknown-binding issue-hours: %s\n",
+			source, sim.Number(diagnostic.FirstDay.UnknownBindingIssueHours))
+	}
+	if diagnostic.Warning != "" {
+		fmt.Fprintf(stdout, "R3 warning: %s\n", diagnostic.Warning)
 	}
 }

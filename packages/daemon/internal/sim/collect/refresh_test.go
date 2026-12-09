@@ -191,10 +191,10 @@ func TestARefreshOfTheLogsEndsAPodAtTheTeardownTheCollectionLacked(t *testing.T)
 	}
 }
 
-// A refresh adds and corrects the lines of a pod's start and teardown, and nothing else. The
-// files given to it are refused where their other lines are not the log's (a slot released that
-// the log does not hold, the log's own lines they lack, a read of a merge state answered
-// otherwise, a launch whose incarnation names another pod), naming such lines and the new
+// A refresh adds and corrects the lines of a pod's start, teardown or absence, and nothing
+// else. The files given to it are refused where their other lines are not the log's (a slot
+// released that the log does not hold, the log's own lines they lack, a read of a merge state
+// answered otherwise, a launch whose incarnation names another pod), naming such lines and the new
 // collection that would take them; where a pod line names an issue no other line names, whose
 // events the collection never read; and where a manifest gives a file another sha256. A resume
 // that is no refresh is refused those files, as every resume is refused a change of its
@@ -295,13 +295,13 @@ func TestARefreshOfTheLogsRefusesWhatIsNoPodLineAndLeavesTheDirectory(t *testing
 		},
 		{
 			name:    "a directory with no marker",
-			prepare: func(t *testing.T, dir string) { remove(t, filepath.Join(dir, collectMarkerFile)) },
+			prepare: func(t *testing.T, dir string) { removeRaw(t, dir, collectMarkerFile) },
 			change:  func(*Config) {},
 			says:    []string{"holds no " + collectMarkerFile},
 		},
 		{
 			name:    "a directory with no whole log",
-			prepare: func(t *testing.T, dir string) { remove(t, filepath.Join(dir, raw.RawLogFile)) },
+			prepare: func(t *testing.T, dir string) { removeRaw(t, dir, raw.RawLogFile) },
 			change:  func(*Config) {},
 			says:    []string{"holds no whole " + raw.RawLogFile},
 		},
@@ -318,7 +318,7 @@ func TestARefreshOfTheLogsRefusesWhatIsNoPodLineAndLeavesTheDirectory(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "raw")
-			copyRawDirectory(t, collected, dir)
+			copyRawDir(t, collected, dir)
 			if row.prepare != nil {
 				row.prepare(t, dir)
 			}
@@ -360,14 +360,6 @@ func writeInput(t *testing.T, dir, name, content string) string {
 		t.Fatal(err)
 	}
 	return path
-}
-
-// remove takes one file of a raw directory away, as a directory that lacks it holds it.
-func remove(t *testing.T, path string) {
-	t.Helper()
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // builtPods is the lifetimes of ACME-1's pods in the window built from the raw directory.

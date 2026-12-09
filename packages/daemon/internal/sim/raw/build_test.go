@@ -366,8 +366,8 @@ func TestTheReaderRebuildsResolvedPriorityFromTheAncestorsEvents(t *testing.T) {
 	}
 }
 
-// Each part starts at the first `legion daemon started` boot line at or after the part's configured
-// start time, and a part with no boot line in the window's reach is refused.
+// Each part starts at its boot's process-start marker, before readiness, and a part with no
+// matching completed boot in the window's reach is refused.
 func TestTheReaderTakesEachPartsRuleFromItsBootLine(t *testing.T) {
 	t.Parallel()
 	w, err := Build(rawFixture("boots-and-parts"), BuildOptions{})
@@ -376,14 +376,14 @@ func TestTheReaderTakesEachPartsRuleFromItsBootLine(t *testing.T) {
 	}
 	wantParts := []window.Part{
 		{
-			From:    mustAt(t, "2001-03-05T09:30:10Z"),
-			To:      mustAt(t, "2001-03-05T11:10:15Z"),
+			From:    mustAt(t, "2001-03-05T09:30:00Z"),
+			To:      mustAt(t, "2001-03-05T11:10:00Z"),
 			Release: "legion-v19.57.3",
 			Commit:  "1111111111111111111111111111111111111111",
 			Rule:    "legion-v19.57.3",
 		},
 		{
-			From:    mustAt(t, "2001-03-05T11:10:15Z"),
+			From:    mustAt(t, "2001-03-05T11:10:00Z"),
 			To:      mustAt(t, "2001-03-05T13:00:00Z"),
 			Release: "legion-v20.42.5",
 			Commit:  "2222222222222222222222222222222222222222",

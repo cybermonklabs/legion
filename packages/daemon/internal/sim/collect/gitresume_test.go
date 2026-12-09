@@ -285,7 +285,7 @@ func TestAResumeReadsAgainWhatGitFailedToGive(t *testing.T) {
 			}
 			// The same directory as the collection whose merges git refused left it: the two
 			// collections of one window write one directory, byte for byte.
-			copyRawDirectory(t, whole, failed)
+			copyRawDir(t, whole, failed)
 			again := row.holds(t, failed)
 			if len(again) == 0 {
 				t.Fatal("the directory holds no merge git failed to give, so this test proves nothing")
@@ -336,7 +336,7 @@ func TestAResumeMergesAgainOnlyThePairGitFailedToGive(t *testing.T) {
 		t.Fatalf("the uninterrupted collection: %v", err)
 	}
 	pairsFile := rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl")
-	copyRawDirectory(t, whole, failed)
+	copyRawDir(t, whole, failed)
 	content, again := withPairErrors(t, readRaw(t, failed, pairsFile))
 	writeRaw(t, failed, pairsFile, content)
 	lines := pairVerdicts(t, failed)
@@ -482,7 +482,7 @@ func TestAResumeReadsAgainACommitTheCloneHoldsNow(t *testing.T) {
 				// A resume whose clone still lacks the commit: the fact is the clone's own, and
 				// the block stands as the collection before this one wrote it.
 				stands := filepath.Join(dirs, "stands")
-				copyRawDirectory(t, lacked, stands)
+				copyRawDir(t, lacked, stands)
 				carrier.holds(t, stands)
 				cfg.Out = stands
 				cfg.Resume = true
@@ -501,7 +501,7 @@ func TestAResumeReadsAgainACommitTheCloneHoldsNow(t *testing.T) {
 				// The operator's fetch of that commit, and the resume that reads it.
 				fetch(row.fetched...)
 				again := filepath.Join(dirs, "again")
-				copyRawDirectory(t, lacked, again)
+				copyRawDir(t, lacked, again)
 				carrier.holds(t, again)
 				cfg.Out = again
 				var said strings.Builder
@@ -581,7 +581,7 @@ func TestAResumeReadsAgainABlockNamingAnotherMergeCommitThanThisCollectionsOwn(t
 			// wrote them, and the operator's fetch of the commit this collection reads it from.
 			blocks := withoutTheMergeCommit(t, readRaw(t, lacked, gitFile), 20)
 			again := filepath.Join(dirs, "again")
-			copyRawDirectory(t, lacked, again)
+			copyRawDir(t, lacked, again)
 			carrier.holds(t, again, blocks)
 			fetch("merge-20")
 			cfg.Out = again
@@ -733,7 +733,7 @@ func TestAResumeWritesTheBlocksOfAGitRecordItKeepsAsTheRecordHoldsThem(t *testin
 		t.Fatal("the record holds no merge git failed to give, so the resume reads no block again and this test " +
 			"proves nothing of the blocks after one")
 	}
-	copyRawDirectory(t, whole, failed)
+	copyRawDir(t, whole, failed)
 	writeRecord(t, failed, rawPath(collectGitDir, "acme__repo-1.jsonl"), record)
 	removeRaw(t, failed, raw.RawManifestFile, gitFile, rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl"))
 
@@ -805,7 +805,7 @@ func TestAResumeRefusesAGitFileThatHoldsNoWholeBlockPastAByte(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "raw")
-			copyRawDirectory(t, whole, dir)
+			copyRawDir(t, whole, dir)
 			removeRaw(t, dir, raw.RawManifestFile)
 			writeRaw(t, dir, gitFile, append(slices.Clone(commits), row.tail...))
 			cfg := fixture.cfg

@@ -16,11 +16,16 @@ import (
 
 // StretchEnd is the end of one stretch of an issue's recorded work: the phase the stretch stood
 // in, the moment it opened, the move that ended it, and whether it ended in a conflict.
+// MergedForward says that, inside the stretch, a merger of the issue was asked to merge the base
+// forward onto a conflicting head. That is a conflict of the stretch itself. Conflict holds it,
+// whatever the ending move names. A reading that finds no conflict in the ending move keeps this
+// conflict.
 type StretchEnd struct {
-	Phase    Phase
-	Opened   time.Time
-	Move     window.PhaseMove
-	Conflict bool
+	Phase         Phase
+	Opened        time.Time
+	Move          window.PhaseMove
+	Conflict      bool
+	MergedForward bool
 }
 
 // StretchEnds is the end of each stretch of the issue's recorded work, oldest first: a stretch
@@ -28,7 +33,8 @@ type StretchEnd struct {
 // that ends it (endsStretch); a hold inside it goes on with it, and a phase before testing
 // breaks it. A stretch ended in a conflict where the move that ended it names one, or where a
 // merger of the issue was asked inside it to merge the base forward onto a conflicting head,
-// which the record holds as a conflict of its own.
+// which the record holds as a conflict of its own. StretchEnd.MergedForward also holds that
+// conflict apart from the ending move.
 //
 // The stretch the record's first move leaves opens at the start of the issue's first work
 // segment, the moment its recorded work began; an issue the record holds no work segment of
@@ -56,10 +62,10 @@ func StretchEnds(iss *window.Issue) []StretchEnd {
 			open = time.Time{}
 		}
 		if !open.IsZero() && endsStretch(move) {
+			forward := mergedForward(iss, open, move.At)
 			out = append(out, StretchEnd{
 				Phase: in, Opened: open, Move: move,
-				Conflict: Trigger(move.Trigger) == TriggerConflict || IsConflict(move.Cause) ||
-					mergedForward(iss, open, move.At),
+				Conflict: conflictMove(move) || forward, MergedForward: forward,
 			})
 			open = time.Time{}
 		}
@@ -80,13 +86,19 @@ func IsConflict(cause string) bool {
 	return cause == CauseConflict || cause == CauseRedChecksOrConflict
 }
 
+// conflictMove says whether a conflict made the move: its trigger is the conflict trigger, or
+// its cause is one a conflicting head makes (IsConflict).
+func conflictMove(move window.PhaseMove) bool {
+	return Trigger(move.Trigger) == TriggerConflict || IsConflict(move.Cause)
+}
+
 // endsStretch says whether the move ends the stretch the issue stood in: the merge that closes
 // it, a move the conflict trigger or a conflicting head made, any move back, and a move into a
 // phase outside the stretch's that is not a hold.
 func endsStretch(move window.PhaseMove) bool {
 	from, to := Phase(move.From), Phase(move.To)
 	switch {
-	case to == PhaseDone, Trigger(move.Trigger) == TriggerConflict, IsConflict(move.Cause):
+	case to == PhaseDone, conflictMove(move):
 		return true
 	case movesBack(from, to):
 		return true
@@ -106,8 +118,11 @@ func mergedForward(iss *window.Issue, open, end time.Time) bool {
 // read at the end of each stretch of each issue's recorded work (StretchEnds): the pull request
 // the issue's work stood on there, the head it stood on at that moment and the commit its own base
 // branch stood at (window.Repository.BranchOf). Its answer is conflicting only where the ending
-// move's trigger or cause names a conflict. An earlier forward merge remains a historical
-// conflict for fitting (StretchEnd.Conflict), not the outcome of a successful endpoint.
+// move's trigger or cause names a conflict. A release that told red checks and a conflicting head
+// no better apart wrote one cause for both. For that cause, the answer is a guess from the cause.
+// The simulator checks that guess against git's verdict of the read's own head at the base that
+// the read names. An earlier forward merge remains a historical conflict for fitting
+// (StretchEnd.MergedForward), not the outcome of a successful endpoint.
 // Each read is marked Built so a run counts it apart from the daemon's own reads (R2).
 //
 // A window whose log holds one read holds the daemon's reads of every state it read, and the
@@ -126,7 +141,7 @@ func buildStretchReads(w *window.Window) {
 				continue
 			}
 			answer := window.MergeableMergeable
-			if Trigger(end.Move.Trigger) == TriggerConflict || IsConflict(end.Move.Cause) {
+			if conflictMove(end.Move) {
 				answer = window.MergeableConflicting
 			}
 			base := repo.BranchOf(pull)

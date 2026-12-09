@@ -13,13 +13,18 @@ import (
 //
 // The daemon writes the binding at the approving review that ends reviewing (workflow's
 // oweSlot), and owes the slot again at the release of a parent held before its retro (workflow's
-// StartHeldRetro). It ends the binding at the move out of merging (closeMerged, enterVerifying),
-// at a leave (linger.go), at a pull request of another number for the issue (putPullRequest), at
-// a plan version that changes or removes the bound task or a stop of that task (plan_given.go,
-// plan_stop.go), and at a new generation (record's clearGeneration). A push and a dismissed
-// review end nothing. The run reads each of those a recorded window shows: the review a segment
-// ends in approval, the merging a segment ends in the merge, the issue's leave, the opening of
-// each of its pull requests, and the entry of a new generation, which only a leave comes before.
+// StartHeldRetro). It ends the binding where it takes the merge (closeMerged, enterVerifying):
+// at the merge where the issue stands in merging, and at the move into merging where the merge
+// came before it (startMove). It ends it too at a leave (linger.go), at a pull request of another
+// number for the issue (putPullRequest), at a plan version that changes or removes the bound task
+// or a stop of that task (plan_given.go, plan_stop.go), and at a new generation (record's
+// clearGeneration). A push and a dismissed review end nothing. The run reads each of those a
+// recorded window shows: the review a segment ends in approval, the merge of the issue's pull
+// request in the run's queue where the issue stands in merging, and the start of its merging
+// where that merge came earlier (run.endBindingAtMerge), the merging a segment ends in the merge
+// where no stay of its stage is still in its queue or still to enter it, the issue's leave, the
+// opening of each of its pull requests, and the entry of a new generation, which only a leave
+// comes before.
 // A window records no plan version and no stop of a task, so the run ends no binding for either
 // (assumption 33).
 
@@ -27,12 +32,18 @@ import (
 func (r *run) binds() bool { return r.shaped && r.rule.bindsPastReview }
 
 // bindAt writes or ends the binding of the issue's slot at the end of the piece ended: an
-// approval of the head writes it and owes the slot to the next pass, and the merge ends it.
+// approval of the head writes it and owes the slot to the next pass, and a merging that ends in
+// the merge ends it where no stay of the stage is still in its queue or still to enter it. Where
+// one still is, the merge of that stay ends it (run.endBindingAtMerge), or the issue's leave: the
+// daemon moves the issue out of merging only at the merge, and under a rule that runs the retro
+// beside the merge, the merging ends before the merge its pull request waits for in the queue.
 func (r *run) bindAt(iss *issueRun, ended piece) {
 	switch {
 	case !r.binds():
 	case ended.merged:
-		r.unbind(iss)
+		if iss.inQueue == 0 && !iss.current().entering() {
+			r.unbind(iss)
+		}
 	case ended.approved:
 		if !iss.bound {
 			r.bound = append(r.bound, iss)
@@ -41,9 +52,41 @@ func (r *run) bindAt(iss *issueRun, ended piece) {
 	}
 }
 
-// unbind ends the binding of the issue's slot, with what it owed.
+// unbind ends the binding of the issue's slot, with what it owed and an earlier merge whose take
+// it waited for.
 func (r *run) unbind(iss *issueRun) {
-	iss.bound, iss.owed, iss.retroHeld = false, false, false
+	iss.bound, iss.owed, iss.retroHeld, iss.mergedEarly = false, false, false, false
+}
+
+// endBindingAtMerge reads the merge of a pull request of the issue in the run's queue
+// (run.release): it ends the binding of the issue's slot where the issue stands in merging
+// (standsInMerging), the retro that runs beside the merge included, as the daemon takes a merge
+// only there (workflow's merged, awaitsMerge, closeMerged). A merge that comes before the issue
+// reaches merging ends none: the daemon records it, tells the architect and keeps the binding,
+// and its move into merging takes that merge (startMove, closeMerged), so the binding ends where
+// the issue starts its merging (endBindingAtMerging).
+func (r *run) endBindingAtMerge(iss *issueRun) {
+	switch {
+	case !r.binds() || !iss.inStage(r.now):
+	case iss.standsInMerging():
+		if iss.bound {
+			r.unbind(iss)
+			r.touch(iss)
+		} else {
+			iss.mergedEarly = false
+		}
+	default:
+		iss.mergedEarly = true
+	}
+}
+
+// endBindingAtMerging ends, as the issue starts a piece of the phase in, the binding of an issue
+// whose pull request merged before it reached merging (endBindingAtMerge), where that piece is
+// its move into merging.
+func (r *run) endBindingAtMerging(iss *issueRun, in phase.Phase) {
+	if iss.mergedEarly && in == phase.Merging {
+		r.unbind(iss)
+	}
 }
 
 // accountBindings accounts, before the rule decides, for each binding that owes its issue a
@@ -99,7 +142,7 @@ func (r *run) retroHold(iss *issueRun) (time.Time, bool) {
 	if stage == nil || iss.piece >= len(stage.pieces) {
 		return time.Time{}, false
 	}
-	if !pastLastStep(stage.pieces[iss.piece].phase) || pastLastStep(stage.pieces[iss.piece-1].phase) {
+	if !acceptedPhase(stage.pieces[iss.piece].phase) || acceptedPhase(stage.pieces[iss.piece-1].phase) {
 		return time.Time{}, false
 	}
 	if _, open := r.openChildSince(iss, iss.ended); !open {
@@ -108,27 +151,24 @@ func (r *run) retroHold(iss *issueRun) (time.Time, bool) {
 	return iss.ended, true
 }
 
-// pastLastStep says whether at is the merge or the retro that follow the last step of a task.
-func pastLastStep(at phase.Phase) bool { return at == phase.Merging || at == phase.Retro }
-
 // readOpenings reads the opening of each pull request of an issue the run runs work of as a fact
-// of that issue's work, under a rule that binds a slot past the review: a pull request opened
+// of that issue's work, which a rule that moves the work moves with it: it tells the pull requests
+// a conflict loop's own work opened on the moments the loop's stays and its bounds stand at
+// (dropLoopFacts), and under a rule that binds a slot past the review, a pull request opened
 // after the approval is one of another number than the one the approval bound, which ends the
-// binding (workflow's putPullRequest), and a rule that moves the work moves the opening with
-// it. One opened before the window's start is the record's past (bindEntered), and one opened
-// before the stage's work began belongs to no work of the run.
+// binding (workflow's putPullRequest). One opened before the window's start is the record's past
+// (bindEntered), and one opened before the stage's work began belongs to no work of the run.
 func (r *run) readOpenings() {
-	if !r.binds() {
-		return
-	}
 	for _, name := range r.repos {
-		for _, pull := range r.w.Repositories[name].PullRequests {
+		pulls := r.w.Repositories[name].PullRequests
+		for at := range pulls {
+			pull := &pulls[at]
 			iss := r.issues[pull.Issue]
 			if pull.OtherProject || iss == nil || len(iss.stages) == 0 || pull.Created.Before(r.w.From) {
 				continue
 			}
 			if stage := markStage(iss, pull.Created); !pull.Created.Before(stage.recBase) {
-				stage.marks = append(stage.marks, mark{rec: pull.Created, pull: true})
+				stage.marks = append(stage.marks, mark{rec: pull.Created, pull: pull})
 			}
 		}
 	}

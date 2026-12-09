@@ -763,6 +763,96 @@ func TestASignalOverItsLimitHoldsAStartBelowP0(t *testing.T) {
 	})
 }
 
+// idleFixture's gap holders ended planning at 11:00 and next work at 13:00. Without a kept
+// link they are idle for more than DefaultIdleAfter at ACME-4's 12:30 arrival: 2/3 >= 0.5
+// holds its start until their next work. An unfinished link instead makes both holders issue,
+// so the idle share is zero and ACME-4 starts at 12:30 without moving their recorded due times.
+func TestAKeptLinkWaitDoesNotCountAsIdleForSignalAdmission(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		linkEnd      string
+		blockerState string
+		start        string
+		done         string
+	}{
+		{
+			name: "the link stands", start: "12:30", done: "13:30",
+		},
+		{
+			name: "the link ends", linkEnd: "12:15", start: "13:00", done: "14:00",
+		},
+		{
+			name: "the unworked blocker closes", blockerState: "done", start: "13:00", done: "14:00",
+		},
+		{
+			name: "the blocker finishes its simulated work", blockerState: "worked", start: "13:00", done: "14:00",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := idleFixture(t)
+			blocker := fixtureIssue(t, "ACME-9", "09:00")
+			blockerResult := ran(t, "", nil, "")
+			switch row.blockerState {
+			case "done":
+				blocker.Status = append(blocker.Status, window.StatusAt{At: at(t, "12:15"), Status: "done"})
+			case "worked":
+				blocker = fixtureIssue(t, "ACME-9", "09:00", work(t, phase.Planning, "09:00", "12:15"))
+				blockerResult = ran(t, "09:00", []string{"09:00-12:15"}, "12:15")
+			}
+			w.Issues[blocker.Key] = blocker
+			for _, key := range []string{"ACME-1", "ACME-2"} {
+				w.Issues[key].BlockedBy = []window.BlockLink{{
+					Blocker: blocker.Key, From: at(t, "10:30"), To: moment(t, row.linkEnd),
+				}}
+			}
+			got := runFixture(t, w, Options{
+				Admission: "legion-v19.57.3+cap=4+signals=ceiling+limit.idle=0.5",
+				Merge:     "recorded", Priority: "rank", Seed: 1,
+			})
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-16:00"}, "16:00"),
+				"ACME-2": ran(t, "10:00", []string{"10:00-16:00"}, "16:00"),
+				"ACME-3": ran(t, "10:00", []string{"10:00-16:00"}, "16:00"),
+				"ACME-4": ran(t, row.start, []string{row.start + "-" + row.done}, row.done),
+				"ACME-9": blockerResult,
+			})
+		})
+	}
+}
+
+// acceptedParentWindow's ACME-3 holds its slot with no work from 09:30, when its architect's work
+// ends and its parent reaches retro, and that accepted parent holds its planning until 12:15.
+// The daemon reads such a holder idle, so when ACME-4 reaches the line at 11:00 ACME-3 has been
+// idle for DefaultIdleAfter and more: the idle share of the one holder is 1, and the limit of a
+// half holds ACME-4's start. The parent's move to done at 12:15 is both its recorded exit and an
+// edge of its recorded phases, each a pass of its own: the first starts ACME-3's planning, read
+// while ACME-3 is still idle, and the second, with ACME-3 working, starts ACME-4. A holder read
+// stopped there would leave the share at zero and start ACME-4 at its arrival.
+func TestAHolderWaitingOnAnAcceptedAncestorCountsAsIdleForSignalAdmission(t *testing.T) {
+	t.Parallel()
+	for _, admission := range []string{"legion-v19.57.3", "main"} {
+		t.Run(admission, func(t *testing.T) {
+			t.Parallel()
+			w := acceptedParentWindow(t)
+			arriving := fixtureIssue(t, "ACME-4", "11:00", work(t, phase.Planning, "11:00", "12:00"))
+			w.Issues[arriving.Key] = arriving
+			w.Signals = window.SignalSeries{Recorded: recordedSpans(t, signals.Idle)}
+			got := runFixture(t, w, Options{
+				Admission: admission + "+cap=3+signals=ceiling+limit.idle=0.5",
+				Merge:     "recorded", Priority: "rank", Seed: 1,
+			})
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "", nil, ""),
+				"ACME-2": ran(t, "", nil, ""),
+				"ACME-3": ran(t, "09:00", []string{"09:00-13:15"}, "13:15"),
+				"ACME-4": ran(t, "12:15", []string{"12:15-13:15"}, "13:15"),
+			})
+		})
+	}
+}
+
 // A signal the window records nowhere gives no reading, and a reading the window does not hold
 // holds no start, whatever limit the rule's name sets on it. The run names each such signal, so a
 // reader of a window collected where a deployment kept no record of one knows which limits

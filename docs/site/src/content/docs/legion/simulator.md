@@ -54,11 +54,21 @@ mkdir -p "$TMPDIR/window" && cd "$TMPDIR/window"
 
 The collection reads the daemon's lines from local files, one JSON object a line or one JSON array a file, gzipped or not.
 Export one file for each hour of the window's reach, and write one manifest of sha256 digests a day, which the collection checks each file against.
-Include the earlier gate history of trees that already exist when the reach begins.
+Include the earlier gate history and slot grants and releases of issues that already exist when the reach begins.
 For each tree's current generation, the collection keeps the last registration of each design step and its later gate changes.
+A root's generation starts at a `todo` that is its first status and at each `todo` written over a status out of the workflow (`triage`, `backlog`, `icebox` or `done`); a `todo` written over a status in the workflow, the retry of a held root among them, starts none.
 It writes those original lines with their source digests in `carried/gates.jsonl`, apart from `log.jsonl`.
-`collect.json` names that carried file, and `raw.json` checks its digest.
-No other work before the reach enters the window.
+For each issue, it also keeps the latest pre-reach slot grant with no later pre-reach release, in recorded time order.
+Canonical slot lines and the grants and releases of each admission pass count; candidates passed over do not.
+It writes the selected issue keys with each original grant payload and its complete gathered-source digest in `carried/slots.jsonl`, storing a shared pass payload once.
+The carried records are JSONL objects with `sourceSha256` and `line`; a slot record also has an `issues` list selecting the surviving grants.
+`line` is the original JSON object, or a JSON string of its exact bytes when a multiline payload needs quoting to keep the record on one line.
+`collect.json` names both carried files when present, and `raw.json` checks their digests.
+The reader seeds a carried slot at `From - Before`, with `Before=true`, after ordinary inputs have identified its issue.
+A grant of an admission pass keeps the kind the pass gave it.
+A canonical `slot taken` line carries no kind: its kind comes from an earlier line that the carry does not keep.
+A grant whose issue is absent becomes an unreadable input with its identity, not an invented issue.
+No other work before the reach enters the window, and neither carry changes caps, parts, boots, down spans or kept-message types.
 
 
 The daemon's own lines:
@@ -97,7 +107,8 @@ dispatch proxy --socket "$(mktemp -d)/sock" -- "$TMPDIR/legion-sim" collect …
 
 The proxy runs the command with `DISPATCH_PROXY_SOCKET` set to its socket, which `--dispatch-proxy-socket` defaults to.
 The collection then sends each read to that socket with no token, and the proxy sends it to the Dispatch its session resolves, so `--dispatch-url` is not read.
-The collection refuses a token file beside the socket.
+The proxy starts the command with its own environment, so a `DISPATCH_TOKEN_FILE` the pod holds reaches the collection too; the socket wins, and the collection neither needs nor reads that file.
+A socket that does not answer fails the collection once its retries, about a minute of them, are spent, and the collection never falls back to `--dispatch-url` or the token file.
 Put `dispatch proxy --socket "$(mktemp -d)/sock" --` in front of each command below that reads Dispatch, `collect git-wants` in step 3 and the collection in step 6, ahead of the scripts of this step.
 
 The collection reads GitHub with one token for each owner whose repositories the window touches.
@@ -156,7 +167,7 @@ It prints one line for each repository, commit and merge the clones given do not
   The commits of a pull request are its heads, and the commit GitHub records it merged as where the window holds no commit of its base branch: the first parent of that commit is the tip its heads are read against.
 
 - `merge <owner>/<repo> <a> <b>`: a merge the collection's git phase will make in a clone made without file contents, whose blobs the fetch below brings in.
-  Such a clone takes `--raw`, below: which merges those are rests on the window's own reading of the work the record holds, and the tool refuses the clone without it.
+  Such a clone takes `--raw`, below: which merges those are rests on the window's own reading of the work the record holds, and without it the tool refuses the clone and names nothing of any repository.
   `--merges-left` names them for every clone given, one holding its file contents and one made without them alike, and counts them on standard error by repository, the merges of a head with a base commit of its chain apart from those of a pair of heads: the merges the git phase of the `--raw` directory still has to make, which are the merges a `--resume` of it runs.
   With `--merges <N>` beside it, it names only the merges a collection of that directory under that cap makes, so a cap is counted before it is chosen (step 6).
 
@@ -187,19 +198,42 @@ The fetch only reads from GitHub, as the clone does: it brings those commits int
 A commit no fetch brings in stays an input the window lacks, which the collection counts and names.
 It is no failure of the collection.
 
-A repository too large to clone whole is cloned without its file contents, with the same three commands and the filter on each:
+A repository too large to clone whole is cloned without its file contents, with the filter on the clone and on the fetch of its pull requests' heads:
 
 ```sh
 git clone --bare --filter=blob:none "https://github.com/<owner>/<repo>.git" "git/<owner>__<repo>.git"
 git -C "git/<owner>__<repo>.git" fetch --filter=blob:none origin '+refs/pull/*/head:refs/pull/*/head'
+```
+
+Such a clone holds every commit and tree of the refs it fetched and no file contents, and it fetches a blob from GitHub as a command reads one.
+Leave it out of the `git-wants` above: without `--raw` the tool refuses a clone made without file contents, and then names nothing of any repository.
+With no `--git-dir` for it, the tool names the repository as `clone`, with each of its commits, every time it runs, so leave those lines out of the loop above, as `grep -v '^<owner>/<repo> ' wants.txt | awk …` does, and run the tool again until it names nothing else.
+Give the clone to the collection of step 6 with the others.
+The collection reaches no remote, so each commit the clone lacks is an input the window lacks, as it is of any clone, and so is each of its merges that reads a blob the clone lacks, of the reason `git-error`, naming the object git could not read.
+The commits and blobs such a clone lacks are fetched from what `git-wants --raw` names once that collection has written its raw directory, below.
+
+The merges the tool names rest on the window's own reading of the work the record holds, so it names them for a window whose reads of Dispatch and GitHub are done, with `--raw <the raw directory>` of that collection, which it reads and never writes:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read what a recorded window needs of git' collect git-wants \
+  --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
+  --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
+  --census-repository '<owner>/<repo>' \
+  --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' --raw raw/w1 > wants.txt
+```
+
+It then sends no request for a file that directory holds whole, and the merges it names are the ones the collection that carries that directory on will make: a repository whose git file that collection takes as it stands is a repository it names no merge of.
+It is held to that collection's own configuration, as a resume is, so give it the flags of that collection with the new clone added: a `--git-dir` the directory was collected with and this run is given none of refuses it, and so does a window of another span.
+It may be run while that collection still runs: it reads that directory and leaves every file of it, the ones a collection is part way through writing included.
+
+Of a clone made without file contents, fetch the commits it names first, with the loop above and the filter on that repository's fetch:
+
+```sh
 git -C "git/<owner>__<repo>.git" fetch --quiet --filter=blob:none origin $refspecs
 ```
 
-The third line is the fetch of the commits the tool names, in the loop above, with the filter added to it.
-Such a clone holds every commit and tree of the refs it fetched and no file contents, and it fetches a blob from GitHub as a command reads one.
-The collection reaches no remote, so each of its merges that reads a blob the clone lacks is an input the window lacks of the reason `git-error`, naming the object git could not read.
-The tool names those merges only once the clone holds the commits they are made of, so fetch the commits first and run it again.
-Fetch the blobs of the merges it then names before the collection reads them: run each merge in the clone with git's fetch on demand allowed, so that git fetches the blobs that merge reads and nothing else.
+It names the merges of such a clone only once the clone holds the commits they are made of, so run it again after that fetch.
+Fetch the blobs of the merges it then names before a `--resume` of that collection reads them: run each merge in the clone with git's fetch on demand allowed, so that git fetches the blobs that merge reads and nothing else.
 Each merge writes its own trees and blobs into an object directory of its own, whose packs — what the fetch brought in — go into the clone, and the rest is thrown away:
 
 ```sh
@@ -218,21 +252,7 @@ done
 `git merge-tree` ends with status 1 for a merge that conflicts, which is a verdict and no failure of the fetch.
 Every one of these steps only reads from GitHub: a clone, a fetch of refs, a fetch of the commits the tool names and a fetch of blobs, and no write of any kind.
 The tool names the merges the collection will make, which the fetch does not change: it names the same merges after the fetch, and the loop run again over them reads the clone alone and brings nothing in.
-
-The merges the tool names rest on the window's own reading of the work the record holds, so it names them for a window whose reads of Dispatch and GitHub are done, with `--raw <the raw directory>` of that collection, which it reads and never writes:
-
-```sh
-sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read what a recorded window needs of git' collect git-wants \
-  --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
-  --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
-  --census-repository '<owner>/<repo>' \
-  --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' --raw raw/w1 > wants.txt
-```
-
-It then sends no request for a file that directory holds whole, and the merges it names are the ones the collection that carries that directory on will make: a repository whose git file that collection takes as it stands is a repository it names no merge of.
-It is held to that collection's own configuration, as a resume is, so give it the flags of that collection with the new clone added: a `--git-dir` the directory was collected with and this run is given none of refuses it, and so does a window of another span.
-It may be run while that collection still runs: it reads that directory and leaves every file of it, the ones a collection is part way through writing included.
-So a repository cloned without file contents is collected in two passes: the first writes the raw directory and leaves each of its merges an input the window lacks of the reason `git-error`, and a `--resume` after the fetch reads every one of them again.
+So a repository cloned without file contents is collected in two passes: the first writes the raw directory and leaves each commit the clone lacks and each merge that reads a blob it lacks an input the window lacks, and a `--resume` after these fetches reads every one of them again.
 
 The collections of several windows may read one clone at the same time, and a collection writes nothing of its own into it that outlasts it: each merge makes a directory of its own under `sim-merge-objects` in the clone's git directory, writes its merged trees and blobs there, and removes that directory as it ends, with `sim-merge-objects` itself when no merge beside it holds one.
 
@@ -258,15 +278,25 @@ To measure that classifier, read the reasons once, outside the collection, and g
 
 ```sh
 query='query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:50,after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number repository{nameWithOwner} timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],first:100){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}}}}}'
-gh api graphql --paginate -f query="$query" -F q='repo:<owner>/<repo> is:pr updated:2026-11-21..2026-11-21' \
-  | jq -c '.data.search.nodes[] | select(.number != null) | .number as $n | .repository.nameWithOwner as $r
-      | .timelineItems.nodes[] | {repo: $r, pr: $n, at: .createdAt, reason: (.reason | ascii_downcase)}' \
-  >> reasons.jsonl
+day=2026-11-21
+while :; do
+  gh api graphql --paginate -f query="$query" -F q="repo:<owner>/<repo> is:pr updated:$day..$day" \
+    | jq -c '.data.search.nodes[] | select(.number != null) | .number as $n | .repository.nameWithOwner as $r
+        | .timelineItems.nodes[] | {repo: $r, pr: $n, at: .createdAt, reason: (.reason | ascii_downcase)}' \
+    >> reasons.jsonl
+  [ "$day" = "$(date -u +%F)" ] && break
+  day=$(date -u -d "$day + 1 day" +%F)
+done
 jq -s '.' reasons.jsonl > reasons.json
 ```
 
 GitHub's search answers at most 1,000 results for one query, so read one day at a time; `--paginate` follows `endCursor` through the pages of each day.
-Query by `updated:` and not by `created:`: a pull request opened before the days you query and removed from a queue inside them is one the window holds, and `created:` would leave its reason out.
+Read every day from the window's first day through the day of the read, by `updated:`: it matches a pull request on the day of its last update alone, which for one removed from a queue inside the window is the day of that removal or a later one, up to the read itself.
+So each such pull request falls on one of the days read, and `created:` would leave out one opened before the window.
+The days are read in order.
+After each day, the loop reads the UTC date again, and it stops only when the day it read is that date.
+So when midnight UTC passes during the read, the loop reads the new day too.
+A pull request that an update moves while the loop runs is read on its earlier day, before that update, or on its new day, which comes later in the loop.
 The reasons reach a run as each removal's cause.
 `build` takes GitHub's reason wherever the file gives one and the reader's classifier everywhere else, and each removal of the window names which of the two it took.
 It keeps the comparison of the two apart, as the window's validation, so that a reader can measure the classifier against GitHub's own reasons.
@@ -297,6 +327,10 @@ What each flag of the window means:
 - `--before` and `--after` are how far the inputs reach before it and past it: `--before` gives the state the window opens in, and `--after` the run-out in which its last work ends.
 
 - `--part` names each stretch the window ran under one release of the daemon, as `<start>,<release>,<commit>,<rule>`: the rule is the admission rule that release ran, which a forecast of the window runs under.
+  The reader matches the configured start to the first completed boot at or after it within the reach, but starts the part at that boot's process-start marker, before admission reconciliation.
+  This is the trace's `Boot.At`: the first deployment leak-check, stale-plugin-install or store-opening line (`ProcessStart`), or the first `legion workflow boot stage` at `prompts` when those lines are absent.
+  A boot with no process-start marker keeps its `legion daemon started` readiness boundary.
+  That boundary ends the preceding part, so boot-time slot releases belong to the release that wrote them.
 
 - `--tick-interval` is the deployment's controller wake interval, `--gate-step` a step of its design gate, and `--default-assignee` the project's default assignee where the record names none.
 
@@ -389,8 +423,8 @@ So a collection given `--census-repository` costs more as each repository's hist
 
 The walk reads each base branch the window's pull requests and merge groups stand on.
 The collection lists the branch's commits from the tip it has now back to a day before the inputs' reach, walks that listing from first parent to first parent, and reads the pull request GitHub records the merge of each commit as: the pull request the commit's squash suffix names, else the pull requests GitHub lists of the commit.
-The walk ends a day past the end of the window's inputs, `--to` plus `--after`: a commit the branch took after that is read in no way at all, since GitHub cannot record its merge inside the window, and the merges the collection writes end at the inputs' end.
-That bound keeps the walk's reads of single commits the same whether the window is collected the day after it or a month later; the listing of the branch's commits still runs from the tip the branch has on the day of the collection.
+The walk ends a day past the end of the window's inputs, `--to` plus `--after`: the collection reads the pull request of no commit the branch took after that, since GitHub cannot record its merge inside the window, and the merges the collection writes end at the inputs' end.
+That bound limits the reads of each commit alone: the listing still runs to the branch's current tip, and the collection drops the commits past the bound only once it has read every page of it, so the listing grows with the time since the window, and a window collected a month after its end lists a month more of each branch than one collected the day after.
 
 #### Resume a collection that stopped
 
@@ -406,18 +440,26 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for th
 The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, each repository's git readings and pair verdicts, and each file under `capacity/`.
 An earlier collector wrote each head's check runs as GitHub's default lists them, the newest of each name, to `capacity/<owner>__<repo>/checks/<head>.jsonl`; a resume keeps such a file as it is, reads the head again with `filter=all` into `checks-all/<head>.jsonl`, and the capacity input reads only the latter.
 It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed, and it walks no branch at all of a repository whose `merges/<owner>__<repo>.jsonl` it holds whole.
-It reads the rest as it would have: the issues' own detail, the project's event log and the merge queue's settings, so the window it writes is the one an uninterrupted collection writes, given the same answers.
+It takes the first issue listing and project-log discovery keys from `collect-issues.jsonl`, with each issue's first-read `parent` and `blocked_by` links, including links changed after the events' cutoff.
+The collector writes that metadata before the dependent events file becomes reusable, and keeps it after the collection finishes; it is no input of the simulated window.
+A resume sends neither a detail request nor an events request for an issue whose events file it reuses.
+An issue with no reusable events file still gets a full detail and events read, and a 404 still records a missing issue.
+The merge queue's settings are read again.
+A resume that takes `log.jsonl` and finds either carried file missing, as a run that stopped before writing it leaves, reads the gathered lines again, held to their manifests, for the missing pre-reach carry alone.
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
 
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
 `collect.json` and `raw.json` are written the same way, and each rename replaces the record the directory held.
 A run that fails as it writes one of them leaves the earlier record whole and tries to remove its part.
-A run that is stopped there leaves the earlier record whole beside its part.
-The next resume removes top-level `collect.json.*.part` and `raw.json.*.part` files a run left.
-At successful completion, `dropRecords` removes `collect-git/`, including any parts there.
+A run that is stopped there leaves the earlier record whole beside its part, and the next resume removes that part.
+A part under `collect-git/`, of a cut git record, stays until the collection finishes and removes that directory.
 The collection syncs no file to disk, so this holds when its process stops, not when the machine loses power.
 A copy of the directory made while a collection still writes it is not a whole collection: stop the collection before you copy the directory.
 A directory an older collector left has no `collect.json`, and a resume of it takes a file as whole when every line of it parses as the JSON its kind holds and it was written more than a minute before the directory's newest file; the files of that last minute are read again, since a stop can cut a file at a line boundary, where every line parses and the file is short all the same.
+An unfinished older directory with reusable issue events but neither saved discovery metadata nor a valid completion manifest is refused before any Dispatch request or change to its existing files.
+Its cutoff events cannot recover the first detail read's later parent and blocker links.
+Keep the saved directory; a cold collection in a separate new directory can record that missing state without overwriting it.
+This limit does not prevent reading issues whose events still need collecting, or restoring a finished older directory.
 
 A repository's git phase is the longest stretch of a collection of a busy one: one `git merge-tree` for each head a run reads the merge state at against each base commit it meets, and one for each pair of pull requests whose stretches and paths meet, hours of them for a repository of a few hundred pull requests.
 A head is one a run reads where a read of a merge state in the window's log names it, and, for a window whose log holds no such read at all, where the head stood at the end of a stretch of an issue's recorded work in which its pull request could conflict with its base, which the reader of the raw directory builds that window's reads at; those heads are merged with every base commit of their chains that touches them, up to the tip of the base branch.
@@ -472,6 +514,14 @@ The list names only the commits that ran a collection of the directory, not the 
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
 A resume with `--refresh-logs` may be given other files of the gathered lines and other manifests of them, as "Add the pod lines the gathered lines lacked" below says.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
+For Dispatch, a finished directory's `raw.json.Files` inventory proves the completed events-file set, which the resume reuses and verifies against its recorded digests.
+With first-read metadata, a plain resume retries missing issues and issues with zero kept events.
+It follows one hop of related links from those reads and walks parent chains from the saved discovery seeds, within the same 32-level bound.
+An ancestor that now answers successfully is no longer listed as missing.
+A refresh, or a finished legacy directory without first-read metadata, restores the recorded Dispatch set offline and preserves `missingAncestors`.
+Older collectors did not record other missing issues or successful issues with zero kept events.
+For those directories, standard output reports both the issue total and the missing-issue total as unavailable, with known missing ancestors labelled separately.
+The collector does not invent historical counts or lost edges.
 Such a resume carries the inputs that collection could not read into the manifest it writes, since the answers of its walk, which name some of them, went with the collection as it finished.
 An input it reads again, as it reads the merge queue's settings each time, is listed as that read leaves it: no more where the read is answered, and with this read's own reason where it fails again.
 
@@ -502,7 +552,7 @@ It prints the same heads, verdicts, conflicts and pairs as well: a verdict taken
 A pod's lifetime ends at its teardown, at UID-specific proof that it is absent or replaced, or at the issue's leave.
 A launch in another pod also ends the old lifetime.
 Without those lines, the reader can charge a dead pod until a later launch or the window's end.
-Gather the missing pod lines and earlier gate history, then resume with `--refresh-logs` beside `--resume`:
+Gather the missing pod lines, earlier gate history and earlier slot grants and releases, then resume with `--refresh-logs` beside `--resume`:
 
 ```sh
 sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded window' collect \
@@ -513,22 +563,29 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded
 
 It reads the gathered daemon and launcher files again and checks them against the manifests given now.
 Within the reach, it adds and corrects pod starts, outbox teardowns, runtime replacements and UID-specific observations that a pod is gone.
+A runtime replacement names its issue through its claim, or as `issue` where no claim recorded a process in the pod it replaced.
 For a round-ending observation, the ended UID comes from `round: "pod:<UID>"`, not from a `pod` field that can name its replacement.
 An observation about an older UID never closes a newer pod.
 The pod lines `log.jsonl` lacks join it at their moments, after its lines of the same moment; those no file given holds leave it; and every other line of it stays where it stands, byte for byte.
 A copy of a line, in another file or with its members in another order, is that one line.
 Every other line of the files must be a line of `log.jsonl`, and every other line of `log.jsonl` that the reader reads must be a line of the files, `supervise: launched` among them: its incarnation places the pod, and the work with it.
-The pod lines may name no issue that no other line names, since the collection read Dispatch for each issue its lines name and a refresh reads no issue again.
-A refresh that breaks either rule is refused, naming the lines, and leaves `log.jsonl` and `collect.json` as they were: the window of those files is a new collection's, and `--verdicts-from` naming this directory spares that collection the merges this one made.
-The refresh also adds the earlier gate facts to `carried/gates.jsonl`.
+The pod lines may name no issue that no other line names, and may leave unnamed no issue that `log.jsonl` names, since the collection read Dispatch for each issue its lines name and a refresh reads no issue again.
+A refresh that breaks one of these rules is refused, naming the lines or the issues, and leaves `log.jsonl` and `collect.json` as they were: the window of those files is a new collection's, and `--verdicts-from` naming this directory spares that collection the merges this one made.
+The refresh writes `carried/gates.jsonl` again from the gate facts it holds and those the files given hold, under the generation rule of step 1.
+A line it holds that the rule keeps stays as its bytes stand, and a registration that the rule of an earlier collector left out comes back where a file given holds it.
+It recomputes `carried/slots.jsonl` from the supplied gathered files under the slot rule of step 1; a later pre-reach release cancels an older grant even when its file is read first.
+Each retained payload keeps its exact bytes and the digest of the complete source file.
+An existing carried file remains owned and manifested even if recomputation leaves it empty.
 Those facts change no git want, so cached git verdicts remain valid.
-The reader uses them only to seed gates, without changing boots or down spans.
+The reader uses them only to seed gates and slot holdings, without changing caps, parts, boots, down spans, last-line observations or kept-message types.
 
 
 The launcher's lines are written again from the files given.
 The provider's record, every answer of Dispatch and GitHub and every verdict of git stay as the directory holds them: the refresh sends no request for an answer the directory holds and makes no merge whose verdict it holds, and its `--provider`, its window and every other flag must be the run's own.
 No pod line moves the end of a stretch of an issue's recorded work, so a window whose log holds no read of a merge state keeps the reads the reader builds at those ends, and the heads its git phase merged.
-A refresh needs the directory's `collect.json` and a whole `log.jsonl`, and it writes `collect.json` with the paths given now only once the files given hold, so a resume after it names those paths.
+A refresh needs the directory's `collect.json`, a whole `log.jsonl`, and a completed Dispatch input set, recorded either in `raw.json` or in the completion record of `collect-issues.jsonl` if the collection stopped later in GitHub or git.
+Every recorded Dispatch input must still be whole: a refresh sends no issue, listing or event request, even for an issue whose first read was missing or kept no events.
+It writes `collect.json` with the paths given now only once the files given hold, so a resume after it names those paths.
 
 ### 7. Build the window file
 
@@ -540,10 +597,25 @@ A refresh needs the directory's `collect.json` and a whole `log.jsonl`, and it w
 It prints that file's sha256 and its size.
 The reader reconstructs admitted parents' children waits from their live tree, gate and open-child state.
 A notice proves a wait but is not required to begin one, and a renewed notice is no phase move.
+A notice proves the tree's gate open at its moment, and each later line that closes or opens that gate closes or opens it again.
+The tree named by a children-wait or person-wait notice also moves the entry's ownership from that moment, without rewriting its earlier tree or letting an old-generation children notice rename a later generation.
+An earlier daemon leave proves a child's record even where its admission entry is outside the reach: a parked backlog or triage child holds nothing, but a Dispatch-only child at those statuses still holds its parent.
+An open visit alone does not keep a tree live after its root's authoritative exit.
+Daemon leaves, moves to `done` and lingers supply that exit within each generation; only where none exists does an unreversed Dispatch out-of-workflow status supply it.
+Returning to active work within the same generation cancels a Dispatch-only exit; returning to `todo` alone waits for readmission.
+A root that enters the workflow again ends its tree's linger there, since the recorded releases clear a linger at such a readmission and write no line of it.
 Link waits start with the issue's first work segment, including an architect at work without a slot.
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
 An approval alone never becomes a registration.
 A built merge-state read describes the move that ends its stretch.
+Some `checks_red` moves have the cause `red_checks_or_conflict`.
+For such a move, runs and fits read git's verdict of the built read's original head against its recorded branch and base.
+If that verdict is clean, the move keeps its ordinary rework and its reporting cause.
+This also applies when a changed base merges clean.
+The synthesized read is not an observed conflict.
+If git cannot answer the original question, the move keeps the existing unresolved-conflict fallback.
+That fallback is not a claim that git proved a conflict.
+A merge-state read logged by the daemon keeps its observed answer at an unchanged base.
 An earlier merge-forward conflict remains fitting evidence, but a successful merge endpoint is not a new conflict.
 
 The file holds each repository file path of the window once and each set of those paths as differences between neighbouring paths of that list, which is what keeps the window of a long busy record inside the size a file store takes.
@@ -1217,6 +1289,10 @@ A rule's name carries its parameters, as `main+cap=150+p0bound=20`.
 - `main` is the daemon's own rule, read from the value the daemon is built with.
 
 - `legion-v19.57.3` is release 19.57.3: a slot kept in every phase until the merger's ready mark, no wait giving it back, red checks for a conflicting head.
+  An unfinished `blocked_by` link holds an issue at `admitted`, including its first worker start after the architect's work.
+  It holds no later phase start, including a send-back to implementing.
+  A holder with no work under way still reads `issue`, not `idle`, while the link stands, unless a hold or person wait takes precedence.
+  Measured link waits remain independent of this start eligibility.
 
 - `legion-v20.42.5` is releases 20.25.1 and 20.42.5: no slot past the review, a link or children wait giving it back, a conflicting head moved back to implementing.
 
@@ -1240,10 +1316,13 @@ Only a wait on open children stops the phase, and what is left of that phase sta
 
 Under `main` an issue keeps its slot in accepting, retro and merging only while the approving review of its head binds it.
 The run writes that binding at the end of a review the record shows ending in the approval, and gives the issue a slot then, outside the cap, where it holds none.
-The merge, a leave, a pull request of another number for the issue and a new generation end the binding; a push and a dismissed review end nothing.
+The merge of the issue's pull request, a leave, a pull request of another number for the issue and a new generation end the binding; a push and a dismissed review end nothing.
+A merging that ends while its pull request still waits in the queue, as one does where the retro runs beside the merge, keeps the binding until that pull request merges.
+A pull request that merges before its issue reaches merging keeps the binding too, until the issue starts its merging, where the daemon takes that merge.
 A window records no plan change and no stop of a task, so the run ends no binding for either (assumption 33).
 Under `main` the pass of a task's last step starts the merge with the retro beside it, so the run moves a recorded retro off the path to the merge.
-Each recorded release keeps no slot past the review and runs its retro on the path to the merge.
+The two later recorded releases keep no slot past the review; `legion-v19.57.3` keeps slots through accepting and retro and releases in merging at the merger's ready mark.
+Every recorded release runs its retro on the path to the merge.
 
 Under every rule, an open child holds an admitted parent's first worker phase while its tree's design gate stands open.
 The parent's tree is the tree named by its recorded entry.
@@ -1254,24 +1333,59 @@ Under `main`, an open child also stops a started parent in planning through acce
 It stops no retro and no merging.
 Under `main`, a child that stands open when a parent's last step passes holds the parent before its merge and its retro, with no slot, until the last such child closes; its release starts both and gives the slot of its approval back outside the cap.
 
+Under built-in rules, an issue's own recorded hold still holds its starts.
+An ancestor's own hold holds no descendant start, first or later.
+A descendant still at `admitted`, including after its architect has run but before its first worker phase, waits for the nearest accepted ancestor inside its recorded tree.
+That wait holds the start alone: a slot holder that waits on it reads `idle`, or `working` while a turn of it runs, as the daemon reads such a holder, and the idle signal counts it; only the issue's own hold reads `stopped`.
+Accepted means standing in retro or merging, including a hold from either phase.
+The reader folds the recorded `awaiting_merge` phase into merging.
+Under `main`, a parent held before retro for its children is not accepted, so that hold cannot stop the children it waits for.
+The walk stops at the recorded tree root and reads that root even where the parent chain has a gap or a cycle.
+A root's external Dispatch parent holds nothing through this predicate.
+The run uses simulated ancestor state where it runs that generation's work and recorded phase state otherwise.
+The saved input has no `NextChange` identity, so the run cannot apply `main`'s `OnNextChange` exemption.
+It may conservatively hold an admitted next change that native `main` would start (assumption 7).
+Opaque caller rules keep their existing recorded ancestor-hold behavior.
+
 A tree's architect must register a row for every step the deployment gates.
 Where the deployment gates no step, the spec row is still required.
 The gate opens only when every required row stands open.
 Under `main`, a registered criteria row also joins a gate configured for spec alone.
 That row holds the gate from its registration on.
 No recorded release read a criteria row that way.
+The gate holds only a start of a first worker phase.
+It does not hold the root's own admitted or `awaiting_person` housekeeping, but still holds a member's first worker start.
+An open, unanswered or closed-unanswered ask alone holds no worker phase, member or unslotted root.
+The explicit `awaiting_person` piece is the genuine person wait.
+An issue that gave its slot back for a wait while its work goes on takes a slot again when that wait ends, whatever its tree's gate shows; a hold, an unfinished link and an open child that holds it still keep it waiting.
 
 Under every rule, an issue holds no slot and starts nothing while its tree's root is out of the workflow or lingers.
-Its work that is under way goes on.
-The tree comes back when its root enters the workflow again.
+Its work that is under way stops there, as the daemon suspends every role of such a tree.
+The tree comes back when its root enters the workflow again, and what is left of the work comes back through the line: a phase that keeps a slot takes one first, and a phase that keeps none starts without one.
 Where the run runs no work of the root's generation, the record gives these moments.
 The root leaves where a daemon line shows it leave, reach done or linger.
-Only where no such line stands does its first Dispatch status outside the workflow decide the exit.
+Only where no such line stands does a Dispatch status outside the workflow decide the exit, unless active work reverses it within the same generation.
 It comes back at its next daemon entry.
+
+No pass runs from a process start of the daemon to its first decision, which the boot's reconcile line marks, or failing it the readiness line (assumption 19).
+Work already under way runs on through that span, and a fact that falls inside it waits for the first decision's pass.
+
+A child created early by its parent's work has its creation-time facts until its recorded creation.
+These facts include its status, priority, board rank, parent and `blocked_by` links.
+An initial link holds applicable work from the child's simulated arrival until its blocker finishes or the recorded link ends.
+Each rule keeps its link-wait policy, including main's past-review exemption.
+Changes after recorded creation keep their own moments, including links added before recorded todo.
+The child's earlier creation does not move a blocker's completion or a link's removal.
 
 ### The merge rules
 
 - `recorded` leaves each entry of a queue at the moment the record shows it leaving.
+  For the project's own pull requests, a moved entry keeps its recorded exit (assumption 36).
+  If entry is later than that exit, it leaves at entry instead.
+  For stays with recorded exits, earlier entry lengthens the wait.
+  Later entry shortens it, to zero at or after the recorded exit.
+  A stay the record never ends never leaves.
+  A run that draws its outcomes from the models gives each stay a drawn length from its entry in the run instead.
 
 - `github-queue` is GitHub's merge queue: entries in order, each group built on the entries ahead of it, merges in batches.
 
@@ -1323,11 +1437,56 @@ Before any comparison of rules, the forecast shows how well the rule a window ra
 ```
 
 `fit` fits the length of each work segment by phase and outcome with each turn of a worker inside it, the chance of each send-back with its cause and the phase it moves the work back to, each check's length and result, the conflicts, the merge queues' outcomes, the time a person takes to answer, and the load of the signals.
-A forecast draws each work segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
+A proven-clean ambiguous endpoint is no conflict label or conflict-loop donor.
+It adds one ordinary send-back outcome with its retained cause.
+The segment denominator does not change.
+A forecast that draws that cause keeps the drawn send-back as ordinary rework.
+A forecast draws each worker segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
+External `awaiting_person` pieces have no worker turns and take no in-flight slowdown.
 `forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies, its queues' entries of other projects and the forward phases of each issue's work.
 It leaves out each send-back round the window's record shows: after each segment it draws whether the work is sent back, and a send-back adds a round of rework through the issue's own phases, up to 32 rounds a stretch of work (assumption 30).
-It refuses models fitted on the held-out window itself, and it runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
+A segment running at the window's start stays with what the record ran of it there, and the round it is sent back by after the start goes with the others.
+Ask openings and recorded wait identities remain inputs, not the held-out asks' answers or states.
+Before drawing lengths or building signals, a forecast samples one answer per ask, including an unanswered ask and one present only in the approvals series.
+Its answer moment is absolute: the recorded opening plus the one sampled response duration.
+An original forward `awaiting_person` piece binds by its recorded start and the wait's exact ask ID.
+With no ask ID, it can bind to exactly one approval of the exact artifact opened by the wait start.
+The ask record holds no version, so the run infers none.
+Ambiguous or missing identity retains the existing Segment model, and generated rework never borrows an original wait's answer.
+A bound piece ends at that answer moment, or immediately if it starts after the answer.
+It draws no separate segment, turns, send-back or response duration.
+Replay instead keeps the person's recorded piece length and offset when the work moves.
+The approvals signal keeps recorded openings and assignee folding, but closes each modeled ask at that same sampled answer moment.
+Each opening and close schedules its own wait-start or wait-end admission pass, even without periodic ticks.
+Another project's entry in a queue holds a build slot for the run of one group the models give, and not for the groups the window's record shows (assumption 31).
+`forecast` refuses models fitted on the held-out window itself, and runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
 The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
+A miss names only assumptions that the forecast's own run rests on.
+
+Both `forecast` and `run --models` take provider tokens and memory-guard kills from the fitted load rates, including a model with zero rates.
+A run without load models replays the recorded tokens and kills.
+Only a run given modeled load names assumption 16.
+Provider tokens equal the fitted rate times simulated issue-minutes in the previous complete minute.
+The integer token count is rounded before the shared provider definition compares it with the project's limit.
+Equality binds, and a missing minute, coverage span or project limit remains unrecorded rather than a fabricated zero.
+
+Kills form a seeded Poisson process over simulated issue-hours.
+Each next exposure threshold is a fresh exponential draw, and a change in flight preserves its remaining exposure.
+The kill stream moves no existing random stream.
+Generation uses all flight exposure, including uncovered spans, just as the fit's denominator does.
+An issue remains in flight through a slot release or stopped work until its workflow exit.
+A project pause or daemon down span holds admission, not this flight clock.
+
+Only kills strictly before the window's start seed the initial rolling count.
+A provider minute wholly before the start retains its recorded tokens.
+The minute straddling the start uses fitted tokens on recorded prefix flight and simulated suffix flight, never prorated held-out tokens.
+Outcomes at or after the start, including the reach after the window, come from the models.
+
+The shared signal definitions read these generated tokens and discrete kills before each relevant pass.
+Kills themselves schedule no extra pass, as in replay.
+A later advance discovers intervening kills and can postpone a tentative release deadline.
+Known kill expiries, coverage edges and projected provider crossings can wake admission without periodic ticks.
+A provider projection assumes unchanged current flight, uses no future run outcome, and is discarded when flight changes.
 
 `expect` is for the hand-written windows committed with the tool: it runs each under every rule and seed the file names and prints each value that differs from the one its author worked out by hand.
 
@@ -1340,6 +1499,12 @@ A run prints, before its measures:
 - the seed or the seeds, the scenario and the slowdown factor.
 
 - the assumptions its measures rest on, by number, which the list below gives.
+  A run names assumption 35 only where its window holds a repository and its own rule keeps a conflicting head in its phase, or is a caller's own rule, whose conflict path is unknown.
+  A run names assumption 36 only under the simulator's `recorded` merge rule, whatever name a caller's registry gives that rule.
+  The run must also keep the record's own outcomes.
+  Its window must also hold a stay of the project's own pull request whose recorded exit from a merge queue falls after the window's start, or that the record never ends.
+  A stay that stood in the queue at the start is one: the run keeps its recorded entry, and it still leaves at its recorded exit.
+  A stay that left the queue at or before the window's start is not.
 
 - each distribution a length was drawn from, with where those lengths came from and how many draws it made.
 
@@ -1358,6 +1523,26 @@ A run prints, before its measures:
 Then it prints each measure, by the name this page gives it, with its mean over the seeds, its 95% interval — the 2.5th to the 97.5th percentile of the seeds' own values — and the standard error of that mean.
 `--json` writes the same output as one JSON object, with the scorecard of each seed beside the summary.
 
+### R3: conservative recorded slot demand
+
+An issue without a worker in a turn is not necessarily waiting for admission.
+A run excludes it from slot demand only when its exact rule, phase, simulated binding, ready state or stopped tree proves that no slot is required.
+A link wait that released a slot still counts in priority-taken pairs and waiting-pod hours; only `waitOnlyForSlot` excludes blocked work.
+A record applies only exemptions its rule and recorded facts prove.
+Under a known rule, a recorded tree's authoritative stop exempts its slotless work until a real entry readmits the root.
+Daemon leaves, lingers and moves to `done` take precedence over Dispatch-only status changes in that generation.
+A Dispatch-only park reversed by active work in the same generation is not an exit, and linger expiry or closure alone does not readmit a tree.
+Ownership follows the entry's recorded tree changes, with the recorded ancestor chain as fallback; a missing root or lifecycle fact proves no stop.
+Under a binding rule it has no binding or owed-start state, so it conservatively counts slotless waiting work past review unless another recorded fact proves an exemption (assumption 33).
+An opaque caller's rule or an unknown recorded rule stays conservative too (assumption 34).
+
+`score` labels the affected issue-hours as R3 metadata, and `score --json` gives `r3.unknownBindingIssueHours` over the scorecard's span and `firstDay.r3.unknownBindingIssueHours` over its first day.
+The hours come from the same clipped timeline stints as the measures.
+`run` gives the record's exposure as `recordedR3`, with its first day under `recordedR3.firstDay`; `forecast` gives it in a separate R3 section.
+Each command warns when the exposure is nonzero: slot demand, priority-taken pairs and waiting-pod hours can run high.
+This diagnostic is not an R4 measurement and adds no measure name or forecast row.
+It is zero for w1, w2 and w3 because none of their rules binds slots to an approval, not because they all release at review.
+
 ## What each measure means
 
 These are the measures of the spec's R4, each over the window, in a run's output and in a window's own scorecard.
@@ -1373,49 +1558,74 @@ These are the measures of the spec's R4, each over the window, in a run's output
   A workflow leave is not always a successful close.
   A leave at `backlog`, `triage` or `icebox` is no `done`.
   It ends flight and releases the slot, which a down span of the daemon or a pause of the project holds until the first pass after it (assumptions 19 and 32), and a later reopen can start the next stage.
-  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it.
+  Such a leave waits for no queue stay of its stage: the run keeps the recorded time from the end of the stage's last work segment to the leave, and a stay still in its queue then plays on apart from the issue.
+  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it, and so does the last close where Dispatch shows the issue leaving `done` after the daemon's close of its work and reaching it again.
   Exhausting an unfinished segment does not make a close.
   This applies to a finite segment that ends with `implementation_ready`, and to an edge-cut segment that a rule moves earlier.
   Forecasts take their outcomes from the fitted models, not the held-out window's future done, parked or censored disposition.
   `doneWithoutWork` is how many of them stood in flight at no moment of the window: issues that did no work in it, which no rule moves, counted apart so that a reader sees their share.
   `workLeft` is the work still under way at its end, and `neverStarted` the issues the record never started in it, each counted apart (assumptions 8 and 12).
 
-- **`waitOnlyForSlot`**: the started issues whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
+- **`waitOnlyForSlot`**: the started issues not past their review whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
 
 - **`startedWithoutSlot`**: every started issue before its review that holds no slot, its waits on other issues included, in the same three numbers.
   The output gives it beside `waitOnlyForSlot`: the two are the two readings of started work that waits for a slot.
 
 - **`pastReview`**: the issues past their review, counted apart: those that hold a slot (`pastReview.holding`) and those that hold none (`pastReview.notHolding`), each as an average, a maximum and total hours.
+  The first work segment after a reopen resets the recorded phase, even when no new phase-change line was logged.
 
 - **`lineWait`**: the time an issue waits in the admission line, before its first start (`lineWait.firstStart`) and before a return (`lineWait.return`), as a median and a 90th percentile in minutes.
   The `cut` beside each is how many of those waits the window's end cut short.
 
 - **`priorityTaken`**: the share of pairs of a holder and an issue that waits for a slot in which the holder ranks below the waiting issue, as an average over time, in the line's own order under the run's priority rule.
   A window recorded before the line banded by priority is read in both orders, `priorityTaken.rank` beside `priorityTaken.priorityFirst`.
+  Slotless waiting work enters the pairs unless its rule and known state prove that no slot is required.
+  This includes genuine bound work past review and a link-blocked issue whose slot was released for its wait, but not proven slot-exempt work.
+  Under a known recorded rule, work in a tree whose root has stopped is slot-exempt until a real entry readmits that root.
+  Under `main`, a started parent stopped for its actual children wait is slot-exempt in `awaiting_children`.
+  A parent still at `admitted` gets no exemption from its children wait alone.
+  This changes neither flight nor `startedWithoutSlot` nor the past-review occupancy counts.
+  Tree ownership and root rank follow their recorded changes, including changes in the fallback ancestor chain.
   An issue whose slot was released for a wait is returned work from that release.
   This applies while its first segment continues.
   A release for another reason sets no such return mark.
 
 - **`loops`**: the rounds and the hours of each send-back loop, by its cause: `review_changes`, `send_back`, `conflict`, `test_failed`, `queue_drop`, `red_checks_or_conflict` for a release whose lines told red checks and a conflicting head no better apart, and `other_backward` for a backward move of another kind.
+  A read at a conflict send-back decides that move even when the phase it leaves has no worker segment.
+  The move and its read keep their recorded offset after the preceding work, rather than occurring at that work's earlier end.
+  A later send-back keeps its own read when a clean answer removes an earlier loop, even if their offsets become equal.
+  The read keeps its original recorded moment, head and base.
+  A built ambiguous endpoint can have a clean original native git verdict.
+  Such an endpoint keeps its ordinary rework and the cause `red_checks_or_conflict`, at unchanged and moved bases.
+  Runtime, conflict fitting, donor selection and ordinary send-back fitting use that distinction.
+  Ordinary draws keep it too.
+  An earlier merge-forward conflict in the same stretch remains fitting evidence.
 
 - **`waits`**: the count and the hours of each wait on another issue, by what ended it: `blocker_done`, `link_removed`, `children_closed`, `gate_closed`, `left_workflow`, `moved_on`, and `window_end` for a wait still standing at the window's end.
   Link waits and children waits count independently, even when they overlap.
   A design-gate wait, a hold and a wait on a person count in neither.
   A link wait opens only in flight before the end of reviewing or in `awaiting_children`; once open, it lasts until the last unfinished blocker completes, its link is removed or the issue leaves flight.
+  A course already standing at the window's start continues there, including in accepting; this opens no new accepting-only wait.
   A children wait follows the chosen release's eligibility, including an admitted parent before its first worker starts or before any work is recorded.
-  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow (`left_workflow`) or when its phase visit advances (`moved_on`).
-  A gate-ended wait can reopen when the gate opens again; each new course starts at that moment, never at an earlier link's start.
+  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow or its tree stops (`left_workflow`) or when its phase visit advances (`moved_on`).
+  A root's Dispatch-only exit stops the tree even when an earlier admitted visit remains open.
+  An authoritative daemon exit in the same generation takes precedence over an earlier Dispatch status, and an earlier generation's exit stops no reopened tree.
+  A Dispatch-only exit reversed by active work in the same generation stops neither the stage nor its tree.
+  The gate closes as admission reads it, by a close of its row or by a registration of the row closed.
+  A gate-ended wait can reopen when the gate opens again, and a wait its tree's stop ended when the tree comes back; each new course starts at that moment, never at an earlier link's start.
   At a tie, leaving flight ends a link wait before removal or completion, and removal wins over completion.
-  For children, the last child's close or move wins over gate closure, which wins over the visit's exit.
+  For children, the last child's close or move wins over the visit's exit, which wins over a gate closure in the same visit, which wins over the tree's stop.
 
 - **`slotHours`**: the slot-hours held while a worker of the holder is in a turn (`slotHours.inTurn`) and while none is (`slotHours.noTurn`), with the issues in flight (`inFlight`) as an average, a maximum and total hours.
   An issue is in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record.
   A recorded slot counts from its take until its release.
   This includes any interval between a workflow leave and the later release.
-  A run counts its own slots the same way, so a slot a down span or a pause holds past the exit of its issue counts until the first pass after the boot or the resume (assumptions 19 and 32).
+  A run counts its own slots the same way, so a slot a down span, an initialization or a pause holds past the exit of its issue counts until the first pass after the boot's first decision or the resume (assumptions 19 and 32).
   A slot still counts when no work segment overlaps the window.
 
 - **`urgent`**: the wait of urgent work, `P0` and `P1` apart: the number of issues, and the median and the 90th percentile of the time from the first `todo` to the first slot (`urgent.P0.firstSlot`) and to `done` (`urgent.P0.done`).
+  Reparenting an issue that already reached the line does not change that first arrival or add it to a new urgent-arrival cohort.
+  A child its parent's work files before the record created it reaches the line at the priority it was created with, and a later change of its priority keeps its own moment.
 
 - **`queue`**: for each repository, the wait from a pull request's entry into its merge queue to its merge (`toMerge`) or to its removal (`toRemoval`), as a median and a 90th percentile in minutes, the groups the queue built again (`rebuiltGroups`), and the removals by cause: `failed-checks`, `conflict`, `head-pushed`, `dequeued` for a removal by a person or an App, and `unknown` for one the window's facts fit no class of.
 
@@ -1433,6 +1643,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 
 - **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
   Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
+  The factor applies to worker pieces only; external `awaiting_person` waits keep their recorded or modeled response timing.
   If it is wrong, every measure: If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's.
   If it is wrong, `slotHours`: Slot-hours and the issues in flight are understated under a rule that starts more work at once.
   If it is wrong, `done`: The issues done are overstated under that rule.
@@ -1445,10 +1656,22 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   The reading that would test it: Read the length of the stretches past the review against the number of issues standing past it, over a window whose work past the review piled up.
 
 - **3.** Send-backs keep their recorded count and cause, or those of their model.
-  Evidence: Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps; only a conflict is decided again where a rule moves the wait of its head (R2).
+  Evidence: Each send-back of a recorded window is a backward phase move with its cause in the daemon's own log line, which the reader keeps.
+  Only a conflict is decided again where a rule moves the wait of its head (R2).
+  A `Built` read at a `checks_red` move with the cause `red_checks_or_conflict` is inferred, not observed.
+  Git's verdict can prove the read's original head clean at its recorded branch and base.
+  In that case, the move remains ordinary rework under that cause, in runtime and in fitting.
+  Otherwise the existing conflict fallback remains.
+  The fallback also applies when git cannot answer the original question.
+  The fallback is not proof of a conflict.
+  Logged mergeability remains authoritative at an unchanged base (R2).
   If it is wrong, every measure: A send-back a rule would have caused and the record does not hold favours that rule.
+  If an unresolved ambiguous send-back was ordinary rework, the conflict fallback favours a rule whose clean answer at a moved base removes that rework.
   If it is wrong, `loops`: The rounds and hours of the loops are the record's under every rule but for the conflicts the run decides again.
+  If an unresolved ambiguous send-back was ordinary rework, the run can remove that rework when the answer at a moved base is clean.
   The reading that would test it: Read the send-backs of two windows whose work in flight differs, by cause and by the phase they left.
+  Compare git's evidence at the original base for their built ambiguous endpoints.
+  Identify the original questions that git could not answer.
 
 - **4.** A link removal, a child moved out, a gate closing and an outside blocker's close happen at their recorded time, or at their recorded offset from the wait's start.
   Evidence: Dispatch's events give each link, each child and each gate its own moments, which the reader keeps as the lifetime of the link (`window.BlockLink`, `window.GateEvent`).
@@ -1457,10 +1680,13 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   The reading that would test it: Read the offset of each link removal from the start of the wait it ended, over two windows whose work ran at different speeds.
 
 - **5.** A person answers at the recorded time, or at the recorded offset.
-  Evidence: Each ask of a recorded window carries the moment it was opened and the moment it was answered (`window.Ask`), and no window shows an answer waiting on the rule the daemon ran.
+  Evidence: Replay keeps each explicit `awaiting_person` piece's recorded length and offset when its start moves.
+  A modeled run samples one absolute answer per ask at its recorded opening plus the fitted response duration; a bound person piece and the approvals signal share that moment.
+  Binding uses the recorded wait start and exact ask ID, or one eligible approval of the exact artifact opened by that start; ask records hold no version, and ambiguous or missing identity retains the Segment model.
+  Standing asks alone hold no worker start.
   If it is wrong, every measure: Doubtful, and the direction is unknown: an answer that came sooner under another rule would start the work waiting on it sooner.
-  If it is wrong, `waits`: A wait on a person keeps its recorded length under every rule.
-  The reading that would test it: Read the hours of the day each answer came at, and the wait of each ask against the number of asks open, over a window with many asks.
+  If it is wrong, `waits`: Person waits are not waits on another issue; answer timing can instead move completions, line waits and slot-hours.
+  The reading that would test it: Compare the recorded person waits and modeled answer moments with the hours of the day each answer came at and the number of asks open; check the waits whose identity is missing or ambiguous separately.
 
 - **6.** The issues in flight at the window's start enter in their recorded state.
   Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
@@ -1471,10 +1697,22 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   The reading that would test it: Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.
 
 - **7.** An issue may start once its `todo`, its links, its gate, its ancestors and its tree allow it, at the times recorded.
-  Evidence: The reader holds each hold, each design gate and each ancestor's hold of a recorded window at its own moments, and the loop reads every one of them before a start (`run.waitingOn`).
+  Evidence: Built-in rules preserve an issue's own recorded holds but propagate no ancestor worker hold.
+  Only an issue still at admitted, including after its architect has run, waits for an accepted ancestor inside its recorded tree (`run.waitingOn`).
+  Later starts and a tree root's external Dispatch parent are exempt.
+  Accepted phases are retro and merging, including a hold from either.
+  The reader folds the recorded `awaiting_merge` phase into merging.
+  Under `main` a parent held before retro for its children is not accepted.
+  Simulated ancestors use the run's state, and unworked generations use `phaseCourse` and `HoldSpan.From`.
+  Saved input has no `NextChange` identity, so the run cannot apply `main`'s `OnNextChange` exemption and may hold an admitted next change that native `main` would start.
+  Opaque caller rules keep their recorded ancestor-hold behavior.
   If it is wrong, every measure: A hold the window misses starts an issue early, which favours a rule that starts more issues.
+  Under `main`, the unavailable next-change exemption can lengthen first-start waits and understate completions.
   If it is wrong, `lineWait`: The waits in the admission line are shortened by each hold the window does not hold.
-  The reading that would test it: Read the holds, gates and ancestors' holds the window gives against the daemon's own admission lines of the same span (R9).
+  Under `main`, the unavailable next-change exemption can lengthen first-start waits.
+  The reading that would test it: Compare own holds, accepted-ancestor waits and recorded tree boundaries with the daemon's admission lines and later worker handoffs (R9).
+  Check the modern next-change identity separately.
+  The saved window cannot establish it.
 
 - **8.** The work of an issue that never started in the window is unknown.
   Evidence: A window holds no work segment of an issue the daemon never started in it, and the run counts those issues apart (`Scorecard.NeverStarted`).
@@ -1514,6 +1752,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 
 - **14.** A child's filing moves with its parent's start.
   Evidence: A planner files its children inside its own work segment, which the reader holds as a mark of that segment (`mark.child`), so a rule that moves the parent's start moves the filing.
+  Moving an existing historical issue under a parent changes its parent link, not its first arrival or its generations.
   If it is wrong, every measure: Children filed at their recorded times instead would favour a rule that starts parents later.
   If it is wrong, `done`: The issues done move with each child's own arrival in the line.
   The reading that would test it: Read the offset of each child's filing from its parent's start, over a window with many trees.
@@ -1525,6 +1764,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   The reading that would test it: Read how many issues were filed at each priority before and after the release that let P0 start outside the cap.
 
 - **16.** The tokens and the kills move with the work in flight at the rates fitted on the other windows.
+  Modelled tokens follow the fitted rate per issue-minute, and kills arrive as a seeded Poisson process at the fitted rate per issue-hour.
   Evidence: On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.
   If it is wrong, every measure: A signal modelled too low lets a rule that admits by signals start work the deployment could not have run.
   If it is wrong, `done`: The issues done are overstated under a signal rule whose signal is modelled too low.
@@ -1543,12 +1783,14 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `queue`: The queue's waits hold the base's merges at their recorded moments, whichever of its own pull requests a rule brings to the queue.
   The reading that would test it: Read the moment each of a window's own merges entered the base against the moment the run's rule brings that pull request to the queue, over a window whose rules move many merges.
 
-- **19.** The daemon's down spans happen at their recorded times, and no pass runs inside one.
+- **19.** The daemon's down spans happen at their recorded times, and no pass runs inside one or while a process of the daemon initializes, from its start to its first decision.
   Evidence: The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (`window.Window.DownSpans`).
-  If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could.
-  If it is wrong, `lineWait`: The waits in the admission line hold the down spans of the record under every rule.
-  If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a down span counts until the first pass after the boot, as the daemon held it.
-  The reading that would test it: Read the daemon's boots and stops against the first start after each of them.
+  A process decides nothing before its boot's reconcile, whose line that it holds roots for the Dispatch consumer the reader keeps (`window.Boot.Holding`): on each of the 38 boots of w1 and w3 that line came 124 to 381 seconds after the process started, and the first slot moved after it.
+  A boot that lacks the line holds to its readiness line (`window.Boot.Started`), which the daemon writes once its boot steps are done, and a boot that lacks both holds nothing.
+  If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down or initializes waits for its first decision under every rule, so a run that passed then would start issues earlier than any daemon could.
+  If it is wrong, `lineWait`: The waits in the admission line hold the down spans and the initializations of the record under every rule; where a boot lacks its holding line, the readiness line bounds the decision only from above, so those waits can be overstated.
+  If it is wrong, `slotHours`: The slot of an issue that is done or leaves the workflow inside a down span or an initialization counts until the first pass after it, as the daemon held it.
+  The reading that would test it: Read the daemon's boots and stops, and the first decision of each boot, against the first start and the first slot moved after each of them.
 
 - **20.** A phase a wait stopped starts again from where it stopped, with what is left of its work.
   Evidence: The daemon's own rule stops the phase of an issue that waits on its children and brings it back at the step its return takes; the record holds the work before and after the wait as one segment with the wait inside it.
@@ -1617,7 +1859,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `loops`: The rounds and hours of the send-back loops are the drawn rounds': a walk shorter than the record's understates their hours, and the bound understates the rounds of models whose chance of a send-back is near one.
   The reading that would test it: Read the phases each send-back round of a window walks, by its cause and the phase it left, against the issue's own forward work, and the most rounds one stretch of work took.
 
-- **31.** Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it.
+- **31.** Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it; in a forecast, it holds one from its entry for the run of one group the models give.
   Evidence: GitHub's queue holds a build slot for an entry while its group builds, not while it waits, and its build limit counts every group it builds, whatever project the entry is of.
   Of the 1,253 stays of other projects' pull requests that entered a merge queue in w1's span, 1,202 hold a group of their pull request that the record shows building in the stay, and the 51 that hold none stood 97 hours in their queues (`window.Repository.MergeGroups`).
   If it is wrong, every measure: Where the record holds no group, the slot is held longer than GitHub held it, which holds back this project's groups under every rule and disfavours most a rule that brings more of its own work to the queue at once.
@@ -1637,7 +1879,66 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 - **33.** Under a rule that binds a slot past the review, the binding of an issue's slot to the approval of its head ends only at a fact the window records: the merge, a leave, a pull request of another number and a new generation; and a parent is held before its merge and its retro only for a child of it that stood open when its last step passed.
   Evidence: The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld).
   A window records none of the three.
+  A window recorded under a binding rule also holds no binding or owed-start state: its slotless waiting work past review is conservatively counted as waiting for a slot, not assumed unbound.
+  This conservative binding reading applies only where no other recorded fact, such as a stopped tree, proves an exemption.
   If it is wrong, every measure: An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review.
   If it is wrong, `pastReview`: The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue.
   If it is wrong, `slotHours`: Slot-hours are overstated by the time each such issue keeps its slot past its review.
+  If it is wrong, `priorityTaken`: Unknown recorded binding state can overstate slot demand and priority-taken pairs by counting work that needed no slot.
+  If it is wrong, `waitingPods`: Unknown recorded binding state can overstate waiting-pod hours; `r3.unknownBindingIssueHours` gives the affected issue-hours over the scorecard's span, with its first day apart.
+  This exposure is zero for w1, w2 and w3 because their rules bind no slot to an approval, not because they all release at review.
   The reading that would test it: Read the daemon's own lines of each binding it ended and each parent it held before its retro, over a window collected while the daemon binds a slot past the review, against the facts the window records at those moments.
+
+- **34.** An opaque caller's admission rule, or an unknown recorded rule, leaves every slotless waiting issue conservatively counted as waiting for a slot.
+  Evidence: A caller's `AdmissionRule` exposes its decisions but not the phase, binding and ready-mark conditions that prove a slot exemption; an unregistered recorded rule exposes none of them.
+  If it is wrong, every measure: This changes no work or slot ownership; it changes only the reading of demand where the rule cannot prove an exemption.
+  If it is wrong, `priorityTaken`: Slot demand and priority-taken pairs can run high by including work whose rule requires no slot.
+  If it is wrong, `waitingPods`: Waiting-pod hours can run high by including the pods of such work.
+  The reading that would test it: Compare each slotless waiting stint with the caller's own slot requirement, including its phase, binding and ready state.
+
+- **35.** A merge-forward conflict adds rework in the same phase and opens no backward send-back round.
+  Evidence: w3 records eight conflict returns, four on its first day.
+  Each is an explicit backward move from merging to implementing, with trigger `backward` and cause `conflict`.
+  These returns are not the forward-merge operation itself.
+  If it is wrong, every measure: If a failed forward merge causes an explicit backward return, modeling only same-phase rework favours a merge-forward rule.
+  If it is wrong, `loops`: Conflict rounds and loop-hours are understated by each explicit backward return the same-phase model omits, even when it charges rework.
+  If it is wrong, `done`: Completions can be overstated if an omitted return adds work beyond the same-phase rework.
+  The reading that would test it: Read every explicit backward conflict return separately from forward-merge attempts.
+  Compare conflict rounds, loop-hours and completions under the recorded rule and held-out forecasts.
+
+- **36.** Under the recorded merge rule, the project's own pull requests keep their recorded queue exits and outcomes.
+  If an entry occurs after its recorded exit, it leaves at entry instead.
+  A stay without a recorded exit never leaves.
+  Evidence: For an ended recorded stay, `recordedMergeRule.Step` uses `max(RecordedExited, Entered)`.
+  The entry keeps its recorded merge or removal outcome and cause.
+  For the project's own stays, `run.readQueues` moves entries placed by issue work with that work.
+  Entries already standing at the window's start keep their recorded entry times.
+  Other projects' entries also keep their recorded times.
+  With `Options.Lengths`, `run.drawStay` replaces the recorded exit with a sampled duration anchored to the run's entry.
+  That route does not use fixed calendar exits.
+  The record supplies entry and exit times and outcomes (`window.QueueStay`).
+  It does not show what the exit would be after moving an entry.
+  If it is wrong, every measure: For stays with recorded exits, compare fixed calendar exits with preserving each stay's recorded duration.
+  Earlier entry lengthens the queue wait.
+  Later entry shortens it, to zero when entry reaches or passes the recorded exit.
+  Effects on other measures depend on which work and slot releases wait for the queue exit.
+  If it is wrong, `queue`: Compare each stay with preserving its recorded duration.
+  For stays with recorded exits, earlier entry overstates the wait by the entry's shift.
+  Later entry understates it by that shift, capped at the recorded duration.
+  If it is wrong, `pastReview`: If a queue exit holds work past review, earlier entry can extend that period relative to preserving the recorded duration.
+  Later entry can shorten it.
+  The affected issue can hold a slot or have none.
+  Other work can outlast the queue stay, so aggregate counts need not move.
+  If it is wrong, `slotHours`: If a queue exit holds completion, earlier entry can add in-flight hours relative to preserving the recorded duration.
+  Later entry can remove them.
+  Slot-hours change only where the issue holds a slot during the affected period.
+  Other work can outlast the queue stay, so aggregate totals need not move.
+  If it is wrong, `done`: If completion waits for a queue exit, fixed calendar exits can change which issues finish within the window.
+  Later entry can count a completion whose recorded duration would have extended beyond the window.
+  Earlier entry cannot finish that stay before its recorded exit.
+  Other work can still prevent completion.
+  The reading that would test it: For each moved own entry, compare the fixed calendar exit with entry plus the recorded duration.
+  Read that pull request's merge-group and check timings.
+  Check whether those events would move with entry or still wait on another entry.
+  Separate queue-limited completions from issues held by later work.
+  Compare their past-review, in-flight and queue hours under both exit conventions.

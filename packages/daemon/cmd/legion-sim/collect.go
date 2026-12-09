@@ -22,9 +22,9 @@ import (
 // git-wants reads the same window to say what the clones given do not answer; both take
 // --merges besides, which merges the git phase makes and git-wants names; collect takes
 // --resume, which carries on the raw directory it writes, and --refresh-logs, which has that
-// resume read the gathered logs again for the lines of a pod's start and teardown; and git-wants
-// takes --raw, the raw directory it reads and never writes, and --merges-left, what the git phase
-// of that directory has left to merge.
+// resume read the gathered logs again for the lines of a pod's start, teardown or absence; and
+// git-wants takes --raw, the raw directory it reads and never writes, and --merges-left, what the
+// git phase of that directory has left to merge.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -79,8 +79,8 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringVar(&f.tokenFile, "dispatch-token-file", os.Getenv("DISPATCH_TOKEN_FILE"),
 		"the file holding the Dispatch token (DISPATCH_TOKEN_FILE)")
 	set.StringVar(&f.proxySocket, "dispatch-proxy-socket", os.Getenv("DISPATCH_PROXY_SOCKET"),
-		"the unix socket of a dispatch proxy, which reads Dispatch with its session's broker token, in place of "+
-			"--dispatch-url and --dispatch-token-file (DISPATCH_PROXY_SOCKET)")
+		"the unix socket of a dispatch proxy, which reads Dispatch with its session's broker token; where it is set, "+
+			"--dispatch-url and --dispatch-token-file are not read (DISPATCH_PROXY_SOCKET)")
 	set.IntVar(&f.concurrency, "concurrency", 0, "how many issues are read from Dispatch at once (0 for the default)")
 	set.StringVar(&f.githubAPI, "github-api", collect.DefaultGitHubAPI, "the base URL of GitHub's REST API")
 	set.StringArrayVar(&f.githubTokenIn, "github-token-env", nil,
@@ -126,8 +126,10 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
-// reads the Dispatch token from the file where no proxy socket is named and a GitHub token from
-// each environment variable the flags name, none of which it prints anywhere.
+// reads a GitHub token from each environment variable the flags name and, where no proxy socket
+// is named, the Dispatch token from its file, none of which it prints anywhere. A socket named
+// beside a token file is what Dispatch is read through, and the file is not read: `dispatch proxy`
+// starts its command with its own environment, so a collection it runs inherits the file's path.
 func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	cfg := collect.Config{
 		Project: f.project, Before: f.before, After: f.after,
@@ -148,10 +150,6 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		return collect.Config{}, err
 	}
 	switch {
-	case f.tokenFile != "" && f.proxySocket != "":
-		return collect.Config{}, usageError{errors.New("--dispatch-token-file (or DISPATCH_TOKEN_FILE) and " +
-			"--dispatch-proxy-socket (or DISPATCH_PROXY_SOCKET) are both given: the collection reads Dispatch with the " +
-			"token the file holds or through the socket of a dispatch proxy, never both")}
 	case f.tokenFile == "" && f.proxySocket == "":
 		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in " +
 			"the environment; or else --dispatch-proxy-socket, or DISPATCH_PROXY_SOCKET in the environment, which " +
@@ -342,7 +340,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"Within the log reach, add and correct pod starts, teardowns and UID-specific replacement or absence observations. "+
 			"Keep every other log line unchanged. Refuse files whose other lines differ, or whose pod lines change the "+
 			"issues named by the log. A refusal leaves the log and collect.json unchanged. "+
-			"Also add pre-reach gate registrations and changes in a separate carried file. They change no git want. "+
+			"Also recompute outstanding pre-reach slot grants and carry earlier gate registrations and changes in separate files. "+
+			"They change no git want. "+
 			"Write the launcher lines again. Keep the provider record, cached Dispatch and GitHub answers and git verdicts")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+
@@ -417,7 +416,11 @@ func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 		len(collected.Files), collected.Reused)
 	fmt.Fprintf(stdout, "daemon lines: %d; launcher lines: %d; provider minutes: %d\n",
 		collected.LogLines, collected.LauncherLines, collected.ProviderMinutes)
-	fmt.Fprintf(stdout, "issues: %d; Dispatch has no %d of them\n", collected.Issues, len(collected.Missing))
+	if collected.IssueTotalsUnavailable {
+		fmt.Fprintln(stdout, "issues: unavailable; missing issues: unavailable (no first-read issue records)")
+	} else {
+		fmt.Fprintf(stdout, "issues: %d; Dispatch has no %d of them\n", collected.Issues, len(collected.Missing))
+	}
 	if len(collected.MissingAncestors) > 0 {
 		fmt.Fprintf(stdout, "ancestors Dispatch does not have: %s\n", strings.Join(collected.MissingAncestors, ", "))
 	}

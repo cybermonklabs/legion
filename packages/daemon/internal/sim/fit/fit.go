@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim"
-	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -33,19 +32,22 @@ func Fit(windows []Window, commit string) Models {
 		models.Manifest.Windows = append(models.Manifest.Windows, Fitted{
 			Name: each.Name, SHA256: each.SHA256, Project: w.Project, From: w.From, To: w.To,
 		})
+		// One reading of the window's send-backs serves its send-back chances, its conflict
+		// stretches and its loops, so the fit reads the index of each branch once per window.
+		moves := sim.ReadConflictMoves(w)
 		for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 			iss := w.Issues[key]
 			if iss.Project != w.Project {
 				continue
 			}
-			fitSegments(w, iss, segments, sendBacks)
+			fitSegments(w, iss, moves, segments, sendBacks)
 			models.Answers = append(models.Answers, fitAnswers(w, iss)...)
 		}
 		for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
 			fitRepository(w, name, checks, queues)
 		}
-		stretches = append(stretches, sim.WindowStretches(w)...)
-		models.Loops = append(models.Loops, sim.WindowLoops(w)...)
+		stretches = append(stretches, moves.Stretches()...)
+		models.Loops = append(models.Loops, moves.Loops()...)
 		models.Load = addLoad(models.Load, w)
 	}
 	models.Conflicts = sim.FitConflicts(stretches)
@@ -74,8 +76,9 @@ func holdsSpan(w window.Window, from, to time.Time) bool {
 
 // fitSegments reads the work segments of one issue the window's span holds whole into the
 // lengths and the turns of their phase and outcome, and the send-back the record shows at the
-// end of each, with the phase it moved the work back to, into the chances of that phase.
-func fitSegments(w window.Window, iss *window.Issue, segments map[phase.Phase]map[string]*Outcome, sendBacks map[phase.Phase]*SendBacks) {
+// end of each, with the phase it moved the work back to, into the chances of that phase. moves
+// says which send-backs of the window a conflicting head made (sim.ConflictMoves).
+func fitSegments(w window.Window, iss *window.Issue, moves *sim.ConflictMoves, segments map[phase.Phase]map[string]*Outcome, sendBacks map[phase.Phase]*SendBacks) {
 	for _, segment := range iss.Timeline.Segments {
 		if !holdsSpan(w, segment.Start, segment.End) {
 			continue
@@ -100,7 +103,7 @@ func fitSegments(w window.Window, iss *window.Issue, segments map[phase.Phase]ma
 			sendBacks[in] = chance
 		}
 		chance.Segments++
-		if move, sent := sentBackAt(iss, segment.End); sent {
+		if move, sent := sentBackAt(iss, segment.End, moves); sent {
 			addCause(&chance.Causes, move.Cause)
 			addMove(&chance.Moves, move.Cause, phase.Phase(move.To))
 		}
@@ -110,10 +113,13 @@ func fitSegments(w window.Window, iss *window.Issue, segments map[phase.Phase]ma
 // sentBackAt is the backward phase move with a cause the record shows at the moment ends, and
 // whether it shows one; a move a conflicting head made is none: a forecast draws every conflict
 // through the conflict model of R2, which its run asks at each read of a merge state, so a
-// conflict counted here too would be drawn twice.
-func sentBackAt(iss *window.Issue, ends time.Time) (window.PhaseMove, bool) {
+// conflict counted here too would be drawn twice. moves decides which moves a conflicting head
+// made (sim.ConflictMoves). Git's verdicts can prove that no conflicting head made a checks_red
+// move with the cause red_checks_or_conflict. Such a move is an ordinary send-back. It keeps the
+// cause that the record gives it.
+func sentBackAt(iss *window.Issue, ends time.Time, moves *sim.ConflictMoves) (window.PhaseMove, bool) {
 	for _, move := range iss.Timeline.Moves {
-		if move.Cause == "" || raw.IsConflict(move.Cause) || !move.At.Equal(ends) {
+		if move.Cause == "" || !move.At.Equal(ends) || moves.Conflict(iss, move) {
 			continue
 		}
 		if phase.MovesBack(phase.Phase(move.From), phase.Phase(move.To)) {
@@ -259,7 +265,7 @@ func recordedLoad(w window.Window) (tokens int64, kills int) {
 // addLoad adds one window's record of the signals that move with the work in flight to the
 // totals the load models are fitted from: the uncached input tokens of the minutes inside the
 // span, the kills inside it, the issue-hours in flight the record shows, and the span's hours.
-func addLoad(load Load, w window.Window) Load {
+func addLoad(load sim.LoadModel, w window.Window) sim.LoadModel {
 	tokens, kills := recordedLoad(w)
 	load.RecordedTokens += tokens
 	load.RecordedKills += kills
@@ -271,7 +277,7 @@ func addLoad(load Load, w window.Window) Load {
 // rateLoad is the load models' rates: the uncached input tokens for each minute of an issue in
 // flight and the kills for each hour of one. A fit over no issue-hour in flight gives no rate,
 // which forecasts no load.
-func rateLoad(load Load) Load {
+func rateLoad(load sim.LoadModel) sim.LoadModel {
 	if load.IssueHours <= 0 {
 		return load
 	}
