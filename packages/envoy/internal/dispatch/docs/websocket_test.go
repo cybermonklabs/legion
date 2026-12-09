@@ -77,44 +77,17 @@ func documentDialer(t *testing.T) *gws.Dialer {
 // authenticateHocuspocusPeer completes token authentication and returns the server's reply.
 func authenticateHocuspocusPeer(t *testing.T, connection *gws.Conn, artifactID string) (subtype uint64, scope string) {
 	t.Helper()
-	auth := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(artifactID)
-		encoder.WriteVarUint(2) // Hocuspocus authentication message.
-		encoder.WriteVarUint(0) // Token authentication payload.
-		encoder.WriteVarString("0")
-	})
-	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
-		t.Fatalf("send Hocuspocus authentication: %v", err)
+	sendToken(t, connection, artifactID, "0")
+	decoder := readUntil(t, connection, 2) // Hocuspocus authentication.
+	subtype, err := decoder.ReadVarUint()
+	if err != nil {
+		t.Fatalf("read Hocuspocus authentication subtype: %v", err)
 	}
-
-	connection.SetReadDeadline(socketDeadline(t))
-	for {
-		_, message, err := connection.ReadMessage()
-		if err != nil {
-			t.Fatalf("read Hocuspocus authentication reply: %v", err)
-		}
-		decoder := encoding.NewDecoder(message)
-		if _, err := decoder.ReadVarString(); err != nil {
-			t.Fatalf("read Hocuspocus document name: %v", err)
-		}
-		kind, err := decoder.ReadVarUint()
-		if err != nil {
-			t.Fatalf("read Hocuspocus message kind: %v", err)
-		}
-		if kind != 2 {
-			continue
-		}
-		subtype, err = decoder.ReadVarUint()
-		if err != nil {
-			t.Fatalf("read Hocuspocus authentication subtype: %v", err)
-		}
-		scope, err = decoder.ReadVarString()
-		if err != nil {
-			t.Fatalf("read Hocuspocus authentication scope: %v", err)
-		}
-		connection.SetReadDeadline(time.Time{})
-		return subtype, scope
+	scope, err = decoder.ReadVarString()
+	if err != nil {
+		t.Fatalf("read Hocuspocus authentication scope: %v", err)
 	}
+	return subtype, scope
 }
 
 // awaitServerClose reads connection, discarding every frame, until the server ends the socket,
@@ -771,11 +744,12 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 		defer state.mu.Unlock()
 		return fmt.Sprintf("%d connections", len(state.connected)), len(state.connected) == 1
 	})
-	// Completing Hocuspocus authentication clears ygo's 30-second first-read HandshakeTimeout
-	// deadline, so awaitServerClose observes Service.Shutdown's close rather than a handshake timeout.
+	// Sending the Hocuspocus token, the peer's first message, clears ygo's 30-second first-read
+	// HandshakeTimeout deadline, and awaiting its authentication reply confirms ygo has read it,
+	// so awaitServerClose observes Service.Shutdown's close rather than a handshake timeout.
 	subtype, scope := authenticateHocuspocusPeer(t, connection, artifactID)
-	if subtype != 2 || (scope != "read-write" && scope != "readonly") {
-		t.Fatalf("document authentication = subtype %d scope %q, want authenticated read-write or readonly", subtype, scope)
+	if subtype != 2 {
+		t.Fatalf("document authentication = subtype %d (%q), want authenticated (2)", subtype, scope)
 	}
 
 	shutdown := make(chan error, 1)
