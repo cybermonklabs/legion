@@ -9,7 +9,7 @@
 #
 # Sourced, never run. dev-stack.sh (start_with_only), airlock-check.sh (its start_extra_broker and
 # the brokers of its checks) and lib/check-stack.sh (the start_extra_broker judge-check.sh and
-# proxy-chain-check.sh run) call it. Three functions:
+# proxy-chain-check.sh run) call it, and so does scripts/e2e/lib/rig.sh. Four functions:
 #
 #   exec_with_env NAME=value... -- COMMAND [ARG...]
 #       Execs COMMAND, in place of the shell that runs it, with exactly the NAME=value entries as
@@ -31,12 +31,20 @@
 #   with_broker_env COMMAND [ARG...]
 #       exec_with_env with BROKER_ENV's entries: `( with_broker_env "$BROKER_BIN" ) &` starts a
 #       broker with the environment broker_env_of read.
+#   exec_env_entry WORD
+#       Succeeds where WORD is a NAME=value entry with NAME a name the shell can export: the test
+#       exec_with_env holds each entry to, broker_env_of each entry it copies, and
+#       scripts/e2e/lib/rig.sh each --setting word of start_held and start_kept.
 
-# Under xtrace (set -x) each of the three functions turns tracing off as it starts, since bash
-# traces every expansion of a setting and each would show a secret, and turns it back on only
-# when it returns: a refusal, or an exec that failed (bash's execfail). An exec that succeeded
-# leaves the started program with no shell to trace. A caller's own call line is traced before
-# any of them runs, with whatever settings it names there.
+# Under xtrace (set -x) exec_with_env, broker_env_of and with_broker_env each turn tracing off as
+# they start, since bash traces every expansion of a setting and each would show a secret, and turn
+# it back on only when they return: a refusal, or an exec that failed (bash's execfail). An exec
+# that succeeded leaves the started program with no shell to trace. A caller's own call line is
+# traced before any of them runs, with whatever settings it names there, and so is the word a
+# caller gives exec_env_entry, a test of that one word.
+
+# exec_env_entry WORD: see the header.
+exec_env_entry() { [[ $1 == *=* && ${1%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; }
 
 # exec_with_env NAME=value... -- COMMAND [ARG...]: see the header.
 exec_with_env() {
@@ -61,8 +69,7 @@ exec_with_env_into() {
   fi
   shift
   for exec_with_env_at in "${!exec_with_env_settings[@]}"; do
-    exec_with_env_entry="${exec_with_env_settings[exec_with_env_at]}"
-    if [[ "$exec_with_env_entry" != *=* || ! "${exec_with_env_entry%%=*}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    if ! exec_env_entry "${exec_with_env_settings[exec_with_env_at]}"; then
       printf '%s: refused to start %s: setting %s is no NAME=value with NAME a variable'\''s name (not shown: a setting may hold a secret)\n' \
         "${0##*/}" "$1" "$((exec_with_env_at + 1))" >&2
       return 2
@@ -121,7 +128,7 @@ broker_env_of() {
     case "$broker_env_of_entry" in
       SHELLOPTS=* | BASHOPTS=*) ;;
       *)
-        if [[ "$broker_env_of_entry" == *=* && "${broker_env_of_entry%%=*}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        if exec_env_entry "$broker_env_of_entry"; then
           BROKER_ENV+=("$broker_env_of_entry")
         fi
         ;;

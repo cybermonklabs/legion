@@ -92,9 +92,3 @@ export function expectNoMissingHelpers(...outputs: string[]): void {
     );
   }
 }
-
-/** A line every planted control script carries, so a scan of the checkout can tell a test's
- *  plant from a script of the tree: a control left behind there by a run that was killed, or
- *  written there by a later test, is then named by the row that looks for the mark, not read as a
- *  real script. */
-export const controlPlantMark = "# legion-scan-control: planted by a test, no script of the tree";

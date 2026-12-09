@@ -42,7 +42,7 @@ a smaller cap on the node lets the kernel kill pod processes below their own lim
 
 No start in these scripts gives a service a secret in its command line, which every user of the machine reads for as long as the process runs (`ps` prints it).
 A database password, a bearer token, a signing key or a model key reaches a service through its environment ([`lib/rig.sh`](./lib/rig.md#librigsh)'s `start_with_settings`, and the `--setting` list of `start_held` and `start_kept`), and a `docker run` takes a generated password through an `--env-file` written under `umask 077`.
-[`lib/start-settings.test.ts`](./lib/source-scan.md#the-start-scan) fails a start of each shape it knows (the rig's starts, `held-port.py exec`, `env`, `docker run` and `docker create`) that writes a secret-named setting in its arguments, and names its file and line.
+`lib/start-settings.test.ts` fails a start of each shape [the start scan lists](./lib/source-scan.md#the-start-scan) that writes a secret-named setting in its arguments, and names its file and line.
 
 Every `legion.yaml` a proof writes for a Go daemon sets `worker_wakes_per_minute: 0`, which turns the daemon's wake pacing off (INFRA-976).
 A proof starts roles and waits on bounded times, and at the default of 8 wakes a minute every wake after the first would spend those waits queueing for its turn.

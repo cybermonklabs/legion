@@ -15,8 +15,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
-import { controlPlantMark } from "./script-functions";
-import { type ScanAssumptions, scanSources } from "./source-scan";
+import { controlPlantMark, type ScanAssumptions, scanSources } from "./source-scan";
 
 rowWaits(libRowBoundMs);
 

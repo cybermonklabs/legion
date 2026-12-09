@@ -61,7 +61,7 @@ Each item below names a function, then what it does.
   It waits, bounded, for the helper's port file and sets PORT_VAR before CMD runs; `NAME_pid` is CMD's own pid.
   Each `--setting K=V` is CMD's environment and nothing else's: the helper runs with exactly the settings (`exec_with_env`) and hands CMD the names it is given with `--pass`, so each value is in the environment of the helper and of CMD and in no process's arguments, and the names alone are.
   A start that names one needs no `env -i` of its own, and a CMD that keeps a program on PATH names PATH among them.
-  A `--setting` word that is no `K=V` with `K` a variable's name is refused, naming the caller, the service and the word's position among the caller's arguments, and never the word or any part of it, which may hold a secret.
+  A `--setting` word that is no `K=V` with `K` a variable's name (`exec_env_entry`, the test `exec_with_env` holds a setting to) is refused, naming the caller, the service and its place among the settings, and never the word or any part of it, which may hold a secret.
   With settings, the helper's interpreter is the absolute path `python3` on the caller's `PATH` reports as `sys.executable`, read before `exec_with_env` clears the environment, since a version manager's shim of `python3` reads `HOME`, and the settings give the service a `HOME` of its own, such as `/nonexistent`.
   Each `--env K=V` is an argument of `held-port.py`, for a value that holds the port, and so is on a command line: no secret goes there
 

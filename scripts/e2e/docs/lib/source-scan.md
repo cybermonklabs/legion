@@ -32,28 +32,29 @@ Its rows are of three kinds.
 - The first group drives `lib/rig.sh`'s `start_with_settings`, and `start_held` with `--setting`, with a sentinel password.
   It reads, for each, every argument vector of the chain (a `python3` and an `env` first on `PATH` record theirs and exec the real programs), the live `/proc/<pid>/cmdline` of the service and of what it started, and the service's own `/proc/<pid>/environ`.
   The service must hold the password in its environment, and no other of the driver's, and no argument vector may hold it.
-  The same two starts written the old way (`env -i NAME=value` after `start_process` or after `--`) are the controls, which must leak the sentinel, so a clean reading is known to mean something.
+  The same two starts written with `env -i NAME=value` in their arguments (after `start_process`, or after the `--` of `start_held`) are the controls, which must leak the sentinel, so a clean reading is known to mean something.
   The rows run on Linux with `bash`, `python3`, `env` and `sleep`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
 
 - The second reads every script of `scripts/e2e` and `scripts/e2e/lib`, and every file a source in one of them reaches, through the scan, for a start whose arguments carry a secret-named setting.
-  A start is a `start_held`, `start_kept` or `start_process`, a `held-port.py exec`, an `env -i` or an `env NAME=value`, or a `docker run` or `docker create`.
+  A start is a `start_held`, `start_kept` or `start_process`, a `held-port.py exec`, an `env` with whatever options, or a `docker run` or `docker create`.
   A name is a secret's where it ends in `DATABASE_URL`, `DSN`, `TOKEN`, `PASSWORD`, `SECRET`, `PEM`, `PEM_B64`, `SEED` or `_KEY`; a name that ends in `_FILE` is a path.
   A `--setting NAME=value` among the options of `start_held` or `start_kept`, before their first standalone `--`, gives its value through the environment, and `--pass NAME` gives the name alone, so they pass, and so does a `docker run -e NAME` whose value docker reads from its own environment.
   A `--setting NAME=value` after that `--` is the service's own argument, and a `--pass NAME=value` gives `held-port.py` the value as its own argument, so each counts.
-  A value written whole in the script's text is in the repository already, so it counts nowhere: for `docker`, one with no `$` or backquote, and for the other starts, one with no quote, `$`, backquote or backslash.
-  A settings array spliced into a start (`"${settings[@]}"`) counts as each setting it holds.
+  A value written whole in the script's text, with no `$` or backquote in it, is in the repository already, so it counts nowhere.
+  A settings array spliced into a start (`"${settings[@]}"`) counts as each setting it holds, written where the splice stands: a `--setting` it holds passes among the options of `start_held` or `start_kept` and counts after their `--`.
   The row names each start by its file and line.
+  An `env` reads its settings from every word before its command, and one that takes them from an array its own file does not write out, or from an expansion outside quotes, has settings known only at run time, so it is refused by name, and a row holds the ones the tree has, as another holds the scan's refusals.
   Another row holds that the scan refuses nothing but the one `eval` of `plan-pointer-drive.sh`, which reads a stand-in's recorded arguments back by design, so a new library that the scan cannot read fails the suite.
 
 - The third plants trees of its own and holds the scan to the shapes it must find and the ones it must leave alone.
 
 A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.
-A program that keeps the rest of the script's environment, as `go test` of `dispatch-served-addresses.sh` does, takes its settings from an `export` in the subshell that execs it.
+A program that keeps the rest of the script's environment, as `go test` of `dispatch-served-addresses.sh` does, takes its settings as assignments in front of its command (`NAME=value go test …`), which bash puts in its environment and in no process's arguments.
 A `docker run` gives a container a generated password through `--env-file`, a file of the run's own that only its user reads (`umask 077`).
 
 ## The line reader
 
 `lib/script-functions.ts` has a line reader of its own, `sourcedLibraries`, which finds the libraries whose functions a harness extracts from a script.
-It reads a `. ".../lib/<name>.sh"` line that stands alone, as every stage script writes it, and no other shape of a sourcing line.
+It takes a `. ".../lib/<name>.sh"` line that stands alone as a library of `scripts/e2e/lib`, and skips one that names a library under `packages/`, such as the line `rig.sh` writes for `exec-env.sh`, which `scanSources` reads.
 A library it misses leaves its helpers out of the names `nameMissingHelpers` knows, so a call of one ends as a bare exit 127.
 It is no guard for secrets: the scan above reads what that reader cannot.
