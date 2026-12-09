@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1737,6 +1739,93 @@ func TestEveryOutageStatusIsRetriedOnce(t *testing.T) {
 			}
 			if n := len(s.attempts()); n != 2 {
 				t.Errorf("a %d then a reply took %d requests, want 2", status, n)
+			}
+		})
+	}
+}
+
+// A run that ends on the provider's refusal of its call reports that refusal's HTTP status in
+// Result.Status, as the call's final attempt was answered: an outage whose retry meets another
+// status reports the retry's. A final attempt answered with no error status leaves none, whatever
+// an attempt before it was answered: a 401 whose resend loses its connection ends on a transport
+// error, and a 429 whose retry the endpoint answers 200 and then cuts off mid-stream ends on a
+// stream that broke after a success, each FaultProviderError with no status; and a 429 whose retry
+// answers is no fault and has no status. The endpoint answers each attempt in turn as its row
+// scripts it.
+func TestProviderRefusalKeepsItsHTTPStatus(t *testing.T) {
+	t.Parallel()
+	answer := anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText("The note says plum.")).body
+	refused := func(status int) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"api_error","message":"not now"}}`))
+		}
+	}
+	answered := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write(answer)
+	}
+	// hangUp closes the attempt's connection with whatever was written on it so far, which is
+	// nothing at all where the attempt gets no answer.
+	hangUp := func(w http.ResponseWriter) {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
+	// broken answers 200 and the stream's events up to its message_delta, then hangs up, so the
+	// stream breaks after the provider answered with a success.
+	broken := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(answer[:bytes.Index(answer, []byte("event: message_delta"))])
+		_ = http.NewResponseController(w).Flush()
+		hangUp(w)
+	}
+	type attempt = func(http.ResponseWriter)
+	for _, row := range []struct {
+		name     string
+		attempts []attempt
+		fault    Fault
+		status   int
+	}{
+		{"a 429 its retry meets again", []attempt{refused(http.StatusTooManyRequests), refused(http.StatusTooManyRequests)},
+			FaultProviderError, http.StatusTooManyRequests},
+		{"a 503 whose retry meets a 500", []attempt{refused(http.StatusServiceUnavailable), refused(http.StatusInternalServerError)},
+			FaultProviderError, http.StatusInternalServerError},
+		{"a 401 whose resend loses its connection", []attempt{refused(http.StatusUnauthorized), hangUp}, FaultProviderError, 0},
+		{"a 429 whose retry's stream breaks after its 200", []attempt{refused(http.StatusTooManyRequests), broken}, FaultProviderError, 0},
+		{"a 429 whose retry answers", []attempt{refused(http.StatusTooManyRequests), answered}, "", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			made := 0
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				mu.Lock()
+				turn := made
+				made++
+				mu.Unlock()
+				if turn >= len(row.attempts) {
+					refused(http.StatusBadRequest)(w)
+					return
+				}
+				row.attempts[turn](w)
+			}))
+			t.Cleanup(endpoint.Close)
+			f := newFixture(t, newStandIn(t), AnthropicMessages, 1)
+			f.req.Model.Endpoint.BaseURL = endpoint.URL
+			result, err := Run(context.Background(), f.req)
+			if err != nil || result.Fault != row.fault || result.Status != row.status {
+				t.Fatalf("the run ended on fault %q with status %d (%s), error %v; want fault %q with status %d",
+					result.Fault, result.Status, result.Detail, err, row.fault, row.status)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if made != len(row.attempts) {
+				t.Errorf("the endpoint got %d attempts, want %d: the call and its one resend or retry", made, len(row.attempts))
 			}
 		})
 	}

@@ -7168,6 +7168,15 @@ The Rewrite and Define routes need the `person` scope; the reader's words route 
   A side question still owed with no answer once the 60 seconds have passed is cleared by the first delivery sweep pass after them, so the definition then reads none.
   A selection the ask's own text does not hold, and words in a document of an issue or a project, get the record's definition alone; a Define none of whose selections that text holds sends no side question.
   A definition changes nothing in the record and appends no event; each one is recorded as the person's question about those words (`store.RecordDefineUse`, a `word_questions` row of source `define`).
+  A model call the provider answered with an error status, after its one retry, gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
+  Any other failed call gives `the model gave no definition: ` and the reason a failed rewrite gives (`modelFailure`), such as `provider_error` for a provider failure that came with no error status: a transport error, or a stream that broke after the provider answered.
+  A Define ends in the web app's popover within 150 s of the press, with its definition or with its failure and the failure's reason in the popover's text, and the page sends nothing more for it after that.
+  A server answer of `500` or above ends the Define with its failure: the page does not send it again, so a server that keeps failing calls the model once.
+  After a send that got no answer, or a `409 KEY_IN_FLIGHT`, the page sends the Define again under the same `Idempotency-Key` until the 150 s are up.
+  The server bounds its own run at 150 s too (`defineBound`, on the server's clock), its model call and each statement of its transaction included, in place of the keyed layer's ten minutes (Keyed writes, below).
+  Past that bound the run rolls back and answers `500`, so a database that holds the Define's write longer commits no definition for it, and Postgres ends a statement of the Define's transaction that runs longer than the bound had left when the transaction began (`statement_timeout`).
+  A keyed Define commits its definition's id as its key's recovery point, in the transaction that commits the definition and its Define use, so a repeat under the same key whose first answer was lost, its process stopped after the commit or its answer never delivered, is answered `201` with that definition, read now: no second model call, no second definition and no second Define use.
+  A repeat of a Define whose answer the key kept is answered that answer.
 
 - `GET /api/v1/definitions/{id}` reads one of the caller's own definitions, and `GET /api/v1/me/definitions` lists them, the newest first, one page at a time (`{items, total, limit, offset}`, `limit` 1 to 200, default 50); another person's is `404 DEFINITION_NOT_FOUND`.
 
@@ -7274,7 +7283,7 @@ its body is read off the connection and discarded, hashed on the way, and once i
 The first still running is `KEY_IN_FLIGHT`;
 a different body is `KEY_REUSED`, whether the first has answered or not;
 a first that answered meanwhile is replayed;
-one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes do;
+one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes and Define do;
 and one that gave the key up meanwhile is `KEY_IN_FLIGHT` with `Retry-After: 1`, whose retry runs the request.
 An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.
@@ -7344,6 +7353,9 @@ Neither send route takes a body `idempotency_key` any more.
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
 A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the stored artifact and version without write advice if the answer is unavailable.
 A key committed before these routes kept recovery points still answers `409 KEY_COMMITTED` if its answer was lost and the key is within its 24-hour window.
+
+Define (`POST /api/v1/definitions`, and the same path under `/api/v2`) keeps the definition's id in its recovery point, in the transaction that commits the definition (Rewrite and Define, above).
+A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the definition if the answer was lost, with no second model call and no second definition.
 
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (Routes, below).
 A repeat of one that finished answers its `200` from the point, with each entry's `issue`, and the answer's `issue`, as its step's write answered it.

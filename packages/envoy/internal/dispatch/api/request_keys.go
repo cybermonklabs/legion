@@ -94,6 +94,9 @@ import (
 //     delivery sweep resumes it (resumeOwedDeliveries), and a repeat only sooner.
 //   - An upload keeps its artifact id and version number in its recovery point. A repeat
 //     returns the kept answer byte for byte, or reads that version if the answer is unavailable.
+//   - A Define keeps its definition's id in its recovery point, bound in the transaction that
+//     commits the definition. A repeat returns the kept answer byte for byte, or reads that
+//     definition if the answer is unavailable (replayDefinition), and never defines again.
 //   - A write made of steps that each commit in a transaction of their own, the status change
 //     (status_change.go), keeps its progress as its recovery point instead: each step adds what it
 //     made in its own transaction - the ids of its events and of the asks it withdrew to the head
@@ -1781,7 +1784,8 @@ func outlivingTheClient(r *http.Request) context.Context {
 
 // recoveryPoint is every value a keyed write commits as its key's recovery point: the message a
 // send to one session or an issue message made, the broadcast, the comment whose mentions deliver
-// it, an upload's stored version, and the progress of a status change. A route binds one
+// it, an upload's stored version, a Define's definition, and the progress of a status change. A
+// route binds one
 // (bindRequestKeyRecovery), and its keyedReplay reads the same type back (replayRecovered),
 // so the two cannot disagree about the point's shape. A status change's point is a head on
 // the key's row - the ids of the events and
@@ -1795,7 +1799,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // that ends it, with the comment on the named issue where it owes one (statusChangeRun.finish,
 // markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the
