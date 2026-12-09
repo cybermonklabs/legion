@@ -29,6 +29,7 @@
 export type DispatchReadingSurface =
   | "activity-event-body"
   | "event-line"
+  | "attribution-move-reason"
   | "earlier-chosen-option"
   | "agents-row-reply"
   | "agents-row-message"
@@ -294,6 +295,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "event-line",
+  },
+  {
+    files: [
+      "packages/dispatch/web/src/features/activity/activity-model.ts",
+      "packages/dispatch/web/src/features/issue/event-description.ts",
+    ],
+    reach:
+      "/issues/<ISSUE>/activity, an `issue.pull_request_attribution_changed` event's line; the same line in the margin's Pinned tab",
+    reason:
+      "Dispatch's server writes an attribution move's reason as a fixed description of the deciding input, stored in the event's payload rather than as a markdown body. It names the deciding source or quotes the selected trailer line verbatim, including the trailer's own characters. It is shown as characters, like the event line's other fields: reading it as markdown or resolving references in it would change the quoted input.",
+    record: true,
+    rendered: false,
+    surface: "attribution-move-reason",
   },
   {
     arms: [{ arm: "direct-message", cannotCarry: NO_DOCUMENT, reach: DIRECT_MESSAGE_REACH }],

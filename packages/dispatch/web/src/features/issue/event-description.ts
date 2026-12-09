@@ -342,6 +342,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
+      // The reason is drawn as characters: the reading list's
+      // `attribution-move-reason` (`DISPATCH_READING_SURFACES`).
       return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
     }
     case "issue.pull_request_closed":

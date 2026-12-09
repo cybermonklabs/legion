@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `DispatchReadingSurface` and `DISPATCH_READING_SURFACES` include `attribution-move-reason` for an attribution-move event's Activity line and Pinned margin event line. The reason remains drawn as characters because the server describes the deciding input and quotes a selected trailer line without interpreting its markdown or references.
+time: 2026-12-09T01:46:11Z
+custom:
+  Issue: pr8221
