@@ -192,6 +192,17 @@ function resolvedDocument(
   };
 }
 
+/** Whether `routed`, the document a project's route answers for the bare `reference`, is the
+ * document `artifactByReference` picks from the project's unlinked documents with `routed` first,
+ * whatever else they hold. The reference is `routed`'s own id, which no other artifact holds; or it
+ * is `routed`'s slug and no UUID in any spelling, so it is no artifact's id (Dispatch's ids are
+ * UUIDs), and `routed` comes before any listed artifact of that slug. */
+function routeSettlesBareReference(routed: Artifact, reference: string): boolean {
+  return (
+    routed.id === reference || (routed.slug === reference && normalizeUUID(reference) === undefined)
+  );
+}
+
 /** The document `artifactReference` names under `owner`, read at `read`'s cut where it names
  *  one. `canonical` reads the reference as a slug first, as a dispatch:// reference means.
  *  `retired` is a read command's resolution, which finds a retired document too, by its slug or
@@ -218,11 +229,22 @@ export async function resolveArtifact(
       (documentRead) => client.getProjectArtifact(owner.project, artifactReference, documentRead),
       read
     );
-    if (canonical && routed !== undefined) return resolvedDocument(owner, routed);
-    // A bare reference is matched as an issue's is, over the project's unlinked documents with the
-    // route's answer among them: an id outranks another document's slug, and a slug another
-    // document's filename. The unlinked-only collection keeps an issue-attached artifact of the
-    // same name from becoming the document owner.
+    if (
+      routed !== undefined &&
+      (canonical || routeSettlesBareReference(routed.artifact, artifactReference))
+    ) {
+      return resolvedDocument(owner, routed);
+    }
+    // A bare reference the route did not settle is matched as an issue's is, over the project's
+    // unlinked documents with the route's answer among them: an id outranks another document's
+    // slug, and a slug another document's filename. The list decides after a slug of a UUID's
+    // shape, which in Dispatch's own spelling can be another artifact's id (a slug in another
+    // spelling reads the list too, where it changes nothing); after a filename, which can be
+    // another artifact's id, or the filename of a file or picture as well, which the route's
+    // filename match does not count and which makes the reference ambiguous; and after Dispatch's
+    // 404, where only the list holds an id match, a file's or picture's filename and the documents
+    // a refusal names. The unlinked-only collection keeps an issue-attached artifact of the same
+    // name from becoming the document owner.
     const unlinked = await client.listProjectArtifacts(owner.project, true, read);
     const artifacts =
       routed === undefined
