@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
-import { act, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
@@ -15,6 +16,7 @@ import {
   openPageLoadScope,
   READ_SCOPE_QUIET_MS,
   readInBackground,
+  readerOf,
   watchReadGestures,
 } from "../../../api/read-purpose";
 import { threadQuery } from "../../dashboard/ThreadItem";
@@ -262,11 +264,19 @@ const SHOW_NEXT = new RegExp(`^${DASHBOARD_WORDS.next_twenty}`);
 /** The id of each record the list draws now, in order. */
 const drawnIds = () => Array.from(rows(), (row) => row.getAttribute("data-thread-row") ?? "");
 
+interface HeldReadBudget {
+  readonly client: DispatchQueryClient;
+  readonly sent: readonly Promise<Response>[];
+  grant(count: number): void;
+  waiting(): number;
+}
+
 /** A page whose client sends each read through `fetch` and names it (`Dispatch-Web-Read`), and
  *  whose budget of background starts hands out one only when a row grants it: each background
  *  read waits in `waiting` until `grant` lets it go. */
 function heldBudget() {
   const waiting: ((start: Admission) => void)[] = [];
+  const sent: Promise<Response>[] = [];
   const admission: ReadAdmission = {
     admit: ({ signal }) => {
       if (signal?.aborted === true) return Promise.reject(signal.reason);
@@ -287,7 +297,11 @@ function heldBudget() {
   const client = signedInAsReader(
     new DispatchQueryClient({
       api: createApiClient(
-        (input, init) => fetch(input, init),
+        (input, init) => {
+          const answer = fetch(input, init);
+          sent.push(answer);
+          return answer;
+        },
         undefined,
         undefined,
         "initial",
@@ -304,7 +318,36 @@ function heldBudget() {
       }
     },
     waiting: () => waiting.length,
+    sent,
   };
+}
+
+/** Once a requested boundary ends, a fresh mount on its client needs a background start. */
+async function expectReleasedThreadScope(budget: HeldReadBudget, ending: string) {
+  await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+  expect(budget.client.isFetching(), "another live fetch still owns the scope").toBe(0);
+  expect(budget.waiting()).toBe(0);
+  const sent = budget.sent.length;
+  const queryKey = ["after-thread-request", ending];
+  function Follower() {
+    useQuery({ queryKey, queryFn: (context) => readerOf(context).listProjects() });
+    return null;
+  }
+  const follower = render(
+    <QueryClientProvider client={budget.client}>
+      <Follower />
+    </QueryClientProvider>
+  );
+  try {
+    await tick(0);
+    expect(budget.waiting(), `${ending} left the requested boundary open`).toBe(1);
+    expect(budget.sent, `${ending} let the untagged follower send transport`).toHaveLength(sent);
+  } finally {
+    await act(async () => {
+      follower.unmount();
+      await budget.client.cancelQueries({ exact: true, queryKey });
+    });
+  }
 }
 
 // Waiting on me reads each thread no page of All holds through that thread's own route, once
@@ -367,7 +410,12 @@ test("read ownership: Waiting on me reads a thread no page holds as the person's
         "the thread no page holds was not read as the person's, and waits for a start"
       ).toEqual([{ id: UNHELD, read: "interactive" }]);
       expect(budget.waiting()).toBe(0);
-      await onRealTurns(() => drawnIds().includes(UNHELD), "the thread's row drawn");
+      await onRealTurns(
+        () => drawnIds().includes(UNHELD) && budget.client.isFetching() === 0,
+        "the thread's row drawn and its requested reads settled"
+      );
+      expect(threadReads).toHaveLength(1);
+      await expectReleasedThreadScope(budget, "Waiting on me completion");
       expect(threadReads).toHaveLength(1);
     } finally {
       stopWatching();
@@ -465,6 +513,7 @@ test("read ownership: Show the next 20 promotes the thread read an idle refresh 
         "the new thread's read waiting for a start"
       );
       expect(screen.getByRole("button", { name: SHOW_NEXT })).toHaveAttribute("aria-busy", "true");
+      expect(left(), "the busy page changed the number of rows left").toBe(2);
       expect(drawnIds(), "the busy page took the rows it drew away").toEqual(first);
       expect(threadReads).toEqual([]);
 
@@ -484,9 +533,17 @@ test("read ownership: Show the next 20 promotes the thread read an idle refresh 
         "a press of Show the next 20 did not promote the thread read it waits on"
       ).toEqual([{ id: UNHELD, read: "interactive" }]);
       expect(budget.waiting()).toBe(0);
-      await onRealTurns(() => drawnIds().includes(UNHELD), "the new thread's row drawn");
+      await onRealTurns(
+        () => drawnIds().includes(UNHELD) && budget.client.isFetching() === 0,
+        "the new thread's row drawn and its requested reads settled"
+      );
       expect(left(), "the press asked for a second page of 20 rows").toBe(3);
       expect(drawnIds()).not.toContain(held.at(-1)?.thread_id ?? "");
+      expect(threadReads).toHaveLength(1);
+      await expectReleasedThreadScope(budget, "Show the next 20 completion");
+      expect(left(), "the retired request added another page").toBe(3);
+      expect(drawnIds()).not.toContain(held.at(-1)?.thread_id ?? "");
+      expect(threadReads).toHaveLength(1);
     } finally {
       drawn.done();
       budget.client.clear();
@@ -494,3 +551,153 @@ test("read ownership: Show the next 20 promotes the thread read an idle refresh 
     }
   });
 });
+
+// A requested choice owns the boundary through the delayed child it mounts. Once that child
+// fails, the choice changes or the view unmounts, only a live joined fetch may keep it open.
+for (const ending of ["failure", "choice change", "unmount"] as const) {
+  test(`read ownership: Waiting on me releases its requested boundary after ${ending}`, async () => {
+    await warmMarkdownRenderer();
+    await onFakeClock(async () => {
+      const stage = stubWindow(DESKTOP_WIDTH);
+      answerThreads();
+      const asks = Promise.withResolvers<void>();
+      const thread = Promise.withResolvers<Response>();
+      const agents = Promise.withResolvers<void>();
+      let asksStarted = false;
+      const threadReads: { id: string; read: string | null }[] = [];
+      answerRequests(
+        http.get("/api/v1/issues/:key/asks", async () => {
+          asksStarted = true;
+          await asks.promise;
+          return Response.json(asksThreadBody);
+        }),
+        http.get("/api/v1/issues/:key/messages", async ({ request }) => {
+          if (new URL(request.url).searchParams.get("person") !== "none") return undefined;
+          await agents.promise;
+          return Response.json(messagesNoneAuthorBody);
+        }),
+        http.get("/api/v1/comments/:id", ({ params, request }) => {
+          threadReads.push({
+            id: String(params.id),
+            read: request.headers.get("Dispatch-Web-Read"),
+          });
+          return thread.promise;
+        })
+      );
+      const budget = heldBudget();
+      const drawn = drawThreads(listPath, { client: budget.client });
+      const stopWatching = watchReadGestures(budget.client, window);
+      const user = userOnFakeClock();
+      const queryKey = threadQuery(KEY, { kind: "comment", thread_id: UNHELD }).queryKey;
+      try {
+        await onRealTurns(
+          () => asksStarted && budget.client.isFetching() === 1,
+          "All's asks response held and the other first reads answered",
+          {
+            each: () => {
+              act(() => budget.grant(budget.waiting()));
+            },
+          }
+        );
+        await user.click(screen.getByRole("button", { name: THREADS_WORDS.choices.waiting }));
+        await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+        expect(threadReads).toEqual([]);
+        await act(async () => asks.resolve());
+
+        let turns = 0;
+        await onRealTurns(
+          () => threadReads.length > 0 || (turns > 20 && budget.waiting() > 0),
+          "the requested thread sent, or left waiting for a start",
+          {
+            each: () => {
+              turns += 1;
+            },
+          }
+        );
+        expect(
+          threadReads,
+          "the requested boundary did not keep the delayed thread interactive"
+        ).toEqual([{ id: UNHELD, read: "interactive" }]);
+        expect(budget.waiting()).toBe(0);
+        const query = budget.client.getQueryCache().find({ exact: true, queryKey });
+        if (query?.promise === undefined) throw new Error("the requested thread has no live fetch");
+        const joined = query.promise;
+        expect(query.state.fetchStatus).toBe("fetching");
+
+        if (ending === "failure") {
+          await act(async () => {
+            thread.resolve(
+              Response.json({ code: "DATABASE_BUSY", error: "busy" }, { status: 503 })
+            );
+            await joined.catch(() => undefined);
+          });
+          await onRealTurns(
+            () =>
+              query.state.status === "error" &&
+              budget.client.isFetching() === 0 &&
+              screen.queryByText(ANSWER_LINES.threads_unreadable) !== null,
+            "the requested thread failed and its failure line drawn"
+          );
+          expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBeInTheDocument();
+          expect(drawnIds()).not.toContain(UNHELD);
+          await expectReleasedThreadScope(budget, "Waiting on me failure");
+        } else {
+          if (ending === "choice change") {
+            await user.click(screen.getByRole("button", { name: THREADS_WORDS.choices.agents }));
+            await act(async () => agents.resolve());
+            const agentsKey = messageThreadsQuery(KEY, "none").queryKey;
+            await onRealTurns(
+              () =>
+                budget.client.getQueryState(agentsKey)?.status === "success" &&
+                budget.client.getQueryState(agentsKey)?.fetchStatus === "idle" &&
+                screen.queryByText(EMPTY_STATE_LINES.threads_agents) !== null,
+              "the new choice's requested reads settled and its empty line drawn"
+            );
+            expect(
+              screen.getByRole("button", { name: THREADS_WORDS.choices.agents })
+            ).toHaveAttribute("aria-pressed", "true");
+          } else {
+            // Use the raw render seam: the same client and its cached queries survive unmount.
+            act(() => drawn.view.unmount());
+          }
+
+          // The HTTP answer stays held, but this joined TanStack promise must settle before
+          // the follower can distinguish a leaked component hold from a legitimate live fetch.
+          await act(async () => {
+            await budget.client.cancelQueries({ exact: true, queryKey });
+            await joined.catch(() => undefined);
+          });
+          expect(query.state.fetchStatus).toBe("idle");
+          expect(budget.client.getQueryCache().find({ exact: true, queryKey })).toBe(query);
+          await expectReleasedThreadScope(budget, `${ending} before the late answer`);
+
+          await act(async () => {
+            thread.resolve(Response.json(commentReplyToBody));
+            await Promise.all(budget.sent);
+          });
+          await expectReleasedThreadScope(budget, `${ending} after the late answer`);
+          expect(budget.client.getQueryCache().find({ exact: true, queryKey })).toBe(query);
+          expect(drawnIds()).not.toContain(UNHELD);
+          if (ending === "choice change") {
+            expect(
+              screen.getByRole("button", { name: THREADS_WORDS.choices.agents })
+            ).toHaveAttribute("aria-pressed", "true");
+            expect(screen.getByText(EMPTY_STATE_LINES.threads_agents)).toBeInTheDocument();
+          }
+        }
+        expect(threadReads).toHaveLength(1);
+      } finally {
+        stopWatching();
+        await act(async () => {
+          asks.resolve();
+          agents.resolve();
+          thread.resolve(Response.json(commentReplyToBody));
+          drawn.done();
+          budget.client.clear();
+          await Promise.allSettled(budget.sent);
+        });
+        stage.restore();
+      }
+    });
+  });
+}

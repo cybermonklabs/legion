@@ -628,6 +628,13 @@ for (const declaration of ["explicit fetch metadata", "readingAs(INTERACTIVE_REA
           });
           return gate.data === undefined ? <p>Gate loading</p> : <Child />;
         }
+        function Follower() {
+          useQuery({
+            queryKey: ["after-declared-scope", declaration, network],
+            queryFn: (context) => readerOf(context).listProjects(),
+          });
+          return <p>Follower mounted</p>;
+        }
         const view = render(
           <QueryClientProvider client={client}>
             <Page />
@@ -635,6 +642,7 @@ for (const declaration of ["explicit fetch metadata", "readingAs(INTERACTIVE_REA
         );
         const query = client.getQueryCache().find({ exact: true, queryKey });
         let fetched: Promise<unknown> | undefined;
+        let follower: RenderResult | undefined;
         try {
           if (query === undefined) throw new Error("the mounted gate is missing");
           // The press's own scope, which closes on its own once its quiet wait passes.
@@ -668,9 +676,24 @@ for (const declaration of ["explicit fetch metadata", "readingAs(INTERACTIVE_REA
           ).toEqual([{ path: "/api/v1/users", read: "interactive" }]);
           expect(screen.getByText("carol")).toBeInTheDocument();
           expect(claims()).toBe(0);
+
+          await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+          const settled = sent.length;
+          const waiting = claims();
+          follower = render(
+            <QueryClientProvider client={client}>
+              <Follower />
+            </QueryClientProvider>
+          );
+          await tick(0);
+          expect(claims(), "a read mounted after the declared scope settled sent as the person's").toBe(
+            waiting + 1
+          );
+          expect(sent).toHaveLength(settled);
         } finally {
           await act(async () => {
             answer.resolve(Response.json(SIGNED_IN));
+            follower?.unmount();
             view.unmount();
             client.clear();
             onlineManager.setOnline(true);
