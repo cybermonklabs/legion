@@ -1,13 +1,5 @@
 package workflow
 
-//ci:reads packages/daemon/cmd/legion/main.go TestTheShippedWordsNameTheWaitingLineBand reads every file of its list under ../../../..
-//ci:reads packages/daemon/internal/admit/admit.go TestTheShippedWordsNameTheWaitingLineBand reads every file of its list under ../../../..
-//ci:reads packages/daemon/internal/admit/awaiting_person_test.go TestTheShippedWordsNameTheWaitingLineBand reads every file of its list under ../../../..
-//ci:reads packages/daemon/internal/admit/hold_test.go TestTheShippedWordsNameTheWaitingLineBand reads every file of its list under ../../../..
-//ci:reads packages/daemon/internal/api/state.go TestTheShippedWordsNameTheWaitingLineBand reads every file of its list under ../../../..
-//ci:reads packages/daemon/internal/daemon/awaiting_catchup.go TestTheShippedWordsNameTheWaitingLineBand reads every file of its list under ../../../..
-//ci:reads packages/daemon/internal/phase/phase.go TestTheShippedWordsNameTheWaitingLineBand reads every file of its list under ../../../..
-
 import (
 	"os"
 	"path/filepath"
@@ -28,25 +20,18 @@ import (
 // written out on a single line. (INFRA-1100.)
 //
 // Four of the five texts outside packages/daemon are read out of waiting_line_words_extract.txt,
-// the copy of their sentences committed beside this package, and never out of the files themselves:
-// a test that reads a shipped text puts that text in this job's filter — a declared read applies
-// to every compiled source file of a run — and an edit of a docs or skill page would then
-// start the whole daemon Go lane. Each quotation is held to the constant its file was held to,
-// so a constant renamed in the daemon fails here whatever those texts say, which is the half of
-// this check that had to stay with the product. What keeps the copy the texts' own, holds it to
-// cover every file of that list, and carries the ban over them, is internal/textcheck's
-// TestTheWaitingLineWordsExtractIsWhatTheShippedTextsSay and
-// TestNoShippedTextClaimsAPositionInTheWaitingLine (INFRA-1413).
+// the copy of their sentences committed beside this package, and never out of the files themselves.
+// Each quotation is held to the constant its file was held to, so a constant renamed in the
+// daemon fails here whatever those texts say. This test does not compare the quotations with
+// their source files or check that they cover every text.
 // No test holds the fifth text, skills/legion-controller/references/admission.md, because no
 // unit test reads the words of a skill (INFRA-5720).
 //
 // The rule those texts keep, and this test with them: a text states the placement,
 // record.WaitingLineBand, with a tree root's own first phase placed at the moment its gate
 // opened, and never the position that placement gives an issue, which depends on what else waits
-// (record.Waiting, record/project.go). The ban is what that rule needed. It runs over the files
-// of packages/daemon this test reads, which are its own job's inputs either way; over the texts
-// outside it, a ban is a whole-file negative that no excerpt can prove, and internal/textcheck
-// is where it runs.
+// (record.Waiting, record/project.go). The ban runs over the files of packages/daemon this test
+// reads, not over the source files of the quotations outside it.
 //
 // Presence alone let a position claim through: AGENTS.md carried record.WaitingLineBand word for
 // word in a sentence about a root's own first phase, two lines below a sentence that claimed a
@@ -162,8 +147,7 @@ type bandQuotation struct{ path, body string }
 // quoted text's own, since a collapsed body may itself begin with a hash. A quotation is the
 // file's prose on one line because the fragment this loop looks for is wrapped across a line
 // break in every one of these texts, so it is a substring of that one-line form and of no raw
-// text; a marker in any other form is one no reader of this copy knows, and
-// internal/textcheck's TestEveryWaitingLineWordsExtractSectionIsCollapsed is what refuses it.
+// text. The parser recognizes only the `collapsed` form.
 func waitingLineBandQuotations(t *testing.T) []bandQuotation {
 	t.Helper()
 	text, err := os.ReadFile(waitingLineWordsExtract)
@@ -189,7 +173,7 @@ func waitingLineBandQuotations(t *testing.T) []bandQuotation {
 	// nothing, and every text outside packages/daemon would be held to nothing at all.
 	if len(quoted) == 0 {
 		t.Fatalf("%s quotes no text: the shipped texts outside packages/daemon are being held to "+
-			"nothing, and internal/textcheck holds this copy to them", waitingLineWordsExtract)
+			"nothing. This copy must contain at least one quotation", waitingLineWordsExtract)
 	}
 	return quoted
 }

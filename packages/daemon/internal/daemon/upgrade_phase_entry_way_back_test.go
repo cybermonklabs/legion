@@ -22,30 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The way back of migration 20261111225552 is one text standing in two files: the header of the
-// migration, which ships the block with the migration itself, and a fenced block of
-// docs/kubernetes.md, which is where an operator reads it at a rollback. The header is the
-// source — upgradeRecoveryReadsAnswer runs the block that file carries, as the one transaction
-// an operator runs — and the guide's copy is held to it in two halves. The way back of contract
-// 146, which an operator runs before it, stands in the headers of its four migrations and in a
-// fenced block of the guide of its own, and
-// TestTheArchitectEntryUpgradesWayBackBlockIsOneTextInItsHeadersAndTheGuide holds those copies to
-// one text in the same two halves.
+// The header of migration 20261111225552 carries its way back, which
+// upgradeRecoveryReadsAnswer runs as the one transaction an operator runs. The way back of
+// contract 146, which an operator runs before it, stands in the headers of its four migrations.
 //
-// This half does not read the guide. It reads upgrade_way_back_extract.txt and
-// upgrade_architect_entry_way_back_extract.txt, this package's own copies of the guide's two
-// blocks, which the two tests below hold to the headers and internal/textcheck's
-// TestTheWayBackExtractIsTheGuidesWayBackBlock and
-// TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock hold equal to the blocks the guide
-// carries. The split is what takes docs/kubernetes.md out of this job's filter: a declared read
-// applies to every compiled source file of a run, so a test that reads the guide starts the
-// whole daemon Go lane on a documentation-only edit however the run selects it, and only a test
-// that does not read it at all stops doing that.
-//
-// Finding a block in the guide — the fenced block holding the one line only that rollback's
-// block holds, wherever the edits above it move it — is those other tests' job, on the guide
-// itself. None of it is parsed here: this file reads a `#` header and the bytes under it, which
-// is all an extract is.
+// The tests below compare those headers with upgrade_way_back_extract.txt and
+// upgrade_architect_entry_way_back_extract.txt, this package's copies of the blocks from
+// docs/kubernetes.md. They read each extract's `#` header and the bytes under it, not the guide.
 const (
 	// phaseEntryMigrationFile, architectStalledNoticesMigrationFile,
 	// architectUpgradeMigrationFile, claimHandshakeMigrationFile and entryVerbatimMigrationFile
@@ -57,9 +40,7 @@ const (
 	claimHandshakeMigrationFile          = "internal/store/migrations/20261114020537_claim_entry_handshake.up.sql"
 	entryVerbatimMigrationFile           = "internal/store/migrations/20261114061900_phase_entry_verbatim.up.sql"
 	reviewedHeadMigrationFile            = "internal/store/migrations/20261116234034_phase_reviewed_head.up.sql"
-	// wayBackExtract, the copy of the phase entry's block, and architectEntryWayBackExtract, the
-	// copy of contract 146's, are read from this package's own directory, where each file sits
-	// beside the code it is about and needs no declared read of its own.
+	// wayBackExtract and architectEntryWayBackExtract are read from this package's own directory.
 	wayBackExtract               = "upgrade_way_back_extract.txt"
 	architectEntryWayBackExtract = "upgrade_architect_entry_way_back_extract.txt"
 	// wayBackGuideFile is the guide the extracts copy. The failures below name it, so a failing
@@ -183,9 +164,7 @@ func wayBackRecovery(t *testing.T, block string) string {
 // wayBackBlockOfTheExtract is a way back's block as extract, a file of this package's own
 // directory, copies it out of docs/kubernetes.md: every byte under the blank line that ends the
 // file's `#` header. file is the migration whose header the copy is held to, which a failure
-// names. The parse is a cut and shares no code with the fence reading that holds the file to the
-// guide: two readers that agree with each other while both drift are what a copy of a document
-// is most at risk of.
+// names. The parse strips the header and returns the remaining bytes without reading the guide.
 //
 // Every failure here stops the test by name, because a check that cannot find what it means to
 // read is a check that passes while reading nothing: a file that cannot be read, a header with
@@ -222,16 +201,10 @@ func assertOneWayBackText(t *testing.T, file, header, extract string) {
 	}
 }
 
-// TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide holds the way back's two copies to
-// one text. The block stands twice because it is read in two places — the migration's header is
-// what the migration carries, and docs/kubernetes.md is where an operator reads at deploy time —
-// and a copy that drifted is a wrong procedure found at a rollback, with the daemon stopped and
-// the store half-migrated. The header is the source, and upgradeRecoveryReadsAnswer runs it as
-// the one transaction an operator runs; what this adds is that the guide says the same thing as
-// the block that run proves. It says so through the guide's copy, upgrade_way_back_extract.txt:
-// this test holds the copy to the header byte for byte, and internal/textcheck's
-// TestTheWayBackExtractIsTheGuidesWayBackBlock holds it to the guide. Neither half alone is the
-// guarantee: together they are the one this test gave while it read the guide itself.
+// TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide compares the migration header's
+// way back with upgrade_way_back_extract.txt, this package's copy of the guide's block.
+// upgradeRecoveryReadsAnswer runs the header's block as one transaction. This comparison
+// checks the extract, not docs/kubernetes.md itself.
 func TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 	t.Parallel()
 	header := wayBackBlockOfTheHeader(t, phaseEntryMigrationFile)
@@ -241,19 +214,12 @@ func TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 	assertOneWayBackText(t, phaseEntryMigrationFile, header, wayBackExtract)
 }
 
-// The way back of contract 146 is one text standing in five files: the headers of its four
-// migrations, 20261113181500_architect_stalled_notices, 20261113182000_architect_entry_upgrade,
-// 20261114020537_claim_entry_handshake and 20261114061900_phase_entry_verbatim, and the fenced
-// block of docs/kubernetes.md that an operator runs before the phase entry's. A copy that drifted
-// is the same wrong procedure at a rollback as the phase entry's would be. internal/admit's
-// TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward runs the header's block as the
-// one transaction an operator runs; what this adds is that each header and the guide carry the
-// same text, so an edit of one statement in any of the five fails. It says so through the guide's
-// copy, upgrade_architect_entry_way_back_extract.txt: this test holds each header to the copy
-// byte for byte, and internal/textcheck's
-// TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock holds the copy to the guide. Neither
-// half alone is the guarantee: together they are the one this test gave while it read the guide
-// itself.
+// The way back of contract 146 stands in the headers of its four migrations,
+// 20261113181500_architect_stalled_notices, 20261113182000_architect_entry_upgrade,
+// 20261114020537_claim_entry_handshake and 20261114061900_phase_entry_verbatim.
+// internal/admit's TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward runs the
+// header's block as one transaction. This test compares each header byte for byte with
+// upgrade_architect_entry_way_back_extract.txt, not with docs/kubernetes.md itself.
 func TestTheArchitectEntryUpgradesWayBackBlockIsOneTextInItsHeadersAndTheGuide(t *testing.T) {
 	t.Parallel()
 	for _, file := range []string{architectStalledNoticesMigrationFile, architectUpgradeMigrationFile, claimHandshakeMigrationFile,
@@ -295,11 +261,9 @@ func wayBackBlockDifference(header, extract string) string {
 // statements and commit, in a single exec. Several commands in one string are what the extended
 // protocol refuses, so the exec names the simple protocol a psql run uses
 // (pgx.QueryExecModeSimpleProtocol). Running the operator's own artifact is the point of reading
-// it rather than copying it: the eleven have one source, so a header edited without this test,
-// or a guide edited away from the header (TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide
-// over the guide's committed copy, and internal/textcheck's
-// TestTheWayBackExtractIsTheGuidesWayBackBlock over the guide itself), is a failing check rather
-// than a wrong procedure found at a rollback, with the daemon stopped and the store half-migrated.
+// it rather than copying it: the header supplies the transaction this check exercises.
+// TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide separately compares the header
+// with the guide's committed extract, not with the guide itself.
 // What stands outside the transaction is the psql line alone: ON_ERROR_STOP is psql's own, and a
 // pool runs no shell.
 //

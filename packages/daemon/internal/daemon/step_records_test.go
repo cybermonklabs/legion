@@ -266,10 +266,9 @@ var stepRecordsSeven = []stepWant{
 // merge snapshots' and the tree run's (rollBackStackedSnapshotsAndTreeRun), the delivery branch's
 // (rollBackDeliveryBranch), the waited starts' and the step wait's (rollBackStepWaits), the held
 // task's (rollBackHeldTask), the claim session agent's (rollBackClaimSessionAgent), then the key of
-// a phases row by its step's (rollBackStepKey), then the roll forward's as its header carries it
-// (internal/textcheck holds it to docs/kubernetes.md). Every outbox row and every count stands
-// after the last two as it stood before them. The test runs no way back of the cap prompt, which
-// comes after the starting time's.
+// a phases row by its step's (rollBackStepKey), then the roll forward's as its header carries it.
+// Every outbox row and every count stands after the last two as it stood before them. The test
+// runs no way back of the cap prompt, which comes after the starting time's.
 // The earlier release came before the owner's plan and outbox kinds too, so the rollback also
 // takes, once this release's reads of the walk's rows are done, newest first
 // (rollBackOwnersPlans), the outbox kinds' way back, which writes the outbox's kind check again in

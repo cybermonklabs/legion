@@ -1,6 +1,6 @@
 # The fixtures a test takes rather than copies
 
-Each of these is one body per Go module unless it names one public package for both, and a test that needs what it does calls it rather than writing the body again.
+Each of these is one body per Go module, and a test that needs what it does calls it rather than writing the body again.
 Each bullet says what the helper does not do, so a site that must keep its own body is not folded into it.
 
 - A test that captures a log takes its buffer from the module's own: `packages/daemon/internal/testlog`'s `Buffer`, and `packages/envoy/internal/logtest`'s, which lives beside that package's default-logger swap and carries `Lines`, the logged lines holding a substring.
@@ -33,17 +33,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A loop that is not a wait-for keeps its body:
   one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
 
-- A test that holds a guide to the facts it must state reads it through `packages/daemon/internal/testdoc`, out of its package's committed extract: a copy of the regions it checks, in the guide's own bytes, beside the test.
+- A test that checks facts from a guide's committed extract reads it through `packages/daemon/internal/testdoc`, out of its own package directory.
   `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
-  A test in `packages/daemon/internal/textcheck` holds each region of the extract to the guide's lines between the same two markers, so the product test reads no guide and an edit of the guide alone still fails a test CI runs.
-  It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own, such as the reclaim paragraph's two lists under their headings, which `packages/daemon/internal/textcheck/reclaim_doc_test.go` reads itself.
-
-- A test that reads what a Markdown guide states outside its HTML comments takes `packages/envoy/doctext`'s `VisibleMarkdown`, one reader for both Go modules.
-  It parses the guide with goldmark where GitHub's renderer decides which bytes are raw HTML, takes out each HTML comment and DOCTYPE declaration that GitHub's page does not show, and keeps every other byte, raw HTML tags and their attributes among them, and every newline, so a line number read from it is the file's.
-  Its tests hold it to GitHub's own pages, kept in `packages/envoy/doctext/testdata`: a word that a comment hides on the page is not in the result, a word the page shows is, and a word that a tag hides on the page, such as text after a quoted attribute value that nothing ends, stays in the result with the tag (`github_render_tags.json`).
-  A test that also holds the text as written keeps that comparison, such as `packages/daemon/internal/textcheck`'s `bothReadings` and Envoy's claims-list check.
-  It gives source and not the page's rendered text, because its callers read fence markers and formatting.
-  It does not select sentences, parse commands or decide which facts a guide must state: those checks stay with their callers.
+  It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own.
 
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
@@ -92,18 +84,15 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()` in `packages/envoy` and on `testnats.ListenLoopback()` in `packages/daemon`: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel or Docker gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
   So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and a container's published client port (the daemon's containers' monitoring port too), so a leftover client cannot reach it, whichever port it gets.
-  So do the `nats-server` processes `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, the route tests' servers and rogues among them: each test's servers listen at one such address (`-a`), with their ports reserved there (`reservePortsOn`).
+  So do the `nats-server` processes `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, the route tests' servers and rogues among them: each test's servers listen at one such address (`-a`).
 
 - Of those, the route check's staged hub (`clusteredhub_routecheck_fixture_live_test.go`) keeps each server's route port, and each peer's, on the `127.0.0.x` address the rows name it by, `127.0.0.1` being the pods' IP:
   the check takes a route connection from a pod IP as the hub's own, and a route from `127.0.0.1` reads as from `127.0.0.1` on any loopback (the Linux kernel's sources every loopback connection from `127.0.0.1` whatever `127/8` address it dials;
   gVisor's sources it from the address dialed).
   Their client and monitoring ports are at addresses of their own, and a test checks that a client at `127.0.0.1` reaches none of them (`requireNoStrayReaches`).
-  A stray client can still dial such a route port: a reservation stops a second bind, not a dial.
+  A stray client can still dial such a route port.
   The check reads nothing of it: it skips a route connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split (`infra/routes/log.go`, `routeConnections`).
   The route check's first row has a stray log in at each server's route port and requires the check to stay clean.
-  A port another process binds, such as the host side of a port Docker publishes, is chosen by the kernel on that address (`testport.LoopbackPorts`):
-  Docker asked for port 0 picks from its own record of what it has published there, and in envoy-infra-go it picked a port already held.
-  The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port.
 
 - Four listeners stay where they were, each for its own reason.
   `internal/testnats/cmd/natsd`, the standalone server of the scripts and the TypeScript stacks, stays on `127.0.0.1`: no Go test runs it.

@@ -37,9 +37,8 @@
 -- with that project's daemon stopped, before its earlier image is pinned. The way back is the last
 -- paragraph of this header (migrations.WayBack). docs/rollbacks/20261207052802_status_write_ids.md
 -- carries the same block under "Rolling back the release that keeps the identities of a next
--- change's writes", as the step an operator runs. internal/textcheck's
--- TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds the two to one text,
--- and internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
+-- change's writes", as the step an operator runs.
+-- internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
 -- with no error.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')

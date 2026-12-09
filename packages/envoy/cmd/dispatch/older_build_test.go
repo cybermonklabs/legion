@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // olderBuildSigningKey is the one DISPATCH_SIGNING_KEY both builds of the run carry, as every
@@ -158,13 +159,16 @@ func newerBuildCommand() (cmdtest.Command, error) {
 	return newerBuildOverlay.command, newerBuildOverlay.err
 }
 
-// writeNewerBuildCommand writes the replacement manifest and Go overlay into dir.
+// writeNewerBuildCommand writes the replacement manifest and Go overlay into dir. The overlay's
+// key is the file in the checkout, where cmdtest's go build reads it (under Bazel the working
+// directory is the runfiles tree, whose path no build reads: testcheckout).
 func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
 	var empty cmdtest.Command
-	source, err := filepath.Abs(blockSchemaFile)
+	checkout, err := testcheckout.Find()
 	if err != nil {
 		return empty, fmt.Errorf("resolve %s: %w", blockSchemaFile, err)
 	}
+	source := filepath.Join(checkout, blockSchemaFile)
 	body, err := os.ReadFile(source)
 	if err != nil {
 		return empty, fmt.Errorf("read %s: %w", blockSchemaFile, err)

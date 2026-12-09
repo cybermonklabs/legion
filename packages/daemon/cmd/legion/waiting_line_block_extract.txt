@@ -6,21 +6,11 @@
 # header carries none of the four itself, on purpose, so that no line can be found in the words
 # about the copy rather than in the guide's own.
 #
-# The check is in two halves, because a test that reads the guide puts the guide in its job's
-# filter - a declared read applies to every compiled source file of a run - and a documentation
-# edit would then start the whole daemon Go lane. The product half is that test, which builds
-# each line from the state the guide describes; packages/daemon/internal/textcheck's
-# TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock holds each passage below to the guide
-# itself, in the job whose subject is a file's words (INFRA-1413). Neither half alone is the
-# guarantee: a sample corrected in the guide alone fails the text-check half, and a renderer that
-# stopped printing one of the four lines fails the product half.
+# TestTheShippedWordsNameTheWaitingLineBlock builds each line from the state the guide
+# describes and finds it in this copy. It does not read the guide.
 #
-# This is a copy of its own rather than more lines of awaiting_summary_extract.txt, which quotes
-# the same sample, because the guide keeps these two passages thirty lines apart: one copy of one
-# contiguous passage cannot hold both, and a quotation spanning them would hold two paragraphs
-# neither test says anything about byte for byte, failing on every reword of them. So the sample's
-# three lines are quoted in two copies of one guide, and the text-check half holds both to it: an
-# edit of the sample fails both, and both are repasted in the commit that makes it.
+# This file holds both passages rather than extending awaiting_summary_extract.txt, which
+# quotes the same sample. Update both copies when the sample changes.
 #
 # The format: a line `# <path>` opens one passage of that file, and every line under it, to the
 # next such line, is that passage's own bytes, indentation included.

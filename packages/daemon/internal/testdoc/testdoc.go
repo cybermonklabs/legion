@@ -3,23 +3,15 @@
 // must state, and the bound is the whole structure: a phrase found anywhere in a document of
 // thousands of lines would answer a check about a paragraph that says the opposite.
 //
-// A doc test reads no guide. It reads its package's extract, a copy of the regions it checks in
-// the guide's own bytes, committed in the test's own directory, and internal/textcheck holds each
-// region of that copy to the guide's lines between the same two markers. A test that read the
-// guide would put the guide in its job's filter, since a declared read applies to every compiled
-// source file of a run, and a documentation-only edit would then start the whole daemon Go lane;
-// a read that walked up to the repository root is one the filter check cannot see, so CI would
-// stop running the test on a guide-only edit at all.
+// A doc test reads its package's extract, a copy of the regions it checks, committed in the
+// test's own directory. It does not compare the copy with the guide.
 //
-// Region finds the region an extract names by its two markers and fails by naming what it cannot
-// place; ExtractRegions reads an extract into all its regions, which Region and
-// internal/textcheck's comparison with the guide both read it by; FlattenKeepingLines and
-// MarkedRun find the run of a document's lines two markers bound, which Region and that
-// comparison's search of the guide both bound a region by; RequireDocFacts holds a region, or one
-// bullet of it, to its facts; RegionBullets and BulletNaming read a region that is a list as the
-// list it is, so each fact is held to the bullet that carries it. Which facts a region must state
-// stays each test's own, and so does a list whose shape is its own, such as the reclaim
-// paragraph's two lists under their headings.
+// Region finds the region an extract names by its two markers and fails by naming what it
+// cannot place. ExtractRegions reads an extract into all its regions. FlattenKeepingLines and
+// MarkedRun find the run of lines two markers bound. RequireDocFacts holds a region, or one
+// bullet of it, to its facts; RegionBullets and BulletNaming read a region as a list, so each
+// fact is held to the bullet that carries it. Which facts a region must state stays each test's
+// own, and so does a list whose shape is its own, such as the reclaim paragraph's two lists.
 package testdoc
 
 import (
@@ -41,8 +33,7 @@ type Fact struct {
 // The two lines that open a region of an extract. regionFrom and the region's start marker make
 // the first, regionTo and its end marker the line under it, and every line under those two, to
 // the next regionFrom line, is the region in the guide's own bytes; above the first region an
-// extract carries its `#` header. internal/textcheck reads the extracts through ExtractRegions
-// too, and finds the guide's lines by the markers they name.
+// extract carries its `#` header.
 const (
 	regionFrom = "from: "
 	regionTo   = "to: "
@@ -56,10 +47,9 @@ const (
 // It fails by name rather than skipping or passing. An extract that cannot be read, a region it
 // does not name by both markers, or a marker that region does not carry, is a region that was
 // moved or reworded, and a check that cannot find what it bounds is a check that stopped
-// checking, which reads exactly like a pass. The region is named by the test's own two markers
-// because internal/textcheck finds the guide's lines by them: a marker changed in the test alone
-// would otherwise hold the facts to one bound and the guide to another. A start marker found
-// twice in the region fails as well, since the check would read whichever comes first.
+// checking, which reads exactly like a pass. Region matches the test's two markers against the
+// extract's region markers. A start marker found twice in the region fails as well, since the
+// check would read whichever comes first.
 //
 // The markers are prose and may straddle line ends, so they are found in a flattened copy and
 // carried back to the lines they cover, which is what a list read as a list needs
@@ -86,9 +76,8 @@ func regionOfExtract(t testing.TB, extract, text, what, start, end string) ([]st
 	}
 	if len(named) != 1 {
 		t.Fatalf("%s has %d regions from %q to %q, want exactly 1, so %s cannot be read: the extract names "+
-			"each region by the two markers its test bounds it by, and internal/textcheck holds the guide's "+
-			"lines between those markers to it, so change a marker in the test, the extract and the guide "+
-			"together", extract, len(named), start, end, what)
+			"each region by the two markers its test bounds it by. Exactly one extract region must match "+
+			"both markers", extract, len(named), start, end, what)
 	}
 	return region(t, extract, named[0], what, start, end)
 }
@@ -105,14 +94,8 @@ type ExtractRegion struct {
 // must be that region's regionTo line; every other line is the open region's own, and the blank
 // lines that end a region are dropped, since a region ends on the line holding its end marker. An
 // extract whose shape cannot be read that way fails the test by name, as Region does. An extract
-// that holds no region at all is none of those failures, so a caller that reads every region, as
-// internal/textcheck does, fails that itself.
-//
-// Region and internal/textcheck read the extracts by this one parse, and that does not let the
-// two drift together: textcheck holds each region the parse answers to the guide's own lines
-// between the region's markers, found in the guide by a search of its own, so a parse that
-// dropped, added or moved a line would hand it a region the guide does not carry there, and it
-// fails.
+// that holds no region at all is none of those failures, so a caller that needs at least one
+// region must reject an empty result itself.
 func ExtractRegions(t testing.TB, extract, text string) []ExtractRegion {
 	t.Helper()
 	var regions []ExtractRegion

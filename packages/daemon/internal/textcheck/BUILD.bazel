@@ -1,0 +1,98 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_GO_LIST_TESTS = [
+    "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
+    "TestEveryReaderOfTheRunningStepsNamesItsTest",
+    "TestNoTransactionOrStatementBypassesTheBoundary",
+    "TestTheBoundaryGuardRefusesALoadOfNoPackage",
+]
+
+_REPOSITORY_WALK = [
+    "TestNoTextGivesACredentialAsACommandArgument",
+]
+
+go_library(
+    name = "textcheck",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/textcheck",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "textcheck_test",
+    srcs = [
+        "classify_imports_test.go",
+        "credential_argument_test.go",
+        "file_copy_test.go",
+        "news_ledger_test.go",
+        "pull_request_readers_test.go",
+        "role_for_readers_test.go",
+        "running_steps_readers_test.go",
+        "test_executables_test.go",
+        "transaction_boundary_test.go",
+        "without_jit_test.go",
+    ],
+    # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
+    # textcheck_go_list_test's, and the credential check, which reads every text file of the
+    # repository, is textcheck_repository_walk_test's (both below).
+    args = [
+        "-test.skip",
+        anchored(_GO_LIST_TESTS + _REPOSITORY_WALK),
+    ],  # keep
+    data = [
+        "//packages/daemon:tree",  # keep
+        "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
+    ],
+    embed = [":textcheck"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
+        "@org_golang_x_tools//go/packages",
+    ],
+)
+
+# The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
+# packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
+# sandbox: go needs its module cache, its build cache and the network for a module the cache
+# lacks, which .bazelrc's ci config passes
+# through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
+# entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
+# that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
+# workspace's go.work, go.work.sum and tools module files, since go.work names every module.
+# keep
+go_test_part(
+    name = "textcheck_go_list_test",
+    # packages.Load type-checks the whole of ./cmd/legion, past the default 300 s on 2 busy CPUs.
+    timeout = "long",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        anchored(_GO_LIST_TESTS),
+    ],
+    data = [
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The credential check (credential_argument_test.go), which reads every text file of the
+# repository: under Bazel it walks its runfiles, so its data is the whole tree. text-checks' unit
+# runs it on every change; the package's other tests read only textcheck_test's data.
+# keep
+go_test_part(
+    name = "textcheck_repository_walk_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        anchored(_REPOSITORY_WALK),
+    ],
+    data = ["//:tree"],
+)

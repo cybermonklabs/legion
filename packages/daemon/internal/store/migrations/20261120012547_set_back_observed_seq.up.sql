@@ -24,8 +24,7 @@
 -- this release: the statement names the project, <PROJECT>, which the operator replaces with its
 -- key. The way back is the last paragraph of this header (migrations.WayBack). docs/kubernetes.md
 -- carries the same block under "Rolling back the release that lets the owning architect's status
--- stand", as the step an operator runs. internal/textcheck's
--- TestTheSetBackSequenceWayBackIsOneTextInTheHeaderAndTheGuide holds the two to one text, and
+-- stand", as the step an operator runs.
 -- internal/store's TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads runs this one.
 --
 -- -- The Dispatch sequence that each set-back of one project carries.

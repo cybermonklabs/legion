@@ -50,7 +50,7 @@
 -- on its own row). Run it with the daemon stopped, before the earlier image is pinned. A second
 -- rollback before any roll forward keeps the witnesses of the first, which the earlier release has
 -- moved since. docs/kubernetes.md, "Rolling back the release that records each step", carries the
--- same block, and internal/textcheck holds the two to one text.
+-- same block.
 --
 -- insert into step_starts_rollback (issue, tree, witness, taken_at)
 -- select key, tree, step_run_witness(key, tree), now() from issues

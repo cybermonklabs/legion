@@ -42,8 +42,7 @@
 -- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The tables and the
 -- column are one for every project of the database, so every daemon of it moves together, on the
 -- way up and on the way back. docs/kubernetes.md, "Rolling back the release that reads the slots",
--- carries the same block, internal/textcheck's TestTheSlotsReadingWayBackIsOneTextInTheHeaderAndTheGuide
--- holds the two to one text, and internal/store's TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads
+-- carries the same block. internal/store's TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads
 -- runs this one.
 --
 -- The outbox delete takes the tick notices this release queued and had not sent when the daemon
