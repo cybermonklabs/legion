@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// The subtest names and order are the original cases.tsv inventory: 6 + 5 + 6 + 8 + 4 = 29.
-// version-2 remains one original case, and holds all four projects to their own exact bytes.
+// The five readers hold 6 + 5 + 6 + 8 + 4 = 29 cases. version-2 is one case, and holds all four
+// projects to their own exact bytes.
 func (arm *standaloneReaderArm) checkReader(t *testing.T, reader string) {
 	t.Helper()
 	switch reader {
@@ -77,14 +77,14 @@ func (arm *standaloneReaderArm) checkCensus(t *testing.T) {
 			case "bytes":
 				fault = exists && row.Served == "" && len(row.Texts) == 0 && row.Error != nil && standaloneJSONError(*row.Error) && strings.Contains(*row.Error, standaloneVersionPath(spec.id, 1))
 			}
-			return standaloneReaderObservation{positive: positive, fault: fault, detail: fmt.Sprintf("unit=%s record=%+v", unit, row)}
+			return standaloneReaderObservation{positive: positive, fault: fault, detail: fmt.Sprintf("unit=%s record=%s", unit, encodeJSON(t, row))}
 		})
 	}
 	arm.check(t, "census", "empty-markdown", func(t *testing.T) standaloneReaderObservation {
 		row, exists := records["version/"+arm.fixture.specs[3].id+"/1"]
 		return standaloneReaderObservation{
 			positive: exists && row.Served == "markdown" && row.Texts != nil && len(row.Texts) == 0 && row.Error == nil,
-			detail:   fmt.Sprintf("empty document record=%+v", row),
+			detail:   fmt.Sprintf("empty document record=%s", encodeJSON(t, row)),
 		}
 	})
 	arm.check(t, "census", "version-2", func(t *testing.T) standaloneReaderObservation {
@@ -93,7 +93,7 @@ func (arm *standaloneReaderArm) checkCensus(t *testing.T) {
 		for _, spec := range arm.fixture.specs {
 			row, exists := records["version/"+spec.id+"/2"]
 			positive = positive && exists && row.Served == "markdown" && row.Error == nil && len(row.Texts) == 1 && row.Texts[0].Markdown == spec.second
-			details = append(details, fmt.Sprintf("%s=%+v", spec.project, row))
+			details = append(details, fmt.Sprintf("%s=%s", spec.project, encodeJSON(t, row)))
 		}
 		return standaloneReaderObservation{positive: positive, detail: strings.Join(details, "; ")}
 	})
@@ -227,15 +227,15 @@ func (arm *standaloneReaderArm) checkApproval(t *testing.T) {
 	}
 	for _, spec := range arm.fixture.specs[:3] {
 		arm.check(t, "approval", spec.name, func(t *testing.T) standaloneReaderObservation {
-			return standaloneApprovalStored(answers[spec.name], spec.id, spec.name, standaloneFileText)
+			return standaloneApprovalStored(t, answers[spec.name], spec.id, spec.name, standaloneFileText)
 		})
 	}
 	arm.check(t, "approval", "data-json", func(t *testing.T) standaloneReaderObservation {
-		return standaloneApprovalStored(answers["data-json"], arm.fixture.dataID, "data-json", standaloneDataText)
+		return standaloneApprovalStored(t, answers["data-json"], arm.fixture.dataID, "data-json", standaloneDataText)
 	})
 	arm.check(t, "approval", "empty-markdown", func(t *testing.T) standaloneReaderObservation {
 		answer := answers["empty-markdown"]
-		return standaloneReaderObservation{positive: standaloneApprovalText(answer, ""), detail: fmt.Sprintf("answer=%+v", answer)}
+		return standaloneReaderObservation{positive: standaloneApprovalText(answer, ""), detail: fmt.Sprintf("answer=%s", encodeJSON(t, answer))}
 	})
 	arm.check(t, "approval", "version-2", func(t *testing.T) standaloneReaderObservation {
 		positive := true
@@ -243,7 +243,7 @@ func (arm *standaloneReaderArm) checkApproval(t *testing.T) {
 		for _, spec := range arm.fixture.specs {
 			answer := answers["version-2-"+spec.project]
 			positive = positive && standaloneApprovalText(answer, spec.second)
-			details = append(details, fmt.Sprintf("%s=%+v", spec.project, answer))
+			details = append(details, fmt.Sprintf("%s=%s", spec.project, encodeJSON(t, answer)))
 		}
 		return standaloneReaderObservation{positive: positive, detail: strings.Join(details, "; ")}
 	})
@@ -253,7 +253,8 @@ func standaloneApprovalText(answer standaloneApprovalAnswer, text string) bool {
 	return answer.Complete != nil && *answer.Complete && answer.Markdown != nil && *answer.Markdown == text && answer.Refusal == nil && answer.Error == nil
 }
 
-func standaloneApprovalStored(answer standaloneApprovalAnswer, id, name, text string) standaloneReaderObservation {
+func standaloneApprovalStored(t *testing.T, answer standaloneApprovalAnswer, id, name, text string) standaloneReaderObservation {
+	t.Helper()
 	refusal := "GET " + standaloneVersionPath(id, 1) + " answered a stored file's bytes (Content-Disposition: attachment), not a document version"
 	positive := answer.Name == name && answer.Complete != nil && !*answer.Complete && answer.Markdown == nil && answer.Error == nil && answer.Refusal != nil && *answer.Refusal == refusal
 	fault := false
@@ -265,7 +266,7 @@ func standaloneApprovalStored(answer standaloneApprovalAnswer, id, name, text st
 	default:
 		fault = standaloneApprovalText(answer, text)
 	}
-	return standaloneReaderObservation{positive: positive, fault: fault, detail: fmt.Sprintf("answer=%+v expected_refusal=%q", answer, refusal)}
+	return standaloneReaderObservation{positive: positive, fault: fault, detail: fmt.Sprintf("answer=%s expected_refusal=%q", encodeJSON(t, answer), refusal)}
 }
 
 // One invocation of the production export library's markdown function, as its own shell test

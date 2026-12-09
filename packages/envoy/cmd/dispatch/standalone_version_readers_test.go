@@ -90,7 +90,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	for _, name := range []string{"head", "census", "replay", "approval", "export", "count"} {
 		t.Run(name, func(t *testing.T) {
 			arm := &standaloneReaderArm{
-				proof: proof, fixture: fixture, name: name, source: proof.root, loadgen: loadgen,
+				proof: proof, fixture: fixture, name: name, loadgen: loadgen,
 				dir: filepath.Join(proof.work, name),
 			}
 			standaloneMkdir(t, arm.dir)
@@ -138,8 +138,8 @@ type standaloneReaderCase struct {
 	Detail   string `json:"detail"`
 }
 
-// positive is precisely the original case's assertion. fault additionally identifies the
-// original guard-removal failure, rather than accepting any reason positive became false.
+// positive is the case's assertion. fault additionally identifies the guard-removal failure,
+// rather than accepting any reason positive became false.
 type standaloneReaderObservation struct {
 	positive, fault bool
 	detail          string
@@ -195,7 +195,7 @@ type standaloneReaderFault struct {
 	name, path, before, after string
 }
 
-// These are the five original faults, in the current source's bytes: only the attachment
+// These are the five faults, in the current source's bytes: only the attachment
 // branch is removed. A changed or ambiguous site refuses setup instead of testing another fault.
 func standaloneReaderFaults() []standaloneReaderFault {
 	return []standaloneReaderFault{
@@ -308,7 +308,7 @@ type standaloneReaderCommand struct {
 	Stderr  string    `json:"stderr"`
 }
 
-// run waits on the exact child, with its process group killed on the original proof's 300 s
+// run waits on the exact child, with its process group killed on a 300 s
 // hang guard. It inherits PATH alone, not a pod's tokens, proxy, preload, HOME or Dispatch config.
 func (arm *standaloneReaderArm) run(t *testing.T, relative, name string, args ...string) standaloneReaderCommand {
 	t.Helper()

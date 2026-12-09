@@ -97,8 +97,8 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 	}](t, health.body).Commit; got != commit {
 		t.Fatalf("Dispatch serves commit %q, want the checkout's actual %s", got, commit)
 	}
-	// Header identity is the process harness's real local identity. It records the same run's
-	// alice as dev sign-in did, but mints no cookie that evidence could accidentally retain.
+	// Header identity is the process harness's real local identity. It records this run's alice,
+	// but mints no cookie that evidence could accidentally retain.
 	signedIn := fixture.process.send(t, http.MethodGet, "/auth/whoami", "", asUser(dispatchTestLogin))
 	proof.keep(t, "answers/signin.http", rawAnswer(signedIn))
 	if signedIn.status != http.StatusOK {
@@ -179,8 +179,8 @@ func (proof *standaloneReaderProof) fixture(t *testing.T, binary, commit string)
 		}
 	}
 
-	// One historical-state setup, the same three row updates as the original proof. Today's
-	// upload route cannot create a byte-backed historical version of a role document.
+	// One historical-state setup of three row updates. Today's upload route cannot create a
+	// byte-backed historical version of a role document.
 	const setup = `update artifact_versions
    set markdown = null, content = $2, mime = $3, size = $4, sha256 = $5
  where artifact_id = $1::uuid and number = 1`
