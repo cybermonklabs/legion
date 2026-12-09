@@ -68,6 +68,7 @@ function StripIssue({
     <StripTitle floor={issue.key}>
       <IssueUnit
         className={stripTitleWidth}
+        elementTiming="inbox-content"
         issueKey={issue.key}
         onStrip
         status={status ?? read.data?.status}
@@ -89,7 +90,10 @@ function StripIssue({
  *
  *  A question on a project document has no issue, so its owner link draws the strip's own form
  *  (`AskOwnerLink`'s `fitStrip`): the project and name shorten to their first three characters
- *  and an ellipsis before the line gives way, and the link carries its whole text as its title. */
+ *  and an ellipsis before the line gives way, and the link carries its whole text as its title.
+ *
+ *  Its text is the Inbox's first-screen target in the reading view (`FIRST_SCREEN_TARGETS`): the
+ *  view hides the list, and the card's head under the strip draws no issue of its own. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   const owner =
     row.kind === "ask"
@@ -129,7 +133,7 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
     >
       {row.kind === "ask" ? (
         <>
-          <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
+          <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
           {row.ask.document === undefined || row.ask.issue_key !== null ? null : (
             <span className={`shrink-0 text-sm whitespace-nowrap ${textMutedOnCanvas}`}>
               {` · ${ASK_CARD_WORDS.project_document}`}
@@ -137,9 +141,18 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
           )}
         </>
       ) : row.kind === "answered" ? (
-        <AskOwnerLink askId={row.answered.id} fitStrip owner={row.answered.entries[0].owner} />
+        <AskOwnerLink
+          askId={row.answered.id}
+          elementTiming="inbox-content"
+          fitStrip
+          owner={row.answered.entries[0].owner}
+        />
       ) : (
-        <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
+        <ThreadOwnerLine
+          className="min-w-0 truncate text-sm font-semibold"
+          elementTiming="inbox-content"
+          thread={row.thread}
+        />
       )}
     </div>
   );

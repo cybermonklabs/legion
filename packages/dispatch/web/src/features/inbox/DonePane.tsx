@@ -45,7 +45,13 @@ export interface DoneAsk {
  * one "replaced". A press on a reply of the record marks that reply in the card's thread and
  * opens the fold that holds it (`currentReplyId`), and shows it.
  */
-export function DoneAskCard({ askId, inInbox, record, thread }: DoneAsk): ReactNode {
+export function DoneAskCard({
+  askId,
+  elementTiming,
+  inInbox,
+  record,
+  thread,
+}: DoneAsk & { elementTiming?: string }): ReactNode {
   const read = useQuery(askThreadQuery(askId));
   const [changing, setChanging] = useState<{ takeFocus: () => boolean } | null>(null);
   const [shownReply, setShownReply] = useState<string | undefined>(undefined);
@@ -89,6 +95,7 @@ export function DoneAskCard({ askId, inInbox, record, thread }: DoneAsk): ReactN
         }
         currentReplyId={shownReply}
         head={{
+          elementTiming,
           issue: newest.owner.issue,
           issueLine: true,
           openPage: newest.ref,
@@ -129,7 +136,7 @@ export function DoneAskCard({ askId, inInbox, record, thread }: DoneAsk): ReactN
 export function DoneAskPane(ask: DoneAsk): ReactNode {
   return (
     <PaneFrame head={null}>
-      <DoneAskCard {...ask} />
+      <DoneAskCard {...ask} elementTiming="inbox-content" />
     </PaneFrame>
   );
 }

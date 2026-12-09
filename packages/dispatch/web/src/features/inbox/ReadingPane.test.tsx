@@ -2856,7 +2856,7 @@ test("Open page of a decision block's Reply thread in a project document opens t
     ...IN_DESIGN_NOTES,
     block_artifact: { id: notes.id, primary: false, slug: "design-notes" },
   });
-  const getAsk = mockAskReads([ask]);
+  const getAsk = mockAskReads([{ ...ask, document: undefined }]);
   const thread = threadRow({
     document: { name: "Design notes", project: "CORE", slug: "design-notes" },
     kind: "ask",
@@ -2881,6 +2881,49 @@ test("Open page of a decision block's Reply thread in a project document opens t
         "/projects/CORE/documents/design-notes?ask=ask-a#b-rollout"
       )
     );
+    const head = screen
+      .getByTestId("inbox-pane")
+      .querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the pane has drawn no card head");
+    expect(within(head).getByText("Design notes")).toHaveAttribute(
+      "elementtiming",
+      "inbox-content"
+    );
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("a project-document ask thread keeps the row's owner text as the pane's timing target when the ask read omits it", async () => {
+  const notes = document({
+    issue_key: null,
+    name: "Design notes",
+    primary: false,
+    slug: "design-notes",
+  });
+  const ask = issueAsk({ ...IN_DESIGN_NOTES, document: undefined });
+  const getAsk = mockAskReads([ask]);
+  const thread = threadRow({
+    document: { name: "Design notes", project: "CORE", slug: "design-notes" },
+    kind: "ask",
+    ref: `/projects/CORE/documents/design-notes?ask=${ask.id}`,
+    thread_id: ask.id,
+  });
+  const { view } = renderThread(thread, {
+    seed: (client) => client.setQueryData(["artifact-ref", "CORE/design-notes"], notes),
+  });
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const owner = await waitFor(() => {
+      const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (head === null) throw new Error("the pane has drawn no card head");
+      return within(head).getByText("Design notes");
+    });
+    expect(owner).toHaveAttribute("elementtiming", "inbox-content");
+    expect(owner.closest("a")).toHaveAttribute("href", thread.ref);
+    expect(openPage()).toHaveAttribute("href", thread.ref);
+    expect(ask.document).toBeUndefined();
   } finally {
     view.unmount();
     getAsk.mockRestore();

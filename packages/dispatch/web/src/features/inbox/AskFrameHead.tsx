@@ -71,6 +71,8 @@ function HeadAssign({
 export interface AskCardHead {
   /** The issue's line: the Inbox's hosts draw it, the issue's own page leaves it out. */
   issueLine: boolean;
+  /** The Element Timing name of the owner text, set only by the Inbox reading pane. */
+  elementTiming?: string | undefined;
   /** What stands first in the head, before the kind: the drawer's mark checkbox, so the open
    *  row's checkbox stands inside the frame rather than outside its edge (the design's Part 2,
    *  9.1). */
@@ -228,12 +230,15 @@ function StateWord({
  *  alone is clamped (row 16 of `e2e/header-ask-card.e2e.ts`). */
 export function IssueUnit({
   className = "",
+  elementTiming,
   issueKey,
   onStrip = false,
   status,
   title,
 }: {
   className?: string;
+  /** The Element Timing name of the issue key's text. */
+  elementTiming?: string | undefined;
   issueKey: string;
   /** The phone strip's form: the key stays whole, and the title goes through `StripText`, cut
    *  on one line rather than clamped. */
@@ -267,7 +272,10 @@ export function IssueUnit({
           strip holds the room for it (`StripTitle`'s floor is the key), and what gives way
           beside it is the status icon, the title, and the marks before them (the triage's
           item 3). A key cut to "IN…" names no issue at all. */}
-      <span className={`shrink-0 whitespace-nowrap ${pageMutedText}`}>{`${issueKey}\u00a0`}</span>
+      <span
+        className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
+        {...{ elementtiming: elementTiming }}
+      >{`${issueKey}\u00a0`}</span>
       {onStrip ? (
         <StripText className={`font-medium ${pageInkText}`}>{title}</StripText>
       ) : (
@@ -627,6 +635,7 @@ export function AskFrameHead({
     issueKey !== null ? (
       <IssueUnit
         className="min-w-0 flex-1 break-normal"
+        elementTiming={head.elementTiming}
         issueKey={issueKey}
         status={issue?.status}
         title={issue?.title ?? issueKey}
@@ -641,7 +650,7 @@ export function AskFrameHead({
           slug: ask.document.slug,
         })}
       >
-        <span className="min-w-0">
+        <span className="min-w-0" {...{ elementtiming: head.elementTiming }}>
           <span className={pageMutedText}>{ask.document.project}</span> {ask.document.name}
           <span
             className={`whitespace-nowrap ${pageMutedText}`}

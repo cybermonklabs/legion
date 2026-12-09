@@ -15,7 +15,7 @@ import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, threadReferenceRoute } from "./list-row";
 import { gateLineState, gateLineWords, ThreadKindLabel } from "./RowMarks";
-import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 /** One line per step, unless the gate is absent. A review chip replaces its document's pill. */
 export function ApprovalLines({
@@ -246,6 +246,7 @@ export function ThreadFrameHead({
               head's ground is the card's (`dsCardHead`), not the page's canvas. */}
           <ThreadOwnerLine
             className={`min-w-0 truncate text-sm font-semibold ${pageInkText}`}
+            elementTiming="inbox-content"
             thread={thread}
           />
         </span>

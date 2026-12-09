@@ -98,6 +98,7 @@ interface PaneFlowProps {
 function columnHead({ ask, viewer }: PaneFlowProps, sectionBlockId?: string): AskCardHead {
   return {
     assigns: true,
+    elementTiming: "inbox-content",
     issueLine: true,
     openPage: openPagePath(ask, sectionBlockId),
     snoozes: true,
@@ -123,7 +124,7 @@ function QuestionCard({
     <AskCard
       ask={ask}
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
-      head={head ?? { issueLine: true }}
+      head={head ?? { elementTiming: "inbox-content", issueLine: true }}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
