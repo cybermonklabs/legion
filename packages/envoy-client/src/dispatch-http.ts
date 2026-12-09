@@ -143,7 +143,12 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
-import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
+import {
+  isAttachment,
+  mayHaveReachedServer,
+  outage,
+  retryAfterMs,
+} from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
@@ -563,18 +568,6 @@ function isJson(response: Response): boolean {
     mediaType === "application/json" ||
     (mediaType.length > "+json".length && mediaType.endsWith("+json"))
   );
-}
-
-/**
- * Whether an answer's `Content-Disposition` names the disposition type `attachment`, with or
- * without parameters and letter case aside, as RFC 6266 reads it. Dispatch sets it on every
- * stored file version and on a document version read with `?download=true`
- * (`attachmentDisposition`, packages/envoy/internal/dispatch/api/artifact_files.go): stored
- * content, whatever its Content-Type says.
- */
-function isAttachment(response: Response): boolean {
-  const [type = ""] = (response.headers.get("content-disposition") ?? "").split(";");
-  return type.trim().toLowerCase() === "attachment";
 }
 
 /** Check decoded JSON keys and strings as well: an escape in the source can hide a credential
@@ -2477,9 +2470,9 @@ export class DispatchClient {
 
   /** `GET /api/v1/inbox?assignee=<who>`: the open asks one person's Inbox lists, in the server's
    *  own order (the owning issue's priority, then whose turn it is, then the latest activity),
-   *  which no reader re-sorts. `me` is the caller, and keeps the rows waiting on them — the asks
-   *  handed to them, and the asks on the issues assigned to them that nobody has handed on —
-   *  which is what the Inbox page shows by default. The route reads the caller's own `person`
+   *  which no reader re-sorts. `me` is the caller, and keeps the rows waiting on them: asks
+   *  explicitly addressed to them and asks without an explicit recipient whose issue or project
+   *  assigns them. This is what the Inbox page shows by default. The route reads the caller's `person`
    *  scope and refuses a credential without it with 403 OAUTH_SCOPE_REQUIRED. */
   async inbox(assignee: string, read: AsOfRead = {}): Promise<InboxRow[]> {
     return this.#read(["api", "v1", "inbox"], { assignee }, read);
@@ -4117,7 +4110,7 @@ export class DispatchClient {
     for (const credential of credentials) {
       if (raw.includes(credential)) throw new DispatchCredentialEchoError(response.status);
     }
-    if (!isAttachment(response) && isJson(response)) {
+    if (!isAttachment(response.headers) && isJson(response)) {
       const text = new TextDecoder().decode(bytes);
       const json = parsedJson(response, text);
       if (json !== undefined) {
@@ -4935,7 +4928,7 @@ export class DispatchClient {
    * `#routeAnswer` gives them back as they came.
    */
   async #response<T>(method: string, url: string, response: Response): Promise<T> {
-    if (response.ok && isAttachment(response)) {
+    if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
       throw new Error(
         `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)} answered ` +

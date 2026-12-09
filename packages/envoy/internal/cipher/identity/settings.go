@@ -1,6 +1,9 @@
 package identity
 
-import "github.com/sjawhar/envoy/internal/oidc"
+import (
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
 // account those settings name as callers, the Workspace domain a person signs in from, the
@@ -56,15 +59,19 @@ type Opened struct {
 // it needs of that provider, so no code outside a provider's package names that provider's
 // configuration type.
 //
-// Every configuration builds its provider and says what the boot's one token-exchange line shows
-// of it. The questions only some providers answer are the optional interfaces below, which the
-// broker asks of the configurations that implement them, so a provider declares nothing it has no
-// answer for; a provider's package asserts the ones its configuration implements (var _), so a
-// method that drifts from its interface fails to compile there.
+// Every configuration builds its provider, lists its exchange identities and says what the boot's
+// one token-exchange line shows of it. The questions only some providers answer are the optional
+// interfaces below, which the broker asks of the configurations that implement them, so a provider
+// declares nothing it has no answer for; a provider's package asserts the ones its configuration
+// implements (var _), so a method that drifts from its interface fails to compile there.
 type ProviderConfig interface {
 	// Open builds the provider from this configuration, reading each issuer's key set through
 	// keys.
 	Open(keys Keys) (Opened, error)
+	// ExchangeListings lists the provider's exchange identities from this configuration through
+	// its own constructor, without reading any issuer's key set, so its listings match Open's.
+	// The settings loader reads the fixed session names from them before any provider opens.
+	ExchangeListings() ([]exchange.Listing, error)
 	// Exchanges reports whether this provider accepts a subject token at all: the boot says the
 	// token exchange is unconfigured where no provider does.
 	Exchanges() bool
