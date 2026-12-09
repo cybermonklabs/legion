@@ -231,60 +231,78 @@ func TestTheMarkTimerFiresAtItsDuration(t *testing.T) {
 // Two processes serving one document can have one evict the room instance a verification
 // subscribed to, so no update of that instance ever announces the mark the browser writes next.
 // The wait ends with a read of the document as it then is, which finds the mark, rather than
-// refusing an anchor the document holds. The wait runs on the service's clock (Deps.Clock), a
-// fake that moves only as the test moves it: the browser writes the mark once the verification's
-// first look has missed it (afterMarkMiss), and the fake passes the wait (MarkWait) only once that
-// write has landed, so the first look finds nothing and the look the wait ends with finds the
-// mark, however slowly the machine runs either.
+// refusing an anchor the document holds.
 func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	t.Parallel()
-	const markWait = 300 * time.Millisecond
-	marks := clocktest.New(time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC))
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Settle:   time.Hour,
-		MarkWait: markWait,
-		Clock:    marks,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Settle:                time.Hour,
+		MarkWait:              300 * time.Millisecond,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
-	// subscribed is the room instance the verification subscribed to, which the hook records on
-	// the verification's goroutine before its first look; the test reads it once that look has
-	// missed (misses).
+	// The row writes the mark once the call has looked and missed it (afterMarkMiss), and fires the
+	// call's wait (holdMarkWaits) only once the write has returned, so the call's last read comes
+	// after the write however loaded the machine is: no verdict reads a wall clock or races a real
+	// timer. A write on a timer of its own would race the call's real 300 ms wait under the
+	// package's parallel load, and the call would refuse a mark the document took a moment later.
+	arms := holdMarkWaits(service)
+	var arm armedMarkWait
+	// A row that fails before it fires the wait leaves no call waiting on it: a closed channel
+	// fires every receive.
+	testcleanup.Add(t, func() {
+		if arm.fire != nil {
+			close(arm.fire)
+		}
+	})
 	var replaced atomic.Int32
-	var subscribed *crdt.Doc
 	service.afterReadWarm = func(room string) {
 		if room != artifactID || !replaced.CompareAndSwap(0, 1) {
 			return
 		}
 		// The verification subscribes to this instance as the hook returns, so evicting it here
 		// leaves the mark to land in the instance that replaces it, announced to nobody.
-		subscribed = service.srv.GetDoc(room)
 		if err := service.Evict(context.Background(), room); err != nil {
 			t.Errorf("evict the warm room: %v", err)
 		}
 	}
-	misses, done := startVerifyMark(t, service, artifactID, "b1")
-	marks.AwaitArmedAt(t, "VerifyMark's wait for the browser's mark", marks.Now().Add(markWait))
+
+	misses, found := startVerifyMark(t, service, artifactID, "b1")
+	waits := testwait.Context(t)
+	select {
+	case arm = <-arms:
+		if arm.d != 300*time.Millisecond {
+			t.Errorf("VerifyMark armed its wait for %v, want MarkWait, 300ms", arm.d)
+		}
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before it armed its wait", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark armed no wait")
+	}
 	select {
 	case <-misses:
-	case got := <-done:
-		t.Fatalf("VerifyMark answered %q, %v before its first look had missed the mark", got.anchored.Quote, got.err)
-	case <-testwait.Context(t).Done():
-		t.Fatal("VerifyMark's first look never missed the mark no browser had written")
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before it had looked and missed the mark", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark never looked and missed the mark")
 	}
 	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-	// No update of the subscribed instance can wake the verification, so the look that finds the
-	// mark is the one its wait ends with.
-	if subscribed == nil || service.srv.GetDoc(artifactID) == subscribed {
-		t.Fatalf("the browser's mark landed in the room instance the verification subscribed to (%p): the eviction left it resident", subscribed)
+	// The fire goes through only while the call still waits on it, so no update of the instance
+	// it subscribed to woke it: what it answers is its last read's. VerifyMark reads no value from
+	// its wait, so the fire hands it the zero time.
+	select {
+	case arm.fire <- time.Time{}:
+	case got := <-found:
+		t.Fatalf("VerifyMark answered %q, %v before its wait fired: the mark reached the instance it subscribed to, so this run proves nothing", got.anchored.Quote, got.err)
+	case <-waits.Done():
+		t.Fatal("VerifyMark neither waited on its wait nor answered")
 	}
-	marks.Advance(markWait)
-	got := testwait.Receive(t, "VerifyMark to answer once its wait had passed", done)
+	got := testwait.Receive(t, "VerifyMark to answer once its wait fired", found)
 	if got.err != nil || got.anchored.Quote != "brown" {
 		t.Fatalf("VerifyMark of a mark written into the room that replaced the subscribed one = %q, %v, want brown", got.anchored.Quote, got.err)
 	}
