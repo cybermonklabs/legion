@@ -165,7 +165,7 @@ go_test(
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
-    # The store-form row whose passes the envoy-go-skips job counts is api_backend_count_test's.
+    # The store-form row whose passes envoy-go's skips unit counts is api_backend_count_test's.
     args = [
         "-test.skip",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
