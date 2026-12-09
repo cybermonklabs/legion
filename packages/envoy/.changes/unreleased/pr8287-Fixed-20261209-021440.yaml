@@ -1,0 +1,5 @@
+kind: Fixed
+body: The SIGTERM shutdown test waits for the title write, the timer's settlement and Shutdown's settlement each by its own PostgreSQL backend, so an unrelated waiter on the issue lock no longer lets it signal early. Under DISPATCH_TEST_HOOKS only, each transaction of the issue write path sets a transaction-local application_name; no deployment sets the test hooks.
+time: 2026-12-09T02:14:40.176565217Z
+custom:
+    Issue: pr8287
