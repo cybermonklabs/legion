@@ -4,3 +4,5 @@ body: |-
   in the `Left out at` line instead of printing its JSON Pointer.
   This prepares the reader for a later server's search response.
 time: 2026-12-09T11:17:46Z
+custom:
+  Issue: pr8415
