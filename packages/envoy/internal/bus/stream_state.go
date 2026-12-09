@@ -41,7 +41,8 @@ const sessionStreamReadWait = 5 * time.Second
 // whole sessionStreamReadWait. And a read whose request or answer was lost - on a connection that
 // stays up, or before ErrRequestLostWithConnection ends it - delays every other call by at most
 // this bound rather than by its whole sessionStreamReadWait, which a registration, whose store
-// work has a budget of 3.5 s, cannot wait out.
+// work has a budget of 3.5 s, cannot wait out. The bound runs on the client's clock (WithClock), as
+// the read's own wait does (sendStreamRead).
 //
 // 250 ms sits between the two: a stream info is answered from the server's memory in one round
 // trip, a few ms on a pod's network and well under 100 ms on any link a listener runs over, so a
@@ -105,8 +106,9 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 
 // readStreamStates starts the stream reads streamState calls wait for, each in a goroutine of its
 // own and within the client's streamReadWait on its own clock (sendStreamRead), until none waits.
-// Each read starts once the one before it has answered or has been out sessionStreamReadOverlap, so
-// reads overlap only while one stalls, and then at most one starts per sessionStreamReadOverlap.
+// Each read starts once the one before it has answered or has been out sessionStreamReadOverlap on
+// that same clock (WithClock), so reads overlap only while one stalls, and then at most one starts
+// per sessionStreamReadOverlap.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -119,10 +121,10 @@ func (s *SessionConsumers) readStreamStates() {
 		}
 		s.streamMu.Unlock()
 		go s.sendStreamRead(read)
-		overlap := time.NewTimer(sessionStreamReadOverlap)
+		overlap := s.client.ownClock().NewTimer(sessionStreamReadOverlap)
 		select {
 		case <-read.done:
-		case <-overlap.C:
+		case <-overlap.C():
 		}
 		overlap.Stop()
 	}
