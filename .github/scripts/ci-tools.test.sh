@@ -489,8 +489,7 @@ YAML
 # `<status> <location>`, as ghcr.io answers a blob's GET with a 307 to the store that holds it and
 # github.com a release asset with a 302; a file that writes the status alone is answered with no
 # Location. A HEAD is logged and answered the same way as a GET.
-# A path with `<path>.mode` beside it is answered as that file says, ported from the origin of
-# cybermonklabs/legion#7157's ci-tools.test.sh (its special_mode): `status <code>` answers every
+# A path with `<path>.mode` beside it is answered as that file says: `status <code>` answers every
 # request that status, and `plan <step>…` answers the path's n-th request with its n-th step, the
 # last step again after them, a step being `serve` (the file as it is), `reset` (the connection
 # dropped with no answer) or a status. So a case counts its requests in the log, as the cases
@@ -1776,10 +1775,9 @@ done
 # origin logged for the path: a 404
 # or a 403 is one request, a file of another sha256 one download with no second source read, and
 # a 503 or a dropped connection is retried, a 503 that lasts still failing once curl's retries
-# are spent. The cases marked "ported" are cybermonklabs/legion#7157's
-# ci-tools.test.sh cases of the same name, run here against this tree's ladder: its 501 waits
-# are retry_fetch's 10, 20, 40 and 80 s rather than #7157's, and its window is the 300 s above
-# ci_tools_curl. The stand-in curl's `--retry-max-time 1` cuts curl's own ladder to a second, so
+# are spent. The cases marked "ported" run against this tree's ladder: the 501 case waits
+# retry_fetch's 10, 20, 40 and 80 s, and its window is the 300 s above ci_tools_curl. The stand-in
+# curl's `--retry-max-time 1` cuts curl's own ladder to a second, so
 # a 503 that lasts is two requests here where a runner's curl makes eight in 127 s (the ladder
 # record above holds the pinned flags).
 request_count() { grep -cxF "$2" "$1" || true; }

@@ -471,7 +471,7 @@ _gh_read_gh() {
 # (.github/scripts/ci-retry.sh) reads after a failed attempt and empties before each: one line
 # where GitHub's answer is one no retry changes, and the file emptied otherwise, so the word is
 # the last gh's of the attempt, as the answer is. Such an answer is a 401, a 404 or a 410, or a
-# 403 that is no rate limit (cybermonklabs/legion#7157's rule): its headers
+# 403 that is no rate limit: its headers
 # carry no retry-after and no x-ratelimit-remaining: 0, so _gh_read_refusal would not read it as
 # one, and its answer does not name a rate limit in GitHub's words, "secondary rate limit" or
 # "rate limit exceeded", case aside. GitHub answers a secondary limit with such a 403 and no

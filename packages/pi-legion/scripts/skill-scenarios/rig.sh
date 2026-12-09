@@ -991,7 +991,7 @@ pinned_omp() {
 # the archive's one regular member */bin/omp is read, or once the archive is refused. The answer
 # is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved there, so
 # a concurrent launch never reads half of it, and a later call answers from it with no fetch.
-# The fetch carries curl's own ladder in cybermonklabs/legion#7157's shape: no -f, so
+# The fetch carries curl's own ladder: no -f, so
 # `--retry 7 --retry-all-errors` repeats a drop, a timeout, a 408, a 429 and a 500,
 # 502, 503 or 504, eight attempts the last 127 s after the first, and with `--retry-max-time 300`
 # five attempts of a host that holds each one to its 60 s bound (.github/scripts/ci-tools.sh,

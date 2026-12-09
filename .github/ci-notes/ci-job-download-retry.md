@@ -513,7 +513,9 @@ Two more RUN lines reach listed hosts and meet no outage: the worker image's go-
 the Envoy image's notices RUN, each a go-licenses report through `go-third-party-notices.sh`.
 Their reads of each module path's go-get page have no retry, and need none: a page read gets no
 tool, toolchain or dependency, and a page they cannot read leaves only that module's license URL
-unknown, which the notices do not print, as the worker and Envoy host paragraphs above say. Their
+unknown, which the notices do not print, as the worker and Envoy host paragraphs above say. Such
+a read fails nothing: go-licenses v2.0.1's report logs it as a warning and goes on (its
+report.go), and `go-third-party-notices.sh` fails only on the report's exit status. Their
 hosts are decided before they run. In run 48399627388 (at 201fbbe7f3ea), the Envoy notices RUN
 reached its go-get hosts at 155.4-156.4 s, within 190 s after outage 1 (job 148663810004); in
 run 1 the worker go-notices RUN reached its hosts at 214.4-216.3 s, within 230 s after outage 1
