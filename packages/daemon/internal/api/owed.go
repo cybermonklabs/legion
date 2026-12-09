@@ -291,8 +291,8 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
-	serving, entry, _ := claimServes(c, *issue)
 	row := position.roleRow(c.Role)
+	serving, entry, _ := claimServes(c, *issue, row.Entry)
 	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, *issue, issue.Phase, c.Role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {
