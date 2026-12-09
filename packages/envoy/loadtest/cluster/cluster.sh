@@ -410,7 +410,7 @@ SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
-PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9ddc6a4888024d3d62b6f09c53fd72f65ae995102ec9eb991026a62cdf25f6f9
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:fbf50f3763d44c646aeb1fcf1117fd93a21ac0fb86626d32e45e219039465a95
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's

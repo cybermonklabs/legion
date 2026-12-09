@@ -321,7 +321,7 @@ start_postgres() {
   if command -v docker >/dev/null; then
     docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
       -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/postgres-password")" -e POSTGRES_DB=dispatch \
-      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:9ddc6a4888024d3d62b6f09c53fd72f65ae995102ec9eb991026a62cdf25f6f9 >/dev/null
+      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:fbf50f3763d44c646aeb1fcf1117fd93a21ac0fb86626d32e45e219039465a95 >/dev/null
     port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
     until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
