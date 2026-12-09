@@ -29,9 +29,8 @@ name: Docs site
 # declares `contents: read` alone; that call passes no `ci-ok-changes`, so the report step skips
 # and the checkout is the whole of what it asks the token for.
 #
-# .github/scripts/ci_job_reads.py's docs gate cites the steps below by name, and
-# .github/scripts/check-ci-filters.sh fails when a cited step is gone. The docs filter of ci.yaml
-# names this file, and so does docs-pages.yaml's on.push.paths, so a change here selects the job.
+# On a pull request a change here runs the docs job whole (bazel/bazel-select.sh's plan runs whole
+# each job whose own workflow changed); a merge group that changes it runs every job whole.
 on:
   workflow_call:
     inputs:
@@ -64,10 +63,24 @@ env:
 
 jobs:
   build:
+    name: build-share
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The database the screenshots' Dispatch boots on (the postgres service below), which the
+      # site's target reads through --test_env.
+      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # ci.yaml's docs job: the typecheck with the job's step files, and the site's build and
+      # screenshots, a unit of their own so the uploads of what the build writes, and the
+      # private-name check of the built site, run where it ran. docs-pages.yaml's call passes no
+      # ci-ok-changes, lists no unit, and builds both targets whole (the last Bazel step below).
+      BAZEL_UNIT: docs/docs
+      BAZEL_TARGETS: >-
+        //docs/site:typecheck
+        //.github/ci/jobs:docs_steps
+      BAZEL_UNIT_2: docs/site
+      BAZEL_TARGETS_2: //docs/site:build
     # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
     # truncate. The service starts with crash safety off, and the step before it reads that back.
     services:
@@ -91,7 +104,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        uses: ./.github/actions/setup-bun
       # Astro runs on Node.js (22.12 or newer).
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -99,6 +113,7 @@ jobs:
       # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
       # the screenshots step builds the Dispatch server; both modules name the same Go.
       - id: setup-go
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -109,12 +124,12 @@ jobs:
       # envoy's dispatch, broker and agent-secrets commands. envoy-e2e-local's go-envoy entry
       # holds the listener and natsd alone, so one key for both let whichever job saved first own
       # it. .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs says
-      # how every family is kept. This step restores go-docs in the form
-      # docs/solutions/github/join-a-job-to-the-ci-router.md gives: off main by the prefix too, on
+      # how every family is kept. This step restores go-docs off main by the prefix too, and on
       # main by the exact key alone. The save-cache input names the one caller that writes the
       # entry, and that caller is docs-pages.yaml.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -122,16 +137,12 @@ jobs:
             ~/.cache/go-build
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - run: bun install --frozen-lockfile
-      - name: Typecheck the docs site
-        run: bun run typecheck
-        working-directory: docs/site
-      # The pages' screenshots are made, not committed (docs/site/media/README.md): Dispatch on
-      # the e2e harness, seeded with example data, captured in Chromium.
-      - name: Build the Dispatch dashboard the screenshots show
-        run: bun run build:web
-        working-directory: packages/dispatch
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        run: bun install --frozen-lockfile
+      # The screenshots' Chromium, under the runner's HOME, which the site's target reads
+      # (--test_env=HOME below).
       - name: Install Playwright Chromium
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
         # adds no package this GitHub ubuntu-24.04 image lacks, so `--with-deps` installed only
         # Playwright's `tools` list: the CJK, Thai and Cyrillic font packages and xvfb. Measured
@@ -155,18 +166,47 @@ jobs:
       # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark
       # holding user_document_reads while the disk was slow. This reads the settings back.
       - name: Read the service's settings back
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         timeout-minutes: 2
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Take the screenshots
-        run: bun run docs:media
-        # A step of the run that hangs fails it within two minutes (STEP_TIMEOUT_MS in
-        # docs/site/media/harness.ts); this bounds the rest, the build and the boot.
-        timeout-minutes: 15
-        env:
-          DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: docs
+          # The generator's builds of six Go commands are the host go's, outside the sandbox: they
+          # read the go-docs entry restored above (only needed when the site unit runs).
+          export-go-env: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '' }}
+      - name: Typecheck the docs site with Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: docs
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: docs
+      # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
+      # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
+      # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails
+      # it within two minutes, STEP_TIMEOUT_MS in docs/site/media/harness.ts), then generates the
+      # reference pages and builds the site, which starlight-links-validator fails on a broken
+      # internal link and which writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
+      # failing on a package whose license cannot be determined. All of it in the checkout, where
+      # the uploads below read it.
+      - name: Build the docs site and its screenshots with Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: docs
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: site
+          flags: --test_env=HOME --test_env=DATABASE_URL
+      # A caller other than ci.yaml (docs-pages.yaml, which deploys the site) lists no unit: it
+      # runs both targets whole.
+      - name: Typecheck and build the docs site with Bazel for the caller's deploy
+        if: inputs.ci-ok-changes == ''
+        run: bazel test --config=ci --test_env=HOME --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the
@@ -179,7 +219,8 @@ jobs:
       # instant and its own capture instant too, which is the elapsed time every relative label
       # is a function of. Download this artifact from two runs and compare
       # (dispatch://INFRA-1443, which took Playwright's `tools` fonts off this runner).
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-screenshots-${{ github.run_attempt }}
           path: |
@@ -188,7 +229,7 @@ jobs:
           if-no-files-found: error
       # What each failed shot's page showed, and the harness's process logs: a hang leaves the
       # Dispatch server's goroutines at the end of dispatch.log.
-      - if: failure()
+      - if: failure() && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-failed-shots-${{ github.run_attempt }}
@@ -196,21 +237,16 @@ jobs:
             docs/site/media/.work/failed-shots
             docs/site/media/.work/harness
           if-no-files-found: ignore
-      # Generates the reference pages, then builds the site; starlight-links-validator fails it on a
-      # broken internal link. The build writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
-      # failing on a package whose license cannot be determined; the listing shows the site ships it.
-      - name: Build the docs site
-        run: |
-          bun run docs:build
-          ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt
       # The built site, generated reference pages and copied media captions include no private
       # deployment repository, company, internal host or Tailscale MagicDNS host. ci-job-lint.yaml
       # checks the sources, on a pull request and on a merge group alike. A pull request's own
       # workflow files run this file, so the job holds no secret and the check runs public-only;
       # docs-pages.yaml's site_names job checks the site it deploys for the deployment's own term
-      # list too, in a job of its own. The check runs before both uploads below, so
-      # docs-pages.yaml's deploy publishes nothing it refused.
+      # list too, in a job of its own. The check runs where the site unit ran, or for a caller that
+      # lists no unit: a run that did not build the site changed none of the bytes it checks. It
+      # runs before both uploads below, so docs-pages.yaml's deploy publishes nothing it refused.
       - name: Check the built site has no private name, internal host or tailnet host
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         env:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
