@@ -11,7 +11,13 @@ body: |-
   over a captured local clone, using fresh owned scratch and a temporary file
   origin, with no HTTP round trip or network fallback. It never changes the
   captured clone, and waits for canonical maintenance before removing only its
-  own directories. Missing Git objects remain error answers.
+  own directories. Missing Git objects remain error answers. `QuestionFile` and
+  `AnswerFile` are the questions and answers files a recorded run and a build Job
+  exchange: `WriteQuestionFile` and `WriteAnswerFile` write a new mode-0600 file,
+  gzipped for a `.gz` path, and refuse an existing path. `ReadQuestionFile` and
+  `ReadAnswerFile` refuse a file of another repository, a commit that is not a full
+  lowercase SHA, an answer of another `MethodVersion`, a repeated question, or more
+  than 5,000,000 entries, without naming any commit.
 time: 2026-12-08T21:39:59Z
 custom:
     Issue: pr7359

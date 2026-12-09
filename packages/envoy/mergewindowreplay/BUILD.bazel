@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "mergewindowreplay",
     srcs = [
+        "files.go",
         "local.go",
         "mergewindowreplay.go",
     ],
@@ -18,6 +19,7 @@ go_test(
     name = "mergewindowreplay_test",
     srcs = [
         "carry_test.go",
+        "files_test.go",
         "local_test.go",
         "mergewindowreplay_test.go",
     ],
