@@ -33,6 +33,11 @@
 # event moves one head; and what decides a pull request's issue, where a branch, a body and a
 # person's link each decide one row and the reconcile re-judges two stored rows of the rule before
 # this build's.
+# `k-explicit-trailer-ownership` keeps a fixed head on its body trailer's issue through prose edits,
+# a complete refresh and all four delivery-row paths. `k-attribution-move-explains-text` checks the
+# full deciding reason on both issues through the events API and actual CLI for every canonical
+# writer trigger, with replay/prose barriers and a retained reason-less event. The quoted-evidence
+# case keeps both recorded shapes unowned and preserves the prior merge and separate sweep issue.
 #
 # `after-merge-answer` records a pass, a later fail, then a conflicting pass through the real CLI.
 # It checks that the command names the deciding results and commit.
@@ -61,11 +66,11 @@
 # (127.0.0.1, localhost or ::1, as scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own
 # parser) whose `public` schema this run empties before the server migrates it, keeping the
 # extensions that schema holds, and it leaves what the run wrote there for inspection. The driver
-# reads it too, for the one fixture no route of Dispatch can write: a stored pull request row of
-# the attribution rule before this build's. DISPATCH_BIN is optional and names a prebuilt
-# envoy-dispatch: built from the base commit it is this change's negative control, and it fails at
-# the first result write, the route it does not serve; unset, the script builds ./cmd/dispatch from
-# this checkout.
+# uses isolated SQL fixtures for head and delivery rows, a retained event with its issue sequence,
+# and the advisory lease that holds the delivery reconcile while another writer is tested.
+# DISPATCH_BIN is optional and names a prebuilt envoy-dispatch: built from the base commit it is
+# this change's negative control, and it fails at the first result write, the route it does not
+# serve; unset, the script builds ./cmd/dispatch from this checkout.
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI is optional and names the bin/dispatch.ts the driver runs
 # in place of this checkout's packages/envoy-client/bin/dispatch.ts; the run refuses a value that
 # is not a readable file and makes it absolute, since `dash-refused` runs the command in another
@@ -115,9 +120,6 @@ database_url=${DATABASE_URL:-}
 dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-19061}
 envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-19063}
 github_port=${VERIFICATION_RESULTS_E2E_GITHUB_PORT:-19065}
-
-# Refuse unknown case names before any build, database reset or service start.
-bun "$root/scripts/e2e/verification-results.ts" --validate-cases || exit "$?"
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
@@ -170,6 +172,9 @@ begin prerequisites
 for tool in go bun curl psql openssl python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+# Refuse unknown case names before any build, database reset or service start.
+bun "$root/scripts/e2e/verification-results.ts" --validate-cases || exit "$?"
+
 case "$database_url" in
   postgres://* | postgresql://*) ;;
   *) fail "DATABASE_URL must be a postgres:// or postgresql:// URL" ;;

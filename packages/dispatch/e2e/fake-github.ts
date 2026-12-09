@@ -7,9 +7,9 @@ import { harnessPorts } from "./harness-ports";
 // commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
 // holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
 // request and as the issue GitHub also answers it as, with its head's check runs and workflow
-// runs. Tests seed per-repository state through
-// /__fixture/repos and read how many times the server asked for each commit's check runs
-// through /__fixture/requests; the server reaches this via DISPATCH_GITHUB_API_BASE.
+// runs. Tests seed per-repository state through /__fixture/repos and read /__fixture/requests
+// for both check_runs counts by repository and commit and paths counts of non-fixture GETs by
+// pathname. Reseeding clears both counters; the server reaches this via DISPATCH_GITHUB_API_BASE.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
@@ -171,8 +171,9 @@ function permissionsOf(repo: FakeRepo): Record<string, string | undefined> {
 let repos = new Map<string, FakeRepo>();
 
 // "owner/repo" → commit sha → how many check-runs reads (one a page) the fake has answered for
-// that commit since the last seed, faulted ones included. GET /__fixture/requests answers it as
-// `{check_runs: {"owner/repo": {"<sha>": <count>}}}`, and every PUT /__fixture/repos empties it.
+// that commit since the last seed, faulted ones included. GET /__fixture/requests returns
+// `{check_runs: {"owner/repo": {"<sha>": <count>}}, paths: {"<pathname>": <count>}}`.
+// Only non-fixture GETs are pathname-counted; every PUT /__fixture/repos clears both counters.
 let checkRunReads = new Map<string, Map<string, number>>();
 let pathReads: Record<string, number> = {};
 

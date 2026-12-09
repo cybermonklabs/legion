@@ -80,11 +80,12 @@ export async function seedFakeGithub(repos: Record<string, FakeGithubRepo>): Pro
   await putFakeGithubRepos(repos);
 }
 
-/** How many times the server read each commit's check runs from the fake GitHub since the last
- * seed, keyed by "owner/repo" and then by commit sha, from `GET /__fixture/requests`, whose
- * answer is `{check_runs: {"owner/repo": {"<sha>": <count>}}}`. Each page is one read, a
- * faulted read is counted as well, and every seed (`seedFakeGithub`, `resetFakeGithub`) starts
- * the counts again from none. Only a row that seeded the fake reads it. */
+/** Reads the check_runs field from `GET /__fixture/requests`: check-runs reads since the last
+ * seed, keyed by "owner/repo" and then by commit sha. The full answer is
+ * `{check_runs: {"owner/repo": {"<sha>": <count>}}, paths: {"<pathname>": <count>}}`.
+ * Each check-runs page is one read, faulted reads included; paths counts only non-fixture GETs.
+ * Every seed (`seedFakeGithub`, `resetFakeGithub`) clears both counters.
+ * Only a row that seeded the fake reads them. */
 export async function fakeGithubCheckRunReads(): Promise<Record<string, Record<string, number>>> {
   const response = await fetch(
     `http://127.0.0.1:${harnessPorts().fakeGithub.port}/__fixture/requests`

@@ -32,11 +32,15 @@ Each item below names an input and its default, then what it means.
 
 - `DATABASE_URL` — required
 
-  a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
+  a fresh empty scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
+  Create a new database for every head or control invocation; do not reuse a database from an earlier run.
   The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
   The run leaves what it wrote there for inspection.
-  The driver reads it too, as `VERIFICATION_RESULTS_E2E_DATABASE_URL`, for the one fixture no route of Dispatch can write: a stored pull request row of the attribution rule before this build's, since every write of this build stamps the rule it judges by
+  The driver also uses it as `VERIFICATION_RESULTS_E2E_DATABASE_URL` for isolated SQL fixtures and reads.
+  It seeds older-rule heads and arms head/delivery rows for specific production paths, inserts one retained reason-less event while advancing its issue sequence, and inspects stored attribution, applied-delivery barriers, events and fixture issue/link isolation.
+  A separate scratch `psql` connection holds the delivery reconcile's advisory lease while another writer is tested.
+  These fixture writes do not stand in for a new attribution event: the real production writers must emit those, and the cases read them through the events API and actual CLI
 
 - `DISPATCH_BIN` — unset
 
@@ -91,10 +95,10 @@ The consumer starts at the stream's next message, so no case publishes an envelo
 `acme/verification-live`'s `commits` names every commit a case records at, since the record route asks GitHub whether the repository holds a result's commit and refuses one it does not; the one commit it names nowhere is what the refusal case drives.
 `commit_pulls` starts empty:
 legacy cases still learn heads only from envelopes, while the new read-through cases seed a mapping for their own fixed head.
-Reseeding retains earlier PRs, commit-pulls mappings and the separate repository.
+Reseeding retains earlier PRs, commit-pulls mappings and all three repositories.
 Known PRs answer the paginated `/pulls/{number}/commits` route with their messages, or `200 []` when none were seeded.
 The single-PR and commit-pulls routes return the same complete object, including `html_url`, `user.login`, labels and timestamps.
-`/__fixture/requests` retains `check_runs` and also reports GET counts by pathname as `paths`; every repository seed resets both.
+`/__fixture/requests` reports both `check_runs` and non-fixture GET counts by pathname as `paths`; every repository seed resets both.
 Each case after the first seeds the issue it drives, with a spec that marks one requirement and a Verification document holding that case's checks.
 The seed then gives the run's session the tester role of that issue through `PUT /api/v1/issues/{key}/role-holders`, written as the Legion daemon of the issue's project (`legion-daemon:<PROJECT>`), which the server takes from the agent token because it runs without `DISPATCH_LEGION_STATUS_SCOPE` and its projects record no proven sessions.
 Dispatch stores, as a result's role, the role its recording session holds on the issue it is recorded on, so every result the session records there is the tester's, whatever role the call names.
@@ -255,7 +259,9 @@ git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 Run these on a host that may start the process stack, not in an issue pod.
 They need the tools and isolated loopback PostgreSQL database described above, with `pgvector` installed.
 Never name conversation storage as `DATABASE_URL`.
-Each invocation resets the named database, so controls must run sequentially or use separate databases and ports.
+Create a fresh empty loopback database with `pgvector` for each head or control invocation.
+Before every command below, set `SCRATCH_DATABASE_URL` to that new database's URL.
+Run controls sequentially unless each invocation also uses separate ports.
 All binaries, source copies, logs and caches belong under the caller's `TMPDIR`.
 No browser or web build is needed.
 
@@ -325,16 +331,16 @@ The read-through triggers require commit-pulls reads and zero single-PR reads, s
 
 These additional production callers use the complete-refresh writer already covered above, not separate event writers:
 
-- `prclose.pass.try` (`internal/dispatch/prclose/close.go:121`) calls `FreshPullRequestHead`, which calls `freshPullRequestHead` (`delivery/pull_request_heads.go:2185–2189`).
-  `startup_delivery.go:39–40,120–125` passes the process's same broker and attributor to the closer.
+- `prclose.pass.try` in `packages/envoy/internal/dispatch/prclose/close.go` calls `FreshPullRequestHead`, which calls `freshPullRequestHead` in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`.
+  `startupState.startDelivery` and `bootConfig.pullRequestCloser` in `packages/envoy/cmd/dispatch/startup_delivery.go` pass the process's same broker and attributor to the closer.
 
-- `WindowReconcile.headRow` (`delivery/window_reconcile.go:1851`) calls `refreshPullRequestHead` with `r.broker`.
+- `WindowReconcile.headRow` in `packages/envoy/internal/dispatch/delivery/window_reconcile.go` calls `refreshPullRequestHead` with `r.broker`.
 
-- `WindowReconcile.readLinkedHeads` (`delivery/window_reconcile.go:2017`) calls that same function with `r.broker` and `owedRead=true`.
+- `WindowReconcile.readLinkedHeads` in `packages/envoy/internal/dispatch/delivery/window_reconcile.go` calls that same function with `r.broker` and `owedRead=true`.
   That flag changes linked-read retry bookkeeping, not the reason-bearing head, broker or head/event transaction.
-  Production wires both through `WithHeads(attributor, broker)` (`cmd/dispatch/startup_github_loops.go:147–148`; `delivery/window_reconcile.go:151–153`).
+  `startupState.startGitHubLoops` in `packages/envoy/cmd/dispatch/startup_github_loops.go` wires both through `WindowReconcile.WithHeads(attributor, broker)` in `packages/envoy/internal/dispatch/delivery/window_reconcile.go`.
 
-All three callers retain `headRow`'s `AttributionReason` (`pull_request_heads.go:2081–2088`) through `freshPullRequestHead` and `upsertHeadUnderCanonicalName` (`:2214–2235`) to the same transaction.
+All three callers retain `headRow`'s `AttributionReason` through `freshPullRequestHead` and `upsertHeadUnderCanonicalName`, all in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`, to the same transaction.
 The harness does not enable close or merge-window subsystems solely to repeat this writer.
 Read-only results use `ReadCommitPulls` or `ReadPullRequestHead` and request-local answers; they do not write canonical heads or attribution events.
 

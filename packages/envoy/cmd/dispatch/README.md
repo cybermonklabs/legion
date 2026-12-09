@@ -4931,11 +4931,14 @@ Stored merges sort by `merged_at`, newest first, then number (`delivery.Attribut
 The results reader fills missing times before choosing a merge.
 If a needed time remains unknown, the merged set stays unordered.
 `event_at` records an attribution update, not a merge time.
-`delivery.AttributionRuleVersion` is 12, so reconciliation offers each stored merged row once more.
+`delivery.AttributionRuleVersion` is 14, so reconciliation offers each stored open or merged row judged under an older rule once more.
 Rule 8 breaks a tie between candidates by issue key in byte order.
 Rule 10 stops the attribution at the first source that names an issue, so a merged row a later source credited before rule 10 is judged once more.
 Rule 12 makes a cited GitHub issue whose linking issue resolves to another repository, or to none, no candidate, so a merged row that rule 10 credited to nobody for such a citation is judged once more, from its branch and its trailers.
-Each pass offers at most `delivery.RejudgedHeadsPerPass` rows, whose refresh reads both columns from GitHub.
+Rule 14 ranks commit trailers above title/body mentions, so quoted body evidence cannot outrank a commit's explicit `Dispatch:` trailer.
+Each pass offers at most `delivery.RejudgedHeadsPerPass` (50) older-rule rows after unread rows.
+Each refresh reads the pull request, including both merge columns, and reads commit pages when no rank above commit trailers names an issue, even when title/body mentions already do, at most 100 commits per page.
+The bound is rows per pass, not API calls per pass.
 `pull_request_heads_merged_head_ref` indexes `(lower(repo), head_ref)` for merged rows.
 It finds merged pull requests whose head was an integration branch, so the reader can follow its recorded landing.
 `commit_holds` records whether a commit holds a merge, keyed by lowercased `(repo, commit_sha, merge_sha)` (`delivery.Branches.CommitHolds`).
@@ -5196,13 +5199,33 @@ Migration `20261102122300_pull_request_heads` creates `pull_request_heads`, the 
 This is not `delivery_pull_requests`, which keeps the merged pull requests of the delivery population and no head commit:
 this table holds open ones too, by any author and in any repository, one row per pull request.
 A row names the `repo` and `number`, the repository under the canonical name it is called today (`refs.Renames.Canonical`, over the rename pairs the server read at boot), so one repository stored under two names keeps one row and one attribution (`20261105075455_repo_projects_renamed_to`, below);
-then the `head_sha` (on a merge, the final head of the merged work), the `head_ref` and `base_ref`, the `state` (`open`, `closed` or `merged`), the `issue_key` Dispatch's attribution picks and which of its five sources named it, the title and URL, the pull request's `updated_at` as the event reported it, and when the reconcile or a read-through last read it through the App.
-That key comes from the first of the five sources that names an issue Dispatch holds: of that source's issues, the first that resolves to the repository the pull request is in (`attributionCandidates`, which answers that source's issues alone, `firstHeldCandidate` and `attributionHeld` in `delivery/attribution.go`).
-A key that names no issue Dispatch holds names nothing, so the walk goes on past it to the next source.
-Within the title and body, and within the commit messages, a key on a `Dispatch:` trailer line ranks above every key the same text only mentions (`dispatchTrailer`), so a trailer that names an issue stops the walk before a mention is reached: a body whose trailer names another repository's issue is attributed to nobody, not to an issue of its own repository its prose mentions.
+then the `head_sha` (on a merge, the final head of the merged work), the `head_ref` and `base_ref`, the `state` (`open`, `closed` or `merged`), the `issue_key` Dispatch's attribution picks and its persisted source category, the title and URL, the pull request's `updated_at` as the event reported it, and when the reconcile or a read-through last read it through the App.
+Rule 14 chooses that key from the first of these seven ranks that names an issue Dispatch holds (`attributionCandidates`, `firstHeldCandidate` and `attributionHeld` in `delivery/attribution.go`):
+
+1. An external link to the pull request's own URL.
+
+2. An eligible cited GitHub issue linked by an issue that resolves to the pull request's repository.
+
+3. A key in the head branch.
+
+4. A body's `Dispatch:` trailer.
+
+5. A commit's `Dispatch:` trailer.
+
+6. A title/body mention, title first.
+
+7. A commit mention, in commit order.
+
+Within the first naming rank, the first issue that resolves to the pull request's repository wins.
+A key that names no issue Dispatch holds names nothing, so the walk goes on past it to the next rank.
+These ranks keep the five persisted source categories unchanged: `external_link`, `github_issue_link`, `branch`, `title_body` for body trailers and title/body mentions, and `commit_message` for commit trailers and mentions.
+Within the body, a `Dispatch:` trailer ranks above every key the same text only mentions (`dispatchTrailer`).
+A body whose trailer names another repository's issue is attributed to nobody, not to an issue of its own repository its prose mentions.
 A commit message's trailer lines are read below its subject line alone (`commitTrailerKeys`): a subject is the commit's title, so a commit titled `dispatch: keep the rows` declares no issue, and the keys its subject names are mentions.
-A pull request with no trailer, titled after another repository's issue and then its own, therefore keeps its own, since both keys are in one source.
-A pull request whose first naming source names no issue of its repository is attributed to nobody, with the source `none`, rather than to an issue a later source mentions, and the commit messages are read only where no earlier source names an issue.
+A pull request with no trailer, titled after another repository's issue and then its own, therefore keeps its own when no higher rank names an issue, since both title keys are in one rank.
+A pull request whose first naming rank names no issue of its repository is attributed to nobody, with the source `none`, rather than to an issue a later rank mentions.
+Commit pages are read when no rank above commit trailers names an issue, including when only title/body mentions name one, so an explicit commit trailer can decide before those mentions.
+Each page reads at most 100 commits.
 A GitHub issue the body cites is no naming source where the issue that links it resolves to another repository or to none (`attributionCitedHeld`): a bare `#N` names whatever issue links that number, so the walk goes on to the branch and the trailers, and an edit that adds such a `#N` to a body moves no pull request to nobody (`delivery.TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk`).
 A pull request whose head branch is in another repository is attributed to nobody as well (`headInOwnRepository`).
 The hold is the server's own repository-resolution rule spliced into the statement that reads the candidates (`refs.IssueRepoTerms`, `attributionCandidatesQuery`), so the attribution and the issue page cannot disagree, and of a pull request's first naming source the best 25 candidates are the ones read (`attributionCandidateBound`).

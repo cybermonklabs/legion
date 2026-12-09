@@ -1591,16 +1591,17 @@ const PullRequestHeadBatch = 200
 //
 // The rule half is read in a pass of its own, bounded by RejudgedHeadsPerPass, and the rest of
 // limit goes to the rows a reader meets now, the rows a write left unread, whose read decides a
-// live result or ends an offer. Raising the rule offers every merged row of the
-// deployment once, which on a production-shaped table measured for INFRA-1522 is 12,000 rows,
-// about 12,000 GitHub reads and 2,400 an hour against an installation's 5,000 — half a
-// deployment's budget for five hours, for a backfill nothing live waits on. At 50 a pass, and at
-// most one pass in each 4.5-minute period of the reconcile's lease, it is about 600 to 670 an
-// hour and about a day, and a table of a few hundred merged rows is still a few passes. The bound
-// is applied to the sum of the two reads, so a pass never reads more rows than it did before. The
-// rule half offers every open row once as well, within the same bound and before any merged row:
-// an open row's head decides a live result and was stamped recently by its own events, so ordered
-// by its read time alone it would wait behind the whole merged backlog, about a day of passes.
+// live result or ends an offer. A production-shaped table was measured at 12,000 merged rows,
+// against an installation's 5,000 reads an hour.
+// That population is not a current API-call count: each refreshed row costs one pull-request read
+// plus commit pages when no rank above commit trailers names an issue, even when title or body
+// mentions already do (attributeHead), at most 100 commits per page. RejudgedHeadsPerPass bounds
+// rows per pass, not calls per pass. At most one pass runs in each 4.5-minute period of the
+// reconcile's lease; that row bound alone does not reserve API calls for live reads. It applies
+// to the sum of the two selects, so a pass never offers more than limit rows. The rule half
+// offers open rows before merged ones within that same bound: an open row's head decides a live
+// result and was stamped recently by its own events, so read-time order alone would leave it
+// behind the merged backlog.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
@@ -1928,13 +1929,14 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 }
 
 // headAttributionResult is one attribution attempt's answer: the issue it picked and the source
-// that named it ("none" when none did), whether any source it read names an issue Dispatch holds
-// (named, which ends the walk whether or not the issue is held), the commit messages it read (nil
-// when it read none, which a merge that follows reuses rather than paging them again), whether
-// the head is a branch of the pull request's own repository, and whether the attempt read every
-// source there was. complete is the write's leave to replace a stored attribution: an attempt
-// that could not read a source it wanted — a payload that named no head repository, a commit
-// read GitHub refused — may add an attribution but never deletes one (UpsertPullRequestHead).
+// that named it ("none" when none did), whether any rank it read names an issue Dispatch holds
+// (named) and that rank, and the commit messages it read (nil when it read none, which a merge
+// that follows reuses rather than paging them again). named ends the walk only when rank is
+// above commit trailers; otherwise their read may still decide it. ownHead says whether the head
+// is a branch of the pull request's own repository. complete says the attempt read enough to
+// decide, and is the write's leave to replace a stored attribution: a missing head repository or
+// a refused commit read makes the attempt incomplete, which adds no issue and deletes none
+// (UpsertPullRequestHead).
 type headAttributionResult struct {
 	issueKey *string
 	source   string
@@ -1948,7 +1950,7 @@ type headAttributionResult struct {
 
 // headAttribution resolves the issue a pull request belongs to from what GitHub said about it,
 // through the same ranked candidates every other attribution reads
-// (resolveAttributionCandidates): of the first source that names an issue, the first candidate
+// (resolveAttributionCandidates): of the first rank that names an issue, the first candidate
 // whose issue resolves to the repository the pull request is in (firstHeldCandidate). It holds
 // the head to that repository too.
 //
@@ -1966,9 +1968,9 @@ type headAttributionResult struct {
 //
 // The head is tested before any candidate is taken, since a fork's head attributes nobody
 // whatever the title names. This is the one place it is tested (headInOwnRepository), and the
-// answer rides back as ownHead, which with named tells attributeHead whether reading the commit
-// messages could change anything, and as complete, since an answer naming no head repository at
-// all left a source unread and so may attribute nobody but delete nobody either.
+// answer rides back as ownHead, which with named and rank tells attributeHead whether reading
+// commit trailers could still decide ahead of title/body mentions. complete is false when no
+// head repository was named: that attempt may attribute nobody but delete nobody either.
 //
 // A log line is written per call, not per attribution, to logger, the caller's: the fork's head
 // names the first candidate it refused, and a pull request that passed candidates of its first
@@ -2491,17 +2493,17 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // `synchronize`, `reopened` or `edited` event — which the delivery timeline ignores — still
 // moves the head a check result is measured against.
 //
-// The envelope carries the title, body, branch and head commit, which are four of the
-// attribution's five sources and outrank the fifth; the fifth, the commit messages, is read only
-// when those four name no issue at all (attributeHead), and a merge that follows reuses what was
-// read rather than paging the same commits again (completePullRequest). A read the App refuses
-// attributes the row from the envelope alone and makes the write an incomplete one, which deletes
-// no attribution the row already carries and leaves the row unread (UpsertPullRequestHead), so the
-// reconcile's own read decides it, a merged row included (ListStalePullRequestHeads). A rate limit
-// is such a refusal too. The reconcile's refresh stops its batch on one; here the envelope is
-// acknowledged rather than handed back, since every redelivery would spend the limit over again,
-// and its write is not dropped, since a merged row would then keep the issue and the read time of
-// the read before it, and no pass would offer it again.
+// The envelope carries the title, body, branch and head commit. Commit messages are read when
+// no rank above commit trailers names an issue, even when the title or body already mentions one
+// (attributeHead): commit trailers rank above those mentions. The read costs one GitHub call per
+// page of at most 100 commits, and a merge that follows reuses the messages rather than paging
+// the same commits again (completePullRequest). A read the App refuses makes the write incomplete,
+// which adds no issue, deletes no attribution the row already carries and leaves the row unread
+// (UpsertPullRequestHead), so the reconcile's own read decides it, a merged row included
+// (ListStalePullRequestHeads). A rate limit is such a refusal too. The reconcile's refresh stops
+// its batch on one; here the envelope is acknowledged rather than handed back, since every
+// redelivery would spend the limit over again, and its write is not dropped, since a merged row
+// would then keep the issue and the read time of the read before it, and no pass would offer it again.
 //
 // The envelope also carries the head's own repository (`head_repo`), which the attribution
 // holds the head to. An envelope that does not name it — one a publisher older than this field
@@ -2539,10 +2541,10 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// unread whatever read stamped it before (UpsertPullRequestHead), and the reconcile's read of the
 	// whole pull request decides at its next pass, an open row and a merged one alike
 	// (ListStalePullRequestHeads, dispatch://INFRA-2181). The cost is that a pull request with a
-	// long body is credited at that pass rather than at its event, and that the pass reads each
-	// pull request a cut envelope reached since the pass before, one read however many envelopes
-	// there were. Reading the pull request here instead would spend a GitHub call on every such
-	// envelope, and a refused or rate-limited read would leave this same incomplete write.
+	// long body is credited at that pass rather than at its event. The pass reads the complete pull
+	// request once however many cut envelopes reached it, plus commit pages where no higher rank
+	// decides (attributeHead). Reading the pull request here instead would spend that read on every
+	// such envelope, and a refused or rate-limited read would leave this same incomplete write.
 	facts := attributionFacts{
 		Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
 		HeadRef: payload["head_ref"],
@@ -2562,11 +2564,11 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		}
 	}
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the
-	// reconcile does not spend three GitHub calls re-reading what the event just delivered —
-	// unless the read was incomplete, because the commit messages were wanted and could not be
-	// had, the envelope named no head repository or its body was cut, which leaves the row unread
-	// for the next pass to settle, or the envelope does not say the state (envelopeHeadState),
-	// which leaves the row unread for the next pass too.
+	// reconcile need not read the pull request and any required commit pages again — unless the
+	// read was incomplete, because the commit messages were wanted and could not be had, the
+	// envelope named no head repository or its body was cut, which leaves the row unread for the
+	// next pass to settle, or the envelope does not say the state (envelopeHeadState), which leaves
+	// the row unread for the next pass too.
 	state, stated := envelopeHeadState(payload)
 	var checkedAt *time.Time
 	if attributed.complete && stated {

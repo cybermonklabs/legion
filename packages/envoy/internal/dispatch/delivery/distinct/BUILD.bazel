@@ -11,4 +11,9 @@ go_test(
     name = "distinct_test",
     srcs = ["distinct_test.go"],
     embed = [":distinct"],
+    # Its counting test runs the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
 )

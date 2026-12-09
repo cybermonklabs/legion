@@ -1,8 +1,8 @@
 // Package distinct keeps each string once, in the order it was first added: delivery's issue
 // keys, cited issues and session trailers of a pull request. Adding a value costs one set lookup
-// however many values the list holds. A scan of the list for each value, which delivery used
-// before, cost the square of the distinct values: 193 ms for the 10,943 distinct references a
-// 64 KiB pull request body can carry. TestAddingCostsAConstantNumberOfStepsAValue counts the steps.
+// however many values the list holds. A scan of the list for each value cost the square of the
+// distinct values: 193 ms for the 10,943 distinct references a 64 KiB pull request body can carry.
+// TestAddingCostsAConstantNumberOfStepsAValue counts the steps.
 package distinct
 
 // Strings is a list that keeps each string once, in the order it was first added. seen holds the

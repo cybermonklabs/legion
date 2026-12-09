@@ -3,4 +3,4 @@ body: |-
   dispatch read shows each pull-request attribution move's PR, old issue, new issue, source and full deciding reason. Older events without a reason still show their existing information.
 time: 2026-12-08T22:33:12Z
 custom:
-  Issue: INFRA-5041
+  Issue: pr8221

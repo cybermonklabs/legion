@@ -83,7 +83,7 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
       const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
       const movement = `from ${departed.key} to ${reached.key}, decided by title_body`;
       for (const payload of [old, moved]) {
-        // Select by the pre-change identity, never by the explanation being tested.
+        // Select by the PR identity, never by the explanation being tested.
         const row = rows.filter({ hasText: `moved pull request acme/widgets#${payload.number} ` });
         await expect(row).toHaveCount(1);
         await expect(row).toBeVisible();

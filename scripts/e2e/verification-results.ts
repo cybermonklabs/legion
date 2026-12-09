@@ -17,10 +17,11 @@
 // absolute path the shell script made, else this checkout's packages/envoy-client/bin/dispatch.ts.
 //
 // The database URL is the run's own, which the shell script resets before the server migrates it.
-// The driver writes SQL for one fixture and reads it for one answer: a stored pull request row of
-// the attribution rule before this build's, which no route of Dispatch can write, since every
-// write stamps the rule this build judges by; and the issue and the source that row holds now,
-// which no route answers either.
+// SQL seeds and arms isolated fixtures in pull_request_heads and delivery_pull_requests, reads
+// their attribution and applied_deliveries barriers, and inserts a retained reason-less event
+// with its issue sequence. A separate psql connection holds the delivery reconcile's advisory
+// lease while another writer is tested. New attribution moves must come from the real writers,
+// not these fixture writes; their events are read through the API and the actual command.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; a summary
 // follows, and the exit status is 1 when any case failed. The first case,
@@ -66,6 +67,7 @@ const caseNames = [
   "dash-refused-every-flag",
   "values-kept",
 ] as const;
+type CaseName = (typeof caseNames)[number];
 const caseInput = process.env.VERIFICATION_RESULTS_E2E_CASES;
 const selectedCases =
   caseInput === undefined ? undefined : new Set(caseInput.split(",").map((name) => name.trim()));
@@ -113,7 +115,7 @@ const attributionRuleVersion = 14;
 
 const person = "alice";
 const session = "verification-results-e2e";
-/** The repository the proof's issues resolve to, and the one the App is not installed on. */
+/** The proof's primary repository, one without an App installation, and a separate sweep repository. */
 const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
@@ -565,9 +567,11 @@ function commandHeadLines(printed: string): string[] {
   return printed.split("\n").filter((line) => line.startsWith("- "));
 }
 
-/** Runs one statement against the run's own database and answers what psql printed, rows bare
- *  and columns separated by `|` (`-tA`). The driver reads and writes one table this way,
- *  pull_request_heads, for the one fixture and the one answer no route of Dispatch carries. */
+/** Runs one statement against the run's isolated database and answers what psql printed, rows
+ *  bare and columns separated by `|` (`-tA`). Fixtures seed and arm head/delivery rows and insert
+ *  one retained event with its issue sequence; reads inspect those rows, applied deliveries,
+ *  events and fixture issue/link isolation. withoutDeliveryReconcile holds the advisory lease
+ *  through a separate psql connection. */
 async function sql(statement: string): Promise<string> {
   const child = Bun.spawn(
     ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
@@ -641,7 +645,7 @@ function note(line: string): void {
 
 const results: { name: string; ok: boolean }[] = [];
 
-async function runCase(name: string, body: () => Promise<string | undefined>): Promise<void> {
+async function runCase(name: CaseName, body: () => Promise<string | undefined>): Promise<void> {
   if (selectedCases !== undefined && !selectedCases.has(name) && name !== caseNames[0]) return;
   console.log(`== ${name}`);
   let failure: string | undefined;
@@ -666,10 +670,10 @@ function summarise(stopped?: string): never {
 
 // --- setup ---------------------------------------------------------------------------------------
 
-// The fake GitHub answers for two repositories: the one the proof's issues resolve to, whose
-// default branch holds the `behind` commit, the commit the bases case's branch checks are read
-// at, and ends at `mainHead`, and one the App is not installed on, whose every read is GitHub's
-// 404.
+// The fake GitHub answers for three repositories: the primary repository, whose default branch
+// holds the `behind` commit and the bases case's branch-check commit and ends at `mainHead`;
+// one the App is not installed on, whose every read is GitHub's 404; and a separate repository
+// for the sweep issue and its own pull request.
 //
 // The first is given `heldCommits` and no commit besides, so every commit a case records against
 // it is held and the one the refusal case drives earns the 422 GitHub answers for a commit a
@@ -846,7 +850,7 @@ const probeIssue = String(
 );
 
 console.log(
-  `setup: person ${person}; session ${session}; probe issue ${probeIssue}; repositories ${repo} (default branch main) and ${hiddenRepo} (no installation); dispatch command ${dispatchCommand} (${dispatchCommandInput === "" ? "this checkout's" : "VERIFICATION_RESULTS_E2E_DISPATCH_CLI"}). Each case seeds the issue it drives.`
+  `setup: person ${person}; session ${session}; probe issue ${probeIssue}; repositories ${repo} (default branch main), ${hiddenRepo} (no installation) and ${sweepRepo} (separate sweep issue); dispatch command ${dispatchCommand} (${dispatchCommandInput === "" ? "this checkout's" : "VERIFICATION_RESULTS_E2E_DISPATCH_CLI"}). Each case seeds the issue it drives.`
 );
 
 // --- cases ---------------------------------------------------------------------------------------
@@ -1700,9 +1704,9 @@ await runCase("deploy-recorded", async () => {
     : `the deploy list omitted the build or its writer: ${listed.stdout}`;
 });
 
-// k-attribution. What decides a pull request's issue: the five ranked sources
-// (delivery/attribution.go), of which a person's link to the pull request's own URL ranks above
-// the head branch, and the head branch above a key in the title or the body. Five pull requests
+// k-attribution. What decides a pull request's issue: the seven ranks within five persisted
+// sources (delivery/attribution.go), of which a person's link to the pull request's own URL ranks
+// above the head branch, and the head branch above a key in the title or the body. Five pull requests
 // drive it: one its branch credits to a child while its title names the parent first, one its
 // body credits, one whose link beats its branch, one whose link beats its title, and two stored
 // rows of the rule before this build's, which the reconcile re-judges.
@@ -2606,11 +2610,9 @@ await runCase("k-attribution-move-explains-text", async () => {
         await seedRepositories({ [number]: prose });
         await deliverProof(number, prose, `${path}-prose`);
         const deadline = Date.now() + headWaitMs;
+        const manager = await nats.jetstreamManager();
         for (;;) {
-          const info = await (await nats.jetstreamManager()).consumers.info(
-            "ENVOY_NOTIFICATIONS",
-            "delivery-events"
-          );
+          const info = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
           if (info.num_ack_pending === 0 && info.num_pending === 0) break;
           requireProof(Date.now() < deadline, "replayed envelope was never acknowledged");
           await Bun.sleep(pollMs);
