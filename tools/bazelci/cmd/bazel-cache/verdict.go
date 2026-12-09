@@ -16,9 +16,11 @@ import (
 )
 
 const (
-	nativePass       = "PASS"
-	nativeFail       = "FAIL"
-	nativeIncomplete = "INCOMPLETE"
+	nativePass         = "PASS"
+	nativeFail         = "FAIL"
+	nativeIncomplete   = "INCOMPLETE"
+	nativeTestCommand  = "test"
+	nativeBuildCommand = "build"
 )
 
 // A check verdict and evidence completeness are independent: FAIL survives missing evidence.
@@ -69,6 +71,11 @@ func (v *nativeJudgment) include(other nativeJudgment) {
 	}
 }
 
+func (v *nativeJudgment) includeReasons(other nativeJudgment) {
+	v.include(other)
+	v.Reasons = append(v.Reasons, other.Reasons...)
+}
+
 func newVerdict(stdout io.Writer) *cobra.Command {
 	var requested, marker, command string
 	var follow bool
@@ -83,7 +90,7 @@ func newVerdict(stdout io.Writer) *cobra.Command {
 			if requested == "" {
 				return usageError{fmt.Errorf("--requested is required")}
 			}
-			if command != "test" && command != "build" {
+			if command != nativeTestCommand && command != nativeBuildCommand {
 				return usageError{fmt.Errorf("--command must be test or build, not %q", command)}
 			}
 			if follow != cmd.Flags().Changed("failure-marker") || (follow && marker == "") {
@@ -108,12 +115,13 @@ func newVerdict(stdout io.Writer) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&requested, "requested", "", "a file of requested, already-expanded native target labels")
-	cmd.Flags().StringVar(&command, "command", "test", "the expected Bazel command: test requires test execution, build permits compile-only test targets")
+	cmd.Flags().StringVar(&command, "command", nativeTestCommand, "the expected Bazel command: test requires test execution, build permits compile-only test targets")
 	cmd.Flags().BoolVar(&follow, "follow", false, "follow a regular BEP file until stdin EOF (Linux only)")
 	cmd.Flags().StringVar(&marker, "failure-marker", "", "a fresh append-only native failure marker; requires --follow")
 	return cmd
 }
 
+// readNativeRequested reads the label-list format shared by verdict and ran --compare.
 func readNativeRequested(path string) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -164,7 +172,7 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 	if s.Started != nil && s.Started.Command != "" && s.Started.Command != command {
 		r.incomplete(fmt.Sprintf("BuildStarted command %q does not match expected %q", s.Started.Command, command))
 	}
-	if s.Finished == nil || !s.Finished.HasPayload || !s.Finished.HasExitCode {
+	if s.Finished == nil || !s.Finished.HasExitCode {
 		r.incomplete("missing BuildFinished payload or exit code")
 	}
 	if !s.LastMessage {
@@ -191,7 +199,7 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 	}
 	for i := range s.Configured {
 		c := &s.Configured[i]
-		if t := targets[c.Label]; t != nil && c.Aspect == "" && c.HasPayload {
+		if t := targets[c.Label]; t != nil && c.Aspect == "" {
 			t.kindKnown = t.kindKnown || c.TargetKind != ""
 			// test_size is Bazel's test marker. Rule kinds also keep a test with a missing
 			// test_size from being mistaken for a build-only target.
@@ -263,8 +271,7 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 			own++
 		}
 		judgment := judgeNativeCompleted(b)
-		v.include(judgment)
-		v.Reasons = append(v.Reasons, judgment.Reasons...)
+		v.includeReasons(judgment)
 		ownFailed = ownFailed || (b.Aspect == "" && judgment.Outcome == nativeFail)
 		if built[id] > 1 {
 			v.incomplete(fmt.Sprintf("TargetCompleted aspect %q occurs more than once", b.Aspect))
@@ -280,7 +287,7 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 	}
 	executions := len(c.results) > 0 || len(c.summaries) > 0 || len(c.tests) > 0
 	switch {
-	case command == "build" && !executions && own == 1 && !ownFailed:
+	case command == nativeBuildCommand && !executions && own == 1 && !ownFailed:
 		// bazel build compiles test rules without running them. Preserve any incomplete
 		// build evidence above, but require no test execution for a compile-only target.
 	case target.test && own == 1 && ownFailed && !executions:
@@ -300,15 +307,14 @@ func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurati
 // presence and abort precedence must stay identical in live markers and batch verdicts.
 func judgeNativeCompleted(b *bep.Completed) nativeJudgment {
 	v := newNativeJudgment()
-	where := fmt.Sprintf("TargetCompleted aspect %q", b.Aspect)
 	switch {
 	case b.Aborted != nil:
-		v.incomplete(where + " aborted: " + b.Aborted.Reason)
+		v.incomplete(fmt.Sprintf("TargetCompleted aspect %q aborted: %s", b.Aspect, b.Aborted.Reason))
 	case !b.HasPayload:
-		v.incomplete(where + " has no completed payload")
+		v.incomplete(fmt.Sprintf("TargetCompleted aspect %q has no completed payload", b.Aspect))
 	case !b.Success:
 		// Presence of completed matters: proto3 omits success when it is false.
-		v.fail(where + " reports a failed target build")
+		v.fail(fmt.Sprintf("TargetCompleted aspect %q reports a failed target build", b.Aspect))
 	}
 	return v
 }
@@ -316,13 +322,13 @@ func judgeNativeCompleted(b *bep.Completed) nativeJudgment {
 func judgeNativeResult(r *bep.TestResult) nativeJudgment {
 	v := newNativeJudgment()
 	id := r.ID
-	where := fmt.Sprintf("TestResult run %d shard %d attempt %d", id.Run, id.Shard, id.Attempt)
 	switch {
 	case r.Aborted != nil:
-		v.incomplete(where + " aborted: " + r.Aborted.Reason)
+		v.incomplete(fmt.Sprintf("TestResult run %d shard %d attempt %d aborted: %s", id.Run, id.Shard, id.Attempt, r.Aborted.Reason))
 	case !r.HasPayload:
-		v.incomplete(where + " has no testResult payload")
-	default:
+		v.incomplete(fmt.Sprintf("TestResult run %d shard %d attempt %d has no testResult payload", id.Run, id.Shard, id.Attempt))
+	case r.Status != "PASSED" || r.ExecutionInfo.ExitCode != 0:
+		where := fmt.Sprintf("TestResult run %d shard %d attempt %d", id.Run, id.Shard, id.Attempt)
 		nativeTestStatus(&v, where, r.Status)
 		if r.ExecutionInfo.ExitCode != 0 {
 			v.fail(fmt.Sprintf("%s check action exited %d", where, r.ExecutionInfo.ExitCode))
@@ -365,9 +371,7 @@ func judgeNativeTests(v *nativeJudgment, c *nativeConfigurationEvidence) {
 	for _, r := range c.results {
 		id := r.ID
 		results[id] = true
-		judgment := judgeNativeResult(r)
-		v.include(judgment)
-		v.Reasons = append(v.Reasons, judgment.Reasons...)
+		v.includeReasons(judgeNativeResult(r))
 		if id.Run < 1 || id.Shard < 1 || id.Attempt < 1 {
 			v.incomplete(fmt.Sprintf("TestResult run %d shard %d attempt %d has invalid native coordinates", id.Run, id.Shard, id.Attempt))
 		}
@@ -384,9 +388,7 @@ func judgeNativeTests(v *nativeJudgment, c *nativeConfigurationEvidence) {
 		}
 	}
 	for _, ts := range c.summaries {
-		judgment := judgeNativeSummary(ts)
-		v.include(judgment)
-		v.Reasons = append(v.Reasons, judgment.Reasons...)
+		v.includeReasons(judgeNativeSummary(ts))
 	}
 	if len(c.summaries) != 1 {
 		v.incomplete(fmt.Sprintf("expected one TestSummary, got %d", len(c.summaries)))

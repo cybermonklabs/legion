@@ -41,6 +41,7 @@ type nativeFailureObserver struct {
 	sink                          io.Writer
 	selected                      map[string]bool
 	recorded                      map[nativeFailureIdentity]bool
+	firstRecorded                 nativeFailureIdentity
 	completed, results, summaries int
 }
 
@@ -94,7 +95,7 @@ func (o *nativeFailureObserver) observe(s *bep.Stream) error {
 
 func (o *nativeFailureObserver) record(label, config string, event int, judgment nativeJudgment) error {
 	id := nativeFailureIdentity{label, config}
-	if judgment.Outcome != nativeFail || o.recorded[id] {
+	if judgment.Outcome != nativeFail {
 		return nil
 	}
 	// This is the append's acceptance point. Once accepted it finishes synchronously,
@@ -113,6 +114,9 @@ func (o *nativeFailureObserver) record(label, config string, event int, judgment
 	}
 	if err != nil {
 		return &unrecordedFailureError{Identity: id, Cause: err}
+	}
+	if len(o.recorded) == 0 {
+		o.firstRecorded = id
 	}
 	o.recorded[id] = true
 	return nil
@@ -133,8 +137,8 @@ func readNativeFollow(ctx context.Context, r io.Reader, requested []string, comm
 		return err
 	}
 	if closeErr != nil {
-		for id := range o.recorded {
-			return &unrecordedFailureError{Identity: id, Cause: closeErr}
+		if len(o.recorded) > 0 {
+			return &unrecordedFailureError{Identity: o.firstRecorded, Cause: closeErr}
 		}
 		return closeErr
 	}

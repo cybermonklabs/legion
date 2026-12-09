@@ -149,14 +149,10 @@ func TestNativeFailureMarkersMatchPrefixVerdicts(t *testing.T) {
 			if tc.firstKind != "" && first < 0 {
 				t.Fatal("expected fixture event is absent")
 			}
-			for end := 0; end <= len(lines); end++ {
-				prefix := bytes.Join(lines[:end], nil)
-				var marker bytes.Buffer
-				observer := newNativeFailureObserver(context.Background(), requested, &marker)
-				s, err := bep.ReadPrefixObserved(bytes.NewReader(prefix), observer.observe)
-				if err != nil {
-					t.Fatalf("prefix %d: %v", end, err)
-				}
+			var marker bytes.Buffer
+			observer := newNativeFailureObserver(context.Background(), requested, &marker)
+			checkPrefix := func(s *bep.Stream) {
+				end := s.Events
 				wantFailure := first >= 0 && end > first
 				report := nativeVerdicts(s, nil, requested, "test")
 				records := nativeMarkerRecords(t, marker.Bytes())
@@ -170,6 +166,20 @@ func TestNativeFailureMarkersMatchPrefixVerdicts(t *testing.T) {
 				if wantFailure && (records[0].nativeFailureIdentity != identity || records[0].Event != first || !strings.Contains(strings.Join(records[0].Reasons, "\n"), tc.reason)) {
 					t.Fatalf("prefix %d: first failure %+v; want %+v at %d with %q", end, records[0], identity, first, tc.reason)
 				}
+			}
+			checkPrefix(&bep.Stream{})
+			stream, err := bep.ReadPrefixObserved(bytes.NewReader(bytes.Join(lines, nil)), func(s *bep.Stream) error {
+				if err := observer.observe(s); err != nil {
+					return err
+				}
+				checkPrefix(s)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("prefix %d: %v", stream.Events, err)
+			}
+			if stream.Events != len(lines) {
+				t.Fatalf("checked %d event prefixes, want %d", stream.Events, len(lines))
 			}
 		})
 	}
@@ -296,6 +306,32 @@ func TestNativeFollowReportsUnrecordedFailure(t *testing.T) {
 			t.Fatalf("close error: status %d, stdout %q, stderr %q", status, stdout.String(), stderr.String())
 		}
 	})
+}
+
+func TestNativeFollowCloseReportsFirstRecordedFailure(t *testing.T) {
+	t.Parallel()
+	var data, marker, stdout bytes.Buffer
+	for _, configuration := range []string{"z-first", "a-second"} {
+		event := map[string]any{
+			"id": map[string]any{"targetCompleted": map[string]any{
+				"label": "//:failed", "configuration": map[string]any{"id": configuration},
+			}},
+			"completed": map[string]any{},
+		}
+		if err := json.NewEncoder(&data).Encode(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeErr := errors.New("synthetic marker close failure")
+	err := readNativeFollow(t.Context(), &data, []string{"//:failed"}, "test", &marker, &stdout, func() error { return closeErr })
+	var unrecorded *unrecordedFailureError
+	want := nativeFailureIdentity{"//:failed", "z-first"}
+	if !errors.As(err, &unrecorded) || !errors.Is(err, closeErr) || unrecorded.Identity != want {
+		t.Fatalf("close reports %v, want the first recorded identity %+v", err, want)
+	}
+	if records := nativeMarkerRecords(t, marker.Bytes()); len(records) != 2 || stdout.Len() != 0 {
+		t.Fatalf("close left records %+v and stdout %q, want two records and no JSON", records, stdout.String())
+	}
 }
 
 func TestNativeFollowBuildCommand(t *testing.T) {

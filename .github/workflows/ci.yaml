@@ -286,7 +286,7 @@ jobs:
       # strace the tests run and is the same in each entry of an architecture.
       - name: Install strace where the runner image has none
         timeout-minutes: 5
-        run: command -v strace >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends strace; }
+        run: command -v strace >/dev/null || sudo apt-get install -y --no-install-recommends strace || { sudo apt-get update && sudo apt-get install -y --no-install-recommends strace; }
       - name: Set up Bazel
         id: bazel
         uses: ./.github/actions/setup-bazel

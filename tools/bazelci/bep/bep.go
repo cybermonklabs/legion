@@ -63,7 +63,6 @@ type Configured struct {
 	TargetKind string
 	TestSize   string
 	Tags       []string
-	HasPayload bool
 }
 
 // Aborted is the payload of an event whose action did not complete.
@@ -111,7 +110,6 @@ type Finished struct {
 	OverallSuccess bool
 	ExitCode       int32
 	ExitName       string
-	HasPayload     bool
 	HasExitCode    bool
 }
 
@@ -446,7 +444,7 @@ func (s *Stream) event(line []byte) error {
 		}
 		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion}
 	case id.TargetConfigured != nil:
-		c := Configured{Event: n, Label: id.TargetConfigured.Label, Aspect: id.TargetConfigured.Aspect, HasPayload: e.Configured != nil}
+		c := Configured{Event: n, Label: id.TargetConfigured.Label, Aspect: id.TargetConfigured.Aspect}
 		if e.Configured != nil {
 			c.TargetKind, c.TestSize, c.Tags = e.Configured.TargetKind, e.Configured.TestSize, e.Configured.Tag
 		}
@@ -496,7 +494,7 @@ func (s *Stream) event(line []byte) error {
 		if s.Finished != nil {
 			return fmt.Errorf("a second BuildFinished, after event %d", s.Finished.Event)
 		}
-		f := &Finished{Event: n, HasPayload: e.Finished != nil}
+		f := &Finished{Event: n}
 		if p := e.Finished; p != nil {
 			f.OverallSuccess = p.OverallSuccess
 			if p.ExitCode != nil {

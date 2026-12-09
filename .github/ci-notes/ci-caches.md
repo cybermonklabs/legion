@@ -462,23 +462,26 @@ It is for retaining native failure evidence, not accepting partial cache artifac
 `bep.ReadPrefixObserved` uses that same parser and calls its read-only observer only after each event validates and the event count increments.
 An observer error returns that validated prefix and the original error, without reading later events.
 
-`bazel-cache verdict --requested LABELS BEP` reads one native BEP file without an execution log, reports or credentials.
+`bazel-cache verdict --requested LABELS [--command test|build] BEP` reads one native BEP file without an execution log, reports or credentials.
 `LABELS` is the consumer's explicit, already-expanded selection artifact: one label per line, exactly as the native events name it; blank lines and lines starting with `#` are ignored.
 The JSON stdout object gives an overall `outcome`, evidence `complete` flag, `reasons` and the requested `targets`, each with its configuration outcomes and reasons.
 All reported outcomes (`PASS`, `FAIL`, `INCOMPLETE`) exit 0; command/output errors exit 1 and usage errors exit 2.
 A caller must read the JSON outcome, never interpret an arbitrary nonzero command exit as a proven check failure.
+A nonempty native `BuildStarted` command must match `--command`, which defaults to `test`; a mismatch leaves the invocation incomplete.
 
 A confirmed failed test attempt or target build remains `FAIL` after a passing retry, a missing requested target or a truncated suffix.
 Native failed/timed-out/flaky test statuses and nonzero check-action exits are failure evidence; an invocation's nonzero `BuildFinished` alone is not.
 Missing or aborted payloads, unknown statuses without other failure evidence, missing configurations, test runs/shards/attempts or invocation end leave evidence incomplete.
-A test needs its summary and all native attempt identities, not just a successful build or shard.
+In `test` mode, a test target needs its summary and all native attempt identities, not just a successful build or shard.
+In `build` mode, a compile-only test target with one successful own build completion and no announced test execution needs no test events, but still needs complete build and invocation evidence.
+Where test execution is present, either mode judges all its native results.
 A failed native build of a test target is its terminal `FAIL` when no test result or summary was announced: Bazel posts neither for a test that failed to build.
 A summary's attempt count must equal Bazel's: each shard's attempts summed across runs, the largest of those totals.
 An empty requested file does not prove that selection completed.
 Reasons use native statuses and identities, not diagnostic matching.
 This reader does not apply declared-input semantics outside BEP, prove full check selection, or establish hook timing, process cleanup or memory bounds.
 
-On Linux, `bazel-cache verdict --requested LABELS --follow --failure-marker FILE BEP` follows one existing regular BEP file with filesystem notifications.
+On Linux, `bazel-cache verdict --requested LABELS [--command test|build] --follow --failure-marker FILE BEP` follows one existing regular BEP file with filesystem notifications.
 Other platforms reject `--follow`; non-follow reads keep the contracts above.
 Both follow flags are required together.
 The caller supplies a unique, fresh BEP file and an invocation-local marker path; an existing empty marker is allowed for `mktemp`, but a nonempty regular marker is refused.

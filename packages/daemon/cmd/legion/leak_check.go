@@ -118,17 +118,20 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) i
 func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int, step *prepushStep) {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
+	setupFailure := func(why string, err error) (int, *prepushStep) {
+		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: why, Err: err}), nil
+	}
 	lines, err := io.ReadAll(leakCheckStdin)
 	if err != nil {
-		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "git's update lines could not be read", Err: err}), nil
+		return setupFailure("git's update lines could not be read", err)
 	}
 	updates, err := leakguard.ParseUpdates(bytes.NewReader(lines))
 	if err != nil {
-		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "git's update lines could not be read", Err: err}), nil
+		return setupFailure("git's update lines could not be read", err)
 	}
 	dir, err := os.Getwd()
 	if err != nil {
-		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "the repository the hook runs in could not be read", Err: err}), nil
+		return setupFailure("the repository the hook runs in could not be read", err)
 	}
 	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(os.Environ())
@@ -230,19 +233,22 @@ func (s *prepushStep) run(stderr io.Writer) int {
 
 // exec is run's exec, and why it failed where it returns.
 func (s *prepushStep) exec() error {
+	keepFailure := func(err error) error {
+		return fmt.Errorf("keep git's update lines for it: %w", err)
+	}
 	file, err := os.CreateTemp("", "legion-prepush-lines-")
 	if err != nil {
-		return fmt.Errorf("keep git's update lines for it: %w", err)
+		return keepFailure(err)
 	}
 	defer file.Close()
 	if err := os.Remove(file.Name()); err != nil {
-		return fmt.Errorf("keep git's update lines for it: %w", err)
+		return keepFailure(err)
 	}
 	if _, err := file.Write(s.lines); err != nil {
-		return fmt.Errorf("keep git's update lines for it: %w", err)
+		return keepFailure(err)
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("keep git's update lines for it: %w", err)
+		return keepFailure(err)
 	}
 	// A dup onto 0 leaves the new descriptor open across the exec, and file's own closes there.
 	if err := dupOnto(int(file.Fd()), 0); err != nil {

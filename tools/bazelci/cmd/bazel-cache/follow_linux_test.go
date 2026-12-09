@@ -186,8 +186,12 @@ func TestNativeFollowPreservesFramingAndCompletion(t *testing.T) {
 				t.Fatalf("follow differs from one-shot: reader %v, report %+v, want %+v", got.err, report, want)
 			}
 			records := nativeMarkerRecords(t, got.marker)
-			if (len(records) == 1) != (shape == "failure") {
-				t.Fatalf("marker records %+v for %s", records, shape)
+			wantRecords := 0
+			if shape == "failure" {
+				wantRecords = 1
+			}
+			if len(records) != wantRecords {
+				t.Fatalf("marker records %+v for %s, want exactly %d", records, shape, wantRecords)
 			}
 		})
 	}
