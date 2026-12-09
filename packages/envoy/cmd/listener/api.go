@@ -1607,9 +1607,10 @@ func publisherSourceRefusal(source string) string {
 // resume and takeover ones, and sends the envelope. A role topic is forwarded to its holder,
 // answered once confirmed or when publishDeliveryWindow from the request's arrival has passed
 // (sendToRole in confirmed.go); a topic the stream captures is answered once the stream stored it,
-// with the counts of the sessions it is for (recipientCounts), or, where the publish goes over
-// core NATS in a roll (bus.Client.PublishTakesJetStream), once the server took it, which the
-// stream stores just after, with neither count. A notifications. topic no stream subject captures
+// with the counts of the sessions it is for (recipientCounts), none for a Legion daemon's own
+// token (daemonCaller), or, where the publish goes over core NATS in a roll
+// (bus.Client.PublishTakesJetStream), once the server took it, which the stream stores just after,
+// with neither count. A notifications. topic no stream subject captures
 // is refused by name, since nothing would store it for a session to read
 // (bus.Client.ReachesNoSession), once bus.SubjectsAsk.Uncaptured agrees, and a topic this build
 // stores that the deployed stream does not capture is answered the not-sent 503 (notSentPrefix).
@@ -1890,9 +1891,16 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// whether a stream stores the message is unknown (recipientCounts). The counts are of the
 		// moment of the publish, read from memory alone but for a controller notice lane's role
 		// claim, read once, so they cost any other publish below no JetStream request. Only this
-		// branch counts: a role send names its holder, and a refused topic reaches nobody.
+		// branch counts: a role send names its holder, and a refused topic reaches nobody. A Legion
+		// daemon's own token (daemonCaller) gets neither count and costs none: the daemon reads only
+		// the holder of its answer (packages/daemon's notify.HTTPPublisher). Under the shared bearer
+		// no rule tells the daemon apart from the callers whose answers a session may show, so a
+		// publish there is counted.
 		jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)
-		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
+		var recipients, connected *int
+		if !daemonCaller(r) {
+			recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
+		}
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))

@@ -8,11 +8,12 @@ import (
 )
 
 // subjectIndex indexes the cached interests' topic patterns by subject token, one tree per machine
-// id, so a subject is matched against a machine's interests in time that follows the subject's
-// tokens and the patterns that share them rather than every cached interest. Its wildcard rules are
-// routing.Match's: a "*" token matches any one token, a ">" token matches one or more remaining
-// tokens (and ends the pattern, whatever follows it), and tokens split on every ".", an empty token
-// included. Registry holds it under its mu and keeps it in step with its cache.
+// id and, beside them, one tree of every machine's keys, so a subject is matched against a
+// machine's interests, or against every machine's, in time that follows the subject's tokens and
+// the patterns that share them rather than every cached interest or the number of machines. Its
+// wildcard rules are routing.Match's: a "*" token matches any one token, a ">" token matches one or
+// more remaining tokens (and ends the pattern, whatever follows it), and tokens split on every ".",
+// an empty token included. Registry holds it under its mu and keeps it in step with its cache.
 //
 // Each topic is indexed under every form a reader takes it in (contracts.TopicForms), so an
 // interest stored in the old form of an issue's or an agent's name matches a publish in the new
@@ -20,6 +21,11 @@ import (
 // both; a topic of a family the rename leaves alone is its one pattern.
 type subjectIndex struct {
 	roots map[string]*subjectNode
+	// all holds every key under the patterns its machine's tree holds it under, whatever its
+	// machine, so a match for every machine (matchAllMachines) is one walk rather than one for each
+	// machine's tree. The trees hold keys alone, and entries each key's patterns once. It is nil in
+	// an index whose caller never matches across machines (newPerMachineSubjectIndex).
+	all *subjectNode
 	// entries is what each cache key is indexed under, so a change replaces it and an eviction
 	// removes it.
 	entries map[string]indexedInterest
@@ -31,7 +37,7 @@ type indexedInterest struct {
 	patterns  []string
 }
 
-// subjectNode is one token position of a machine's tree.
+// subjectNode is one token position of a tree.
 type subjectNode struct {
 	literal map[string]*subjectNode
 	star    *subjectNode
@@ -41,11 +47,19 @@ type subjectNode struct {
 }
 
 func newSubjectIndex() *subjectIndex {
+	return &subjectIndex{roots: map[string]*subjectNode{}, all: &subjectNode{}, entries: map[string]indexedInterest{}}
+}
+
+// newPerMachineSubjectIndex is a subjectIndex with each machine's tree and no tree of every
+// machine's keys, for a caller that never matches across machines: TopicMatcher, whose keys all
+// lie under one machine id, so that tree would hold each of them a second time. Its
+// matchAllMachines matches nothing.
+func newPerMachineSubjectIndex() *subjectIndex {
 	return &subjectIndex{roots: map[string]*subjectNode{}, entries: map[string]indexedInterest{}}
 }
 
-// set indexes key under item's machine id and every form of its topics, replacing what key was
-// indexed under.
+// set indexes key under item's machine id and every form of its topics, in its machine's tree and
+// in the tree of every machine's keys, replacing what key was indexed under.
 func (x *subjectIndex) set(key string, item Interest) {
 	patterns := make([]string, 0, len(item.Topics))
 	for _, topic := range item.Topics {
@@ -66,11 +80,15 @@ func (x *subjectIndex) set(key string, item Interest) {
 	}
 	for _, pattern := range patterns {
 		root.insert(key, pattern)
+		if x.all != nil {
+			x.all.insert(key, pattern)
+		}
 	}
 	x.entries[key] = indexedInterest{machineID: item.MachineID, patterns: patterns}
 }
 
-// remove drops key from the index, and every node it alone kept.
+// remove drops key from its machine's tree and from the tree of every machine's keys, and every
+// node it alone kept.
 func (x *subjectIndex) remove(key string) {
 	current, ok := x.entries[key]
 	if !ok {
@@ -78,32 +96,38 @@ func (x *subjectIndex) remove(key string) {
 	}
 	delete(x.entries, key)
 	root := x.roots[current.machineID]
-	if root == nil {
-		return
-	}
 	for _, pattern := range current.patterns {
-		root.delete(key, pattern)
+		if root != nil {
+			root.delete(key, pattern)
+		}
+		if x.all != nil {
+			x.all.delete(key, pattern)
+		}
 	}
-	if root.empty() {
+	if root != nil && root.empty() {
 		delete(x.roots, current.machineID)
 	}
 }
 
 // match calls visit with each key of machineID whose patterns match subject; a key with several
-// matching patterns is visited once per pattern.
-func (x *subjectIndex) match(machineID, subject string, visit func(key string)) {
+// matching patterns is visited once per pattern. It returns how many nodes the walk entered
+// (subjectNode.match).
+func (x *subjectIndex) match(machineID, subject string, visit func(key string)) (nodes int) {
 	if root := x.roots[machineID]; root != nil {
-		root.match(subject, false, visit)
+		return root.match(subject, false, visit)
 	}
+	return 0
 }
 
-// matchAllMachines calls visit with each key, on whatever machine, whose patterns match subject;
-// a key with several matching patterns is visited once per pattern. A key belongs to one machine's
-// tree, so no key is visited from two of them.
-func (x *subjectIndex) matchAllMachines(subject string, visit func(key string)) {
-	for _, root := range x.roots {
-		root.match(subject, false, visit)
+// matchAllMachines calls visit with each key, on whatever machine, whose patterns match subject,
+// in one walk of the tree of every machine's keys; a key with several matching patterns is visited
+// once per pattern. It returns how many nodes the walk entered (subjectNode.match), as many
+// whatever the machines the keys lie on.
+func (x *subjectIndex) matchAllMachines(subject string, visit func(key string)) (nodes int) {
+	if x.all == nil {
+		return 0
 	}
+	return x.all.match(subject, false, visit)
 }
 
 // oncePerKey wraps visit so that each key reaches it once, however many times the index visits
@@ -198,22 +222,25 @@ func (n *subjectNode) empty() bool {
 }
 
 // match visits the keys of n's subtree that the subject's remaining tokens match: rest holds them,
-// and exhausted reports that none remain.
-func (n *subjectNode) match(rest string, exhausted bool, visit func(string)) {
+// and exhausted reports that none remain. It returns how many nodes it entered, n among them: the
+// walk's work, which a test reads and every other caller drops.
+func (n *subjectNode) match(rest string, exhausted bool, visit func(string)) (nodes int) {
+	nodes = 1
 	if exhausted {
 		for key := range n.ends {
 			visit(key)
 		}
-		return
+		return nodes
 	}
 	for key := range n.full {
 		visit(key)
 	}
 	token, next, more := strings.Cut(rest, ".")
 	if child := n.literal[token]; child != nil {
-		child.match(next, !more, visit)
+		nodes += child.match(next, !more, visit)
 	}
 	if n.star != nil {
-		n.star.match(next, !more, visit)
+		nodes += n.star.match(next, !more, visit)
 	}
+	return nodes
 }
