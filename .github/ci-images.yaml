@@ -275,5 +275,5 @@ images:
   # it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-23b76202
-    digest: sha256:23b762025f1d2816c3b841893406432c8a57fe0834ccb94a7ff9b146df0928f2
+    tag: browser-ae226ef8
+    digest: sha256:ae226ef83d263d0ce1ecded6a62d8a2faf609bfacd28f54ad91a478c7a3c288e
