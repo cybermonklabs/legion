@@ -232,8 +232,12 @@ func (p Profiles) hasDecisionProfile(source Secret) bool {
 	return false
 }
 
+// humanDecisionProfileFault refuses a human source that has a judge-tier or candidate profile
+// beside another explicit profile. A source tagged proxy-narrowed=true is left to the narrowed rule
+// (NarrowedFaults), which already serves such a source through exactly one profile, so each case
+// has one rule that refuses it.
 func (p Profiles) humanDecisionProfileFault(source Secret) ProfileFault {
-	if source.Tier != TierHuman || !p.hasDecisionProfile(source) {
+	if source.Tier != TierHuman || source.ProxyNarrowed || !p.hasDecisionProfile(source) {
 		return ProfileFault{}
 	}
 	count := 0
