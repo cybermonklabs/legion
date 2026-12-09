@@ -535,12 +535,17 @@ export async function pressMenuItem(card: Locator, item: MenuItemId): Promise<vo
   await card.page().locator(`[data-ask-menu] [data-ask-menu-item="${item}"]`).click();
 }
 
-/** Starts Ask back on the question `card` draws: the item of the menu its split button's chevron
- *  opens. The box keeps any text it holds, and the split button's action then reads Ask back. */
+/** Starts Ask back on the question `card` draws. On an ask that offers options with none picked
+ *  the split button's action already reads Ask back, and the menu holds no Ask back; on an ask with
+ *  no options it is the item of the menu its split button's chevron opens. Either way the box
+ *  keeps any text it holds, and the split button's action then reads Ask back. */
 export async function startAskBack(card: Locator): Promise<void> {
-  await pressMenuItem(card, "ask-back");
-  await expect(card.locator("[data-ask-answer]")).toHaveAttribute("data-asking-back", "true");
-  await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
+  const action = card.locator("[data-ask-action]");
+  if ((await action.textContent())?.trim() !== "Ask back") {
+    await pressMenuItem(card, "ask-back");
+    await expect(card.locator("[data-ask-answer]")).toHaveAttribute("data-asking-back", "true");
+  }
+  await expect(action).toHaveText("Ask back");
 }
 
 /** Asks the question `card` draws back with `text`: Ask back from the menu, the text in the box,

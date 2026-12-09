@@ -99,21 +99,19 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     // The question is the editor's text; the card does not repeat it.
     await expect(ask.getByText("Should we ship?")).toHaveCount(1);
     await expect(hosted.getByRole("radio")).toHaveCount(3);
-    // Nothing chosen yet: nothing to submit, under the answer box that stands in place.
+    // Nothing chosen yet: the action under the answer box, which stands in place, asks a
+    // question back while no option is picked, and has nothing to send.
     const answer = hosted.getByLabel("Your answer");
-    const submit = hosted.getByRole("button", { exact: true, name: "Answer" });
+    const submit = hosted.locator("[data-ask-action]");
+    await expect(submit).toHaveText("Ask back");
     await expect(submit).toBeDisabled();
+    await pickOption(hosted, "Ship Release it");
+    // With an option picked the action is Answer, and the box holds a note that goes with it.
+    await expect(submit).toHaveText("Answer");
     await answer.fill("Yes.");
     await answer.press("Enter");
     await expect(answer).toHaveValue("Yes.\n");
-    // A note alone is not an answer while the decision has options.
-    await expect(submit).toBeDisabled();
-    await answer.press("Control+Enter");
     await expect(ask).not.toContainText("Answered by");
-    await pickOption(hosted, "Ship Release it");
-    // The note field stays open over its text (the compact card's rule) and the note goes with
-    // the answer.
-    await expect(answer).toHaveValue("Yes.\n");
     await expect(submit).toBeEnabled();
     await answer.press("Control+Enter");
     await expect(ask).toContainText("Answered by alice");
@@ -165,8 +163,8 @@ test("a reader asks back from a decision block: the question threads under the b
     const hosted = await expectHosted(block);
     // No exchange yet: nothing to disclose.
     await expect(block.getByRole("button", { name: /repl/ })).toHaveCount(0);
-    // The same composer as the Inbox card: Ask back from the split button's menu turns its action
-    // into Ask back, which waits for words.
+    // The same composer as the Inbox card: with no option picked its action is Ask back, which
+    // waits for words.
     await startAskBack(hosted);
     const askBack = hosted.locator("[data-ask-action]");
     await expect(askBack).toBeDisabled();
@@ -185,7 +183,7 @@ test("a reader asks back from a decision block: the question threads under the b
     // The reply is typeset as the Inbox typesets it: a real list and a code box, not bare text.
     await expect(thread.locator(".dispatch-markdown ul")).toHaveCSS("list-style-type", "disc");
     await expect(thread.locator(".dispatch-markdown pre")).toHaveCSS("overflow-x", "auto");
-    await expect(hosted.getByRole("button", { exact: true, name: "Answer" })).toBeVisible();
+    await expect(hosted.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
     await expect(block).not.toContainText("Answered by");
     // The turn passed to the asker, and the block says so from the refetched issue asks.
     await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(

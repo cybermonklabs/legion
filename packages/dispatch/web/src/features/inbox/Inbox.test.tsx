@@ -2031,9 +2031,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     const card = within(await screen.findByTestId("ask-ask-a"));
     await user.click(card.getByLabelText("Your answer"));
     await user.paste("Which shipment?");
-    // Ask back is the card's menu's; the split button's action then reads Ask back.
-    await user.click(card.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
+    // The ask offers options and none is picked, so the split button's action reads Ask back.
     await user.click(card.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await act(async () => {
@@ -2042,9 +2040,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     });
     const alert = await card.findByRole("alert");
     expect(alert).toHaveTextContent("Could not send your clarification.");
-    // Answer instead is the card's menu's; the split button's action then reads Answer again.
-    await user.click(card.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Answer instead" }));
+    // Picking an option makes the action Answer.
     await user.click(card.getByRole("radio", { name: "Ship" }));
     await user.click(card.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));

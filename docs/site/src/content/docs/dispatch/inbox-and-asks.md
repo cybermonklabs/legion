@@ -416,12 +416,15 @@ answered or closed the ask before you, the card says so and offers no retry.
 
 ### The card's other actions
 
-**Answer** is the left half of one button.
+The left half of one button is the card's action.
+On an ask that offers options — a question with options, or an approval request — it reads **Ask back** until you pick an option, and **Answer** after.
+On an ask with no options it reads **Answer**.
 The chevron on its right half opens every other action of the card, each with its key:
 
 - **Rewrite** (`r`) asks Dispatch to rewrite the question for you ([Rewrite](#rewrite)).
 
 - **Ask back** (`b`) turns the answer box into a question back to the agent ([Ask back](#ask-back)).
+  The menu holds it only on an ask with no options; on every ask the key `b` still asks back.
 
 - **Hand this question to…** (`a`) hands the question to another person ([Whose asks you see](#whose-asks-you-see)).
 
@@ -489,14 +492,17 @@ and the card stays open with both answers.
 
 ### Ask back
 
-When you cannot answer yet, choose **Ask back** in the card's menu, or press `b`.
-The answer box becomes a question back and keeps what you typed, and the button reads **Ask back**.
-Type what you need to know and choose **Ask back**, or press `Ctrl+Enter`.
+When you cannot answer yet, type what you need to know in the answer box.
+On an ask that offers options, with no option picked, the card's action reads **Ask back**: one press, or `Ctrl+Enter`, sends it.
+To answer in your own words instead, pick **Other** and type.
+On an ask with no options, choose **Ask back** in the card's menu, or press `b`, then **Ask back** or `Ctrl+Enter`.
+`b` works on every ask, also once you picked an option: the answer box becomes a question back, keeps what you typed, and the button reads **Ask back**.
 Your question is posted as a reply on the ask.
 The ask stays open and waits on the agent until it replies.
-`Escape` in the box turns it back into an answer.
+With the box empty, **Ask back** sends nothing and says why.
+`Escape` in the box, after `b` or the menu's **Ask back**, turns it back into an answer.
 
-If you type a question and choose **Answer** with no option picked, Dispatch checks first. It
+On an ask with no options, if you type a question and choose **Answer**, Dispatch checks first. It
 offers **Ask back instead** and **Answer with it anyway**.
 
 ### Reply thread

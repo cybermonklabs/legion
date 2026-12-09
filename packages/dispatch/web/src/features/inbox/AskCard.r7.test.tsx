@@ -105,7 +105,9 @@ async function menuGroups(user: UserEvent): Promise<{ key: string | null; label:
   );
 }
 
-test("an open question's menu holds its other actions in three groups, each with its key", async () => {
+// On a question with options the action itself asks back while no option is picked, so the menu
+// holds no Ask back; on one with no options Ask back is the menu's, with its key.
+test("an open question's menu holds its other actions in three groups, each with its key, and Ask back only where the question offers no options", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(openAsk()));
   try {
@@ -113,7 +115,6 @@ test("an open question's menu holds its other actions in three groups, each with
     expect(await menuGroups(user)).toEqual([
       [
         { key: "r", label: "Rewrite" },
-        { key: "b", label: "Ask back" },
         { key: "a", label: "Hand this question to…" },
       ],
       [{ key: "n", label: "Decline to answer" }],
@@ -124,6 +125,45 @@ test("an open question's menu holds its other actions in three groups, each with
       "aria-disabled",
       "true"
     );
+  } finally {
+    view.unmount();
+  }
+  const free = renderCard(keyedCard(openAsk({ options: [] })));
+  try {
+    await screen.findByRole("button", { name: "Answer" });
+    expect(await menuGroups(user)).toEqual([
+      [
+        { key: "r", label: "Rewrite" },
+        { key: "b", label: "Ask back" },
+        { key: "a", label: "Hand this question to…" },
+      ],
+      [{ key: "n", label: "Decline to answer" }],
+      [{ key: "d", label: "Define selected words" }],
+    ]);
+  } finally {
+    free.view.unmount();
+  }
+});
+
+// `b` asks back on every open ask. On one with options it matters over a picked option, where
+// the action is Answer: `b` makes it Ask back, and Escape in the box makes it Answer again.
+test("`b` asks back over a picked option, and Escape takes the card back to Answer", async () => {
+  const user = userEvent.setup();
+  const { view } = renderCard(keyedCard(openAsk()));
+  try {
+    const ship = await card().findByRole("radio", { name: /^Ship/ });
+    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
+    await user.click(ship);
+    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
+    act(() => ship.focus());
+    await user.keyboard("b");
+    const box = card().getByLabelText("Your answer");
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(box).toHaveAttribute("data-asking-back", "true");
+    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(box).toHaveAttribute("data-asking-back", "false");
+    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -269,16 +309,14 @@ test("selecting words in an anchored ask's quote keeps ask-card Define inactive 
   }
 });
 
-test("an approval request's menu is shorter: it is not rewritten and cannot be declined", async () => {
+test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and its action asks back", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(approvalAsk()));
   try {
     await screen.findByRole("radio", { name: "Approve" });
+    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
     expect(await menuGroups(user)).toEqual([
-      [
-        { key: "b", label: "Ask back" },
-        { key: "a", label: "Hand this question to…" },
-      ],
+      [{ key: "a", label: "Hand this question to…" }],
       [{ key: "d", label: "Define selected words" }],
     ]);
   } finally {

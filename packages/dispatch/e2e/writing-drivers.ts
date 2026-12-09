@@ -272,7 +272,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await field.pressSequentially(back);
       const body = `${SESSION_MENTION}${back}`;
       await expect(field).toHaveValue(body);
-      // Ask back from the split button's menu keeps the text, and its action then sends it.
+      // With no option picked the split button's action is Ask back, and it sends the text.
       await startAskBack(card);
       await expectSend("ask-answer", "ask-back", body, () =>
         card.locator("[data-ask-action]").click()
@@ -283,13 +283,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // One box, two writes: the reader chooses there whether it answers or asks back. The field
       // itself is handed the `ask-answer` row (`AskCard.tsx`, `writing={dispatchWritingBox(
       // "ask-answer", "ask-answer")}`), so that row's claim is the one its party list draws, and
-      // Answer is the send its delivery is held to on the bus (`expectBusSend`). The words a
-      // delivering row writes end in a question mark (`DELIVERED_WORDS`), so Answer first offers
-      // the choice a question-shaped draft gets, and the answer is sent by its "Answer with it
-      // anyway".
+      // Answer is the send its delivery is held to on the bus (`expectBusSend`). The ask offers
+      // options, so an answer in the reader's own words is Other's: picking it makes the action
+      // Answer, which sends the words.
       await expectRow(page, field, "ask-answer", "ask-answer", async () => {
+        await card.getByRole("radio", { name: "Other" }).check();
         await card.getByRole("button", { exact: true, name: "Answer" }).click();
-        await card.getByRole("button", { exact: true, name: "Answer with it anyway" }).click();
       });
     },
   },

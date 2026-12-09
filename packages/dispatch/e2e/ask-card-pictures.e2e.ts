@@ -745,7 +745,8 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       const items = await page
         .locator("[data-ask-menu-item]")
         .evaluateAll((all) => all.map((item) => item.getAttribute("data-ask-menu-item")));
-      expect(items).toEqual(["ask-back", "hand-on", "define"]);
+      // Ask back is the request's action while neither choice is picked, not a menu item.
+      expect(items).toEqual(["hand-on", "define"]);
       await rest(page);
       await shoot("ask-card-16-approval-menu");
     }));

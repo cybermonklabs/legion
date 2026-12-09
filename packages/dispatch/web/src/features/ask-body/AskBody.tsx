@@ -210,9 +210,10 @@ export interface AskBodyProps {
  * document's ask block the block's frame draws the question and its kind, so the body draws
  * neither, and no bullet; its first line keeps who asked and when. The answer box always stands
  * in place under the options, in the ask's one answer area (`AskAnswerArea`), with the card's
- * split button under it: Answer, and a menu of the card's other actions - Rewrite, Ask back,
- * Hand this question to…, Decline to answer and Define selected words - which the card's keys
- * press too (`inbox/ask-card-keys.ts`).
+ * split button under it: its action - Ask back on an ask that offers options while none is
+ * picked, else Answer - and a menu of the card's other actions - Rewrite, Ask back where the ask
+ * offers no options, Hand this question to…, Decline to answer and Define selected words - which
+ * the card's keys press too (`inbox/ask-card-keys.ts`, `ask-body/useAskCardMenu.tsx`).
  *
  * It sends no request of its own until the reader presses or reaches for a control (Rewrite,
  * Define, Show diff, Hand this question to…, the asker's popover), but the read of a decision
@@ -509,8 +510,8 @@ export function AskBody({
     ) : (
       <div className="flex gap-2">
         {menu.splitButton({
-          onRefusedPress: menu.askingBack ? refusedPress.askBack : refusedPress.answer,
-          reasonId: menu.askingBack ? reasonId.askBack : reasonId.answer,
+          onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
+          reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
         })}
       </div>
     );
@@ -556,13 +557,13 @@ export function AskBody({
             props.onKeyDown(event);
           }}
           pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-          placeholder={menu.askingBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
+          placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
           project={askDocumentProject(displayedAsk, askOwner)}
           writing={dispatchWritingBox("ask-answer", "ask-answer")}
         />
       )}
       // Ctrl/Cmd+Enter submits the form, which is Answer's (Save answer's) or Ask back's send.
-      keySends={choiceShown ? undefined : menu.askingBack ? "askBack" : "answer"}
+      keySends={choiceShown ? undefined : menu.asksBack ? "askBack" : "answer"}
       onDraftChange={(text) => {
         setAnswerText(text);
         setQuestionChoice(false);
@@ -576,12 +577,12 @@ export function AskBody({
           ? { answer: null, anyway: answerRefusal, askBack: null }
           : changing
             ? { answer: answerRefusal, anyway: null, askBack: null }
-            : menu.askingBack
+            : menu.asksBack
               ? { answer: null, anyway: null, askBack: clarificationRefusal }
               : { answer: answerRefusal, anyway: null, askBack: null }
       }
       // An approval's reason, which its pick asked for, stands under the box while it holds.
-      shownAtOnce={reasonRequired && !menu.askingBack ? ["answer"] : []}
+      shownAtOnce={reasonRequired && !menu.asksBack ? ["answer"] : []}
       upload={upload}
       uploadDraft={ask.id}
       uploadOwner={uploadOwner}
@@ -774,13 +775,13 @@ export function AskBody({
           answerPress.onKeyDownCapture(event);
         }}
         // While the body refuses a submit sends nothing: a press of Answer, or Enter in an
-        // option, still reaches it then (`refusing`). While the reader asks a question back, the
-        // form's submit sends that question.
+        // option, still reaches it then (`refusing`). While the action asks a question back
+        // (`asksBack`), the form's submit sends that question.
         onSubmit={(event) => {
           const press = answerPress.take(event);
           if (refusing) {
             event.preventDefault();
-          } else if (menu.askingBack) {
+          } else if (menu.asksBack) {
             event.preventDefault();
             sendClarification();
           } else {

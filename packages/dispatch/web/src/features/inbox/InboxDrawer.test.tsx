@@ -305,6 +305,11 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
     expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(true);
     expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
 
+    // With no option picked the action asks back; picking one makes it Answer.
+    expect(within(card).getByRole("button", { name: "Ask back" })).toBeTruthy();
+    await user.click(ship);
+    expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
+
     // `b` asks back, from the card: the box takes the focus and the action reads Ask back.
     await user.keyboard("b");
     const box = within(card).getByLabelText("Your answer");

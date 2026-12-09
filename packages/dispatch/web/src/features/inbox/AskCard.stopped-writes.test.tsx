@@ -50,11 +50,9 @@ async function handOnTo(container: HTMLElement, person: string) {
   await userOnFakeClock().click(pick);
 }
 
-/** The card's Ask back, from its split button's menu: the action then reads Ask back, and its
- *  press sends the text in the answer box. */
+/** The card's Ask back: the ask offers options and none is picked, so the action reads Ask back,
+ *  and its one press sends the text in the answer box. */
 async function askBack(user: UserEvent, container: HTMLElement) {
-  await user.click(within(container).getByRole("button", { name: "More actions" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
   await user.click(within(container).getByRole("button", { name: "Ask back" }));
 }
 

@@ -51,11 +51,12 @@ import { asUser } from "./users";
  * `n` and `a` do nothing.
  */
 
-/** The menu's groups in order, and in each its items, the label and the key each one shows. */
+/** The menu's groups in order, and in each its items, the label and the key each one shows. The
+ *  fixture's question offers options, so Ask back is the split button's action while none is
+ *  picked, and not an item of the menu. */
 const GROUPS = [
   [
     ["rewrite", "Rewrite", "r"],
-    ["ask-back", "Ask back", "b"],
     ["hand-on", "Hand this question to…", "a"],
   ],
   [["decline", "Decline to answer", "n"]],
@@ -130,7 +131,8 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   const hand = await openSurface(page, surface, seeded);
   const { card } = hand;
   await expectOneSplitButton(card);
-  // Answer cannot be pressed before a pick, and the chevron opens the menu all the same.
+  // The action - Ask back while no option is picked - cannot be pressed with an empty box, and
+  // the chevron opens the menu all the same.
   await expect(card.locator("[data-ask-action]")).toBeDisabled();
   await hand.grab();
   await expectMenu(page, card, GROUPS);
@@ -360,7 +362,8 @@ test("b keeps the text, Ask back sends it as a comment with either modified Ente
     await expect(box).toHaveAttribute("data-asking-back", "true");
     await page.keyboard.press("Escape");
     await expect(box).toHaveAttribute("data-asking-back", "false");
-    await expect(hand.card.locator("[data-ask-action]")).toHaveText("Answer");
+    // No option is picked, so the action still asks back, now without `b`'s mode.
+    await expect(hand.card.locator("[data-ask-action]")).toHaveText("Ask back");
   } finally {
     await alice.close();
   }
@@ -546,10 +549,7 @@ test("an approval request's chevron opens Ask back, Hand this question to and De
     };
     await grab();
     await expectMenu(page, card, [
-      [
-        ["ask-back", "Ask back", "b"],
-        ["hand-on", "Hand this question to…", "a"],
-      ],
+      [["hand-on", "Hand this question to…", "a"]],
       [["define", "Define selected words", "d"]],
     ]);
 

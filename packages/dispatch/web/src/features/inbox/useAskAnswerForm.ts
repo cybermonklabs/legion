@@ -645,7 +645,9 @@ export function useAskAnswerForm({
   const reasonRequiredFor = selected.find(requiresReason);
   const reasonRequired = reasonRequiredFor !== undefined;
   // The four submit rules: an approval needs a choice (and a reason when the choice demands
-  // one); free text needs text; "Other" needs text; options need a choice or a question typed.
+  // one); free text needs text; "Other" needs text; options need a choice. With no option picked
+  // on an ask that offers options, the box holds a question back, which the card's action sends
+  // instead (`useAskCardMenu`'s `asksBack`).
   function canSubmitAnswer(): boolean {
     if (isApproval) {
       return selected.length > 0 && (!reasonRequired || trimmedAnswer !== "");
@@ -656,7 +658,7 @@ export function useAskAnswerForm({
     if (otherSelected) {
       return trimmedAnswer !== "";
     }
-    return selected.length > 0 || isQuestionShapedAnswer(trimmedAnswer);
+    return selected.length > 0;
   }
   const canAnswer = canSubmitAnswer();
   const submitHint =
@@ -727,12 +729,10 @@ export function useAskAnswerForm({
     // The buttons swallow their own refused clicks, but Ctrl/Cmd+Enter in the field submits the
     // form without passing through one, so the form owes the same refusal.
     if (answerRefusal !== null) return;
-    if (
-      !isApproval &&
-      !otherSelected &&
-      selected.length === 0 &&
-      isQuestionShapedAnswer(trimmedAnswer)
-    ) {
+    // An answer to an ask with no options is the box's text, so one that reads as a question
+    // asks whether it is one: Ask back instead, or Answer with it anyway. An ask that offers
+    // options asks back from its own action while none is picked, and needs no such step.
+    if (!isApproval && !hasOptions && isQuestionShapedAnswer(trimmedAnswer)) {
       setQuestionChoice(true);
       return;
     }
