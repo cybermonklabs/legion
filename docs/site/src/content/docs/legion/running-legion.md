@@ -530,11 +530,9 @@ Dispatch read them, delete the files, then install every App from
   capacity against those limits (three pods per 8-vCPU floor node, so about 96 on the 32 floor
   nodes of `limits.cpu: 256`, or three on each of `limits.memory` / 64 GiB floor nodes when that is
   smaller) once the probe pod and,
-  under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
-  the daemon has started rather than the pods. An issue can keep its pod with no slot through
-  `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
-  to wait on another issue
+  under `controller: daemon`, the controller's pod are counted.
+  `admission_cap` limits new runs and counts each permitted run with runnable work once, rather than counting pods.
+  An issue can keep its pod without a slot in `verifying`, or while it waits on another issue, an open child or a person
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
@@ -1816,15 +1814,13 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   ```text
   legion WIDGETS on http://192.0.2.10:13370 — schema 12, boot 7 started 2026-10-03T09:12:40Z (first boot 2026-09-20T15:02:11Z)
-  admission: 3 issues hold a slot, cap 4, 2 waiting; 2 live trees; 9 issues
-  slots: 3 of 4 in use (0 P0): 1 working (oldest 2026-10-03T10:12Z), 0 stopped, 1 person (oldest 2026-10-02T16:20Z), 0 issue, 1 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 1 wait only for a slot (oldest 2026-10-03T09:58Z), 1 in all (oldest 2026-10-03T09:58Z). 2 holders rank below WIDGETS-14, which waits for a slot.
-  P0: 0 of the 3 issues holding a slot are P0 and hold it outside the cap of 4; P0 bound none in force, none in legion.yaml; none set while the daemon runs
+  admission: 4 issues hold a slot, cap 4, 1 waiting; 2 live trees; 9 issues
+  slots: 4 of 4 in use (0 P0): 2 working (oldest 2026-10-03T09:58Z), 0 stopped, 0 person, 0 issue, 2 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 0 wait only for a slot, 0 in all. 2 holders rank below WIDGETS-15, which waits for a slot.
   rank: priority first, read 2026-10-03T10:00:00Z
-  waiting line: 2
-    WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back, and it takes the free slots before the issues at P1 that have not started.
-    WIDGETS-15 2 of 2, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank, and 1 issue at P1 whose work came back stands ahead of all of them.
+  waiting line: 1
+    WIDGETS-15 1 of 1, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank.
   blocked on Dispatch links: none
-  admission.held: none
+  admission.held: 1 issue — root_awaiting_person 1
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
   plan-length: 4 issues — 2 control (random), 2 long (random)
   roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
@@ -1854,15 +1850,13 @@ Closing the terminal leaves the project without one, and the daemon logs
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   A tree of four issues holding a slot holds four of them, and `live trees` counts the trees that
   run whether or not any issue of theirs holds a slot.
-  The regular cap counts only holders that are not P0: a P0 issue needs no free regular slot and
-  starts outside the regular cap while below any P0 bound (the `P0:` line shows P0 holders and
-  the P0 bound).
+  The cap counts every holder alike, whatever its priority: no priority level starts an issue outside it.
+  The cap stops only new runs: a run the daemon started keeps its permission until it ends, leaves the workflow or starts a new generation, and takes its slot back in the pass its wait ends, even above the cap.
 
   The `slots` line under it says what each slot in use is spent on.
-  After the slots in use and the cap, the line says in brackets how many of those holders are P0, `(3 P0)`, and `(0 P0)` when none is.
-  A P0 issue holds its slot outside the cap, so the slots in use can be more than the cap: `160 of 157 in use (3 P0)` is 160 holders, 3 of them P0.
+  After the slots in use and the cap, the line says in brackets how many of those holders are P0, `(3 P0)`, and `(0 P0)` when none is: a count for the reader, since the cap counts a P0 holder as it counts any other.
+  The slots in use can be more than the cap, because a run that continues takes its slot back whatever the count: `160 of 157 in use (3 P0)` is 160 holders, 3 of them P0.
   A holder is P0 where Dispatch resolves its priority to P0, its own or the one it takes from the nearest issue above it that has one, and, with a Dispatch release that resolves none, where its own priority is P0.
-  That is the count of `admission.p0Holders` and of the `P0:` line, so the three numbers agree.
   Each holder of a slot is counted in one state, the first of these five that is true of it.
   `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
   A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while a claim it started is not yet ready, and while a released pod is coming back for one of its roles that has not taken its first turn; a start of a claim that nothing will wake is not.
@@ -1893,8 +1887,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
-  The daemon also holds the definitions of five signals that admission can read below P0, in `packages/daemon/internal/signals`.
-  Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass admits below P0 under the cap, and no line of `legion state` prints a signal.
+  The daemon also holds the definitions of five signals that admission can read before it starts a new run, in `packages/daemon/internal/signals`.
+  Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass starts new runs under the cap, and no line of `legion state` prints a signal.
   Each signal is computed at a moment from what the daemon records, and a signal that has no record at that moment, or no limit, holds no start.
   Lower is better for each, and a signal holds a start where its value is at or above its limit.
 
@@ -1914,8 +1908,8 @@ Closing the terminal leaves the project without one, and the daemon logs
     An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
 
   A limit is legal where it is above 0 and at most 1 for `idle`, at most 168 hours for `queue` and at most 10 for `provider`, and where it is a whole number from 1 to 1,000,000 for `kills` and `approvals` (`signals.CheckLimit`).
-  When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
-  A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
+  When admission by signals is on, an admission pass that is not the controller tick's starts a new run while each signal that has a limit is under it and the holders are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no new run.
+  A run that continues needs neither the cap nor the signals, no priority level starts a run outside them, and no pass takes a slot from a holder because a signal is over its limit.
 
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
   If the daemon cannot use the decision, that line gives the reason instead.
@@ -1924,10 +1918,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   Within each band, returned work stands before new starts, oldest first.
   Dispatch orders new starts within the band.
   The daemon passes over an issue that still waits on another issue.
-  The daemon starts no issue from the line without a current decision.
-  The one exception is a Dispatch with no delivery-rank route, a release before the reader release.
-  There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority first.
-  Each such read logs `delivery rank fallback` with the project, and each issue's reason says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
+  The daemon starts no new run without a current decision, including when Dispatch has no delivery-rank route.
+  Permitted continuations resume without that decision.
+  Each missing-route read logs `delivery rank fallback` with the project.
+  The legacy order is display-only and grants no new admission.
   Each line gives the issue's key, place in the list, part and reason.
   The block names ten issues at most and then `and <N> more`, because a busy deployment
   queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads
@@ -1991,20 +1985,18 @@ Closing the terminal leaves the project without one, and the daemon logs
   runs, the issue's **Steps** tab shows that line, and `dispatch plans --project <KEY>` ends the
   issue's line with `variant <experiment>/<variant>`.
 
-  The `roots waiting on a person` line counts the roots in phase `awaiting_person`, each holding
-  the slot it took when the daemon started it, how many of them a person
-  answered and the published line still names — each standing within its band of Dispatch's delivery rank,
-  among the issues whose work came back, oldest first, until the pass that resumes it — and each by key
-  with what it waits on (`none` when no root waits). A daemon older than contract 58 serves no
-  `waitingLine`, so that count reads 0 against one, which is the true answer for a caller that
-  cannot see the line, and a root of another Dispatch project, whose line this daemon does not
-  publish, is counted by nobody. An
-  unanswered one is in `admission.active` and in no line; an answered one is in both lists until
-  the pass that reads the answer resumes it, so this line is where the wait itself is named.
-  While an answered root stands in the line, nothing is sent to its architect about the wait:
-  the `waitingLine` of the root's own issue, with the daemon's sentence in it, is the whole of
-  what is recorded, and the daemon resumes
-  the architect itself on the pass that reads the answer, taking no further slot for it.
+  The `roots waiting on a person` line counts roots in phase `awaiting_person` and names what each waits on.
+  It also counts answered waits that the published line still names.
+  A current daemon releases each waiting root's admission row and keeps its run permission.
+  The wait reserves no capacity, so the root is not in `admission.active` merely because it waits on a person.
+  The pass that reads the answer restores the permitted root's row and queues its architect's resume.
+  No free slot, signal reading or rank decision is needed for that return.
+
+  The issue's `waitingOn` and any `waitingLine` reading describe the recorded wait.
+  The daemon sends no separate capacity-wait task to the architect.
+  A daemon older than contract 58 serves no `waitingLine`, so the count derived from that line reads 0.
+  Roots of another Dispatch project are not counted by this daemon.
+  The line prints `none` when no root waits.
 
   The `open production checks` line counts the production checks still open and names the
   oldest: its pull request, merge commit, the role working it, which look it
@@ -2114,7 +2106,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
   says what each reason means and what to do.
 
-  `--json` prints everything the daemon records: `admission` (`cap`, `p0Holders` how many slot holders are P0 and outside `cap`, `p0Bound` the P0 bound in force with configured and live values, `active` the issues holding a slot, `waiting` the issues in the line, `trees` the roots of the live trees, and `blocked`), each
+  `--json` prints everything the daemon records: `admission` (`cap`, `active` the issues holding a slot, `waiting` the issues in the line, `trees` the roots of the live trees, and `blocked`), each
   issue under `issues` with its `phase`, `status`, `tree` (the root of its tree), on a root
   `treeRuns` (true when the root's tree runs: its lifecycle is open, the root does not linger, and
   the root does not wait in the line for its tree to open), `repo` and `defaultBranch`, `holdReason`,
@@ -2158,9 +2150,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
   or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
   head its last pull request merged: an answered root reads `waiting`, a next change whose record
-  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose
-  worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
-  answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
+  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run.
+  An unanswered person or design wait remains in `admission.trees` and `admission.held`, with `why.state: unlisted` and its `waitingOn` detail.
+  An issue at work whose worker runs, one `held`, or one outside the workflow carries no `why`.
+  A caller from a pod whose claims record a contract below 85 is
   served every issue without `why`, and the `waitingLine` of each member of the line with its
   `place` and its `length` alone, and no `partPlace`. Then, for a closed
   issue whose

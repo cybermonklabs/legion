@@ -107,6 +107,12 @@ function describe(
         : "updated the issue";
     case "issue.closed":
       return "closed the issue";
+    case "issue.force_start_requested":
+      return "requested Force start";
+    case "issue.force_start_decided":
+      return event.payload.state === "started"
+        ? "reported the Force start run as started"
+        : `reported Force start refused: ${event.payload.message}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "claimed the issue"

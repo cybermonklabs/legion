@@ -1114,6 +1114,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		decoder = mustV2Decoder(route)
 	}
 	handler := route.Handler
+	if route.Read.AsOf == asOfCaller {
+		// Snapshot explicit grants before the handler uses or reports the credential.
+		handler = s.withCallerScopes(handler)
+	}
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -1127,6 +1131,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
+		// Beside it, so a keyed Force start decision from a caller that is not the issue's
+		// project's own Legion daemon is refused before the layer looks its key up, claims it or
+		// replays what it holds: a key is its caller's owner's, not its session's, and the daemon
+		// publishes under a key another session of its owner can name (force_start.go).
+		handler = s.gateForceStartPublisher(route, handler)
 	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
@@ -1236,8 +1245,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
+	// The row's request context is made once, with lazy cookie-caller resolution, transaction
+	// tracking and its calls to GitHub tagged as the API's (routeContext).
 	handler = s.decideBrokerToken(routeContext(handler))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
@@ -1311,11 +1320,17 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it.
+// request: transaction tracking, GitHub's API caller tag, and a lazy cookie-caller cell.
+// Only absent or blank Authorization gets a cookie-caller cell; resolution stays lazy.
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)))
+		ctx := githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)
+		if _, decided := ctx.Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+			if _, present := auth.BearerToken(r); !present {
+				ctx = context.WithValue(ctx, cookieCallerKey{}, new(cookieCaller))
+			}
+		}
+		handler(w, r.WithContext(ctx))
 	}
 }
 
@@ -1549,6 +1564,18 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// cookieCaller memoizes identity and explicit grants separately for one request.
+// Ordinary reads and writes need only identity; a scope gate or scope answer reads the grant.
+type cookieCallerKey struct{}
+
+type cookieCaller struct {
+	once sync.Once
+	resolvedCaller
+	scopesOnce sync.Once
+	credential *model.Credential
+	scopesErr  error
+}
+
 // optionalActor resolves the request's caller. The authentication scheme decides the credential
 // before anything reads a token: RFC 9449 Section 7.2 refuses a DPoP-bound token presented under
 // any other scheme, so a broker-issued token reaches Dispatch under DPoP alone and a DPoP
@@ -1562,6 +1589,12 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// resolve it (decideBrokerToken), which is why a refusal rides along — a proof spent on
 	// the first resolution cannot answer the second.
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
+		return caller.actor, caller.human, caller.err
+	}
+	if caller, ok := r.Context().Value(cookieCallerKey{}).(*cookieCaller); ok {
+		caller.once.Do(func() {
+			caller.actor, caller.human, caller.err = s.cookieActor(r)
+		})
 		return caller.actor, caller.human, caller.err
 	}
 	presented, token := s.credentialOf(r)
@@ -1588,6 +1621,12 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		accesslog.Note(r.Context(), accesslog.KindToken, *actor.Owner)
 		return actor, false, nil
 	}
+	return s.cookieActor(r)
+}
+
+// cookieActor resolves only the sign-in. Explicit grants are read by callerWithScopes
+// when authorization or the answer needs them, never by an ordinary identity check.
+func (s *server) cookieActor(r *http.Request) (model.Actor, bool, error) {
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
 	if s.deps.Identity == nil {
 		return model.Actor{}, false, errorf(apicode.IdentityError, "identity service unavailable")
@@ -1597,9 +1636,43 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// A person at a browser is the person, so their cookie holds every scope and names no agent
-	// that acted for them. The cookie proved the login, so the actor is Proven.
 	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+}
+
+// callerWithScopes adds the cookie person's live explicit grant to the resolved credential.
+// The request's cell keeps the first grant or error, including across layers that replace
+// resolvedCallerKey. No cell survives the request, so the next request sees revocation.
+func (s *server) callerWithScopes(r *http.Request) (model.Actor, bool, error) {
+	actor, human, err := s.optionalActor(r)
+	if err != nil || !human {
+		return actor, human, err
+	}
+	caller, ok := r.Context().Value(cookieCallerKey{}).(*cookieCaller)
+	if !ok {
+		caller = new(cookieCaller)
+	}
+	caller.scopesOnce.Do(func() {
+		caller.credential = personCredential
+		granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), model.CanonicalLogin(actor.ID))
+		caller.scopesErr = err
+		if err == nil && granted {
+			caller.credential = &model.Credential{Scopes: append(slices.Clip(model.BrowserScopes), model.ScopeForceStart)}
+		}
+	})
+	actor.Credential = caller.credential
+	return actor, human, caller.scopesErr
+}
+
+func (s *server) withCallerScopes(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, err := s.callerWithScopes(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		handler(w, r.WithContext(context.WithValue(
+			r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})))
+	}
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.
@@ -1649,15 +1722,12 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 	return credentialPersonalToken, token
 }
 
-// The two credentials every request of their kind shares. Each is a fact of the deployment
-// rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve and p0), and the shared token and a service-account token hold none — and the cookie's
-// is on the dashboard's hottest path, so allocating either per request would be waste. Nothing
-// writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
-// onto the act it records, and tokenScopes builds a set of its own.
+// Ordinary defaults are immutable and shared. A browser request adds only its person's stored
+// grants on a new credential, never on these slices. The shared token and service accounts have
+// no person and hold no scope.
 var (
 	scopelessCredential = &model.Credential{}
-	personCredential    = &model.Credential{Scopes: model.Scopes}
+	personCredential    = &model.Credential{Scopes: model.BrowserScopes}
 )
 
 // serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
@@ -1728,19 +1798,14 @@ func actorNamesWriter(supplied *model.Actor) bool {
 	return supplied != nil && (strings.TrimSpace(supplied.ID) != "" || strings.TrimSpace(supplied.Kind) != "")
 }
 
-// actScopes is the scopes an act records of credential: the ones of model.Scopes, which an act's
-// reader may ask about (ActorAct.Holds; DISPATCH_SCOPES and ActorActSchema in @legion/contracts).
-// An act records the credential's whole set, so the act of a personal token that holds p0 records
-// p0, though no reader of a recorded act asks for it: they ask for approve alone.
-// legion-status, which a Legion daemon's own broker token holds and holds alone, is the
-// credential's leave to write a Legion issue's status (legion_status_scope.go), not a grant an act
-// carries, so such a credential's act records no scope. No credential holds it beside another
-// scope (model.Credential), so every other credential's scopes are recorded whole, with no copy.
+// actScopes preserves the scope vocabulary deployed readers of recorded acts accept. Neither
+// force-start nor legion-status is an historical approval scope. In particular, a token's
+// explicit force-start grant must never enter the strict ActorActSchema of an older client.
 func actScopes(credential *model.Credential) []string {
 	if credential.Holds(model.ScopeLegionStatus) {
 		return nil
 	}
-	return credential.Scopes
+	return withoutForceStart(credential.Scopes)
 }
 
 // bearerSessionActor resolves the acting session for a bearer caller: the caller names its own
@@ -1897,8 +1962,12 @@ func missingScopeError(scope, message string) *apiError {
 // The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
 // same bearer twice or presents the same DPoP proof twice.
 func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http.HandlerFunc {
+	resolve := s.optionalActor
+	if slices.Contains(scopes, model.ScopeForceStart) {
+		resolve = s.callerWithScopes
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, err := s.optionalActor(r)
+		actor, human, err := resolve(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
@@ -1957,6 +2026,11 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // token's cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier
 // marks a credential as at most one of these three kinds (ciphertoken.shapeOf).
 //
+// A GET that writes nothing and states AllCredentialsRead, the Force start grant inventory, is
+// held to none of the three class limits: a results-only, approve-only or read-only credential
+// reaches its handler, which authenticates the caller. A cut is refused there all the same, with
+// the same code and message, since such a read holds no past answer either.
+//
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
@@ -1964,6 +2038,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (resultsOnlyRefusal, and server.approveRefusal, which names both versions' routes).
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
+	auditRead := route.AllCredentialsRead && route.Method == http.MethodGet && read
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
 	name := liveSocketRoute
 	if route.Pattern != "" {
@@ -1975,11 +2050,11 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	noPastAnswer := "; " + name + " holds no past answer"
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
-		if !route.ResultsScope && resultsOnlyRequest(r) {
+		if !auditRead && !route.ResultsScope && resultsOnlyRequest(r) {
 			writeError(w, r, apicode.ResultsOnlyToken, resultsOnlyRefusal())
 			return
 		}
-		if !route.ApproveOnly && approveOnlyRequest(r) {
+		if !auditRead && !route.ApproveOnly && approveOnlyRequest(r) {
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
 			return
 		}
@@ -1996,7 +2071,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+noPastAnswer)
 			return
 		}
-		if !read || route.Read.RefuseReadOnly {
+		if !auditRead && (!read || route.Read.RefuseReadOnly) {
 			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
 			return
 		}
@@ -2027,14 +2102,13 @@ func resultsOnlyRequest(r *http.Request) bool {
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method). It is built once, at its first refusal, from the declarations themselves, which
-// are all in routeRegistry before any request: so it names every such route a running Dispatch
-// declares, and no other. Only a route file states ResultsScope, so every route it names is a
-// /api/v1 route, and no /api/v2 route serves a results token.
+// the ResultsScope routes, in mount order, and the authenticated Force start grant inventory.
+// The results list is built once from the declarations, which are whole before any request.
+// The inventory is a separate audit-read exception, not a route on the results list.
 var resultsOnlyRefusal = sync.OnceValue(func() string {
 	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
-		strings.Join(declaredRouteNames(func(route routeDecl) bool { return route.ResultsScope }), ", ") + "): nothing ran"
+		strings.Join(declaredRouteNames(func(route routeDecl) bool { return route.ResultsScope }), ", ") +
+		") and GET /api/v2/force-start-grants: nothing ran"
 })
 
 // declaredRouteNames is "<method> <pattern>" of every declared route that states, by pattern and
@@ -2281,8 +2355,12 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
 	}
-	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
-	// all.
+	return credentialPerson(w, r, actor)
+}
+
+// credentialPerson records a resolved credential's person and act without choosing
+// the operation's scope. Each route's gate chooses that scope.
+func credentialPerson(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
 	credential := actor.Credential
 	person := actor.ID
 	if actor.Owner != nil {

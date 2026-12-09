@@ -9,6 +9,7 @@
           "person",
           "approve",
           "p0",
+          "force-start",
           "read"
         ],
         "type": "string"

@@ -232,17 +232,18 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	walking := readOnlyWalkToken{name: "the approve-only token", token: rig.approveOnly}
 	for _, route := range rig.served.routes() {
 		name := route.Method + " " + route.Pattern
+		inventory := name == "GET /api/v2/force-start-grants"
 		response := rig.serve(walking.probe(t, rig.caller, route))
 		refused := refusedAsApproveOnly(response)
 		switch {
 		case route.ApproveStates != nil:
 			// The state sent decides: the probe sends one arm of the row's union.
-		case route.ApproveOnly && refused:
-			t.Errorf("%s is on the approve list and refused the approve-only token %s", name, response.Body.String())
-		case !route.ApproveOnly && !refused:
+		case (route.ApproveOnly || inventory) && refused:
+			t.Errorf("%s is on the approve list or is the authenticated grant inventory and refused the token %s", name, response.Body.String())
+		case !route.ApproveOnly && !inventory && !refused:
 			t.Errorf("%s is not on the approve list and answered the approve-only token %d %s; want 403 %s", name, response.Code, response.Body.String(), contracts.DispatchApproveOnlyToken)
 		}
-		if route.ApproveOnly {
+		if route.ApproveOnly || inventory {
 			listed++
 		}
 		walked++

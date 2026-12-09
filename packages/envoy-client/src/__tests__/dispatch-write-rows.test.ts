@@ -60,6 +60,11 @@ const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
 
 const CASES: readonly WriteRowCase[] = [
   {
+    method: "forceStart",
+    route: "POST /api/v2/issues/{key}/force-start-requests",
+    call: (client) => client.forceStart("ACME-1"),
+  },
+  {
     method: "issue",
     route: "POST /api/v1/issues",
     call: (client) => client.issue({ project: "ACME", title: "A title", actor }),
@@ -591,6 +596,39 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     expect(strict).toEqual([]);
   });
 
+  // A newer Dispatch may add a member to a Force start answer. The answer is still the call's,
+  // with the state Dispatch gave, and the row's reading of it holds no added member, so no added
+  // word turns a pending or refused answer into a start.
+  test("a Force start answer carrying a member the row does not name is its answer, in its own state", async () => {
+    const row = CASES.find((written) => written.method === "forceStart");
+    if (row === undefined) throw new Error("the table drives no forceStart");
+    const answers = answersOf(row.route).map((answer) => ({
+      status: answer.status,
+      declared: instance(answer.schema, "most") as Record<string, unknown>,
+    }));
+    expect(answers.map(({ declared }) => declared.state).sort()).toEqual([
+      "pending",
+      "refused",
+      "started",
+    ]);
+    for (const { status, declared } of answers) {
+      const body = { ...declared, outcome: "started", started_at: "2026-12-08T00:00:30Z" };
+      const got = await outcome(row, status, "application/json", JSON.stringify(body), "this");
+      expect({
+        state: (got.answered as { state?: unknown } | undefined)?.state,
+        landed: got.landed,
+        unknown: got.unknown,
+        thrown: got.thrown,
+      }).toEqual({
+        state: declared.state,
+        landed: undefined,
+        unknown: undefined,
+        thrown: undefined,
+      });
+      expect(WRITE_ROWS.forceStart.parse(body) as unknown).toEqual(declared);
+    }
+  });
+
   test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
     const methods: Partial<Record<WriteRowCase["method"], true>> = {
       message: true,
@@ -899,6 +937,26 @@ describe("the answers the table drives each write against (instance)", () => {
     expect(instance(answer({ anyOf: [{ type: "string" }, { type: "null" }] }), "least")).toEqual({
       target: null,
     });
+  });
+
+  // A union's discriminator overlay declares its state as values alone, with no type
+  // (`keyedMembers`, packages/envoy/internal/dispatch/api/openapi.go), and an `allOf` lays that
+  // overlay over the branch: the instance is the value, in its own type, and never an object.
+  test("a schema of values alone is one of its values, also where an allOf lays it over a branch", () => {
+    expect(instance({ enum: ["pending"] }, "least")).toBe("pending");
+    expect(instance({ enum: [2, 3] }, "most")).toBe(2);
+    expect(instance({ enum: [false] }, "most")).toBe(false);
+    expect(instance({ enum: [null, "set"] }, "least")).toBeNull();
+    expect(instance({ enum: [null, "set"] }, "most")).toBe("set");
+    const branch = {
+      allOf: [
+        { type: "object", required: ["state"], properties: { state: { type: "string" } } },
+        { type: "object", required: ["state"], properties: { state: { enum: ["pending"] } } },
+      ],
+    };
+    for (const extent of ["least", "most"] as const) {
+      expect(instance(branch, extent)).toEqual({ state: "pending" });
+    }
   });
 });
 

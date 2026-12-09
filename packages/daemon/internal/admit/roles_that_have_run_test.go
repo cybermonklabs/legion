@@ -1,9 +1,11 @@
 package admit
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -92,15 +94,34 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		return rows
 	}
 
+	// startIDs is the outbox row of every start key holds, in the order they were queued, so a
+	// state can say that its starts are the rows queued before and no others.
+	startIDs := func(t *testing.T, pool *pgxpool.Pool, key string) []int64 {
+		t.Helper()
+		rows, err := pool.Query(t.Context(), `select id from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'start' order by id`, key)
+		if err != nil {
+			t.Fatalf("list the start rows of %s: %v", key, err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			t.Fatalf("read the start rows of %s: %v", key, err)
+		}
+		return ids
+	}
+
 	// assertBroughtBack is the shape of a start that brings a role's session back: it carries no
-	// task, since the role is asked nothing, and waits for no slot, since it puts nobody to work,
-	// so a lane may run it at once.
-	assertBroughtBack := func(t *testing.T, rows map[claim.Role]midPhaseStart, roles ...claim.Role) {
+	// task, since the role is asked nothing, and waits for no slot, since it puts nobody to work.
+	// claimable is whether a lane may run it now: at once where the member's run needs no first
+	// admission of its own, and only once it has one for a re-admitted member in accepting
+	// (pods.FirstAdmissionWaitSQL).
+	assertBroughtBack := func(t *testing.T, rows map[claim.Role]midPhaseStart, claimable bool, roles ...claim.Role) {
 		t.Helper()
 		for _, role := range roles {
 			row, started := rows[role]
-			if !started || row.task != "" || row.needsSlot || !row.claimable {
-				t.Fatalf("the %s of %s was started with %+v (started=%v), want one start carrying no task and claimable at once", role, member, row, started)
+			if !started || row.task != "" || row.needsSlot || row.claimable != claimable {
+				t.Fatalf("the %s of %s was started with %+v (started=%v), want one start carrying no task, waiting for no slot, claimable=%v",
+					role, member, row, started, claimable)
 			}
 		}
 	}
@@ -159,7 +180,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		// one thing still holding a start back.
 		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
-		assertBroughtBack(t, rows, claim.RolePlanner, claim.RoleImplementer)
+		assertBroughtBack(t, rows, true, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
 		assertCarriesThePhase(t, rows, claim.RoleTester)
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
@@ -171,8 +192,11 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		admission := newAdmission(t, 1, nil)
 		// Accepting waits on the architect that owns the member, here the tree's, which the promotion
 		// starts, so the member's own phase has no worker and no row of its own waits for a slot. The
-		// roles that have run come back all the same, each start claimable at once, because such a
-		// start waits for nothing.
+		// roles that have run come back all the same, as starts that carry no task and wait for no
+		// slot. They resume a run of the re-admitted tree, though, which needs its own first admission
+		// (pods.FirstAdmissionWaitSQL; TestAReadmittedAcceptingMemberNeedsItsOwnFirstAdmission): while
+		// the root holds the ceiling's one slot, the member holds no permit and waits in the line, and
+		// no lane may run its starts.
 		seedTree(t, pool, phase.Accepting, "needs_review")
 		tokens := hasRun(t, pool, member, claim.RoleTester, claim.RolePlanner, claim.RoleImplementer)
 
@@ -180,12 +204,42 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
-		assertBroughtBack(t, rows, claim.RoleTester, claim.RolePlanner, claim.RoleImplementer)
+		assertBroughtBack(t, rows, false, claim.RoleTester, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
 		if len(rows) != 3 {
 			t.Fatalf("the member's starts in accepting are %+v, want the three roles that have run and nothing waiting for a slot", rows)
 		}
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
+		survived(t, pool, tokens)
+		if waiting := issue(t, pool, member); record.Continues(waiting) || holdsSlot(t, pool, member) ||
+			!slices.Contains(waitingLine(t, pool, testProject, nil), member) {
+			t.Fatalf("the accepting member = %+v on slots %+v, want it unpermitted and waiting in the line behind the root's slot",
+				waiting, slots(t, pool))
+		}
+		queued := startIDs(t, pool, member)
+
+		// A second slot lets the pass admit the member: its run takes its first permit and the slot
+		// accepting keeps, and the very starts the re-admission queued become runnable, unchanged.
+		admission.cap = 2
+		tick(t, pool, admission, "member-admitted")
+
+		if admitted := issue(t, pool, member); !record.Continues(admitted) || admitted.RunPermit.Source != record.RunPermitAdmission ||
+			!holdsSlot(t, pool, member) {
+			t.Fatalf("the accepting member = %+v on slots %+v, want its run admitted with its own permit and slot", admitted, slots(t, pool))
+		}
+		resumed := startRows(t, pool, member)
+		assertBroughtBack(t, resumed, true, claim.RoleTester, claim.RolePlanner, claim.RoleImplementer)
+		assertNeverStarted(t, resumed, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
+		if ids := startIDs(t, pool, member); len(resumed) != len(rows) || !slices.Equal(ids, queued) {
+			t.Fatalf("the member's starts after its admission are %+v in rows %v, want the rows %v the re-admission queued and no other",
+				resumed, ids, queued)
+		}
+		for role, row := range resumed {
+			row.claimable = false
+			if row != rows[role] {
+				t.Fatalf("the admission rewrote the %s's start: before %+v, after %+v", role, rows[role], resumed[role])
+			}
+		}
 		survived(t, pool, tokens)
 	})
 
@@ -228,7 +282,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
 		assertCarriesThePhase(t, rows, claim.RoleTester)
-		assertBroughtBack(t, rows, claim.RolePlanner)
+		assertBroughtBack(t, rows, true, claim.RolePlanner)
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
 		survived(t, pool, tokens)
 	})

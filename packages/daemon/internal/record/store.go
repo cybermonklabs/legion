@@ -85,10 +85,11 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
 // mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
-// Issue.Running), and the delivery rank state the line is ordered by (RankState).
+// Issue.Running), the open acceptance steps that supply claimless first admissions, and the
+// delivery rank state the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "step_starts", "admission_rank"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -171,7 +172,8 @@ var issueColumns = `key, tree, project, title, parent, phase, generation, status
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, claim_left, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
-	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
+	`slot_binding_head, slot_binding_at, ` +
+	`run_permit_generation, run_permit_granted_at, run_permit_source, run_permit_owner, run_permit_session, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
 
@@ -375,6 +377,10 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
 // end or carry of its task can write its identity, and no PutIssue can put back an owed mark
 // already cleared.
+// Run permits are never copied from issue either: the update keeps the stored grant
+// only within the same generation and while the written issue remains in the workflow.
+// A workflow exit or generation change ends it in this same statement, so even a stale
+// copy carrying an old permit cannot restore permission after the run ends.
 //
 // ready_pending_version and ready_pending_step are neither written nor read: READY is gone,
 // and the columns are left as the rows hold them so a rollback to a daemon that still reads
@@ -450,7 +456,12 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		observed_step_role = excluded.observed_step_role,
 		readmitted_generation = excluded.readmitted_generation,
 		readmitted_seq = excluded.readmitted_seq,
-		children_wait_readmission = excluded.children_wait_readmission
+		children_wait_readmission = excluded.children_wait_readmission,
+		run_permit_generation = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_generation end,
+		run_permit_granted_at = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_granted_at end,
+		run_permit_source = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_source end,
+		run_permit_owner = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_owner end,
+		run_permit_session = case when issues.generation = excluded.generation and $59::boolean then issues.run_permit_session end
 		returning ` + observedIssueColumns + `, now()`
 
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
@@ -533,7 +544,8 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
-		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission}
+		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
+		InWorkflow(issue)}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -926,7 +938,9 @@ func scanIssue(row scanner) (*Issue, error) {
 	var bindingGeneration, bindingEntry *int64
 	var bindingPR *int
 	var bindingAt *time.Time
-	var bindingOwed *bool
+	var permitGeneration *int64
+	var permitAt *time.Time
+	var permitSource, permitOwner, permitSession *string
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -940,7 +954,8 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &claimLeft,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt,
+		&permitGeneration, &permitAt, &permitSource, &permitOwner, &permitSession, &heldSince, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -995,7 +1010,17 @@ func scanIssue(row scanner) (*Issue, error) {
 	// The all-or-none check makes the tree's presence sufficient.
 	if bindingTree != nil {
 		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,
-			PullRequest: *bindingPR, ReviewEntry: *bindingEntry, Head: *bindingHead, ApprovedAt: bindingAt.UTC(), Owed: *bindingOwed}
+			PullRequest: *bindingPR, ReviewEntry: *bindingEntry, Head: *bindingHead, ApprovedAt: bindingAt.UTC()}
+	}
+	if permitGeneration != nil {
+		issue.RunPermit = &RunPermit{Generation: uint64(*permitGeneration), GrantedAt: permitAt.UTC(),
+			Source: RunPermitSource(*permitSource)}
+		if permitOwner != nil {
+			issue.RunPermit.Owner = *permitOwner
+		}
+		if permitSession != nil {
+			issue.RunPermit.Session = *permitSession
+		}
 	}
 	if generation < 0 {
 		return nil, fmt.Errorf("issue %s has negative generation %d: %w", issue.Key, generation, ErrIssueUnreadable)
@@ -3080,6 +3105,9 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
+	if err := s.clearRunPermits(ctx, tx, by, key); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
 	// What each holder took of the approved design goes with the gate it was taken from: the
 	// next generation registers its gate again, and its work starts from what that gate
 	// approves, which its first working phase takes as its baseline (workflow's Engine.enter),
@@ -3122,6 +3150,9 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
+		return err
+	}
+	if err := s.ClearRunPermit(ctx, tx, issue, generation); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -4475,6 +4506,8 @@ func (s *Postgres) MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, wa
 // for a move, none for an index written again. The read and the upsert are two statements for the
 // reason PutIssue's are, and the switch decides the read and the queue alone, as in PutIssue. The
 // row is due at the transaction's own time, now(), read with the write.
+// The same statement grants admission permission to the issue's current run when
+// it has none, preserving an existing force permit and its original grant time.
 func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 	state := s.state.Load()
 	var held *int
@@ -4484,9 +4517,17 @@ func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 		}
 	}
 	var due time.Time
-	if err := tx.QueryRow(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)
+	if err := tx.QueryRow(ctx, `with granted as (
+		insert into slots (issue, index, admitted_at) values ($1, $2, $3)
 		on conflict (issue) do update set index = excluded.index, admitted_at = excluded.admitted_at
-		returning now()`, slot.Issue, slot.Index, slot.AdmittedAt).Scan(&due); err != nil {
+		returning issue
+	), permitted as (
+		update issues set run_permit_generation = generation, run_permit_granted_at = $3,
+			run_permit_source = 'admission', run_permit_owner = null, run_permit_session = null
+		from granted where issues.key = granted.issue and phase <> $4 and not (status = any($5))
+			and run_permit_generation is distinct from generation
+	)
+	select now()`, slot.Issue, slot.Index, slot.AdmittedAt, string(phase.Done), OutOfWorkflowStatuses).Scan(&due); err != nil {
 		return fmt.Errorf("put slot for %s: %w", slot.Issue, err)
 	}
 	noteRecordWrite(ctx)
@@ -5190,7 +5231,6 @@ const phaseStartRow = `kind = 'supervise'
 // row that is waiting would move the start ahead of anything its lane has still to run behind
 // that row, a close's suspend among them (admit's promotion of a re-admitted tree queues its own
 // start behind that suspend, so the worker comes back after the stop rather than before it).
-// If a binding ends without a move, ClearSlotBinding removes the mark from the queued start.
 // The outbox's phase, generation and entry fences end stale starts, as admission's repair
 // does where a row waits in the line.
 //
@@ -5315,11 +5355,11 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	return nil
 }
 
-// OwedStarts is every pending worker start of project's issues that waits for its issue's
-// admission slot and that no live lease holds, oldest first by the pair the waiting line orders
-// them on (OwedStart), with the write mark of the write that last set each row's payload, the
-// role, phase and generation each row serves and the lease token it still carries. A row a lane
-// holds now is left out: its slot came, so it is neither waiting in the line nor safe for
+// OwedStarts lists pending worker tasks marked for an admission row and real taskless
+// accepting-role resumes waiting for their current tree run's first admission. Both are ordered
+// by creation time and id and exclude live leases. Role, phase, generation, write mark and lease
+// token let the existing fence repair finish worker tasks that can no longer act. A row a lane
+// holds now is left out: it is neither waiting in the line nor safe for
 // admission's repair to finish. A row whose lease has lapsed is not that — the lane that held
 // it is gone and only a finished delivery removes a row — so it is listed, exactly as the
 // outbox's own due predicate lists it again (outboxUnleasedDue); left out, its issue would
@@ -5330,11 +5370,13 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // daemon's clock, which the deployment keeps on the same time.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
-			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
-		from outbox where kind = $1 and split_part(issue, '-', 1) = $2
-			and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
+			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
+			payload->>'needsSlot' is distinct from 'true'
+		from outbox where kind = 'supervise' and payload->>'op' = 'start'
+			and split_part(issue, '-', 1) = $1
+			and (payload->>'needsSlot' = 'true' or (`+pods.FirstAdmissionWaitSQL("$2")+`))
 			and (lease_until is null or lease_until <= now())
-		order by created_at, id`, string(OutboxKindSupervise), project)
+		order by created_at, id`, project, OutOfWorkflowStatuses)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 	}
@@ -5343,7 +5385,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	for rows.Next() {
 		var start OwedStart
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken); err != nil {
+			&start.Generation, &start.LeaseToken, &start.FirstAdmission); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
 		owed = append(owed, start)
@@ -5354,14 +5396,14 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	return owed, nil
 }
 
-// The outbox's runnable predicates are one SQL text, so the lanes' list of due rows (DueRows), their
-// claim (ClaimRow), the state report's held rows (HeldRows, PauseHeldRows) and the resume's mark of
-// the rows its pause held (MarkPauseHeldRows) can never disagree about which row may run. Each
-// refers to the statement's first seven parameters, which outboxDueArgs supplies — $1 is now, $2
-// to $4 and $6 the kinds the ordering rules name, $5 the lifecycle lane's kinds, $7 the state
-// lane's kinds — so a statement embedding one numbers its own parameters from $8; the pause rule
-// (outboxPauseFree) refers to none. The outer table is `outbox`, unaliased, which the rules'
-// subqueries name.
+// The outbox's runnable predicates are shared SQL, so the lanes' list of due rows (DueRows),
+// their claim (ClaimRow) and the state report's held rows (HeldRows) cannot disagree about which
+// row may run. outboxDueArgs supplies their first eight parameters: $1 is now, $2 to $4 and $6
+// are the ordering rules' kinds, $5 is the lifecycle lane's kinds, $7 is the state lane's kinds,
+// and $8 is OutOfWorkflowStatuses. A statement embedding outboxInOrder numbers its own
+// parameters from $9. The pause rule (outboxPauseFree) refers to none, so PauseHeldRows and
+// MarkPauseHeldRows supply only their own parameters. The outer table is `outbox`, unaliased,
+// which the rules' subqueries name.
 
 // outboxUnleasedDue is a row due at $1 that no live lease holds.
 const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null or outbox.lease_until <= $1)`
@@ -5447,6 +5489,7 @@ var outboxInOrder = `not (outbox.kind = $2 and exists (select 1 from outbox olde
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue))
+		and not (` + pods.FirstAdmissionWaitSQL("$8") + `)
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`
 
@@ -5514,10 +5557,10 @@ var stateKindNames = kindNames(laneKinds[LaneState])
 
 // outboxDueArgs is the parameters of a statement that embeds the predicates: now, the ordering
 // rules' kinds and the lifecycle lane's kinds first, then the teardown rule's kind, then the
-// state lane's kinds, then the statement's own.
+// state lane's kinds, then OutOfWorkflowStatuses, then the statement's own.
 func outboxDueArgs(now time.Time, own ...any) []any {
 	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise), string(OutboxKindIssueBranch),
-		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
+		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames, OutOfWorkflowStatuses}, own...)
 }
 
 // kindNames is kinds as the text the outbox stores them in, an empty list for none.
@@ -5559,12 +5602,12 @@ func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string
 }
 
 // dueRowsSQL is DueRows' statement, built once from the outbox's rules (outboxClaimable). Its
-// project scope, `split_part(outbox.issue, '-', 1) = $8`, is the rule every write of a row by key
+// project scope, `split_part(outbox.issue, '-', 1) = $9`, is the rule every write of a row by key
 // takes from the other side (claim.KeyOfProject): a daemon writes no row keyed by another
 // project's issue, because only that project's daemon runs it here.
 var dueRowsSQL = `select ` + outboxColumns + ` from outbox
-		where split_part(outbox.issue, '-', 1) = $8 and ($9::text = '' or outbox.issue = $9::text)
-		and (cardinality($10::text[]) = 0 or outbox.kind = any($10::text[]))
+		where split_part(outbox.issue, '-', 1) = $9 and ($10::text = '' or outbox.issue = $10::text)
+		and (cardinality($11::text[]) = 0 or outbox.kind = any($11::text[]))
 		and ` + outboxClaimable + `
 		order by next_at, id`
 
@@ -5625,8 +5668,8 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 }
 
 // claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable).
-var claimRowSQL = `update outbox set lease_token = $9, lease_until = $10
-		where outbox.id = $8 and ` + outboxClaimable + `
+var claimRowSQL = `update outbox set lease_token = $10, lease_until = $11
+		where outbox.id = $9 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
 // catchUpLockKey is the key of the transaction-scoped advisory lock of an issue's catch-ups, for
@@ -5877,7 +5920,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 // outboxLaneFree).
 var heldRowsSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
 			where running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1) as waits_on
-		from outbox where split_part(outbox.issue, '-', 1) = $8 and ($9::text = '' or outbox.issue = $9::text)
+		from outbox where split_part(outbox.issue, '-', 1) = $9 and ($10::text = '' or outbox.issue = $10::text)
 		and outbox.kind = any($5::text[])
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`

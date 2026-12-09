@@ -380,8 +380,8 @@ func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
 		}
 		for read, fact := range facts {
 			check(t, read, fact, record.NoPriority, record.Resolved{})
-			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).StartsNow() {
-				t.Errorf("the %s of an issue with no priority of its own, from a Dispatch that resolves none, makes a record that starts outside the cap", read)
+			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).AdmissionPriority() == record.P0 {
+				t.Errorf("the %s of an issue with no priority of its own, from a Dispatch that resolves none, makes a record admission reads as P0", read)
 			}
 		}
 	})
@@ -486,8 +486,8 @@ func TestAnOlderDispatchsEventHasUnknownResolvedPriority(t *testing.T) {
 				t.Errorf("the captured %s decoded to own %s and resolved %s, want own none and an unknown resolved priority", typ,
 					priorityWords(fact.Priority), resolvedWords(fact.Resolved))
 			}
-			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).StartsNow() {
-				t.Errorf("the captured %s makes a record that starts outside the cap", typ)
+			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).AdmissionPriority() == record.P0 {
+				t.Errorf("the captured %s makes a record admission reads as P0", typ)
 			}
 		}
 		if rows == 0 {

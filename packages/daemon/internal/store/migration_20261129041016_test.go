@@ -149,7 +149,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("migrate through every migration above 20261129041016: %v", err)
 	}
 	// After every migration outbox_kinds holds each lane kind, those a migration above
-	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds: 20261204085751's cap_prompt)
+	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds)
 	// among them.
 	held := rowsAsText(t, store, `select kind from outbox_kinds`)
 	slices.Sort(held)

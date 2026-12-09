@@ -1,0 +1,113 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+func TestForceStartScopeDiscardsTentativeFactMemoryBeforeOuterSettlement(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	before := issueOf(t, pool, engine, root.Key)
+	refused := errors.New("the initial role is missing")
+	hook := false
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		outer := engine.OpenFact(ctx)
+		err := store.Savepoint(outer, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.StartTargetFact(ctx, tx, root.Key, func(ctx context.Context, tx pgx.Tx) error {
+				changed := before
+				changed.Title = "tentative title"
+				if err := engine.WriteIssue(ctx, tx, changed); err != nil {
+					return err
+				}
+				runs, _ := factRunsOf(ctx)
+				runs.ends[runAt{issue: root.Key, generation: root.Generation, place: record.StepPlace{Kind: record.PlaceStep, Place: 1}}] = stepStopped
+				runs.unrested = append(runs.unrested, root.Key)
+				store.OnCommit(ctx, func() { hook = true })
+				return refused
+			})
+		})
+		if !errors.Is(err, refused) {
+			t.Fatalf("tentative refusal = %v", err)
+		}
+		if len(record.IssuesWritten(outer)) != 0 || record.RecordsWritten(outer) {
+			t.Fatal("rolled-back start leaked issue-write marks")
+		}
+		runs, _ := factRunsOf(outer)
+		if len(runs.ends) != 0 || len(runs.unrested) != 0 {
+			t.Fatal("rolled-back start leaked run-end bookkeeping")
+		}
+		return engine.SettleFact(outer, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hook || !reflect.DeepEqual(issueOf(t, pool, engine, root.Key), before) {
+		t.Fatal("outer settlement committed a tentative row or hook")
+	}
+}
+
+func TestForceStartScopeStartsOnlyTheTargetAndLeavesHeldParentsAndWaiters(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	const target, parent, waiter = "LEGION-951", "LEGION-952", "LEGION-953"
+	for _, key := range []string{target, parent, waiter} {
+		recordedAt(t, pool, key, root.Key)
+	}
+	seedStepsPlan(t, pool, target, 1, "implementer", "reviewer")
+	seedStepsPlan(t, pool, parent, 1, "implementer", "reviewer")
+	seedKeyed(t, pool, waiter, 1, keyedTask{id: "w", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		p := issueOf(t, pool, engine, parent)
+		p.Phase, p.Status, p.DispatchStatus, p.Hold = phase.Held, "retro", "retro", &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+		if err := engine.store.PutIssue(t.Context(), tx, p); err != nil {
+			return err
+		}
+		if err := engine.store.MoveTask(t.Context(), tx, parent, 1, "a", record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning); err != nil {
+			return err
+		}
+		if err := engine.store.HoldTask(t.Context(), tx, parent, 1, "a", record.HoldForChildren); err != nil {
+			return err
+		}
+		since := stepClock
+		return engine.store.SetStepWait(t.Context(), tx, waiter, 1, "w", record.StepWaitAgent, &since)
+	})
+	beforeParent, beforeWaiter := issueOf(t, pool, engine, parent), tasksOf(t, pool, engine, waiter)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		outer := engine.OpenFact(ctx)
+		if err := store.Savepoint(outer, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.StartTargetFact(ctx, tx, target, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := engine.store.Issue(ctx, tx, target)
+				if err != nil {
+					return err
+				}
+				return engine.StartFirstPhase(ctx, tx, *issue, nil)
+			})
+		}); err != nil {
+			return err
+		}
+		return engine.SettleFact(outer, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(roleStartsOf(t, pool, target, claim.RoleImplementer)) != 1 {
+		t.Fatal("target's real first task did not start")
+	}
+	if !reflect.DeepEqual(issueOf(t, pool, engine, parent), beforeParent) || len(roleStartsOf(t, pool, parent, claim.RoleImplementer)) != 0 {
+		t.Fatal("target-only settlement started an unrelated held parent's retro")
+	}
+	if !reflect.DeepEqual(tasksOf(t, pool, engine, waiter), beforeWaiter) || len(roleStartsOf(t, pool, waiter, claim.RoleImplementer)) != 0 {
+		t.Fatal("target-only settlement handed an agent to an unrelated waiter")
+	}
+}

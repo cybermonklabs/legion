@@ -38,12 +38,13 @@ import (
 // the commonest question a reader brings. An issue that matches none of the four carries no
 // answer at all: an issue of `admission.active` whose worker is running, an issue at
 // phase.Held whose hold came from a phase that keeps a slot and which holds that slot, which
-// stands in that same list, and an issue working in accepting, retro or merging with no slot
-// bound by the effective review approval of its head, which stands only in `admission.held`
-// (atWorkInSlotlessPhase). An issue at phase.Held that gave its slot back to wait on another
-// issue stands in the line and reads `waiting` (blockers.waitsOf). A hold from accepting, retro
-// or merging that keeps no slot (record.StandsAt and SlotRule.KeepsSlotAt) has no running
-// worker and stands in neither the line nor `admission.active`, so the last arm answers it. An
+// stands in that same list, and an issue working in a phase its rule keeps no slot in, which
+// stands only in `admission.held` (atWorkInSlotlessPhase). The daemon's own rule keeps a slot in
+// every working phase, accepting, retro and merging included. An issue at phase.Held that gave
+// its slot back to wait on another issue stands in the line and reads `waiting`
+// (blockers.waitsOf). A hold from a phase its rule keeps no slot in (record.StandsAt and
+// SlotRule.KeepsSlotAt) has no running worker and stands in neither the line nor
+// `admission.active`, so the last arm answers it. An
 // issue of `admission.active` whose next change's start waits for the head its last pull request
 // merged reads `waiting` instead (nextChangeStartWaitReason): no role of it starts while no place
 // has given that head, so its slot holds no work.
@@ -181,9 +182,9 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// are working now before it names the rest, and reads the close of a merged issue
 			// in verifying. The two working kinds carry no answer, because `why` answers for an
 			// issue that is not working now: an issue holding one of the cap's slots, which
-			// `admission.active` names, and an issue working in accepting, retro or merging with
-			// no slot bound by the effective review approval of its head, which stands in
-			// `admission.held` (atWorkInSlotlessPhase). The one slot holder that is not working
+			// `admission.active` names, and work whose caller-supplied SlotRule leaves its phase
+			// slotless (atWorkInSlotlessPhase). MainRule counts every runnable post-review phase.
+			// The one slot holder that is not working
 			// now is an issue whose next change's start waits for the head its last pull request
 			// merged, which reads `waiting` while no place has given one.
 			if _, placed := active[issue.Key]; placed {
@@ -329,14 +330,13 @@ func linkReason(waitsOn []string) string {
 }
 
 // atWorkInSlotlessPhase says whether an issue is working where its rule keeps no slot for it.
-// Under the daemon's own rule, such an issue stands in accepting, retro or merging with no
-// live binding, so it holds none of the cap's slots there (record.SlotRule.KeepsSlotAt).
-// `admission.active` does not name it and it reaches the last arm of whyStates standing in
-// none of the three lists that place an issue: the held list names it instead, under the
-// ladder's at_work where no earlier word is true of it (record.HeldAtWork).
-// This arm reads the rule the state is read under (record.LineFacts.InSlotlessPhase over facts).
-// If the rule still requires a slot for an issue that reaches this arm, the issue is served
-// `unlisted` instead.
+// The daemon's own rule keeps a slot in every phase a role works. Under another rule, a working
+// issue in a phase that keeps none is absent from `admission.active` and reaches the last arm of
+// whyStates; the held list names it under the ladder's at_work where no earlier word is true of
+// it (record.HeldAtWork). This arm reads the rule the state is read under
+// (record.LineFacts.InSlotlessPhase over facts). If the rule requires a slot for an issue that
+// reaches this arm, the issue is served `unlisted` instead: a missing required row is not
+// evidence that work runs.
 //
 // An issue can be at work without holding a slot. `why` leaves both this issue and a slot
 // holder at work without an answer.

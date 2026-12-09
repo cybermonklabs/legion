@@ -35,6 +35,7 @@ import type {
   DecisionKeptEventPayload,
   DocumentRetiredEventPayload,
 } from "./dispatch-api-documents";
+import type { ForceStartRequest, ForceStartResult } from "./dispatch-api-force-start";
 import type {
   CheckResultEventPayload,
   CheckResultRetractedEventPayload,
@@ -189,6 +190,14 @@ export type DispatchEvent =
   | (DispatchEventBase & { readonly type: "issue.created"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.closed"; readonly payload: IssueEventPayload })
+  | (DispatchEventBase & {
+      readonly type: "issue.force_start_requested";
+      readonly payload: ForceStartRequest;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.force_start_decided";
+      readonly payload: ForceStartResult;
+    })
   | (DispatchEventBase & {
       readonly type: "issue.claimed";
       readonly payload: IssueClaimEventPayload;

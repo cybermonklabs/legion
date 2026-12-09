@@ -49,6 +49,9 @@ import type {
   EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
+  ForceStartInput,
+  ForceStartRequestState,
+  ForceStartResponse,
   GraphEdgeKind,
   GraphReferences,
   Handoff,
@@ -123,6 +126,7 @@ import {
   DISPATCH_ASKS_HEADER,
   DISPATCH_INVALID_AS_OF,
   everyBuildReadsSearch,
+  ForceStartResultSchema,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
@@ -1982,6 +1986,39 @@ export class DispatchClient {
       input
     );
     return { ...answer.payload, created: answer.status === 201 };
+  }
+
+  /** Creates one authorized request. A retry under `key` reads that request's current state. */
+  async forceStart(
+    issue: string,
+    input: ForceStartInput = {},
+    key?: string
+  ): Promise<ForceStartResponse> {
+    return WRITE_ROWS.forceStart.parse(
+      await this.#write(
+        "POST",
+        ["api", "v2", "issues", await this.#resolveIssue(issue), "force-start-requests"],
+        WRITE_ROWS.forceStart,
+        input,
+        { key }
+      )
+    );
+  }
+
+  /** Recovers the daemon's result without creating a request or starting another run. */
+  async forceStartRequest(issue: string, request: string): Promise<ForceStartRequestState> {
+    const recovered = await this.#json<ForceStartRequestState>("GET", [
+      "api",
+      "v2",
+      "issues",
+      await this.#resolveIssue(issue),
+      "force-start-requests",
+      request,
+    ]);
+    return {
+      request: recovered.request,
+      result: recovered.result === null ? null : ForceStartResultSchema.parse(recovered.result),
+    };
   }
 
   /** Resolves an existing native key or external reference without creating an issue; with

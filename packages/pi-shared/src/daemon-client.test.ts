@@ -1,19 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type AnswerRow, daemonApiRecords } from "@legion/contracts/daemon-api-records";
 import * as legionApi from "@legion/contracts/legion-api";
 import { LegionReadyRequest } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import * as ts from "typescript";
 import { z } from "zod";
 import {
@@ -28,6 +20,8 @@ import {
 } from "./daemon-client";
 import { type ClaimCapability, executePhaseOp } from "./legion-phase-ops";
 import { toolFailure } from "./tool-result";
+
+const clientFixtureDirectory = temporaryDirectories("daemon-client");
 
 /** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 function daemonFixture(name: string): Record<string, unknown> {
@@ -743,6 +737,153 @@ test("a workflow refusal surfaces its stable code and message", async () => {
     message:
       "POST /legion/v1/gates/register failed with 409 GATE_UNAPPROVED: the current spec version needs approval",
   });
+});
+
+/** The Dispatch request the daemon's Force start golden answers (`force-start.json`). */
+const FORCE_START_REQUEST = "b812db76-195c-432d-a076-389a9ce25b14";
+
+/** A client whose daemon answers every request with `body` at `status`, and the requests it was
+ * sent. */
+function forceStarting(
+  body: unknown,
+  status = 200
+): {
+  readonly client: LegionDaemonClient;
+  readonly requests: Recorded[];
+} {
+  const { fetch, requests } = daemon(() => Response.json(body, { status }));
+  return {
+    client: createLegionDaemonClient("http://daemon.test", { pluginContract: CONTRACT, fetch }),
+    requests,
+  };
+}
+
+// Force start sends the id of a request a person authorized in Dispatch and nothing else, on the
+// issue's own route, and reads the daemon's decision as its golden wrote it: started, at the
+// generation the run started.
+test("forceStart posts the authorized request's id on the issue's route and reads the started decision", async () => {
+  const { client, requests } = forceStarting(daemonFixture("force-start.json"));
+
+  const answer = await client.forceStart("LEGION-208", { request_id: FORCE_START_REQUEST });
+  expect(answer).toEqual({
+    request_id: FORCE_START_REQUEST,
+    issue: "LEGION-208",
+    state: "started",
+    generation: 1,
+  });
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      url: "http://daemon.test/legion/v1/issues/LEGION-208/force-start",
+      body: { request_id: FORCE_START_REQUEST },
+    },
+  ]);
+});
+
+// A refused decision is an answer, not a refusal: a 200 whose state is `refused`, with the code
+// and the sentence of the prerequisite that failed and no generation, since no run started.
+test("forceStart reads a refused decision with the prerequisite's code and sentence", async () => {
+  const message = "this run already has permission or started work; Force start is not a resume";
+  const { client } = forceStarting({
+    ...without(daemonFixture("force-start.json"), "generation"),
+    state: "refused",
+    code: "FORCE_START_ALREADY_STARTED",
+    message,
+  });
+
+  const answer = await client.forceStart("LEGION-208", { request_id: FORCE_START_REQUEST });
+  expect(answer).toEqual({
+    request_id: FORCE_START_REQUEST,
+    issue: "LEGION-208",
+    state: "refused",
+    code: "FORCE_START_ALREADY_STARTED",
+    message,
+  });
+});
+
+// The decision is one of two words, which the caller decides by. An answer whose state is
+// neither, such as Dispatch's `pending`, which the daemon never answers, or that carries none, is
+// refused by the path of `state` rather than handed on as a decision.
+test("a Force start answer whose state is no decision, or that has none, is refused by the path of state", async () => {
+  const started = daemonFixture("force-start.json");
+  for (const answer of [{ ...started, state: "pending" }, without(started, "state")]) {
+    const { client } = forceStarting(answer);
+    const refused = await client
+      .forceStart("LEGION-208", { request_id: FORCE_START_REQUEST })
+      .catch((error: unknown) => error);
+    expect(refused, JSON.stringify(answer)).toBeInstanceOf(LegionDaemonContractError);
+    expect((refused as Error).message, JSON.stringify(answer)).toContain(
+      "POST /legion/v1/issues/LEGION-208/force-start answered 200 with a body the daemon API contract does not describe: state: "
+    );
+  }
+});
+
+// The answer is the decision for the request this call sent, on the issue it named: a decision
+// for another request or another issue answers no call of this client. It is refused as a
+// contract error naming the field that differs, and the value the body carries is not quoted.
+test("a Force start answer naming another request or another issue is refused as a contract error naming the field", async () => {
+  const started = daemonFixture("force-start.json");
+  const otherRequest = "0f9c3e27-5d41-4b8a-9e6f-2a7c1d0b3e58";
+  for (const [answer, problem, other] of [
+    [
+      { ...started, request_id: otherRequest },
+      "request_id: not the request this call sent",
+      otherRequest,
+    ],
+    [{ ...started, issue: "LEGION-209" }, "issue: not the issue this call named", "LEGION-209"],
+  ] as const) {
+    const { client } = forceStarting(answer);
+    const refused = await client
+      .forceStart("LEGION-208", { request_id: FORCE_START_REQUEST })
+      .catch((error: unknown) => error);
+    expect(refused, problem).toBeInstanceOf(LegionDaemonContractError);
+    expect((refused as Error).message, problem).toContain(
+      `POST /legion/v1/issues/LEGION-208/force-start answered 200 with a body the daemon API contract does not describe: ${problem}. `
+    );
+    expect((refused as Error).message, problem).not.toContain(other);
+  }
+});
+
+// A transport failure is the daemon's Failure, which says it holds no settled decision: the call
+// throws it with its status, its stable code and its sentence, as every refusal is thrown, and
+// sends nothing again.
+test("a Force start Failure surfaces its status, stable code and sentence, and is no decision", async () => {
+  for (const [code, sentence] of [
+    [
+      "FORCE_START_READ_FAILED",
+      "the authorized request could not be read; no outcome is known; recover the request by its id",
+    ],
+    [
+      "FORCE_START_APPLY_FAILED",
+      "Force start has no settled answer; recover the request by its id",
+    ],
+  ] as const) {
+    const { client, requests } = forceStarting({ code, error: sentence }, 503);
+    const refused = await client
+      .forceStart("LEGION-208", { request_id: FORCE_START_REQUEST })
+      .catch((error: unknown) => error);
+    expect(refused, code).toBeInstanceOf(LegionDaemonApiError);
+    expect(refused, code).toMatchObject({
+      status: 503,
+      code,
+      detail: sentence,
+      refusalShape: true,
+      message: `POST /legion/v1/issues/LEGION-208/force-start failed with 503 ${code}: ${sentence}`,
+    });
+    expect(requests, code).toHaveLength(1);
+  }
+});
+
+// The request names a Dispatch request by its uuid, so an id that is no uuid never leaves the
+// pane: the daemon would refuse it (`FORCE_START_REQUEST_INVALID`).
+test("a Force start whose request_id is no uuid is refused before it goes", async () => {
+  const { client, requests } = forceStarting(daemonFixture("force-start.json"));
+
+  const refused = await client
+    .forceStart("LEGION-208", { request_id: "not-a-uuid" })
+    .catch((error: unknown) => error);
+  expect(refused).toBeInstanceOf(z.ZodError);
+  expect(requests).toEqual([]);
 });
 
 // The defect routes: report_defect's and withdraw_defect's requests go on their own routes as the
@@ -1942,19 +2083,35 @@ const clientSource = once(() => {
 /** The parse sites of the client's source, read once. */
 const clientParseSites = once(() => parseSites(clientSource()));
 
-/** What the table census finds wrong between the client and the table of the build whose daemon
- * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
- * parse site of the client parses. */
-function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+/** Compares current client calls with the current routes of the historical answer rows.
+ * A request route recorded at an earlier contract but absent at this build's contract is
+ * proven retired. GETs have no request-body record, and route-less refusal rows have no route
+ * to retire: absence alone must not drop either. */
+function tableMismatches(
+  fixtureDir: string,
+  sites: readonly ParseSite[] = clientParseSites().sites
+): string[] {
+  const { answers, requests, contract } = daemonApiRecords(fixtureDir);
+  const normalize = (route: string): string => route.replace(/\{[^}]*\}/g, "{}");
+  const known = new Set(requests.map((request) => normalize(request.route)));
+  const current = new Set(
+    requests
+      .filter((request) => request.contract === contract)
+      .map((request) => normalize(request.route))
+  );
   const unmatched = new Map<string, AnswerRow[]>();
-  for (const row of rows) {
+  for (const answer of answers) {
+    const routes = answer.routes.filter(
+      (route) => !known.has(normalize(route)) || current.has(normalize(route))
+    );
+    if (answer.routes.length > 0 && routes.length === 0) continue;
+    const row = { ...answer, routes };
     const key = answerKey(row.noBody, row.routes);
     unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
   }
 
   const wrong: string[] = [];
-  for (const answer of clientAnswers(clientParseSites().sites)) {
+  for (const answer of clientAnswers(sites)) {
     const key = answerKey(answer.noBody, answer.routes);
     const rowsHere = unmatched.get(key);
     if (rowsHere !== undefined && rowsHere.length > 0) {
@@ -1982,6 +2139,81 @@ test("every answer the client parses is a row of the daemon's table, and every r
   // A pass that read no call at all would leave every comparison below holding vacuously.
   expect(sites.length).toBeGreaterThan(0);
   expect(tableMismatches(DAEMON_API_FIXTURES)).toEqual([]);
+});
+
+test("the current answer census preserves partial, GET and unproven routes and rejects retired calls", () => {
+  const fixtureDir = path.join(clientFixtureDirectory("retirement"), "daemon-api");
+  cpSync(DAEMON_API_FIXTURES, fixtureDir, { recursive: true });
+  const live = "POST /legion/v1/census/live";
+  const retired = "POST /legion/v1/census/retired";
+  const whollyRetired = "POST /legion/v1/census/wholly-retired";
+  const get = "GET /legion/v1/census/read";
+  const unproven = "POST /legion/v1/census/unproven";
+  writeFileSync(
+    path.join(fixtureDir, "contracts", "99991231235958_census-routes.json"),
+    JSON.stringify({
+      answers: [],
+      routes: [live, retired, whollyRetired].map((route) => ({ route, change: "add" })),
+      answerRows: [
+        { id: "census-partial", routes: [live, retired, get], noBody: false },
+        { id: "census-retired", routes: [whollyRetired], noBody: false },
+        { id: "census-unproven", routes: [unproven], noBody: false },
+      ],
+      enumeratedRows: [],
+    })
+  );
+  writeFileSync(
+    path.join(fixtureDir, "contracts", "99991231235959_census-retirement.json"),
+    JSON.stringify({
+      answers: [],
+      routes: [retired, whollyRetired].map((route) => ({ route, change: "remove" })),
+      answerRows: [],
+      enumeratedRows: [],
+    })
+  );
+  const sites = [
+    ...clientParseSites().sites,
+    ...[live, get].map((route) => ({ route, schema: "PartialAnswer", where: "partial reader" })),
+    { route: unproven, schema: "UnprovenAnswer", where: "unproven reader" },
+  ];
+  expect(tableMismatches(fixtureDir, sites)).toEqual([]);
+  // A current caller cannot use a historical parser to make a retired route live again.
+  expect(
+    tableMismatches(fixtureDir, [
+      ...sites,
+      { route: whollyRetired, schema: "RetiredAnswer", where: "stale current reader" },
+    ])
+  ).toEqual([
+    `stale current reader parses RetiredAnswer on ${whollyRetired} and answers.json has no row for it`,
+  ]);
+  expect(
+    tableMismatches(
+      fixtureDir,
+      sites.filter((site) => site.route !== unproven)
+    )
+  ).toEqual([
+    `answers.json names census-unproven on ${unproven} and no parse site of the client parses it`,
+  ]);
+  // A GET has no request-body record to prove it retired, so the partial row keeps it live:
+  // a client that stops reading it leaves both its narrowed answer and that row unmatched.
+  expect(
+    tableMismatches(
+      fixtureDir,
+      sites.filter((site) => site.route !== get)
+    )
+  ).toEqual([
+    `partial reader parses PartialAnswer on ${live} and answers.json has no row for it`,
+    `answers.json names census-partial on ${live}, ${get} and no parse site of the client parses it`,
+  ]);
+  // The refusal row names no route, so no retirement can drop it: its parser stays required.
+  const refusal = sites.find((site) => site.route === undefined);
+  expect(refusal).toBeDefined();
+  expect(
+    tableMismatches(
+      fixtureDir,
+      sites.filter((site) => site !== refusal)
+    )
+  ).toEqual(["answers.json names refusal on no route and no parse site of the client parses it"]);
 });
 
 /** The state schema's own `settings`, unwrapped as the read-set census walks a schema. */
@@ -2039,38 +2271,39 @@ test("a row and a settings key an entry fixture adds are in the daemon's table f
       "answers.json holds no row without typed settings, or no state's row typing a key to the daemon's own contract"
     );
   }
-  const root = mkdtempSync(path.join(tmpdir(), "daemon-client-entry-"));
-  try {
-    const fixtureDir = path.join(root, "packages", "contracts", "fixtures", "daemon-api");
-    cpSync(DAEMON_API_FIXTURES, fixtureDir, { recursive: true });
-    const frozen = rows
-      .filter((row) => row !== moved)
-      .map((row) =>
-        row === state
-          ? { ...row, typedSettings: row.typedSettings?.filter((setting) => setting.key !== key) }
-          : row
-      );
-    writeFileSync(path.join(fixtureDir, "answers.json"), JSON.stringify(frozen));
-    mkdirSync(path.join(fixtureDir, "contracts"), { recursive: true });
-    const entry = {
-      answers: [],
-      routes: [],
-      answerRows: [
-        { id: moved.id, routes: moved.routes, noBody: moved.noBody },
-        { id: state.id, routes: [], noBody: state.noBody, typedSettings: [{ key }] },
-      ],
-      enumeratedRows: [],
-    };
-    writeFileSync(
-      path.join(fixtureDir, "contracts", "99991231235959_entry-rows.json"),
-      JSON.stringify(entry)
+  const fixtureDir = path.join(
+    clientFixtureDirectory("entry"),
+    "packages",
+    "contracts",
+    "fixtures",
+    "daemon-api"
+  );
+  cpSync(DAEMON_API_FIXTURES, fixtureDir, { recursive: true });
+  const frozen = rows
+    .filter((row) => row !== moved)
+    .map((row) =>
+      row === state
+        ? { ...row, typedSettings: row.typedSettings?.filter((setting) => setting.key !== key) }
+        : row
     );
+  writeFileSync(path.join(fixtureDir, "answers.json"), JSON.stringify(frozen));
+  mkdirSync(path.join(fixtureDir, "contracts"), { recursive: true });
+  const entry = {
+    answers: [],
+    routes: [],
+    answerRows: [
+      { id: moved.id, routes: moved.routes, noBody: moved.noBody },
+      { id: state.id, routes: [], noBody: state.noBody, typedSettings: [{ key }] },
+    ],
+    enumeratedRows: [],
+  };
+  writeFileSync(
+    path.join(fixtureDir, "contracts", "99991231235959_entry-rows.json"),
+    JSON.stringify(entry)
+  );
 
-    expect(tableMismatches(fixtureDir)).toEqual([]);
-    expect(declaredSettings(fixtureDir)).toEqual(Object.keys(stateSettings().def.shape).sort());
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  expect(tableMismatches(fixtureDir)).toEqual([]);
+  expect(declaredSettings(fixtureDir)).toEqual(Object.keys(stateSettings().def.shape).sort());
 });
 
 // The premise both the census above and the daemon's settings records rest on, as

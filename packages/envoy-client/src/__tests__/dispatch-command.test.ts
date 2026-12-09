@@ -89,8 +89,8 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 61 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(61);
+  test("names map both ways for all 62 tools, and no two flags of one command collide", () => {
+    expect(dispatchToolSpecs).toHaveLength(62);
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
@@ -400,6 +400,7 @@ describe("the dispatch command surface", () => {
         "doc-edit",
         "doc-read",
         "finding",
+        "force-start",
         "handoff-read",
         "handoff-write",
         "issue-update",

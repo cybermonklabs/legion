@@ -70,6 +70,7 @@ type workflowRuntime struct {
 	dispatch  dispatch.Client
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putForceStartState   func(context.Context, dispatch.ForceStartResult) error
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
 	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -954,6 +955,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.IssueLocks = w.issueLocks
 	w.engine = workflow.New(w.records, engineCfg, log)
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
+	w.admission.UseForceStart(cfg.DispatchTokenBroker)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
@@ -1006,6 +1008,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}
 	if cfg.DispatchTokenBroker {
 		w.putProjectController, w.controllerP0 = client.PutProjectController, cfg.ControllerP0
+		w.putForceStartState = client.PutForceStartState
 		st.PublishProjectController(projectID, w.enqueueProjectController)
 		if err := st.AdvanceControllerPublication(ctx, projectID); err != nil {
 			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)
@@ -1655,9 +1658,6 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	// silent list is read against (admit's UseWorkerSilence, config.Config.WorkerSilence and
 	// config.Config.WorkerBackground).
 	admission.UseWorkerSilence(cfg.WorkerSilence, cfg.WorkerBackground)
-	// legion.yaml's P0 bound is the bound every pass admits under while no value set while the
-	// daemon runs stands (admit's UseP0Bound, config.Config.AdmissionP0Bound).
-	admission.UseP0Bound(cfg.AdmissionP0Bound)
 	return admission
 }
 
@@ -1782,8 +1782,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
-		WakeOutbox: w.wakeOutbox,
-		RankWatch:  w.admission.RankWatch,
+		PrepareForceStart: w.prepareForceStart,
+		WakeOutbox:        w.wakeOutbox,
+		RankWatch:         w.admission.RankWatch,
 	})
 	if err != nil {
 		conn.Close()
@@ -2852,6 +2853,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, tools, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	runner.putForceStartState = w.putForceStartState
 	return runner
 }
 

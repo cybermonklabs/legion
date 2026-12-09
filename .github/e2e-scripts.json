@@ -209,6 +209,17 @@
       "jj": true
     },
     {
+      "script": "admission-continuation.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "ADMISSION_CONTINUATION_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Runs three actual-daemon cases with isolated loopback PostgreSQL databases, scratch Dispatch, local JetStream and protocol-speaking recording agents. The Sandbox case uses a local Kubernetes API/controller stand-in, not a cluster. It requires a prebuilt Dispatch executable through LEGION_E2E_ADMISSION_DISPATCH_BIN, which e2e.yaml's proof job builds from the same checkout before the script runs. The shared helper installs nats-server. No model or deployed service is used.",
+      "jj": true
+    },
+    {
       "script": "phase-entry-converge.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

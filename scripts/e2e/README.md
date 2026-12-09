@@ -125,6 +125,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
+## [force-start.sh](docs/force-start.md)
+
 ## [step-records.sh](docs/step-records.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
@@ -152,6 +154,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
 ## [delivery-rank.sh](docs/delivery-rank.md)
+
+## [admission-continuation.sh](docs/admission-continuation.md)
+
+### [Two-build rollout](docs/admission-continuation.md#two-build-rollout)
+
+### [Scratch-only negative controls](docs/admission-continuation.md#scratch-only-negative-controls)
 
 ## [experiment.sh](docs/experiment.md)
 

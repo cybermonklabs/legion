@@ -43,7 +43,6 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/store",
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/yamlerr",
         "//packages/envoy/fileerr",

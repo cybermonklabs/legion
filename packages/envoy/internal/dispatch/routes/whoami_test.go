@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -31,18 +32,18 @@ import (
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 //
-// The tests that read GET /auth/whoami's event_head off a real event log open a database of their
-// own (storetest.Open); the rest of this package's tests hold none.
+// The tests that read GET /auth/whoami's event_head or stored force-start grant open a database of
+// their own (storetest.Open); the rest of this package's tests hold none.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }
 
-// standInEventLog gives a router built with no Store an event log whose newest event is head, so
-// GET /auth/whoami answers it: the sign-in tests read whoami for the person it names, and their
-// routers hold no database to read a head from.
+// standInEventLog gives a router an event log whose newest event is head and no force-start grant.
+// The sign-in tests read whoami for the person it names, and their routers hold no database.
 func standInEventLog(ctx *AppContext, head int64) {
 	ctx.eventHead = func(context.Context) (int64, error) { return head, nil }
+	ctx.forceStartGrant = func(context.Context, string) (bool, error) { return false, nil }
 }
 
 // storeRouter is the router main serves over database, with header identity naming the person and
@@ -114,6 +115,118 @@ func whoamiAnswerOf(t *testing.T, response *httptest.ResponseRecorder) whoamiAns
 		t.Fatalf("whoami = %+v, want alice@d.example", answer)
 	}
 	return answer
+}
+
+// cookieWhoamiRouter serves whoami over a real store with the same signed session cookie on every
+// request, so its force-start answer must come from the current stored grant, not the cookie.
+func cookieWhoamiRouter(t *testing.T, database *store.Store) (http.Handler, *http.Cookie) {
+	t.Helper()
+	sessions := store.NewPgSessionStore(database.Pool)
+	generation, err := sessions.EnsureSession(t.Context(), "alice@d.example")
+	if err != nil {
+		t.Fatalf("establish the cookie's session: %v", err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", generation, testSigningKey, true))
+	if err != nil {
+		t.Fatalf("parse the session cookie: %v", err)
+	}
+	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+		SigningKey:  testSigningKey,
+		Sessions:    sessions,
+		People:      store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		Identity:    identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		Store:       database,
+		AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Lifetime:    t.Context(),
+	}))
+	if err != nil {
+		t.Fatalf("build the cookie router: %v", err)
+	}
+	handler, background := New(ctx)
+	cleanupRouterBackground(t, background)
+	return handler, cookie
+}
+
+func TestWhoamiReportsTheCookiesCurrentForceStartGrant(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	handler, cookie := cookieWhoamiRouter(t, database)
+	requireGrant := func(t *testing.T, want bool) {
+		t.Helper()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+		request.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		whoamiAnswerOf(t, response)
+		var answer struct {
+			ForceStart *bool `json:"force_start"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode the cookie's force_start: %v", err)
+		}
+		if answer.ForceStart == nil || *answer.ForceStart != want {
+			t.Fatalf("cookie whoami: body=%s, want force_start=%t", response.Body.String(), want)
+		}
+	}
+	t.Run("without a stored grant", func(t *testing.T) { requireGrant(t, false) })
+	if _, err := database.SeedForceStartOwner(t.Context(), model.CanonicalLogin("alice@d.example")); err != nil {
+		t.Fatalf("store the explicit grant: %v", err)
+	}
+	t.Run("with an explicit stored grant", func(t *testing.T) { requireGrant(t, true) })
+	if _, err := database.Pool.Exec(t.Context(), `delete from explicit_scope_grants where person = $1`, "alice@d.example"); err != nil {
+		t.Fatalf("revoke the explicit grant: %v", err)
+	}
+	t.Run("the same cookie after revocation", func(t *testing.T) { requireGrant(t, false) })
+}
+
+func TestWhoamiRefusesBearerWithoutACookie(t *testing.T) {
+	t.Parallel()
+	handler, _ := cookieWhoamiRouter(t, storetest.Open(t))
+	for _, row := range []struct {
+		path   string
+		status int
+	}{
+		{"/auth/whoami", http.StatusUnauthorized},
+		{"/api/v1/whoami", http.StatusOK},
+	} {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://dispatch.test"+row.path, nil)
+		request.Header.Set("Authorization", "Bearer agent-token")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		var answer struct {
+			Code       string `json:"code"`
+			ForceStart *bool  `json:"force_start"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != row.status {
+			t.Fatalf("bearer-only %s: status=%d body=%s, want %d", row.path, response.Code, response.Body.String(), row.status)
+		}
+		if row.path == "/auth/whoami" && (answer.Code != "NO_IDENTITY" || answer.ForceStart != nil) {
+			t.Fatalf("bearer-only auth whoami: body=%s, want NO_IDENTITY without force_start", response.Body.String())
+		}
+	}
+}
+
+func TestWhoamiRefusesWhenItCannotReadTheForceStartGrant(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	handler, cookie := cookieWhoamiRouter(t, database)
+	// Only the grant table becomes unavailable in this test's isolated database. The session and
+	// event-head reads still work, so the refusal comes from the real grant query.
+	if _, err := database.Pool.Exec(t.Context(), `alter table explicit_scope_grants rename to unavailable_explicit_scope_grants`); err != nil {
+		t.Fatalf("make only the grant table unavailable: %v", err)
+	}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+	request.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	var answer struct {
+		Code       string `json:"code"`
+		ForceStart *bool  `json:"force_start"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusServiceUnavailable ||
+		answer.Code != "EVENT_HEAD_READ_FAILED" || answer.ForceStart != nil {
+		t.Fatalf("whoami with an unreadable grant: status=%d body=%s, want 503 EVENT_HEAD_READ_FAILED without force_start", response.Code, response.Body.String())
+	}
 }
 
 // createProject creates the project key through the router's API, as alice@d.example, which
@@ -275,10 +388,10 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 	}
 }
 
-// whoami checks sign-in before it reads the event log's head, so a caller with no sign-in is
-// answered 401 NO_IDENTITY, which sends a page to sign in, even while the head cannot be read,
-// and the head is not read for it: a 503 there would have a signed-out page retry a server that
-// only needs its sign-in. The same router signed in is answered the 503.
+// whoami checks sign-in before it reads the event log's head or the person's grant, so a caller
+// with no sign-in is answered 401 NO_IDENTITY and neither is read. A 503 there would have a
+// signed-out page retry a server that only needs its sign-in. The same router signed in is
+// answered the 503.
 func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing.T) {
 	t.Parallel()
 	people := newMemoryPeople()
@@ -295,6 +408,11 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 	ctx.eventHead = func(context.Context) (int64, error) {
 		reads.Add(1)
 		return 0, errors.New("the database stopped answering")
+	}
+	var grantReads atomic.Int32
+	ctx.forceStartGrant = func(context.Context, string) (bool, error) {
+		grantReads.Add(1)
+		return false, errors.New("the database stopped answering")
 	}
 	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
@@ -320,6 +438,9 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 	}
 	if n := reads.Load(); n != 0 {
 		t.Fatalf("an anonymous whoami read the event head %d times, want none", n)
+	}
+	if n := grantReads.Load(); n != 0 {
+		t.Fatalf("an anonymous whoami read the person's grant %d times, want none", n)
 	}
 	if status, code := whoami("alice@d.example"); status != http.StatusServiceUnavailable || code != "EVENT_HEAD_READ_FAILED" {
 		t.Fatalf("a signed-in whoami while the head cannot be read: %d %s, want 503 EVENT_HEAD_READ_FAILED", status, code)

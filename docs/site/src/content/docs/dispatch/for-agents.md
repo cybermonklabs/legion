@@ -68,6 +68,9 @@ The person opens Dispatch's **Machine login** page (`/credentials/machine`), typ
 Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within its person's projects; `person` adds acting as the person.
 A session that needs the `p0` scope asks for it at sign-in (`--scope person,p0`).
 The sign-in holds `p0` only if the person selects **Set P0**, which starts clear.
+A session that needs the independent capacity override asks for `--scope force-start`, alone or beside `person` and `p0`.
+The consent page offers **Force start** only when `GET /api/v1/whoami` names `force-start` for the current caller.
+It starts unticked and is delegated only after an explicit choice by a current holder.
 A registered Legion controller can [make work P0 in its own project](/legion/dispatch/issues-and-projects/#priority) with a broker credential that proves its session.
 It does not need the `p0` scope.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
@@ -79,10 +82,31 @@ The broker keeps a session's name for the principal that wrote under it in the l
 A session still running when the new login is kept refuses to trade it and says to start a new session.
 The person ends a sign-in in the list on the same page.
 
+### Force start grants
+
+`force-start` is the independent capacity-override permission for one eligible run.
+It grants neither `person` nor `p0`, and requires neither.
+The scope alone authorizes creating a Force start request; only the project's daemon decides whether the run starts.
+A read-only credential cannot hold it.
+No generic browser, broker or personal-token default grants it.
+
+The deployment setting `DISPATCH_FORCE_START_OWNER` names one person whose explicit grant Dispatch seeds at boot.
+Dispatch resolves each cookie against that person's current stored grant.
+Minting, widening and consent use the current resolved credential, not browser kind alone.
+Person and token grants are stored outside ordinary scope arrays, so an older build's scope rewrite preserves them.
+`dispatch whoami` reports current scopes, including `force-start` when held.
+Historical `act.scopes` does not include it.
+
+### Personal tokens
+
 Where neither sign-in serves the work, a person mints a personal token:
 
 1. A person signs in to Dispatch and opens **Settings → Agent tokens**.
 2. They type a label and choose **New token**. The token is shown once; copy it then.
+   A new token starts with **Act as you** and **Approve and control credentials**, not every supported scope.
+   A current holder can tick **Force start**, which starts clear.
+   Clearing **Act as you** leaves **Force start** ticked, so the token can hold `force-start` alone.
+   **Read only** clears **Force start**, and ticking **Force start** clears **Read only**.
 3. They give it to the agent in the `dispatch` section of its `envoy.json`:
 
    ```json

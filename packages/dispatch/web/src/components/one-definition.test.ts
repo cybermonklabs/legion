@@ -1030,6 +1030,20 @@ describe("no page builds a control or an address of its own", () => {
 });
 
 describe("the shared controls are defined once, under components/", () => {
+  test("Force start has one definition shared by both issue pages", () => {
+    const defines = /\b(?:function|const|let|class)\s+ForceStartControl\b/;
+    const definedIn = FEATURE_FILES.filter(([relativePath, file]) =>
+      defines.test(codeOf(relativePath, file))
+    ).map(([relativePath]) => relativePath);
+    expect(definedIn).toEqual(["features/issue/ForceStartControl.tsx"]);
+    for (const host of ["features/issue/IssueHeader.tsx", "features/issue-page/IssueMargin.tsx"]) {
+      const file = FEATURE_FILES.find(([relativePath]) => relativePath === host);
+      expect(file).toBeDefined();
+      if (file === undefined) throw new Error(`missing issue action host ${host}`);
+      expect(codeOf(...file)).toMatch(/<ForceStartControl\b/);
+    }
+  });
+
   test("the one table re-exports the library's own `flexRender`, which a page draws its cells with", () => {
     expect(flexRender).toBe(libraryFlexRender);
   });

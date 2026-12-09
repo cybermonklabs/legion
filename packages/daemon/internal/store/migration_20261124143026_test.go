@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // releaseTeardownVersion is the version of the migration this file tests, so the test can migrate
@@ -89,7 +90,7 @@ func TestAReleaseMarkNotesItsTeardownWith20261124143026(t *testing.T) {
 	// rootIssue stands above.
 	fresh := migratedStore(t)
 	openRunningTree(t, fresh)
-	if marked, err := fresh.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	if marked, err := fresh.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{{Kind: "issue_release",
 			Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true}}}, nil
 	}); err != nil || !marked {

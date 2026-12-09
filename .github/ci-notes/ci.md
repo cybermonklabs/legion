@@ -137,6 +137,22 @@ The step applies the [branch dispatch rule](#what-a-dispatched-run-of-a-branch-s
 The dashboard's and the proof editor's fast checks have no lane-label term, only the every-job override and the selector's answer, so they come back on every push that reaches them.
 The text-checks job likewise has no label term and no database; it is one of the router's cheapest jobs.
 
+## text_checks: The shipped-text extracts that readExtract reads
+
+The committed shipped-text extracts read through `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` are:
+
+- The two upgrade way backs, checked by `packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheWayBackExtractIsTheGuidesWayBackBlock` and `packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`.
+
+- The store's plan-needs way back, checked by `packages/daemon/internal/textcheck/plan_needs_way_back_doc_test.go#TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock`, through the same `assertTheExtractIsTheGuidesBlock`.
+
+- The store's step-variant way back and owner-step delete, checked by `packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock` and `packages/daemon/internal/textcheck/owner_told_way_back_doc_test.go#TestTheOwnerStepDeleteExtractIsTheGuidesBlock`, both through `packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`.
+
+- The troubleshooting page's refusal table, checked by `packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`.
+
+- The two regions of `docs/kubernetes.md`, checked by `packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`.
+
+Each extract is committed beside the package whose own check reads it.
+
 ## Selector outputs
 
 `bazel/bazel-select.sh` answers with each selected job's units and legs in `bazel_units`.

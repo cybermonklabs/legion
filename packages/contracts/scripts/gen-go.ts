@@ -48,6 +48,7 @@ import {
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  FORCE_START_REQUEST_WINDOW_MS,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   ID_AMBIGUOUS,
@@ -422,6 +423,10 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// ForceStartRequestWindow is an authorized request's lifetime and maximum result wait.
+// Generated from FORCE_START_REQUEST_WINDOW_MS in packages/contracts.
+const ForceStartRequestWindow = ${FORCE_START_REQUEST_WINDOW_MS} * time.Millisecond
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it

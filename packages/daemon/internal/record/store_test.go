@@ -720,6 +720,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	// writes nothing of (fixtureRunning).
 	want := issue
 	want.Running = fixtureRunning
+	want.RunPermit = &RunPermit{Generation: issue.Generation, GrantedAt: slot.AdmittedAt, Source: RunPermitAdmission}
 
 	inTx(t, st, func(tx pgx.Tx) {
 		gotIssue, err := records.Issue(ctx, tx, issue.Key)
@@ -3074,7 +3075,8 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
 			"never_merged_confirmed", "claim_left", "observed_step_role", "readmitted_generation", "readmitted_seq", "children_wait_readmission",
 			"slot_binding_tree", "slot_binding_generation", "slot_binding_task", "slot_binding_pr", "slot_binding_entry",
-			"slot_binding_head", "slot_binding_at", "slot_binding_owed"},
+			"slot_binding_head", "slot_binding_at", "slot_binding_owed",
+			"run_permit_generation", "run_permit_granted_at", "run_permit_source", "run_permit_owner", "run_permit_session"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
 		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
@@ -3100,6 +3102,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"cleared_pull_requests":      {"repo", "number", "issue", "head_updated_at", "cleared_at"},
 		"branch_refusals":            {"issue", "generation", "row_id", "branch_write", "kind", "reason", "refused_at"},
 		"pull_request_settled_heads": {"issue", "branch", "kind", "position", "head", "fence"},
+		"run_permit_cutovers":        {"project", "cut_over_at"},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for table, expected := range want {

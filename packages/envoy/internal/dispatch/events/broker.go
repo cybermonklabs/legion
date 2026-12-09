@@ -507,6 +507,10 @@ func Quiet(e model.Event) bool {
 		if resolvedPriorityOnly(e.Payload) {
 			return true
 		}
+	case model.ForceStartRequested, model.ForceStartDecided:
+		// Durable daemon intake consumes every event regardless of quiet. These
+		// transport facts ask no routed agent, claimant or follower to act.
+		return true
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		// Refresh is a document mutation side effect, not a human addressing its
 		// author. Retain it for every stream consumer without waking anyone.

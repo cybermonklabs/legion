@@ -28,6 +28,7 @@ go_library(
         "dispatch_tool_dispatch_edit_message_generated.go",
         "dispatch_tool_dispatch_finding_generated.go",
         "dispatch_tool_dispatch_follow_generated.go",
+        "dispatch_tool_dispatch_force_start_generated.go",
         "dispatch_tool_dispatch_handoff_read_generated.go",
         "dispatch_tool_dispatch_handoff_write_generated.go",
         "dispatch_tool_dispatch_inbox_generated.go",

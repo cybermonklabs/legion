@@ -17,6 +17,13 @@ files and its human tier through the local secretsd daemon, which asks for a Yub
 installation tokens for `github-app` secrets.
 The App configuration below uses `agent-secrets`; `provider_keys` can still read secretsd keys.
 
+## Force start
+
+A shared-box daemon cannot decide or publish a Force start request:
+the decision needs `dispatch_token_broker`, which the loader takes only under `runtime: kubernetes`.
+A caller on any host, this one included, can still run `legion issue force-start <KEY>` against a project whose daemon runs under `dispatch_token_broker`.
+[Force start](kubernetes.md#force-start) in `docs/kubernetes.md` has the command, the daemon's requirements and the rollback.
+
 ## How the daemon launcher gets tokens
 
 Start the daemon inside an `agent-secrets` session, so every `token_command` it runs inherits that session:

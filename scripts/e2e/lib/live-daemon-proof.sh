@@ -34,10 +34,11 @@
 # does not: the helper answers every refusal with one status, so a status of its own here would
 # need this file to read the helper's wording, or to ask for libpq a second time. broker starts
 # that nats-server with JetStream on a port the kernel picks. driver builds the daemon package's
-# `-tags e2e` test binary (build_daemon_driver), unless the caller hands it DRIVER, a binary it
-# built that way before the run: the check then notes DRIVER and builds nothing. proof runs the
-# one test TEST against them and holds that it passed: the driver exits 0 and prints its own
-# `--- PASS: TEST (` line, which go_tests_passed (lib/go-tests-passed.sh) reads, since a driver
+# `-tags e2e` test binary (build_daemon_driver), unless the caller hands it DRIVER, a test binary
+# of the daemon package built before the run, whose build and flags are the caller's to state: the
+# check then notes DRIVER and builds nothing. proof runs the one test TEST against them and holds
+# that it passed: the driver exits 0 and prints its own `--- PASS: TEST (` line, which
+# go_tests_passed (lib/go-tests-passed.sh) reads, since a driver
 # that skipped, or whose -test.run matched no test, exits 0 too. It runs under the test binary's
 # own deadline TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
 # approved-version-news.sh's part two and merger-queued-conflict.sh run real model sessions for
@@ -164,9 +165,10 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# build_daemon_driver OUT [STAMP] builds every proof's driver, the daemon package's `-tags e2e`
-# test binary, from root's packages/daemon into OUT. The driver check builds with it, and so does
-# a caller that builds the driver before the run and hands it over as DRIVER. STAMP, when given
+# build_daemon_driver OUT [STAMP] builds a proof's driver, the daemon package's `-tags e2e` test
+# binary, from root's packages/daemon into OUT. The driver check builds with it, and so may a
+# caller that builds the driver before the run and hands it over as DRIVER; a caller may hand over
+# another build of the package's test binary that holds its TEST instead. STAMP, when given
 # and not empty, is the merge order `scripts/daemon-contract-order.sh --stamp` printed, which the
 # build writes into the binary (`-X` of api.contractOrder). With none, the binary numbers its
 # entries by id, as every driver but owner-steps-client.sh's does: that one alone pairs this
@@ -293,7 +295,7 @@ live_daemon_proof() {
       note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
     fi
   else
-    note "the caller built $driver with -tags e2e and handed it over; this check builds nothing"
+    note "the caller built $driver outside this run and handed it over; this check builds nothing"
   fi
   pass
 

@@ -387,9 +387,8 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // whether the merger's completion of the generation that merged is still owed
 // (Issue.MergerCompletionOwed), which a next change waits for (changeDue) and which lets the merger
 // report a defect in verifying until it lands (mayReportDefect). The move out of merging also ends
-// the slot binding of the approval (endSlotBinding): verifying holds no slot (record.MainRule), and
-// a binding left live there would mark a start in retro, an implementer's phase while the issue
-// waits (phase.RoleFor), for a slot no pass gives.
+// the record of the approval (endSlotBinding): the task it approved has merged, and a rollback to
+// the release before, which reads it as its slot rule, must not read it live in verifying.
 func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest) error {
 	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
 		return err

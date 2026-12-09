@@ -564,6 +564,9 @@ type scratchDispatchOptions struct {
 	// (ENVOY_URL) or a GitHub App and the GitHub it calls. Nothing else of the caller's
 	// environment named DISPATCH_, ENVOY_ or NATS_ reaches the server.
 	env []string
+	// host is the public Host used by a local dev-sign-in server's readiness read.
+	// Empty keeps the direct server address used by the other scratch fixtures.
+	host string
 	// github, when set, is the GitHub API the server's App calls (DISPATCH_GITHUB_API_BASE), a
 	// stand-in of the test's own. The server then holds an App of the run's own, as
 	// packages/dispatch/e2e/run-server.sh gives its server one: a client ID and a private key made
@@ -584,6 +587,7 @@ type scratchDispatch struct {
 	database string
 	natsURL  string
 	token    string
+	host     string
 	home     string
 	log      io.Writer
 	env      []string
@@ -631,6 +635,7 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	}
 	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
 	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
+	d.host = options.host
 	if d.github != "" {
 		d.env = append([]string{
 			"DISPATCH_GITHUB_API_BASE=" + d.github,
@@ -740,7 +745,14 @@ func (d *scratchDispatch) start() {
 		if !strings.Contains(output.String(), listening) {
 			return false
 		}
-		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
+		request, err := http.NewRequest(http.MethodGet, d.base+"/api/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.host != "" {
+			request.Host = d.host
+		}
+		if response, err := pollClient.Do(request); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return true

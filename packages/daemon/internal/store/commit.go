@@ -459,6 +459,17 @@ func (s *commitScope) join(ctx context.Context, pool TxPool, options pgx.TxOptio
 	return errors.Join(written, ended)
 }
 
+// Savepoint runs a partial write inside the current Transact scope. A refusal
+// returned as an error discards both its rows and its commit hooks. The caller
+// may then record the refusal in the outer transaction.
+func Savepoint(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
+	scope := scopeOf(ctx)
+	if scope == nil || !scope.writing.Load() {
+		return errors.New("store: a savepoint requires an open Transact scope")
+	}
+	return scope.join(ctx, scope.pool, scope.options, write)
+}
+
 // isolation is options' isolation level, the server's default (read committed) when it names none.
 func isolation(options pgx.TxOptions) pgx.TxIsoLevel {
 	if options.IsoLevel == "" {

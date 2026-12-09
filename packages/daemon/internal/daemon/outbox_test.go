@@ -338,6 +338,16 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // it.
 type noArtifacts struct{}
 
+// These shared fixtures serve no Force start requests or decision publications.
+// A test that exercises either operation must supply its own configured behavior.
+func (noArtifacts) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in noArtifacts")
+}
+
+func (noArtifacts) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in noArtifacts")
+}
+
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }

@@ -55,6 +55,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newStatusCommand(stdout, own),
 		group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue's Dispatch status"},
 			newIssueStatusCommand(stdout, own),
+			newIssueForceStartCommand(stdout, stderr),
 		),
 		newRestartCommand(own),
 		newClaimsCommand(stdout, own),

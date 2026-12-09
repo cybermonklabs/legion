@@ -6,6 +6,8 @@ go_library(
         "approval.go",
         "client.go",
         "dispatch_signin.go",
+        "pod_identity.go",
+        "restart.go",
         "rig.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest",

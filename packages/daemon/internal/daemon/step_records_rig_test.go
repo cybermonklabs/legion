@@ -92,6 +92,9 @@ type stepRecordsRig struct {
 	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
 	// boots the daemon with the rig's overrides alone.
 	tune func(*overrides)
+	// promptRead observes an actual prompt read from the daemon's worker stream, before the
+	// claimant works it. nil records nothing beyond the rig's usual delivery bookkeeping.
+	promptRead func(claim.Token, shimwire.Prompt)
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -1354,6 +1357,9 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 		case shimwire.Prompt:
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
+			if c.r.promptRead != nil {
+				c.r.promptRead(c.token, f)
+			}
 			if c.workAlone(sh, d, reply, f) {
 				continue
 			}

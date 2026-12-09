@@ -60,7 +60,6 @@ type factRuns struct {
 	closed   map[string]bool
 	unrested []string
 	settled  bool
-	owesSlot bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -96,6 +95,37 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}})
 	}
 	return record.WithIssueWrites(ctx)
+}
+
+// StartTargetFact isolates a tentative new start from its surrounding fact's
+// bookkeeping. The caller runs it under a store savepoint. Refusal discards this
+// context, so outer settlement cannot act on rolled-back writes. Success settles
+// only the target's runs. It neither releases other parents nor hands agents on.
+// Starts still pass startStep/settleStart and emit their ordinary required notices.
+func (e *Engine) StartTargetFact(ctx context.Context, tx pgx.Tx, key string, start func(context.Context, pgx.Tx) error) error {
+	runs := &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}}
+	ctx = record.WithFreshIssueWrites(context.WithValue(ctx, factRunsKey{}, runs))
+	if err := start(ctx, tx); err != nil {
+		return err
+	}
+	for _, written := range record.IssuesWritten(ctx) {
+		if written != key {
+			return fmt.Errorf("target start of %s wrote another issue %s", key, written)
+		}
+	}
+	if len(runs.closed) != 0 || len(runs.unrested) != 0 {
+		return fmt.Errorf("target start of %s attempted a tree continuation", key)
+	}
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if issue == nil || issue.Lingers() {
+		return fmt.Errorf("target start of %s left no live issue", key)
+	}
+	// Neither a lingering root nor a closed linger can reach this call, so this
+	// settlement cannot expand its read to a tree's other members.
+	return e.settleRuns(ctx, tx, runs, []string{key}, nil)
 }
 
 // SettleFact settles the record the fact left, once its last handler has applied it, in its
@@ -236,28 +266,6 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
 		"place", placeWords(w.Place), "role", role, "agent", agent)
 	return e.start(ctx, tx, s, role, row.WaitedStart)
-}
-
-// SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
-// the project's owed marks. Admission still reads the binding, which another move may have ended.
-func SlotOwedInFact(ctx context.Context) bool {
-	runs, _ := factRunsOf(ctx)
-	return runs != nil && runs.owesSlot
-}
-
-// SlotOwedAccounted records that admission has checked the project's live issues and cleared
-// their owed marks. A later start of a held retro can set the flag again (noteSlotOwed).
-func SlotOwedAccounted(ctx context.Context) {
-	if runs, err := factRunsOf(ctx); err == nil {
-		runs.owesSlot = false
-	}
-}
-
-// noteSlotOwed records that admission should check for a slot owed by this fact at settle.
-func noteSlotOwed(ctx context.Context) {
-	if runs, err := factRunsOf(ctx); err == nil {
-		runs.owesSlot = true
-	}
 }
 
 // named is the key of each issue the fact named the end of a run of (nameEnd), in key order.

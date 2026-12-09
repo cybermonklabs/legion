@@ -115,6 +115,9 @@ type tourMissing struct {
 	Param string
 	Value string
 	Code  apicode.Code
+	// As overrides the step's caller when that caller's own project scope fails closed (403
+	// PROJECT_SCOPE) before the route answers a missing object's 404.
+	As *tourCaller
 }
 
 // tourCaller is the credential a step's request carries: a person signed in at a browser
@@ -261,7 +264,7 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					assertOnlyItsProofSpent(t, step.name()+" with an undeclared key", request, before, databaseFingerprint(t, tour.database))
 				}
 			})
 		}
@@ -311,6 +314,9 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
+					if missing.As != nil {
+						request.As = *missing.As
+					}
 					response := tour.send(t, route, request, "")
 					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,
@@ -413,6 +419,42 @@ func TestV2RouteTour(t *testing.T) {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
+}
+
+// assertOnlyItsProofSpent holds a refused request to the one write it may make. Where request
+// presents a broker token, as tour.request signs one (a token beside its key), the identity layer
+// spends the token's proof when it reads the credential, before any route refuses the request,
+// so that insert is the one write a refused request makes (read_classes.go lists it among the
+// writes a read may make): dpop_proofs then holds exactly one row more than before, the proof the
+// request spent, and every other table is unchanged. Any other request changes no table.
+func assertOnlyItsProofSpent(t *testing.T, name string, request tourRequest, before, after map[string]string) {
+	t.Helper()
+	if request.As.Token == "" || request.As.Broker == nil {
+		assertUnchanged(t, name, before, after)
+		return
+	}
+	if held, now := proofRows(t, before), proofRows(t, after); now != held+1 {
+		t.Errorf("%s left dpop_proofs %d rows, want the %d it held and the one proof it spent", name, now, held)
+	}
+	withoutProofs := func(fingerprint map[string]string) map[string]string {
+		trimmed := maps.Clone(fingerprint)
+		delete(trimmed, "dpop_proofs")
+		return trimmed
+	}
+	assertUnchanged(t, name, withoutProofs(before), withoutProofs(after))
+}
+
+// proofRows is how many rows dpop_proofs holds in fingerprint: the count its digest opens with
+// (databaseFingerprint).
+func proofRows(t *testing.T, fingerprint map[string]string) int {
+	t.Helper()
+	digest := fingerprint["dpop_proofs"]
+	count, _, found := strings.Cut(digest, ":")
+	rows, err := strconv.Atoi(count)
+	if !found || err != nil {
+		t.Fatalf("the fingerprint of dpop_proofs is %q, which opens with no row count", digest)
+	}
+	return rows
 }
 
 // stepRoute is the mounted route step calls, looked up as the tests of the tour look one up

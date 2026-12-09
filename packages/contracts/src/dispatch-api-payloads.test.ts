@@ -61,6 +61,8 @@ const PAYLOAD_TYPES = [
   "DeployRecordedEventPayload",
   "DispatchServerStartedPayload",
   "DocumentRetiredEventPayload",
+  "ForceStartRequest",
+  "ForceStartResult",
   "HandoffRecordedPayload",
   "IssueClaimEventPayload",
   "IssueDeployedEventPayload",
@@ -123,7 +125,9 @@ const CONSTANT_LIST_TYPES = [
 
 /**
  * How many types of the contract are `z.output` of a schema: the payloads above, every shape
- * they are built from down to the actor, and the HTTP Stop no-answer cause and response.
+ * they are built from down to the actor, the HTTP Stop no-answer cause and response, and the six
+ * HTTP Force start shapes no event carries: its two inputs, its create and recovery answers, and
+ * its grant inventory with the page that lists it.
  * A type written by hand beside its schema must fail rather than spell the same shape twice.
  *
  * Most rows the route table holds are named by the generated module rather than by a type here,
@@ -134,7 +138,7 @@ const CONSTANT_LIST_TYPES = [
  * moves one of those shapes fails the typecheck by that name; a new exception must pass that
  * assertion too.
  */
-const SCHEMA_DERIVATIONS = 77;
+const SCHEMA_DERIVATIONS = 85;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a

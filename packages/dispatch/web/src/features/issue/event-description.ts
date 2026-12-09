@@ -263,6 +263,12 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
       return "Issue closed";
+    case "issue.force_start_requested":
+      return "Force start requested";
+    case "issue.force_start_decided":
+      return event.payload.state === "started"
+        ? "Force start started the run"
+        : `Force start refused: ${event.payload.message}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "Issue claimed"

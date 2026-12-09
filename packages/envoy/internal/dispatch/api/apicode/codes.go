@@ -709,7 +709,10 @@ var (
 	// SourceMapsBusy is a source map read (GET /api/v2/source-maps/{file}) that took none of the
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
-	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	SourceMapsBusy             = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	ForceStartRequestNotFound  = v2Only("FORCE_START_REQUEST_NOT_FOUND", http.StatusNotFound)
+	ForceStartDecisionInput    = v2Only("FORCE_START_DECISION_INPUT", http.StatusBadRequest)
+	ForceStartDecisionConflict = v2Only("FORCE_START_DECISION_CONFLICT", http.StatusConflict)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes

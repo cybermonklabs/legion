@@ -83,6 +83,9 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.ChildAdoption{Tree: "LEGION-800", Children: []intake.AdoptedChild{
 			{Issue: "LEGION-902", Parent: "LEGION-800", Status: "todo", Seq: 7}}}, rows: []string{"LEGION-902"}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
+		// A Force start request reads authorization, not the issue's current row or claim.
+		{fact: intake.ForceStart{Issue: "LEGION-904", Request: &dispatch.ForceStartRequest{
+			Issue: "LEGION-904", Labels: []string{"legion"}, LastSeq: 8}, Prepared: true}},
 	}
 	for _, fact := range []intake.Fact{
 		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
@@ -91,7 +94,6 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.ProjectUpdated{Project: testProject, Seq: 4},
 		intake.ForeignIssue{Key: "OTHER-1", Seq: 4, Status: "todo", Blockers: []string{"LEGION-900"}},
 		intake.RankDecisionRead{}, intake.RankExpired{},
-		intake.P0BoundChanged{},
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},

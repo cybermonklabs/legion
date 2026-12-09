@@ -5,7 +5,6 @@ import {
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type InboxThreadKind,
-  type paths,
 } from "@legion/contracts";
 import type { Cookie } from "@playwright/test";
 import {
@@ -13,6 +12,7 @@ import {
   type Op,
   type PathParams,
   type PathsOf,
+  type paths,
   type Query,
   type QueryParams,
   type RequestBody,

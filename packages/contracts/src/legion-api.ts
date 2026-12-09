@@ -68,8 +68,8 @@ export const LegionInstant = timestamp.regex(
 
 /** `api.Phase` — the state an admitted issue sits in, in the transition table's own order. Not
  * the role working it: `workers` is keyed by role, each of `LEGION_ROLES` or a role of the
- * deployment. `awaiting_person` is a root that keeps its admission slot while its architect waits
- * on a person's answer (`waitingOn` on the issue record). `awaiting_children` is a parent that an
+ * deployment. `awaiting_person` is a root that releases capacity but keeps its run permission while
+ * its architect waits on a person's answer (`waitingOn` on the issue record). `awaiting_children` is a parent that an
  * open Dispatch child of it holds: no phase of a parent starts while such a child stands under it,
  * so the daemon moved it here in place of a phase start, or stopped its phase under way. It keeps
  * no slot, shows `in_progress`, and comes back to the start it held when no open child is left, a
@@ -740,11 +740,10 @@ export const LEGION_WAIT_ANSWERS = [
   "version",
 ] as const;
 
-/** The fields every `waitingOn` shape shares: `since`, Dispatch's time of the hand-back the wait
- * began at (absent when unknown), and `answeredAt` with `answeredBy` once the wait was answered
- * (`answeredBy` names how, not always by a person), when the answered root stands in admission's
- * waiting line, within its band of Dispatch's delivery rank, among the issues whose work came
- * back, oldest first, until the pass that resumes it. */
+/** The fields every `waitingOn` shape shares: `since` records Dispatch's time of the hand-back
+ * that began the wait, and is absent when unknown. `answeredAt` and `answeredBy` record its
+ * answer together. `answeredBy` names how it ended, not necessarily an act by a person.
+ * A permitted root resumes in the wait-ending pass without a new admission decision. */
 const legionWaitTimes = {
   since: timestamp.optional(),
   answeredAt: timestamp.optional(),
@@ -1403,10 +1402,10 @@ const legionStateCount = z.object({
 });
 
 /** `api.SlotsReading` (`record.SlotsReading`) — what the slots in use are spent on:
- * `inUse` of `cap`; `p0`, how many of those holders are P0, the count `admission.p0Holders` gives,
- * which start outside the cap, so `inUse` can be more than `cap`; the holders counted by what each
- * is doing (`working`, `stopped`, `person`, `issue`, `idle`), which add up to `inUse`, P0 holders
- * included; the two readings of started work that waits without a slot,
+ * `inUse` of `cap`; `p0`, how many of those holders are P0, already counted in `inUse`;
+ * continuations can restore their rows above `cap`, but no priority level bypasses it;
+ * holders counted by what each is doing (`working`, `stopped`, `person`, `issue`, `idle`), which add up to `inUse`;
+ * the two readings of started work that waits without a slot,
  * `waitOnlyForSlot` (the line's returned members holding no slot and in no row of `blocked`) and
  * `startedWithoutSlot` (every returned member holding no slot, and each started parent in
  * `awaiting_children` that holds no slot); `belowFirstWaiting`, how many holders rank below the
@@ -1438,102 +1437,52 @@ const legionSlotsReading = z.object({
   line: nonEmptyString.optional(),
 });
 
-/** `api.PauseActorView` — who paused the project or ended its pause (contract 178), and who set the
- * P0 bound while the daemon runs (the P0 start's contract entry): the controller, with the session it acted from,
- * or the operator, who acts from none. The daemon's store holds these two shapes and no other
- * (`project_pauses_by_session` and `project_pauses_ended_by_session` in its migration
- * `20261115194357_project_pause`, `project_p0_bound_changes_by_session` in
- * `20261125181828_p0_bound`), so a controller's entry always names its session, and the reader
- * requires it: the controller's `read_state` summary names the session of each controller it prints
- * (LEGION_ANSWER_READS). */
+/** `api.PauseActorView` — who paused the project or ended its pause (contract 178):
+ * the controller, with its session, or the operator, who acts from none.
+ * The store's project_pauses_by_session and project_pauses_ended_by_session constraints
+ * require the controller's session, which the read_state summary reads. */
 const legionPauseActor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("controller"), session: nonEmptyString }),
   z.object({ kind: z.literal("operator") }),
 ]);
 
-/** A P0 bound: how many P0 issues may hold an admission slot at once, a whole number from 1 to
- * 2147483647, the most the daemon's store holds: the daemon refuses a set of any other number
- * (`INVALID_P0_BOUND`) and a legion.yaml whose `admission_p0_bound` is any other. The plugin's tool
- * checks a bound with it before it sends one, so a change of the range reaches both. */
-export const LegionP0BoundNumber = z.number().int().positive().max(2147483647);
+const legacyP0BoundNumber = z.number().int().positive().max(2147483647);
 
-/** `api.P0BoundView` — the P0 bound (the P0 start's contract entry, dispatch://INFRA-5636): how many P0 issues may
- * hold an admission slot at once, outside the cap. `bound` is the bound in force, null for none;
- * `configured` is legion.yaml's `admission_p0_bound`, null where the file gives none; and `live` is
- * the value the controller or the operator set while the daemon runs and that stands — its `bound`,
- * null for a set of none, who set it, when and why — absent where none was set or the newest change
- * cleared it. The state's `admission.p0Bound` and the answer to the controller's set and clear of
- * the bound are this view. The controller's `read_state` summary prints the bound in force and the
- * live value (LEGION_ANSWER_READS), so those are required; `configured` is read by no plugin code. */
+/** Read-only compatibility shape for P0-bound history from an older daemon and for the immutable
+ * P0-bound answer records. New daemons serve no active bound. Unread data fields are optional;
+ * actor kind remains a discriminator, and mixed-build reads preserve historical values received. */
 const legionP0Bound = z.object({
-  bound: LegionP0BoundNumber.nullable(),
-  configured: LegionP0BoundNumber.nullable().optional(),
+  bound: legacyP0BoundNumber.nullable().optional(),
+  configured: legacyP0BoundNumber.nullable().optional(),
   live: z
     .object({
-      bound: LegionP0BoundNumber.nullable(),
-      setBy: legionPauseActor,
-      setAt: timestamp,
-      reason: nonEmptyString,
+      bound: legacyP0BoundNumber.nullable().optional(),
+      setBy: z
+        .discriminatedUnion("kind", [
+          z.object({ kind: z.literal("controller"), session: nonEmptyString.optional() }),
+          z.object({ kind: z.literal("operator") }),
+        ])
+        .optional(),
+      setAt: timestamp.optional(),
+      reason: nonEmptyString.optional(),
     })
     .optional(),
 });
 
-/** `api.Admission` — the issue cap and the issues under it, in Dispatch rank order. Concurrency
- * is capped on issues, never on workers: there is no worker queue on this wire. Since contract 51
- * the cap counts the issues the daemon has started rather than the trees (dispatch://INFRA-980):
- * `active` is every issue holding a slot and `waiting` the admission line, children as much as
- * roots, so one tree with three started children holds three slots. An issue holds one of the
- * cap's slots while it stands in a phase that keeps one, from the moment the daemon starts it
- * until it is done or Dispatch takes it out of the workflow: `accepting`, `retro` and `merging`
- * hold none (in the default steps, the phases after the review), and a step after `accepting`
- * whose phase keeps a slot waits for one again. So `active` carries an issue at work, one `held`
- * and one waiting on a person, while an issue in `accepting`, `retro` or `merging` — a merger at
- * work in `merging`, one in `merging`
- * whose start a closed design gate holds, a merged root standing in `merging` while the rest
- * of its tree runs — and one whose phase has left the workflow, `done` or a status Dispatch
- * took it out of the workflow with, are in neither list. A started issue that waits on another
- * issue in a phase that keeps a slot is missing from `active` too, other than the three roots that keep
- * their slot through such a wait: it holds no slot while it waits and stands in `waiting` and in
- * `blocked`, which is how a reader tells it from an issue a person parked, which stands in none
- * of the three (the rule: "Admission and the `legion` label" in
- * docs/site/src/content/docs/legion/concepts.md). An issue holding a slot is in
- * `waiting` as well while its work comes back to it, an answered root until the pass that
- * resumes it. `trees` is the root of every live tree, sorted, which a reader needs because a
- * running tree may hold no slot at all — the controller reads it where it read `active` as the
- * running
- * trees. A daemon at this contract writes it on every state, empty rather than null, and it is
- * optional here only because that daemon leaves it off one body: a reader before 51 refuses the
- * key outright, so the route strips `trees` and the issues' `tree` for a caller in a pod whose
- * claims record a contract below 51 (`api.stateFor`, `withoutTrees`). A reader that finds it
- * absent has been served that stripped body and learns nothing about which trees run; it is
- * never a daemon older than this plugin, whom the boot gate and `legion probe-image` refuse.
- * `blocked` is every issue Legion waits on a Dispatch issue nobody has finished for, by issue
- * key: a root or a child Legion is waiting to start, and a started issue that gave its slot back
- * for the wait; a blocked issue the line carries is in `waiting` too.
- * The controller names them in the day's report and takes nothing for them.
- * `held` is every issue the daemon's record holds in the workflow that stands in neither
- * `active` nor `waiting`, sorted by key: the work the daemon runs nothing of and queues nowhere,
- * each row saying in one word why and naming the issues that hold it. A row names no issue of
- * `active` or `waiting`, so the three lists are one partition of the workflow and a reader of
- * all three can say of every issue what it is doing; `heldBy` is absent where no issue holds the
- * one that waits, and a key it names may be one the state's `issues` does not hold, as
- * `blockedBy` may. A daemon at this contract writes `held` on every state, empty rather than
- * null, and it is optional here for the one reason `trees` is and no other: a reader before the
- * contract that added it refuses the key outright, so the route strips it for a caller in a pod
- * whose claims record a contract below that one (`api.stateFor`, `withoutHeld`). A reader that
- * finds it absent has been served that stripped body and learns nothing about what is held.
- * `p0Holders` is how many of the issues holding a slot admission treats as P0 (Dispatch's
- * resolved P0, or own P0 with an older Dispatch release), which start and hold their slot outside
- * the cap, so the cap counts the other holders of `active` alone;
- * `p0Bound` is the P0 bound in force (`legionP0Bound`). A daemon at the P0 start's contract entry writes both on
- * every state, and both are optional here because the route strips them for a caller below the entry
- * (`api.stateFor`, `withoutP0Start`).
- * The delivery-rank entry (20261204042728) adds `rank`, the last decision from Dispatch.
- * `order` is an array even before the first read, when `setting` is absent and `readAt` is
- * null. `unread` says why the daemon cannot use a decision and since when, or is null.
- * Older daemons and bodies served below the entry omit `rank` (`withoutDeliveryRank`), and every
- * field of it is optional here because no plugin reads it, so a daemon that stops serving one is
- * still read. */
+/** `api.Admission` — capacity, live trees and the shared delivery line.
+ * `active` names each slot holder once, root or child, in every runnable phase through merging.
+ * A person, prerequisite or open-child wait reserves no row. Its generation-scoped run permit
+ * survives, and a runnable continuation takes its row back immediately, even above `cap`.
+ * Only new runs wait for the ceiling, signals and a current Dispatch delivery-rank decision.
+ * `waiting` is the daemon's line, `blocked` its unresolved issue waits, and `held` the workflow
+ * issues in neither active nor waiting, each with its reason and any `heldBy` issue keys.
+ * `trees` names the live roots independently of whether they currently hold rows.
+ * The lists are optional for mixed-build readers whose contract did not carry them.
+ * `p0Holders` and `p0Bound` are read-only legacy fields: current daemon bodies omit both.
+ * A caller below the retiring entry receives zero outside-cap holders, null bound and configured,
+ * and only a real stored historical live value. Neither field changes current capacity.
+ * `rank` is Dispatch's last delivery decision. An unread decision stops new runs, not continuations.
+ * Older state bodies omit rank, and no current plugin requires any field of it. */
 const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
   p0Holders: z.number().int().nonnegative().optional(),
@@ -2066,8 +2015,8 @@ const legionStateSeq = z.number().int().positive();
 
 /** One state event, one row of the project's state lane with the sequence its commit took: a
  * `change` names an issue and each field of it that one write moved; an `admission` is the
- * judged admission block (`legionAdmission`, including `p0Holders` and without `p0Bound`, which
- * the state route reads separately) after a pass that changed it; a `boot` is the
+ * judged admission block (`legionAdmission`) after a pass that changed it; current events omit
+ * the retired P0 split, while the optional parser preserves legacy events. A `boot` is the
  * first event of a daemon's run, the settings the state route serves (`legionSettings`) and
  * `schemaVersion`, the highest migration version the daemon's store records once that boot's
  * migrations ran. A reader compares it with the version its starting point holds (the state
@@ -2884,12 +2833,6 @@ export const LegionProjectResumeResponse = z.object({
   released: z.number().int().nonnegative().optional(),
 });
 
-/** `api.P0BoundView`, the answer to the controller's set or clear of the P0 bound (the P0 start's contract entry),
- * `POST /legion/v1/project/p0-bound` and its `/clear`, and to the operator's two routes alike: the
- * bound in force, legion.yaml's and the live value that stands (`legionP0Bound`). The controller's
- * `set_p0_bound` and `clear_p0_bound` hand the answer to the agent whole (`pi-legion/src/tools.ts`). */
-export const LegionP0BoundResponse = legionP0Bound;
-
 /** `api.PauseFailure`, the refusal of a pause, of a resume, and of a request that would start a
  * turn while the project is paused: the code and the sentence every workflow refusal carries,
  * and what this one names beside them. `PAUSE_UNAVAILABLE` names the `setting` that turns the
@@ -3137,28 +3080,6 @@ export const LegionProjectResumeRequest = z.strictObject({
   grantId: nonEmptyString,
 });
 
-/** `api.ProjectP0BoundRequest`, the controller's set of the P0 bound (the P0 start's contract entry): its grant,
- * and exactly one of `bound`, a whole number from 1 to 2147483647, and `unbounded: true`, no bound
- * whatever legion.yaml says, and `reason`, why. It names no project: the daemon changes its own.
- * The daemon refuses a grant that is not a controller's (`CONTROLLER_REQUIRED`), a set that names
- * neither, both or a bound below 1 or above 2147483647 (`INVALID_P0_BOUND`), a blank reason
- * (`P0_BOUND_REASON_REQUIRED`) and a daemon with no workflow (`P0_BOUND_UNAVAILABLE`). */
-export const LegionProjectP0BoundRequest = z.union([
-  z.strictObject({
-    grantId: nonEmptyString,
-    bound: LegionP0BoundNumber,
-    reason: nonEmptyString,
-  }),
-  z.strictObject({ grantId: nonEmptyString, unbounded: z.literal(true), reason: nonEmptyString }),
-]);
-
-/** `api.ProjectP0BoundClearRequest`, the controller's clear of the P0 bound (the P0 start's contract entry), which
- * returns the daemon to legion.yaml's `admission_p0_bound`: its grant and why. */
-export const LegionProjectP0BoundClearRequest = z.strictObject({
-  grantId: nonEmptyString,
-  reason: nonEmptyString,
-});
-
 /** The two forms of `api.IntakeSelection`, the give-ups a replay or a discard takes: `giveUp`, one
  * record by its id, or `consumer` with `throughSeq`, every open record of that consumer at or below
  * that stream sequence. The state's `intakeGiveUps` gives both: each listed record's id, and each
@@ -3198,17 +3119,6 @@ export type LegionIntakeDiscardRequestBody = z.output<typeof LegionIntakeDiscard
  * the operator's bearer): why the project is paused. The operator's resume sends no body, so it
  * has no schema here. The CLI sends both; the plugin never does. */
 export const LegionOperatorProjectPauseRequest = z.strictObject({
-  reason: nonEmptyString,
-});
-
-/** `api.OperatorP0BoundRequest` and `api.OperatorP0BoundClearRequest`, the operator's set and
- * clear of the P0 bound (`legion project set-p0-bound` and `clear-p0-bound`, under the operator's
- * bearer, the P0 start's contract entry). The CLI sends both; the plugin never does. */
-export const LegionOperatorProjectP0BoundRequest = z.union([
-  z.strictObject({ bound: LegionP0BoundNumber, reason: nonEmptyString }),
-  z.strictObject({ unbounded: z.literal(true), reason: nonEmptyString }),
-]);
-export const LegionOperatorProjectP0BoundClearRequest = z.strictObject({
   reason: nonEmptyString,
 });
 
@@ -3482,6 +3392,21 @@ const ISSUE_RECORD_READS = [
   "slot.admittedAt",
 ] as const;
 
+/** The daemon accepts only an existing Dispatch authorization. Local grants and
+ * caller-asserted force, actor and scope fields cannot authorize a start. */
+export const LegionForceStartRequest = z.strictObject({ request_id: z.string().uuid() });
+
+/** The immutable daemon decision. A transport failure is a Failure, never pending
+ * or a terminal decision. Dispatch owns the pending request recovery surface. */
+export const LegionForceStartResponse = z.object({
+  request_id: z.string().uuid(),
+  issue: issueKey,
+  state: z.enum(["started", "refused"]),
+  generation: z.number().int().nonnegative().optional(),
+  code: nonEmptyString.optional(),
+  message: nonEmptyString.optional(),
+});
+
 /**
  * The declared read set: every field of an answer schema that a read in plugin code names, by the
  * answer schema's exported name and the path of the field within it. A read names a field below
@@ -3547,20 +3472,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "admission.held[].issue",
     "admission.held[].reason",
     "admission.held[].heldBy",
-    // The summary's `P0` line names the P0 holders, the bound in force and the live value with who
-    // set it, when and why (the P0 start's contract entry). The summary reads `admission.p0Holders` and
-    // `admission.p0Bound` through the `admission` it destructures, which the census cannot follow,
-    // as it cannot the block's older fields, so neither is named; the bound's own fields are, read
-    // through the `p0Bound` the summary binds.
-    "admission.p0Bound.bound",
-    "admission.p0Bound.live",
-    "admission.p0Bound.live.bound",
-    "admission.p0Bound.live.setBy",
-    "admission.p0Bound.live.setBy|0.kind",
-    "admission.p0Bound.live.setBy|1.kind",
-    "admission.p0Bound.live.setBy|0.session",
-    "admission.p0Bound.live.setAt",
-    "admission.p0Bound.live.reason",
     "capabilities",
     "capabilities[].name",
     "capabilities[].status",
@@ -3658,6 +3569,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "watchedWorkflows[].events",
   ],
   LegionGrantResponse: ["grantId"],
+  // `daemon-client.ts`'s forceStart holds the answer to the request it sent, by its `request_id`
+  // and its `issue`, and its caller decides by `state`.
+  LegionForceStartResponse: ["request_id", "issue", "state"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is
   // shown. A body in this shape is the daemon's answer, which the restart retry never waits out.
@@ -3697,20 +3611,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "pause.endedBy|0.kind",
     "pause.endedBy|1.kind",
     "pause.endedBy|0.session",
-  ],
-  // No plugin code reads the P0 bound's answer: the controller hands it to its agent whole. Its
-  // live value's fields are named all the same, because the census matches a read by the field's
-  // name under its parent, and reads the summary's `live.bound`, `live.setBy.kind` and the rest of
-  // the state's bound as reads of this answer's too.
-  LegionP0BoundResponse: [
-    "bound",
-    "live.bound",
-    "live.setBy",
-    "live.setBy|0.kind",
-    "live.setBy|1.kind",
-    "live.setBy|0.session",
-    "live.setAt",
-    "live.reason",
   ],
   LegionProjectResumeResponse: [
     "pause.by|0.kind",

@@ -852,6 +852,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/documents/{id}", "/documents/" + owned.document},
 		{"/priorities/{id}", "/priorities/" + owned.priority},
 		{"/near-copy-checks/{id}", "/near-copy-checks/" + owned.nearCopyCheck},
+		{"/force-start-requests/{request_id}", "/force-start-requests/" + owned.forceStartRequest},
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
 		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
@@ -946,6 +947,8 @@ type crossProject struct {
 	specSource string
 	// nearCopyCheck is the id of the near-copy gate's record of one of the project's creates.
 	nearCopyCheck string
+	// forceStartRequest is the id of one Force start request recorded on the project's issue.
+	forceStartRequest string
 	// deployRepo is the repository, owner/repo, of the one deploy seedTwoProjects records: the
 	// repository the read of deploys is sent, so that read answers a row.
 	deployRepo string
@@ -1102,6 +1105,13 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	// project names one, and a good read of it recorded the project's issue in a phase, written as
 	// the sampler writes them, and the board answers that issue's card.
 	nameLegionDaemon(t, handler, "TEST", "http://legion.invalid:13370")
+	owned.forceStartRequest = uuid.NewString()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into force_start_requests (request_id, project_key, issue_key, event_seq, labels, actor, credential_kind, scopes, created_at, deadline)
+		values ($1, 'TEST', $2, 1, array['legion']::text[], '{"kind":"user","id":"alice","proven":true}'::jsonb, 'cookie', array['force-start']::text[], now(), now() + interval '1 minute')`,
+		owned.forceStartRequest, issue.Key); err != nil {
+		t.Fatalf("seed a Force start request: %v", err)
+	}
 	sampled := time.Now().UTC()
 	seedLegionObservation(t, database, "TEST", issue.Key, legion.FieldPhase, `"implementing"`, sampled)
 	seedLegionRead(t, database, "TEST", sampled, "")
@@ -1160,7 +1170,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 	// object of a project, and one whose path still holds one once every place below is filled
 	// addresses an object of a kind this function sends none of.
 	addressesObject := func(path string) bool {
-		return slices.ContainsFunc([]string{"{slug}", "{id}", "{owner}/{repo}"}, func(place string) bool {
+		return slices.ContainsFunc([]string{"{slug}", "{id}", "{request_id}", "{owner}/{repo}"}, func(place string) bool {
 			return strings.Contains(path, place)
 		})
 	}
@@ -1185,6 +1195,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/issues/{key}/steps/{id}/rating", "{id}", owned.retro},
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
+		{"/issues/{key}/force-start-requests/{request_id}", "{request_id}", owned.forceStartRequest},
 		// The source's removal and its sync, whose path holds the removal's.
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},

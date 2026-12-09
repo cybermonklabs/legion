@@ -44,20 +44,6 @@ const phaseEntryMigration = 20261111225552
 // beside the phase entry and the upgrade under test applies them.
 const olderReleasesNewestMigration = 20261112180548
 
-// appliedWithTheFixture are the migrations above olderReleasesNewestMigration that preEntryStore
-// applies with the fixture's own rather than withholding them for the upgrade under test: the tree
-// is recorded through this release's PutIssue, so each migration that adds a column PutIssue
-// writes must stand before the tree is seeded. Each adds a column of issues, which no statement of
-// the phase entry reads or writes, so it changes nothing the upgrade under test reads.
-// 20261112215432_delivery_resume adds the four answered-document columns
-// (awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact and
-// awaiting_answered_step), and none of the other columns it adds, which its header names, is one
-// the phase entry reads or writes; 20261124060500_issue_priority adds issues.priority, and
-// 20261125181828_p0_bound adds issues.resolved_known, issues.resolved_priority and
-// issues.priority_from (it also makes the table project_p0_bound_changes, which the phase entry
-// does not read).
-var appliedWithTheFixture = []int{20261112215432, 20261124060500, 20261125181828}
-
 // upgradeProject is the Dispatch project of the tree the upgrade is read on, and upgradeRoot its
 // root. Each shape is a member of that one tree, standing in testing, so the role every shape is
 // read on is the tester (phase.RoleFor).
@@ -122,12 +108,11 @@ func preEntryStore(t *testing.T) *store.Store {
 	return st
 }
 
-// withheldByFixture says whether preEntryStore withholds the migration of version beside the
-// phase entry: every one above the older release's newest but those appliedWithTheFixture names,
-// which the fixture applies. The fixture and the count of what the upgrade applies read this one
-// rule, so the two cannot disagree on which migrations the upgrade under test runs.
+// withheldByFixture says whether preEntryStore withholds the migration beside the phase entry:
+// every version above the older release's newest. The fixture and the count of what the upgrade
+// applies read this one rule.
 func withheldByFixture(version int) bool {
-	return version > olderReleasesNewestMigration && !slices.Contains(appliedWithTheFixture, version)
+	return version > olderReleasesNewestMigration
 }
 
 // migrationsAbove is how many embedded migrations preEntryStore withheld beside the phase entry
@@ -373,7 +358,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			if err := putPreEntryIssue(ctx, tx, issues[shape.key]); err != nil {
 				return err
 			}
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: shape.key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+			if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)`,
+				shape.key, index, time.Now().UTC()); err != nil {
 				return err
 			}
 		}

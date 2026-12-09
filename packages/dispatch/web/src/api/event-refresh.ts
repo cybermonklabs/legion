@@ -1203,6 +1203,8 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
+  "issue.force_start_decided": "none",
+  "issue.force_start_requested": "none",
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
@@ -1680,6 +1682,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
       );
     }
+    return targets;
+  }
+  if (event.type === "issue.force_start_requested" || event.type === "issue.force_start_decided") {
+    // Transport records move the issue's sequence and log, not its admission state.
     return targets;
   }
   if (event.type === "issue.pull_request_closed") {

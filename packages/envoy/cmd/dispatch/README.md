@@ -39,6 +39,22 @@ Each item below names a variable, then its purpose.
   Each field keeps its first 256 bytes, and the server remembers up to 10,000 callers; one past that is logged on each request.
   Callers that share an address and User-Agent share a line, so the log says whether a value on its way out is still in use, not who uses it.
 
+- `DISPATCH_FORCE_START_OWNER`
+
+  The deployment owner's lowercase email, as Dispatch identifies that person.
+  Before serving, each boot seeds that person's explicit `force-start` grant if absent.
+  The grant records `deployment-configuration` as its giver, and the person need not have signed in yet.
+  Unset, no grant is seeded.
+  Each boot logs one seed outcome: `written`, `already_present`, or `unset`.
+  The insertion's affected-row count distinguishes a new grant from one already present.
+  Changing or unsetting this value does not revoke a stored grant.
+  A cookie request reads the person's current stored grant only when it requires or delegates `force-start`, or reports current authority: `GET /auth/whoami`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+  The API keeps that grant or read error for the request alone.
+  The next request reads it afresh, so revocation takes effect without waiting for the cookie to expire.
+  The dashboard control uses the existing `/auth/whoami` answer's `force_start` flag, without another request.
+  Ordinary identity-only reads and writes send no grant lookup.
+  Other browser users, ordinary broker tokens and new personal tokens gain no `force-start` by default.
+
 - `DISPATCH_SIGNING_KEY`
 
   One key, or several separated by whitespace, the first the current key:
@@ -366,8 +382,10 @@ the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
-A Dispatch sign-in holds the scopes its person approved: `person` and `p0`, each where its person ticked it, possibly neither.
-Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`.
+A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `force-start`, possibly none.
+Both `p0` and `force-start` start unticked on its consent page.
+Force start is offered only to a current holder, and Dispatch checks the person's current grant again when verifying the token.
+Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0` or `force-start`.
 A Legion daemon's own token holds `legion-status` alone (below).
 Every other broker token holds no OAuth scope except the limited tokens described below.
 
@@ -432,16 +450,32 @@ This refusal precedes the refusals that read the stored issue, such as `409 ISSU
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}`, below).
 A person's browser sign-in holds `person`, `approve` and `p0`.
 A personal token holds `p0` only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
-A mint that names no scopes gives every scope its maker holds except `p0`, for a browser and for a token alike.
+A mint that names no scopes gives every ordinary scope its maker holds except `p0` and `force-start`, for a browser and for a token alike.
 While the release that brings `p0` rolls, a server of the release before gives a mint that names no scopes its caller's whole set, so such a mint by a token that holds `p0` gives the new token `p0` too: no credential gets a scope its maker does not hold, and this ends when the last server of the release before stops.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
 No other broker-issued token, and no shared token or service-account token, holds `p0`.
+
+The OAuth scope `force-start` is the independent capacity-override permission for one eligible run.
+It requires neither `person` nor `p0`, and a token may hold it alone.
+Dispatch records the authorized request, and the project's daemon decides whether the run may start.
+It has no generic browser, broker or personal-token default.
+The configured owner seed above gives one person an explicit grant.
+Person and token grants live in `explicit_scope_grants`, outside the ordinary scope arrays.
+An older build's rewrite of those arrays neither drops nor grants `force-start`.
+Current credential scopes include the grant, but historical `act.scopes` never records `force-start`.
+Minting, widening a token's scopes and Dispatch sign-in consent require the current resolved credential to hold the scope.
+Browser kind alone grants no authority.
+Settings and consent offer its checkbox only while a successful `GET /api/v1/whoami` read names it for the caller.
+A failed refresh removes the offer even when the query cache retains an earlier successful answer.
+The mint and consent send filters omit a previously ticked Force start choice after that failure.
+The new-token and consent boxes start unticked, and clearing Act as you leaves Force start unchanged.
+On the new-token form, Read only clears Force start, and Force start clears Read only.
 
 A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker also narrows any trade that asks for `read`, but a result entry's, which it refuses `invalid_scope` (a results token below is never narrowed): that token keeps the session, the person or the service, and the projects the same trade would have named, under the narrowed project scope `read-named`, `read-person` or `read-none`, and it may carry a cut (`as_of`), the past time it reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
-A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
+A `read-person` token that names its person holds the `person` scope alone, never `approve`, `p0` or `force-start`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`/api/v1/me/agent-tokens`, below).
 Dispatch serves a read-only token on the reads of its read class and on no other route.
 Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, and a search's own record (Search, below), or a GET that writes.
@@ -2903,6 +2937,12 @@ It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT`).
+Beside the first-rollout build, and beside the previous release, the test holds an explicit `force-start` grant through the earlier build's rewrite of the personal tokens that hold it (`TestAnExplicitForceStartGrantSurvivesTheEarlierBuildsTokenRewrite` in `twobuild_force_start_test.go`).
+This tree boots with `DISPATCH_FORCE_START_OWNER` naming one person and mints that person's tokens, two of them holding `force-start`, and the earlier build reads each token and writes its scopes back whole, as it read them.
+A build that does not read the grant writes back the ordinary scopes alone.
+A build that reads it, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), writes `force-start` back with them, since a rewrite that leaves it out revokes the grant.
+This tree then still resolves both tokens and that person as holding `force-start`, and no other token, no other person and not the shared agent token as holding it.
+`explicit_scope_grants` keeps each grant's holder, giver and time, and `GET /api/v2/force-start-grants` lists exactly those rows.
 The same CI job then runs the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
 
@@ -7263,6 +7303,7 @@ The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route 
 A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`, bare or double-quoted, and belongs to the caller who sent it:
 a person's canonical login (from the dashboard or through a personal token), a CI job's run for its results token (`ci-run:<repository>#<check run>`, since the person its result entry names sent nothing), a service token's subject, or the shared agent token.
 Dispatch keeps each key's answer for 24 hours (`request_keys`, migration `0137`; the maintenance sweep deletes older rows, Background loops above).
+A key is its caller's and not its session's, so the Force start decision `PUT`, which one session alone may make, refuses every other caller before the layer looks its key up, claims it or replays what it holds (`gateForceStartPublisher`, Routes below).
 
 A keyed write finishes on the server whatever its client does.
 Its handler runs with the client's cancellation taken off, bounded at ten minutes (past which its work rolls back and the key is released, as for a 5xx) and counted in the server's background wait, so a shutdown lets it finish within its 30 s stop grace;
@@ -7958,6 +7999,72 @@ Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
 
+**Force start server transport.**
+`POST /api/v2/issues/{key}/force-start-requests` creates a request in the collection.
+It requires only the `force-start` operation scope, with ordinary authentication, project access and read-only protections.
+It accepts an optional body actor for attribution, never for authority.
+An unconfigured project is `404 LEGION_NOT_CONFIGURED` before any request or event is created.
+A configured daemon that cannot be reached produces no fabricated refusal.
+
+The request and `issue.force_start_requested` commit together.
+The authorization record contains `request_id`, `project`, `issue`, `last_seq`, raw `labels`, `actor`, `credential_kind`, resolved `scopes`, `created_at` and `deadline`.
+`last_seq` is the sequence of that exact request event.
+`credential_kind` is `cookie`, `personal_token` or `broker_token`.
+A cookie records its owner and no act.
+A personal token records its owner, token id and token name.
+A broker token records its owner and credential-proven session.
+A session named only by a query or body remains unproven in `actor.act`, and enters no proven-session field.
+No credential secret or hash enters the record.
+
+The request window is 60 seconds, from `FORCE_START_REQUEST_WINDOW_MS` in `packages/contracts`, generated into Go as `contracts.ForceStartRequestWindow`.
+The POST waits for the stored daemon decision through the cross-process database event relay, subscribing before its final read.
+A wake supplies no decision of its own.
+The create returns HTTP 201 with `{request_id, issue, state, generation?}`.
+The state is `started`, `refused` or `pending`.
+Refused also carries `code` and `message` naming the prerequisite.
+No observed decision within the window returns the created request in `pending`, with its id and no outcome or invented prerequisite refusal.
+A disconnected caller receives no terminal outcome.
+
+`GET /api/v2/issues/{key}/force-start-requests/{request_id}` requires the issue's ordinary read access, not Force start permission.
+It returns `{request, result}`, with `result: null` while pending, even after the deadline.
+A terminal result contains `request_id`, `issue`, `state` and any known `generation`, with `code` and `message` for refused.
+This read creates no operation and writes nothing.
+The POST's `Idempotency-Key` binds that same request id through `request_keys` in the authorization transaction.
+A repeated keyed action recovers its current state even when the first answer was pending or lost after commit.
+A stored 201 pending answer never freezes the later state.
+
+`PUT /api/v2/issues/{key}/force-start-requests/{request_id}/state` publishes the daemon's durable decision.
+Its body is a union keyed by `state`: `started` or `refused`, with optional `generation`.
+Refused requires the prerequisite `code` and `message`.
+Pending is not a daemon decision and is `400 STATE_INVALID` on this transition.
+Only the broker-proven `legion-daemon:<PROJECT>` session for the issue's own project, holding `legion-status`, can write it.
+Compatibility settings and phase-worker or operator grants do not widen that rule.
+A keyed `PUT` from any other caller is `403 ROLE_HOLDER_FORBIDDEN` before its `Idempotency-Key` is looked up, claimed or replayed (`gateForceStartPublisher`), so it keeps nothing under that key.
+The daemon publishes under `legion-force-start:<request id>`, and a key belongs to its caller's owner, not its session (Keyed writes, above), so without that check another session of the daemon's owner that sent the `PUT` first would have its refusal kept under the daemon's key for 24 hours, and the daemon's own publication would be answered that refusal or `422 KEY_REUSED`.
+An unkeyed `PUT` is held to the same check by its handler (`forceStartPublisher`), and the daemon's own repeat under its key is answered by the keyed layer's replay.
+The first decision and `issue.force_start_decided` commit together.
+The same decision returns unchanged, and a conflicting replacement is `409 FORCE_START_DECISION_CONFLICT`.
+An already committed daemon decision is accepted after the request deadline.
+Dispatch never rejudges eligibility or generation, so a stored started decision remains started across restarts and later generations.
+Both transport events are quiet, with no routed-agent wake, and remain available to durable daemon intake and the event feed.
+
+`GET /api/v2/force-start-grants` is an audit read of every actual `explicit_scope_grants` row.
+Any authenticated credential may read it, including read-only, results-only, approve-only and credentials without Force start.
+A read-only token that carries a cut is answered `403 AS_OF_TOKEN_NOT_SERVED` before the handler runs, as on every read that holds no past answer (Reads at a past time, above).
+It uses the ordinary bounded `{items, total, limit, offset}` collection envelope.
+The existing collection default and maximum limits apply, and pages enumerate every stored grant.
+Each item has exactly `holder`, `granted_by` and `granted_at`.
+The holder is `{person}` or `{token: {owner, id}}`.
+No secret, hash, synthetic default or log-derived grant is returned.
+Other methods, query values and request bodies cannot create or change a grant.
+This exception admits no other read or write to a limited credential.
+
+The request and decision tables are additive.
+An image rollback leaves them and their stored decisions in place, although an older server has no recovery endpoint.
+A pre-feature daemon may ignore the additive request event, but Dispatch never reports that acknowledgement as a start.
+Successful starts require a daemon that implements the durable decision protocol.
+Clients of this protocol must treat pending and refused as non-success, and retain a pending request's id for recovery.
+
 `GET /api/v1/issues/{key}/map` and `GET /api/v2/issues/{key}/map` read one issue tree as `lanes`, `arrows` and `outside`.
 The lanes draw the issue's children and grandchildren, with their status, claim, own and resolved priority, the resolved priority's source issue (`priority_from`), subtree done/total counts and newest change.
 Blocked-by links of the whole subtree give the arrows and the outside issues; loops of lifted arrows share a column and name their `group`.
@@ -8135,14 +8242,27 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/auth/whoami` (GET; cookie or trusted header)
 
-  Return the resolved person, `{kind: "user", login, event_head}` with `login` their lowercase email and `event_head` an event id at or below which every event is final, read when the sign-in check answered.
+  Return the resolved person, `{kind: "user", login, event_head, force_start}`, with `login` their lowercase email.
+  `event_head` is an event id at or below which every event is final, read after the sign-in check.
   The page starts its events subscription from that id.
+  `force_start` is always a boolean on this server.
+  It is true only when the signed-in person's current stored grant includes `force-start`, read anew on each request through `Store.PersonHoldsForceStart`.
+  Revocation therefore changes the next answer without changing the cookie.
+  The page's shared Force start control passively observes AuthGate's existing `whoAmIQuery` (`["whoami"]`), rather than sending another request.
+  It appears only for a successful answer with `force_start === true`.
+  An older server omits the field, and the control stays hidden without a fallback read.
+  A failed refresh hides the control even when the query cache retains a previous grant.
+  The Force start POST still checks the scope of its own credential.
+  This route keeps its cookie or trusted-header authentication and refuses a bearer-only caller with `401 NO_IDENTITY`.
+  Token callers continue to read their own scopes from `/api/v1/whoami`, not from a separate browser sign-in.
   `origins`, only where the server is configured with a served or a former address, names the server's origins: `DISPATCH_SERVER_URL`'s origin, then each served address, then each former address.
-  A server with neither list answers the three keys above alone, as before.
+  A server with neither list omits `origins`.
   The page reads this list when it starts (`web/src/api/origins.ts`): a link at any address in it is a reference, and the page opens it at the page's own origin.
   Where the answer has no `origins`, the page reads links at its own origin alone.
-  The sign-in check comes first, and the head is never read when it refuses: the caller lookup (`identity.WriteError`) answers `401 NO_IDENTITY` for a caller who is not signed in, `503 SIGNIN_UNAVAILABLE` when confirming the caller needs the sign-in issuer and it cannot be reached, and `500 IDENTITY_ERROR` when the caller cannot be looked up.
-  A signed-in caller is `503 EVENT_HEAD_UNAVAILABLE` while no event id is proven final yet, which ends on its own and which the page asks again for, and `503 EVENT_HEAD_READ_FAILED` when the head cannot be read, which the page retries twice and then shows as an error.
+  The sign-in check comes first, and neither the head nor the grant is read when it refuses: the caller lookup (`identity.WriteError`) answers `401 NO_IDENTITY` for a caller who is not signed in, `503 SIGNIN_UNAVAILABLE` when confirming the caller needs the sign-in issuer and it cannot be reached, and `500 IDENTITY_ERROR` when the caller cannot be looked up.
+  A signed-in caller is `503 EVENT_HEAD_UNAVAILABLE` only while no event id is proven final yet, which ends on its own and which the page asks again for.
+  A failed head or grant read is `503 EVENT_HEAD_READ_FAILED`, which the page retries twice and then shows as an error.
+  A failed grant read never returns `200` with a true, false or missing flag.
 
 - `/auth/_dev/signin` (GET; none; `DISPATCH_DEV_SIGNIN=1` only; loopback peer, no forwarding header)
 
@@ -8783,10 +8903,13 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/me/agent-tokens` (GET, POST; cookie, trusted header, or bearer; GET needs the `person` scope, POST `person` and `approve`)
 
   List personal-token metadata, the tokens that write and the read-only ones together, each row with the `scopes` its token holds, or mint a personal agent token `{name, scopes?}`.
-  `scopes` defaults to every scope the caller's own credential holds except `p0`, so a token holds `p0` only where its maker names it, and may hold `p0` alone.
-  A scope this deployment does not know, `approve` without `person`, or `read` beside `approve` or `p0` is `400 TOKEN_SCOPES_INPUT`, and a scope the caller does not hold itself, `p0` among them, is `403 OAUTH_SCOPE_REQUIRED`.
+  `scopes` defaults to the caller's ordinary scopes except `p0` and `force-start`.
+  Each needs an explicit choice, and a token may hold either alone.
+  A scope this deployment does not know, `approve` without `person`, or `read` beside `approve`, `p0` or `force-start` is `400 TOKEN_SCOPES_INPUT`.
+  A scope the caller does not hold itself, `p0` and `force-start` among them, is `403 OAUTH_SCOPE_REQUIRED`.
   A set that holds `read`, alone or beside `person`, makes a read-only token: Dispatch serves it on the reads of its read class alone, and keeps it in a table of its own, `agent_read_tokens`, which a build before it never reads, so such a build answers the token `401`.
   Settings → Agent tokens offers `read` as "Read only", and offers `p0` as "Set P0" once `GET /api/v1/whoami` names `p0`.
+  It offers `force-start` as "Force start" only once the same read names it, unticked on a new token.
 
   - `403 BROWSER_SIGN_IN_REQUIRED`: `POST` from a confirmed box sign-in's token.
 
@@ -8794,6 +8917,8 @@ Each item below names a path with its method and identity, then its purpose.
 
   PATCH sets the token's scopes `{scopes}` — the whole set it is to hold, refused as the mint's are — and answers the token.
   A credential without `p0` that names `p0` in the set is refused `403 OAUTH_SCOPE_REQUIRED` naming `p0`, also for a token that holds `p0` already, since the set sent is the whole set.
+  An edit that preserves an existing `force-start` grant does not widen it.
+  Settings keeps scope words a row does not offer, so a missing caller grant does not silently discard the token's grant.
   DELETE revokes the token, a token that writes or a read-only one.
   No token changes to or from `read`: a set that holds `read`, and any change to a read-only token, is `400 TOKEN_SCOPES_INPUT`, since a person makes a new token for that.
   Another person's token, or none, is `404 NOT_FOUND`.
@@ -8842,10 +8967,11 @@ Each item below names a path with its method and identity, then its purpose.
   A failed call, or an answer with no `origins`, leaves the command reading its own configured address alone.
 
   - `scopes` lists the credential's OAuth scopes, or `[]` if it holds none.
-    A person in a browser gets `["person", "approve", "p0"]`, and a personal token gets the set its row names.
+    A person in a browser gets `["person", "approve", "p0"]` plus their current explicit `force-start` grant, if any.
+    A personal token gets its ordinary scopes plus its explicit token grants.
     A confirmed box sign-in gets `["person", "approve"]` (the scope set `["approve", "person"]` in sorted order).
     An ordinary broker-issued token acting for its person without `approve` gets `["person"]`.
-    A Dispatch sign-in's token gets the scopes its person approved, sorted (`["p0", "person"]`, `["person"]`, `["p0"]` or `[]`).
+    A Dispatch sign-in's token gets its approved scopes, sorted, with `force-start` only while its person still holds the grant.
     A Legion daemon's own broker token gets `["legion-status"]`.
     The shared token, a service-account token and other broker-issued tokens get `[]`.
     For a read-only token, Dispatch appends `read` after the other scopes.
@@ -11397,6 +11523,17 @@ go vet ./...
 Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`: the argument replaces the image's own preload of `pg_textsearch`, so it names both); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where the server does not preload it.
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where either library is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with both preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
+
+The `/auth/whoami` cookie-grant regressions run by name against an isolated test database:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^(TestWhoamiReportsTheCookiesCurrentForceStartGrant|TestWhoamiRefusesBearerWithoutACookie|TestWhoamiRefusesWhenItCannotReadTheForceStartGrant|TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead)$' ./internal/dispatch/routes
+```
+
+The first test checks the same cookie without a grant, with a stored grant, and after revocation.
+The bearer test keeps `/auth/whoami` closed to a credential that `/api/v1/whoami` accepts.
+The database-failure test makes only the grant table unavailable in its own database.
 
 Three suites build only under a tag, and the commands above run none of them.
 A claim about two processes, or two builds, on one database needs evidence from them.

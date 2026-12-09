@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -98,6 +99,13 @@ type AppContext struct {
 	// below which every event is final), and, for a context with no Store, nothing, since it has no
 	// event log to read (whoami then answers 503). A test sets it to answer a head of its own.
 	eventHead func(context.Context) (int64, error)
+	// forceStartGrant reads whether person, a canonical login, holds the force-start grant now,
+	// which GET /auth/whoami answers as force_start: for a context with a Store, the Store's
+	// current grant (store.Store.PersonHoldsForceStart), the read the API makes for a cookie's
+	// force-start scope, so the answer is the one a Force start POST on the same cookie is
+	// checked against; for a context with no Store, an error, since it has no grant to read
+	// (whoami then answers 503). A test sets it to answer a grant of its own.
+	forceStartGrant func(ctx context.Context, person string) (bool, error)
 	// apiV1End is AppContextOptions.APIV1End, the instant /api/v1 ends; zero is no end.
 	apiV1End time.Time
 	// now is the clock the router reads each request against, for the end of /api/v1 (endAPIV1)
@@ -379,10 +387,15 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
 	}
 	// A context with a Store reads its head through the API server New registers (api.Background's
-	// EventHead), which holds the event horizon it is read from.
+	// EventHead), which holds the event horizon it is read from, and the person's force-start grant
+	// from the Store, as the API's cookie scope does.
 	var eventHead func(context.Context) (int64, error)
+	var forceStartGrant func(context.Context, string) (bool, error)
 	if apiDeps.Store == nil {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
+		forceStartGrant = func(context.Context, string) (bool, error) { return false, errNoGrants }
+	} else {
+		forceStartGrant = apiDeps.Store.PersonHoldsForceStart
 	}
 	cspReports, cspReportsRefused := registerCSPReports(opts.Metrics)
 	var rumScript []byte
@@ -417,6 +430,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		trustedProxies:    opts.TrustedProxyRanges,
 		apiDeps:           apiDeps,
 		eventHead:         eventHead,
+		forceStartGrant:   forceStartGrant,
 		lifetime:          opts.Lifetime,
 		apiV1End:          opts.APIV1End,
 		cspReports:        cspReports,
@@ -429,6 +443,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 
 // errNoEventLog is what a context built with no Store answers for the event log's head.
 var errNoEventLog = errors.New("this server holds no store, so no event log to read the head of")
+
+// errNoGrants is what a context built with no Store answers for a person's force-start grant.
+var errNoGrants = errors.New("this server holds no store, so no force-start grant to read")
 
 // apiAssets is the asset store as the API reads it (api.DashboardAssets): one key at a time, the
 // store's miss (ErrAssetNotFound) answered as the API's own (api.ErrDashboardAssetNotFound). The
@@ -736,21 +753,23 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 
 // whoamiAnswer is what GET /auth/whoami answers a signed-in person, the Go mirror of
 // packages/contracts' AuthenticatedUser. Its fields are in their keys' order, which is the order the
-// answer's JSON has always carried them in. Origins names the server's origins, the canonical one
-// first, then the served addresses (DISPATCH_SERVED_ORIGINS) and the former addresses
-// (DISPATCH_FORMER_ORIGINS), only where the server is configured with either list
-// (hostOrigins.origins): so the answer of a server at one address is byte for byte what it was
-// before either list existed.
+// answer's JSON has always carried them in. ForceStart is whether the person holds the force-start
+// grant on this request, which the page's Force start control reads. Origins names the server's
+// origins, the canonical one first, then the served addresses (DISPATCH_SERVED_ORIGINS) and the
+// former addresses (DISPATCH_FORMER_ORIGINS), only where the server is configured with either list
+// (hostOrigins.origins): so the origins of a server at one address are what they were before
+// either list existed.
 type whoamiAnswer struct {
-	EventHead string   `json:"event_head"`
-	Kind      string   `json:"kind"`
-	Login     string   `json:"login"`
-	Origins   []string `json:"origins,omitempty"`
+	EventHead  string   `json:"event_head"`
+	ForceStart bool     `json:"force_start"`
+	Kind       string   `json:"kind"`
+	Login      string   `json:"login"`
+	Origins    []string `json:"origins,omitempty"`
 }
 
-// authWhoami answers the signed-in person and event_head, the decimal id at or below which every
-// event is final (api.Background's EventHead), read after the sign-in check and before the answer
-// is written. The page starts every read
+// authWhoami answers the signed-in person, event_head and force_start. event_head is the decimal id
+// at or below which every event is final (api.Background's EventHead), read after the sign-in
+// check and before the answer is written. The page starts every read
 // the event feed keeps current only once whoami has answered, and resumes its first events
 // subscription from event_head, so a change committed while it loads is replayed rather than
 // missed. A head it cannot answer is a 503, never a whoami without it: a page that took a missing
@@ -760,6 +779,14 @@ type whoamiAnswer struct {
 // or persisted), which ends on its own and which the page asks again for as long as it lasts.
 // Every other failure (the database or the horizon's pool not answering) is
 // EVENT_HEAD_READ_FAILED, which the page retries a few times and then shows as an error.
+//
+// force_start is whether the person holds the force-start grant now, read after the head from
+// the stored grant on each request (AppContext.forceStartGrant), the read the API makes for the
+// force-start scope of the same cookie. The page shows its Force start control only where it is
+// true, and the Force start POST still checks the scope itself. The route authenticates a
+// person's sign-in (Identity.Login) and never a bearer, so it answers no token's scopes: a
+// token's are GET /api/v1/whoami's. A grant that cannot be read is answered as a head that cannot
+// be read, 503 EVENT_HEAD_READ_FAILED, never a whoami that names no grant.
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	email, ok := r.login(w, req)
 	if !ok {
@@ -778,7 +805,15 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
+	forceStart, err := r.ctx.forceStartGrant(req.Context(), fold.Login(email))
+	if err != nil {
+		if req.Context().Err() == nil {
+			slog.Warn("dispatch: whoami could not read the person's force-start grant", "error", err)
+		}
+		writeCodeError(w, http.StatusServiceUnavailable, "the person's force-start grant could not be read", "EVENT_HEAD_READ_FAILED")
+		return
+	}
+	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), ForceStart: forceStart, Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
 }
 
 // apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.

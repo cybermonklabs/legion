@@ -107,6 +107,7 @@ type outbox struct {
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putForceStartState   func(context.Context, dispatch.ForceStartResult) error
 	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
 	// the registered session only while it is on, and null otherwise, which clears the binding
 	// Dispatch grants the controller its P0 writes by (publishProjectController).
@@ -327,9 +328,9 @@ type outboxNotices interface {
 type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
-	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
+	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow []string) (store.ReleaseDecision, error)
+	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow []string) (store.ReleaseDecision, error)
+	IssueReleaseStop(ctx context.Context, project, issue string, row int64, outOfWorkflow []string) (store.ReleaseDecision, error)
 	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	ReleaseSuspendedClaim(ctx context.Context, project, issue string, token claim.Token, row int64) error
 	CancelIssueRelease(ctx context.Context, project, issue string, woken store.ReleaseWokenRow, outOfWorkflow func(status string) bool,
@@ -340,7 +341,7 @@ type outboxTrees interface {
 	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	DeclineLeftPodClose(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (bool, error)
 	LeftPodTurned(ctx context.Context, project, issue string, turnStart time.Time) (bool, error)
-	ReleaseIdleIssue(ctx context.Context, project, issue string, decide store.IdleReleaseDecide) (bool, error)
+	ReleaseIdleIssue(ctx context.Context, project, issue string, outOfWorkflow []string, decide store.IdleReleaseDecide) (bool, error)
 	ClearIssueRelease(ctx context.Context, project, issue string) error
 	DeleteIssuePodDisks(ctx context.Context, issue string) error
 	NoteReleaseTeardown(ctx context.Context, project, issue string, release int64, teardown store.ReleaseTeardown) error
@@ -510,7 +511,8 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
 	for _, row := range rows {
-		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil {
+		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil ||
+			row.Kind == record.OutboxKindForceStartPublish && r.putForceStartState == nil {
 			continue
 		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
@@ -1134,6 +1136,10 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		var denied notify.ErrPublishDenied
 		var refused notify.ErrMessageRefused
 		return errors.As(err, &denied) || errors.As(err, &refused)
+	case record.OutboxKindForceStartPublish:
+		// Keep the immutable decision correlated while credentials or Dispatch
+		// are repaired. Never replace it or finish it merely on an HTTP refusal.
+		return false
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
 	case record.OutboxKindHookPrompt:
@@ -1294,6 +1300,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return nil
 	case record.PlanRecord:
 		return r.publishPlanRecord(ctx, row, value)
+	case record.ForceStartPublish:
+		return r.publishForceStart(ctx, row, value)
 	case record.IssueBranch:
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
@@ -3434,8 +3442,7 @@ type stateMessage struct {
 // stateEvent is one event of a stateMessage: one state row's payload with its project and run taken
 // off, its sequence (OutboxRow.StateSeq) put on, and the kind the contract names it by. A change
 // (record.StateChange) names its issue and each field the write moved; an admission
-// (record.StateAdmission) carries the judged admission block (record.AdmissionBlock, including
-// `p0Holders` and without `p0Bound`, which the state route adds separately); a boot
+// (record.StateAdmission) carries the judged admission block (record.AdmissionBlock); a boot
 // (record.StateBoot) carries the settings and the schema version stateevent.Boot names.
 type stateEvent struct {
 	Seq           int64                     `json:"seq"`
@@ -4409,7 +4416,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// answers a delivery queued around the mark, and a boundary whose own claim has failed,
 		// retired or lost its machine would otherwise return with that delivery unanswered,
 		// leaving the release to run on and the pod to be taken for a wake to bring back.
-		decision, err := r.trees.IssueReleaseStop(ctx, r.project, row.Issue, row.ID)
+		decision, err := r.trees.IssueReleaseStop(ctx, r.project, row.Issue, row.ID, record.OutOfWorkflowStatuses)
 		if err != nil {
 			return err
 		}
@@ -5142,7 +5149,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	}
 	releasing := store.IssueReleased{Issue: row.Issue, Tree: payload.Tree, IssueGeneration: payload.Generation,
 		TreeGeneration: payload.TreeGeneration, Row: row.ID}
-	first, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflow)
+	first, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflowStatuses)
 	if err != nil {
 		return err
 	}
@@ -5178,7 +5185,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		if gone {
 			read = r.trees.IssueRelease
 		}
-		inner, err := read(ctx, r.project, releasing, record.OutOfWorkflow)
+		inner, err := read(ctx, r.project, releasing, record.OutOfWorkflowStatuses)
 		if err != nil {
 			return false, err
 		}

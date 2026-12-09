@@ -273,7 +273,7 @@ func idleViewOf(t *testing.T, st *Store, issue string) pods.IdleView {
 	var view pods.IdleView
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		view, err = readIdleView(ctx, tx, "legion", issue, st.idleRecordsOf())
+		view, err = readIdleView(ctx, tx, "legion", issue, record.OutOfWorkflowStatuses, st.idleRecordsOf())
 		return err
 	}); err != nil {
 		t.Fatalf("read the idle view of %s: %v", issue, err)
@@ -324,7 +324,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kept, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+	kept, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{}, nil
 	})
 	if err != nil || kept {
@@ -339,7 +339,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	}
 
 	var seen pods.IdleView
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{Generation: view.Generation, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
@@ -387,7 +387,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 
 	// A second release never starts behind the first: the decision is asked, sees the mark, and
 	// nothing more is written.
-	again, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	again, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		if !view.Releasing {
 			t.Error("the second decision was handed a view that does not report the release in progress")
 		}
@@ -424,7 +424,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	const theirs = "OTHERPROJECT-9"
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, record.OutOfWorkflowStatuses, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Role: claim.RoleArchitect, Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHERPROJECT-9","role":"architect","generation":1}`), Boundary: true},
@@ -459,7 +459,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		Payload:  []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`),
 		Boundary: true}
 
-	refused, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	refused, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
 	})
 	if err == nil || refused {
@@ -473,7 +473,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		t.Fatalf("outbox rows = %d, want none written by a mark the store refused", rows)
 	}
 
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, record.OutOfWorkflowStatuses, func(view pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: view.Generation, SuspendsNoRole: true, Rows: []IdleReleaseRow{teardown}}, nil
 	})
 	if err != nil || !marked {
@@ -493,7 +493,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	// decide for the row itself.
 	decision, err := st.IssueRelease(ctx, "legion",
 		IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last},
-		record.OutOfWorkflow)
+		record.OutOfWorkflowStatuses)
 	if err != nil || !decision.SuspendsNoRole {
 		t.Fatalf("the teardown's decision = %+v, %v; want it to carry the release that suspends no role", decision, err)
 	}
@@ -872,7 +872,7 @@ func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 
 	_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
 	queue(newsOnly)
-	decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+	decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 	if err != nil {
 		t.Fatalf("IssueReleaseStop: %v", err)
 	}
@@ -884,7 +884,7 @@ func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 	if view := idleViewOf(t, st, rootIssue); !view.Waiting {
 		t.Fatal("the view reads nothing waiting, though a start carrying a task is queued for the pod's architect")
 	}
-	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary); err != nil || decision.Act != ReleaseCancel {
+	if decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses); err != nil || decision.Act != ReleaseCancel {
 		t.Fatalf("the boundary = %s (%v) with a start carrying a task queued after the mark, want %s", decision.Act, err, ReleaseCancel)
 	}
 }
@@ -994,7 +994,7 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s with %s, want %t", view.Waiting, message.kind, message.role, tc.name, tc.holds)
 				}
 				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 				if err != nil {
 					t.Fatalf("IssueReleaseStop: %v", err)
 				}
@@ -1100,7 +1100,7 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, holds)
 				}
 				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 				if err != nil {
 					t.Fatalf("IssueReleaseStop: %v", err)
 				}
@@ -1171,7 +1171,7 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t where %s, want %t", view.Waiting, tc.name, tc.holds)
 				}
 				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 				if err != nil {
 					t.Fatalf("IssueReleaseStop: %v", err)
 				}
@@ -1240,7 +1240,7 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 					t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s to a %s where %s, want %t", view.Waiting, message.kind, message.role, tc.name, tc.holds)
 				}
 				_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
-				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+				decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 				if err != nil {
 					t.Fatalf("IssueReleaseStop: %v", err)
 				}
@@ -1367,14 +1367,14 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 		}
 	}
 	boundaryDecides := func(t *testing.T, r release, act ReleaseAct, cause ReleaseCause) {
-		decision, err := r.st.IssueReleaseStop(r.ctx, "legion", rootIssue, r.boundary)
+		decision, err := r.st.IssueReleaseStop(r.ctx, "legion", rootIssue, r.boundary, record.OutOfWorkflowStatuses)
 		if err != nil || decision.Act != act || decision.Cause != cause {
 			t.Fatalf("the boundary = %s for %s, %v; want %s for %s", decision.Act, decision.Cause, err, act, cause)
 		}
 	}
 	teardownDecides := func(t *testing.T, r release, act ReleaseAct, cause ReleaseCause) {
 		decision, err := r.st.IssueRelease(r.ctx, "legion",
-			IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: r.last}, record.OutOfWorkflow)
+			IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: r.last}, record.OutOfWorkflowStatuses)
 		if err != nil || decision.Act != act || decision.Cause != cause {
 			t.Fatalf("the teardown = %s for %s, %v; want %s for %s", decision.Act, decision.Cause, err, act, cause)
 		}
@@ -1450,7 +1450,7 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 						return err
 					}
 					due = slices.ContainsFunc(rows, func(r record.OutboxRow) bool { return r.ID == id })
-					waits, err = records.WaitsForItsSlot(ctx, tx, rootIssue)
+					waits, err = records.WaitsForItsSlot(ctx, tx, rootIssue, record.OutOfWorkflowStatuses)
 					return err
 				}); err != nil {
 					t.Fatalf("read the outbox: %v", err)
@@ -1468,6 +1468,196 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			check(true)
+		})
+	}
+}
+
+// A re-admission's real taskless accepting-role resume cannot carry needsSlot, whose shape
+// requires a task. Its permit wait must nevertheless agree across listing, claiming, held-row,
+// idle and backstop readers. Invalidated rows remain drainable by the existing executor fences.
+func TestATasklessAcceptingResumeWaitsOnlyForItsCurrentFirstAdmission(t *testing.T) {
+	t.Parallel()
+	type testCase struct {
+		name                string
+		edit                func(*record.SuperviseRequest)
+		sql                 string
+		wait                bool
+		member              bool
+		status              string
+		rootStatus          string
+		customOutOfWorkflow []string
+		customWait          bool
+	}
+	cases := []testCase{
+		{name: "current unpermitted run", wait: true},
+		{name: "current unpermitted member run", member: true, wait: true},
+		{name: "custom list excludes the member's status", member: true, status: "todo", wait: true,
+			customOutOfWorkflow: []string{"todo"}},
+		{name: "custom list excludes the root's status", member: true, rootStatus: "todo", wait: true,
+			customOutOfWorkflow: []string{"todo"}},
+		{name: "custom list leaves the member's canonical outside status in workflow", member: true, status: "triage",
+			customOutOfWorkflow: []string{"todo"}, customWait: true},
+		{name: "custom list leaves the root's canonical outside status in workflow", member: true, rootStatus: "triage",
+			customOutOfWorkflow: []string{"todo"}, customWait: true},
+		{name: "an old permit is not current permission", sql: `update issues set run_permit_generation = 1,
+			run_permit_granted_at = now(), run_permit_source = 'admission' where key = $1`, wait: true},
+		{name: "an old slot is not current permission", sql: `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, wait: true},
+		{name: "root architect start with no phase", edit: func(r *record.SuperviseRequest) { r.Role, r.Phase = claim.RoleArchitect, "" }},
+		{name: "no current re-admission", sql: `update issues set readmitted_generation = 0 where key = $1`},
+		{name: "stale member generation", edit: func(r *record.SuperviseRequest) { r.Generation = 1 }},
+		{name: "stale tree re-admission", edit: func(r *record.SuperviseRequest) { r.Readmission.Seq = 6 }},
+		{name: "unrelated taskless start", edit: func(r *record.SuperviseRequest) { r.Readmission = nil }},
+		{name: "moved phase", sql: `update issues set phase = 'implementing' where key = $1`},
+		{name: "closed issue", sql: `update issues set status = 'done' where key = $1`},
+		{name: "unreturned tree", sql: `update issues set members_owed = true where key = $1`},
+		// The issue rows still name the current run; only the tree's independent lifetime ended
+		// or was never the workflow's. Each such row stays drainable by the executor's fences.
+		{name: "cleanup-reserved lifecycle", sql: `update tree_lifecycles set cleanup_started = true where tree = $1`},
+		{name: "cleanup-confirmed lifecycle", sql: `update tree_lifecycles set cleanup_started = true,
+			cleanup_confirmed_at = now() where tree = $1`},
+		{name: "operator-owned lifecycle", sql: `update tree_lifecycles set authority = 'operator' where tree = $1`},
+		{name: "absent lifecycle", sql: `delete from tree_lifecycles where tree = $1`},
+	}
+	for _, status := range record.OutOfWorkflowStatuses {
+		cases = append(cases,
+			testCase{name: "member outside workflow at " + status, member: true, status: status},
+			testCase{name: "root outside workflow at " + status, member: true, rootStatus: status})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			openRunningTree(t, st)
+			if _, err := st.Pool().Exec(ctx, `update issues set phase = 'accepting', status = 'needs_review',
+				generation = 2, tree_generation = 2, readmitted_generation = 2, readmitted_seq = 7,
+				members_owed = false where key = $1`, rootIssue); err != nil {
+				t.Fatal(err)
+			}
+			issue := rootIssue
+			if tc.member {
+				issue = childIssue
+				if _, err := st.Pool().Exec(ctx, `insert into issues
+					(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($1, $2, 'LEGION', 'member', 'accepting', 2, 'needs_review', 'B', 1)`,
+					issue, rootIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.status != "" {
+				if _, err := st.Pool().Exec(ctx, `update issues set status = $2 where key = $1`, issue, tc.status); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.rootStatus != "" {
+				if _, err := st.Pool().Exec(ctx, `update issues set status = $2 where key = $1`, rootIssue, tc.rootStatus); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request := record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleImplementer,
+				Generation: 2, Phase: phase.Accepting, Readmission: &record.Readmission{Issue: rootIssue, Seq: 7}}
+			if tc.edit != nil {
+				tc.edit(&request)
+			}
+			row, err := record.NewOutboxRow(issue, request, time.Now())
+			if err != nil {
+				t.Fatalf("the existing taskless resume shape was refused: %v", err)
+			}
+			if tc.sql != "" {
+				if _, err := st.Pool().Exec(ctx, tc.sql, rootIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			records := record.NewStore()
+			pods, err := st.PodRecordsOf("LEGION")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				id, err = records.EnqueueID(ctx, tx, row)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check := func(wait bool) {
+				t.Helper()
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					due, err := records.DueRows(ctx, tx, "LEGION", issue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
+					if err != nil {
+						return err
+					}
+					held, err := records.HeldRows(ctx, tx, "LEGION", issue, time.Now().Add(time.Minute))
+					if err != nil {
+						return err
+					}
+					waits, err := pods.WaitsForItsSlot(ctx, tx, issue, record.OutOfWorkflowStatuses)
+					if err != nil {
+						return err
+					}
+					owed, err := records.OwedStarts(ctx, tx, "LEGION")
+					if err != nil {
+						return err
+					}
+					isDue := slices.ContainsFunc(due, func(row record.OutboxRow) bool { return row.ID == id })
+					isHeld := slices.ContainsFunc(held, func(row record.HeldRow) bool { return row.ID == id })
+					isOwed := slices.ContainsFunc(owed, func(row record.OwedStart) bool { return row.ID == id && row.FirstAdmission })
+					if isDue == wait || isHeld || waits != wait || isOwed != wait {
+						t.Fatalf("due %t, held behind a running row %t, backstop wait %t, owed %t; want admission wait %t and no running-row hold", isDue, isHeld, waits, isOwed, wait)
+					}
+					if wait {
+						if _, taken, err := records.ClaimRow(ctx, tx, id, time.Now().Add(time.Minute), time.Minute); err != nil || taken {
+							t.Fatalf("claim before first admission = %t, %v, want no lease", taken, err)
+						}
+						var attempts int
+						var lease string
+						if err := tx.QueryRow(ctx, `select attempts, lease_token from outbox where id = $1`, id).Scan(&attempts, &lease); err != nil {
+							return err
+						}
+						if attempts != 0 || lease != "" {
+							t.Fatalf("unadmitted resume spent attempts %d or lease %q", attempts, lease)
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if view := idleViewOf(t, st, issue); view.Waiting == wait {
+					t.Fatalf("idle waiting = %t, want %t", view.Waiting, !wait)
+				}
+			}
+			if tc.customOutOfWorkflow != nil {
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					waits, err := pods.WaitsForItsSlot(ctx, tx, issue, tc.customOutOfWorkflow)
+					if err != nil {
+						return err
+					}
+					view, err := readIdleView(ctx, tx, "legion", issue, tc.customOutOfWorkflow, st.idleRecordsOf())
+					if err != nil {
+						return err
+					}
+					if waits != tc.customWait || view.Waiting == tc.customWait {
+						t.Fatalf("with custom outside statuses %v: backstop wait %t, idle waiting %t; want admission wait %t",
+							tc.customOutOfWorkflow, waits, view.Waiting, tc.customWait)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(tc.wait)
+			if !tc.wait {
+				return
+			}
+			// This is the same atomic grant admission makes. It must release the original
+			// resumes, not replace them or infer a grant from their phase or an old row.
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutSlot(ctx, tx, record.Slot{Issue: issue, Index: 0, AdmittedAt: time.Now()})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
 		})
 	}
 }
@@ -1522,7 +1712,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 			}
 			_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
 			queueRecord()
-			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil || decision.Act != ReleaseActs {
 				t.Fatalf("the boundary with step records queued below and above the release's rows = %s for %s, %v; want %s",
 					decision.Act, decision.Cause, err, ReleaseActs)
@@ -1536,7 +1726,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 			if view := idleViewOf(t, st, rootIssue); !view.Waiting {
 				t.Fatal("control: the idle view reads nothing waiting, though a start of the pod's tester is queued")
 			}
-			decision, err = st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			decision, err = st.IssueReleaseStop(ctx, "legion", rootIssue, boundary, record.OutOfWorkflowStatuses)
 			if err != nil || decision.Act != ReleaseCancel || decision.Cause != ReleaseCauseOvertaken {
 				t.Fatalf("control: the boundary with a start of the tester queued = %s for %s, %v; want %s for %s",
 					decision.Act, decision.Cause, err, ReleaseCancel, ReleaseCauseOvertaken)

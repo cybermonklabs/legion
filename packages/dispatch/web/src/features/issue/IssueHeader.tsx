@@ -71,6 +71,7 @@ import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { ClaimChip } from "./ClaimChip";
 import { DueDateControl } from "./DueDateControl";
+import { ForceStartControl } from "./ForceStartControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
 import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
@@ -813,6 +814,7 @@ export function IssueHeader({
                 </button>
               </span>
             )}
+            <ForceStartControl issueKey={issue.key} />
           </div>
         </div>
       </div>

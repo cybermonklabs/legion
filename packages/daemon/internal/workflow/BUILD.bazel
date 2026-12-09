@@ -193,6 +193,7 @@ go_test(
         "finished_member_handover_test.go",
         "first_step_test.go",
         "followed_wake_test.go",
+        "force_start_scope_test.go",
         "gate_basis_events_test.go",
         "gate_basis_left_root_test.go",
         "gate_basis_replay_test.go",
@@ -381,7 +382,6 @@ go_test(
         "verifying_tree_test.go",
         "view_task_test.go",
         "volume_test.go",
-        "waiting_line_band_test.go",
         "wake_backstop_test.go",
         "wake_release_teardown_test.go",
         "wake_release_test.go",
@@ -453,17 +453,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "waiting_line_words_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

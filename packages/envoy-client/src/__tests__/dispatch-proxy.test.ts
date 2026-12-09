@@ -2461,6 +2461,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
  * has no entry fails the walk below, and so does an entry for a method that sends none.
  */
 const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+  forceStart: "force-start",
   issue: "issue",
   updateIssue: "issue-update",
   // `dispatch issue-update` with --include-children, --unlink-children or --include-parent.

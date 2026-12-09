@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -137,13 +138,9 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	})
 }
 
-// A Dispatch that answers the route with 404 (dispatch.ErrNoDeliveryRankRoute) runs a release
-// before the reader release. The daemon logs that it takes the order before that release, records
-// the read unread, and starts the line in that order: RANK-3 first, of the two P1 roots the one
-// higher on the board, and RANK-2 then waits ahead of RANK-1, whose P3 puts it last although it
-// is the highest on the board. At the commit before the fallback the daemon records the read
-// unread and starts nothing.
-func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease(t *testing.T) {
+// A Dispatch with no delivery-rank route leaves first admissions waiting, even with room below
+// the ceiling. The legacy ordering is a display, never a local permission to start a run.
+func TestADispatchWithNoDeliveryRankRouteStartsNoNewRun(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
 	w := rankLineAtBoot(t, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -151,39 +148,50 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 		return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
 	}}
 	startFixtureRankReader(t, w)
-	holders := rankLineUnread(t, w, "Dispatch has no delivery-rank route: it runs a release before the reader release")
-	if !slices.Equal(holders, []string{"RANK-3"}) {
-		t.Fatalf("slot holders after the no-route read = %v, want [RANK-3], the first issue of the order before the reader release", holders)
+	holders := rankLineUnread(t, w, record.RankReasonNoRoute)
+	if len(holders) != 0 {
+		t.Fatalf("slot holders after the no-route read = %v, want no first admission without a shared decision", holders)
 	}
-	if got, want := rankLineWaiting(t, w), []string{"RANK-2", "RANK-1"}; !slices.Equal(got, want) {
-		t.Fatalf("waiting line = %v, want %v: priority first, then board rank", got, want)
+	if got := rankLineWaiting(t, w); len(got) != len(rankLine) {
+		t.Fatalf("waiting line = %v, want all three never-started roots retained", got)
 	}
-	// legion state tells a waiting issue why it waits: the missing route and the order it gives,
-	// never that the daemon starts nothing until it reads a decision.
-	reason, err := store.ReadOnly(t.Context(), w.pool, "project the state", func(ctx context.Context, tx pgx.Tx) (string, error) {
-		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: rankLineProject, Cap: 1, Now: time.Now().UTC()})
-		if err != nil || state.Issues["RANK-2"].WaitingLine == nil {
-			return "", err
-		}
-		return state.Issues["RANK-2"].WaitingLine.Reason, nil
+	// The state serves the unavailable first-admission decision in its structured fields: the
+	// admission's rank is unread for the missing route, nothing is active, and each never-started
+	// root keeps its place in the line holding no slot and in no decision's band.
+	state, err := store.ReadOnly(t.Context(), w.pool, "project the state", func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+		return projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: rankLineProject, Cap: 1, Now: time.Now().UTC()})
 	})
-	if want := "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."; err != nil || reason != want {
-		t.Fatalf("RANK-2's waiting reason = %q, %v, want %q", reason, err, want)
+	if err != nil {
+		t.Fatalf("project the state: %v", err)
 	}
-	lines := loggedLines(t, logs.String(), "delivery rank fallback: Dispatch serves no delivery-rank route, so the waiting line takes the order before the reader release")
+	if rank := state.Admission.Rank; rank == nil || rank.Unread == nil || rank.Unread.Reason != record.RankReasonNoRoute {
+		t.Fatalf("admission.rank = %+v, want it unread for the missing delivery-rank route (%q)", rank, record.RankReasonNoRoute)
+	}
+	if len(state.Admission.Active) != 0 {
+		t.Fatalf("admission.active = %v, want no new run started", state.Admission.Active)
+	}
+	for _, root := range rankLine {
+		line := state.Issues[root.key].WaitingLine
+		if line == nil || line.Length != len(rankLine) || line.HoldsSlot == nil || *line.HoldsSlot || line.Priority != nil {
+			t.Fatalf("%s's waitingLine = %+v, want a place among the %d waiting roots, holding no slot and in no decision's band",
+				root.key, line, len(rankLine))
+		}
+	}
+	// Each missing-route read logs the `delivery rank fallback` marker with its project, at warning
+	// level (fetchDeliveryRank).
+	lines := loggedLines(t, logs.String(), "delivery rank fallback")
 	if len(lines) == 0 {
-		t.Fatalf("no fallback line in the daemon's log:\n%s", logs.String())
+		t.Fatalf("no delivery rank fallback line in the daemon's log:\n%s", logs.String())
 	}
 	for _, line := range lines {
-		if line["project"] != rankLineProject {
-			t.Fatalf("fallback line %v names project %v, want %s", line, line["project"], rankLineProject)
+		if line["project"] != rankLineProject || line["level"] != slog.LevelWarn.String() {
+			t.Fatalf("fallback line %v names project %v at level %v, want %s at %s",
+				line, line["project"], line["level"], rankLineProject, slog.LevelWarn)
 		}
 	}
 }
 
-// A read that Dispatch does not answer, or answers that it could not read the decision, records
-// the read unread with its reason and starts nothing: only the missing route takes the order
-// before the reader release.
+// Other unread answers also record the failure and leave new runs waiting.
 func TestADeliveryRankReadThatFailsOtherwiseStartsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

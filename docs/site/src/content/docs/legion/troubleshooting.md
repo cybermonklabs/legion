@@ -360,10 +360,10 @@ none of the three admission lists; `why.reason` is the sentence. An issue holdin
 slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
 stranded claim names it, or its next change's start waits for the head its last pull request
 merged: an answered root reads `waiting`, a next change whose record names no merged head reads
-`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
-whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
-does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
-`triage`). The daemon serves
+`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run.
+An unanswered person or design wait remains in `admission.trees` and `admission.held`, with `why.state: unlisted` and its `waitingOn` detail.
+An issue at work whose worker runs, one `held`, or one outside the workflow (`done`, `backlog`, `icebox`, `triage`) carries no `why`.
+The daemon serves
 `why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
 the rest of the line's own members; from an older daemon, or an older pod, read the list that
 follows.
@@ -393,10 +393,9 @@ Check, in order:
    ```
 
    `active` lists the issues holding a slot, roots and children alike.
-   `waiting` lists the issues in line, `trees` lists the roots of the live trees, `cap` is
-   `admission_cap` (which counts only holders that are not P0), `p0Holders` counts the holders
-   that are P0 outside `cap`, and `p0Bound` gives the P0 bound in force.
-   A P0 issue needs no free regular slot and starts outside `cap` while below any P0 bound.
+   `waiting` lists the issues in line, `trees` the live roots, and `cap` the ceiling on new runs.
+   Every runnable holder counts once, whatever its priority, including accepting, retro and merging.
+   Waits reserve no row; permitted continuations take their rows back as soon as the wait ends, even above `cap`.
    A parent whose own first phase waits for its open children is in `blocked`, with each child it
    waits for.
    So is a parent in phase `awaiting_children`, whose phases had started: it holds no slot, `held`
@@ -416,10 +415,10 @@ Check, in order:
    sentence. Dispatch's delivery rank decides the order.
    Within each band, returned work stands before new starts, oldest first.
    Under board rank alone, there is only one band and `waitingLine.priority` is absent.
-   Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
-   The daemon waits for a current decision from Dispatch before it starts an issue from the line.
-   It does not wait where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`.
-   It then starts the line in the order it used before that release, priority first, and logs `delivery rank fallback` at each read.
+   Check `admission.rank.unread` or the `rank:` line when no new run starts.
+   New runs wait for a current Dispatch decision; permitted continuations do not.
+   A Dispatch build with no delivery-rank route cannot admit new work.
+   Upgrade Dispatch rather than relying on a local ordering fallback.
 
 5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
@@ -452,9 +451,9 @@ Check, in order:
 
 ## A tree waits on a person
 
-When a root's architect asked a person a question on the root and nothing else of its tree runs,
-its phase is `awaiting_person`: it keeps the slot it took when the daemon started it, while its
-architect stays live to read the person's comments and replies. Read the wait:
+When a root's architect asks a person a question on the root and nothing else of its tree runs, its phase is `awaiting_person`.
+It reserves no admission slot, keeps its run permit, and its architect stays live to read comments and replies.
+Read the wait:
 
 ```sh
 legion state --config legion.yaml --json |
@@ -470,24 +469,17 @@ the approval request is on the architect's turn), `closed` (a session or anyone 
 person closed the question), `turn` (a session handed it back to the agent's turn), `retracted`
 (Dispatch's settlement), and `approved` also when the spec's gate stands open with nobody's
 approval on a deployment that gates no step, or when the last gated step was taken out of
-`gates.design` while the root waited on it. The root is in `admission.active` throughout, since an
-issue in `awaiting_person` keeps its admission slot
-([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label));
-once it is answered it stands in `admission.waiting` too,
-within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it. That resume
-takes no further slot, so it happens however full the cap is, whether or not the design gate has
-opened. While the root stands in the line, `waitingLine` on the
+`gates.design` while the root waited on it.
+The root reserves no slot during this person or design-approval wait.
+Once answered, its permitted continuation takes its row back in the same pass, however full the ceiling is.
+It does not compete with new runs or wait for admission signals or a delivery-rank read.
+See [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label).
+While the root stands in the line, `waitingLine` on the
 issue gives its place in the line and the line's length, its `part` `returned`,
-its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
-its slot already, and its `why.state` is `waiting`.
+its `kind` `answered`, whether it already holds its row, and the reason.
 `waitingLine.priority` gives the decision's band only under priority first.
-If the decision is not current, the daemon lists the waiting issues but starts none of them from the line, this resume included,
-and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
-Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
-and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
-Nothing is sent to its architect about
-the wait, and the daemon resumes the root by itself on that pass, so neither the
-place nor the wait is anything to act on.
+An unread decision can delay new runs, not this permitted resume.
+The daemon resumes the root itself; neither the transient line entry nor its place requires an operator action.
 Do not park it or
 start it by hand. Without `answeredAt`, check, in order:
 
@@ -524,12 +516,11 @@ A root whose architect registered its spec while the approval request waits on t
 `admitted` waiting on its design gate stays there for one of the reasons above, or because
 Dispatch shows the request on the architect's turn (a reply or a newer version since the request),
 when the architect has nothing handed to the person.
-It keeps its slot there,
-unless its gate has opened once and it waits on another issue
+A root on a person's turn releases its slot and keeps its run permission.
+A root waiting on its gate at deploy is recorded as waiting at boot and releases its row once the person's turn is known
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-A root waiting on its gate at a daemon's deploy
-is recorded as waiting at that daemon's first boot, keeping its slot. The gate stays closed until a person approves the
-spec at its current version; `designGate.approvedVersion` is `null`, or lower than `currentVersion`,
+The gate stays closed until a person approves the spec at its current version.
+`designGate.approvedVersion` is `null`, or lower than `currentVersion`,
 until someone approves the latest version from the document's header or the Inbox. An approval of an
 earlier version does not count: the spec changed since. The gate holds the tree's start and its
 merger's start, and work already in flight goes on. `gatedSteps` carries one entry for each step
@@ -1639,10 +1630,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   an issue pod at the defaults) and lands wherever the pool has room, so a pool at its limits leaves
   the next pod unscheduled until the daemon reads it dead past `worker_boot_timeout_seconds` and,
   once its launch failures run out, fails the claim. `kubectl -n legion describe pod <pod>` names the
-  reason. `admission_cap` counts the issues the daemon has started rather than the pods, and an
-  issue can keep its pod where it holds no slot — in `accepting`, `retro` or `merging` before the
-  reviewer approved its current head, in `verifying` from its merge to its close, or while it waits
-  on another issue — so keep the pods a
+  reason. `admission_cap` counts permitted runs with runnable work, rather than pods.
+  An issue can keep its pod without a slot in `verifying` or while it waits on another issue, an open child or a person.
+  Keep the pods a
   deployment's open trees run within what the pool's limits
   can place ([The cluster](/legion/legion/running-legion/#the-cluster)). A pod replaced on another
   node waits for no volume to detach: an issue's disk is its own pod's, created with it and

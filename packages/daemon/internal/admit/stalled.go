@@ -143,8 +143,8 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 //     pending notice again, and the mark is written only for a row that went into the outbox.
 //
 // The liveness clause reads the slots this pass already holds, what the caller handed over, the
-// pass's gate (the P0 bound it admits under, nil for none, and the signals it admits below P0 by:
-// passGate) and the trees counted at work (lineCanMove). Those trees are the set step 2 built where
+// pass's gate (the signals it admits new runs by: passGate) and the trees counted at work
+// (lineCanMove). Those trees are the set step 2 built where
 // step 2 needed it, and are built here otherwise, so the pass builds the set at most once and
 // makes its one read at most once, and the clause is answered only once a root has come through
 // the bound, the measure and the registration above.
@@ -156,9 +156,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		return nil
 	}
 	// A nonempty unread line gets one notice period from the daemon's stored
-	// wait start. If there is no stored wait yet, this pass starts one. A line that takes the
-	// order before the reader release, since Dispatch serves no delivery-rank route, moves.
-	if !facts.RankCurrent && !facts.RankFallback && len(line) > 0 {
+	// wait start. If there is no stored wait yet, this pass starts one.
+	if !facts.RankCurrent && len(line) > 0 {
 		unread := facts.RankState.Unread
 		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
 			return nil
@@ -281,7 +280,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		}
 	}
 	// The measure asks whether the line could move, as the pass of an event judges it: a tick's
-	// own bar on a start below P0 (passGate.asEvent) must not read as a line that is stuck.
+	// own bar on a new run (passGate.asEvent) must not read as a line that is stuck.
 	canMove := a.lineCanMove(issues, facts, holds, working, rows, gate.asEvent())
 	var stopped []record.Issue
 	named := 0
@@ -641,9 +640,9 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 // where it decides:
 //
 //  1. an issue waiting on a person (record.Issue.AwaitingPerson, a root in awaiting_person,
-//     answered or not) waits by design wherever the walk placed it: it keeps its slot while it
-//     waits (record.KeepsSlot, the ruling on dispatch://INFRA-1909), and once answered it
-//     stands in the line as well, so neither membership says anything of why it stands still;
+//     answered or not) waits by design wherever the walk placed it. It releases its row while
+//     waiting and keeps its permit. Once answered, its continuation resumes without waiting
+//     for capacity.
 //  2. an issue whose work merged and whose close waits (phase.Verifying) is not asked here.
 //     everyIssueWaitsByDesign reads that wait first, whatever lineCanMove answers
 //     (lineHolds.waitsForItsChecks, which tells a close that waits on an open child nobody
@@ -846,22 +845,19 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     a holder never carries: it is an entry of the line that holds no slot
 //     (record.LineEntry.Holds);
 //  3. the free-slot term: some entry of the line waits on no other issue (blockers.LineWaitsOn,
-//     the rule the promotion itself reads per kind) and the promotion starts it under the cap
-//     and the P0 bound (capLets, the cap's half the promotion reads too, under the pass's own
-//     rule — facts — over the holders counted as the promotion counts them,
-//     record.SlotHolders): it takes a row the holders the cap counts (record.SlotRule.CapCounted)
-//     hold fewer than the cap of, it takes none at all, as a queued root in accepting, retro or
-//     merging takes none and opens its tree whatever the cap says, or it starts outside the cap
-//     under a rule that starts a P0 there (record.SlotRule.StartsOutsideCap) while the P0 bound
-//     the pass admits under lets it in. The promotion this same pass runs after the measure
-//     starts that entry's work. A slot comes free without a worker where a started issue gives
-//     its row back to wait on another issue (releaseSlotsForWaits),
+//     the rule the promotion itself reads per kind) and the promotion starts it (capLets, the
+//     ceiling's half the promotion reads too, under the pass's own rule — facts — over the
+//     active count as the promotion counts it, record.SlotRule.CapCounted): it is a run that
+//     continues (record.Continues), which takes its row whatever the count, it takes a row of
+//     a ceiling the active count stands below, or it takes none at all. The promotion this same
+//     pass runs after the measure starts that entry's work. A slot comes free without a worker
+//     where a started issue gives its row back to wait on another issue (releaseSlotsForWaits),
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
 //     on the very pass that promotes one of its issues. A line whose every entry waits on
-//     another issue, needs a row while the cap is full, or has no current rank decision
-//     cannot move through this term, but a line Dispatch serves no delivery-rank route for,
-//     which takes the order before the reader release (record.LineFacts.RankFallback).
+//     another issue or needs a row while the ceiling is full cannot move through this term, and
+//     neither can a new run of a line no current delivery rank decision orders, since the
+//     promotion starts none (promotable).
 //
 // The slot term is over every issue of the project, and never over the trees the pass is about
 // to tell. An issue of a tree nobody is telling — a tree inside the bound, a tree already
@@ -884,7 +880,7 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		if _, holdsSlot := holds.holders[issue.Key]; !holdsSlot {
 			continue
 		}
-		held.Add(issue)
+		held.Count++
 		if holds.waitsByDesign(issue) {
 			continue
 		}
@@ -892,10 +888,10 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		// the slot back, so the project's line can move.
 		return true
 	}
-	if !facts.RankCurrent && !facts.RankFallback {
-		return false
-	}
 	for _, entry := range holds.line {
+		if !facts.RankCurrent && !record.Continues(entry.Issue) {
+			continue
+		}
 		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true
@@ -942,8 +938,8 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 // already started, so it waits for nothing of the daemon's and its tree is told like any other
 // stall, save where it gave its slot back to wait on another issue (waitsOnWorkOutsideItsTree
 // says which of those waits leave a tree unnamed). A running issue whose merge is pending
-// stands in merging. It keeps a slot only with a live approval binding
-// (record.SlotRule.KeepsSlotAt) and is not in the line either way. Its tree is named once every claim
+// stands in merging. MainRule keeps its runnable row independently of a review binding.
+// It is not in the waiting line. Its tree is named once every claim
 // of the tree is at rest and nothing of it has moved inside the bound. A merger at work keeps
 // such a tree unnamed. That is read from the claim and never from the phase
 // (record.TreeQuiet.AtWork, which the caller asks before this walk).

@@ -131,6 +131,8 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const rest = segments.slice(4).join("/");
   switch (route) {
+    case "POST /api/v2/issues/DSP-1/force-start-requests":
+      return response({ issue: ISSUE, request_id: UUID, state: "started" }, 201);
     case "POST /api/v1/markdown/round-trip": {
       // The store's own parse and render. Every text uploaded here is already Markdown as
       // Dispatch writes it, so the answer is the text the upload was handed.

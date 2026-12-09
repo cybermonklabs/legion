@@ -7,11 +7,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// signalsRule is the rule that admits below P0 by signals, as a value of the test's own: the
-// daemon's own rule with the start of a P0 issue outside the cap and a mode of admission
-// (Signals), signals with the cap as a ceiling.
+// signalsRule is the rule that admits new runs by signals, as a value of the test's own: the
+// daemon's own rule with a mode of admission (Signals), signals with the cap as a ceiling.
 func signalsRule() SlotRule {
-	return ruleWith("signals", func(rule *SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
+	return ruleWith("signals", func(rule *SlotRule) { rule.Signals = signals.Ceiling })
 }
 
 // The daemon's own rule, and the zero rule that names none, name no mode of admission by signals
@@ -25,8 +24,8 @@ func TestTheDaemonsRuleNamesNoSignalsMode(t *testing.T) {
 
 // SignalsLet is signals.Decide in the rule's own mode, else in the snapshot's: a signal rule admits
 // by its own mode whatever the snapshot's, and the daemon's own rule admits by signals only where
-// its caller's snapshot names a mode, with MainRule and no other change. A tick starts nothing
-// below P0 in either, an event does while no signal that has a limit binds, and the cap is the cap
+// its caller's snapshot names a mode, with MainRule and no other change. A tick starts no new run
+// in either, an event does while no signal that has a limit binds, and the cap is the cap
 // where no mode is named.
 func TestASignalRuleDecidesInItsOwnModeAndTheDaemonsRuleInTheSnapshots(t *testing.T) {
 	t.Parallel()
@@ -64,7 +63,7 @@ func TestASignalRuleDecidesInItsOwnModeAndTheDaemonsRuleInTheSnapshots(t *testin
 		{"signals, the holders at the ceiling", ceilingRule, signals.PassEvent, under, 3, signals.HeldByCap},
 	} {
 		if got := tc.rule.SignalsLet(tc.kind, tc.s, tc.capped, 3); got != tc.want {
-			t.Errorf("%s: %q decides %q for an entry below P0 at a pass of kind %q with %d holders, want %q",
+			t.Errorf("%s: %q decides %q for a new run at a pass of kind %q with %d holders, want %q",
 				tc.name, tc.rule.Name, got, tc.kind, tc.capped, tc.want)
 		}
 	}

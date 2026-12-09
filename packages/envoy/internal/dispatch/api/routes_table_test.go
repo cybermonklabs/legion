@@ -770,6 +770,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+	if _, err := database.SeedForceStartOwner(t.Context(), forceStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	forceOnly := mintPersonalToken(t, handler, forceStartOwner, "force-only route probe", []string{model.ScopeForceStart})
 	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
 	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
 	// loaded machine held past it, and the route then answered 5xx where it would have refused.
@@ -824,6 +828,14 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, "anonymous")
 			case authAny:
 				expectRefused(t, route, "anonymous")
+				if slices.Contains(route.OAuthScopes, model.ScopeForceStart) {
+					expectScopeRefusal(t, route, "cookie")
+					expectScopeRefusal(t, route, "bearer")
+					expectScopeRefusal(t, route, personal)
+					expectScopeRefusal(t, route, withP0)
+					expectAdmitted(t, route, forceOnly.Token)
+					return
+				}
 				expectAdmitted(t, route, "cookie")
 				if len(route.OAuthScopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
 					expectScopeRefusal(t, route, "bearer")

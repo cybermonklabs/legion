@@ -36,16 +36,15 @@ questions, approve the spec, and review the pull request. Everything happens in
 
 When a slot is free the daemon admits the issue and the status changes to `in_progress`; when
 every slot is taken, the issue waits in `todo` for a free slot, in the order the line gives it ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-A slot is one issue the daemon has started, a root or a child, so a tree of four issues at work
-holds four of them. An issue keeps its slot through a wait on you or on a review, and its
-agents stay live beside it. A started issue that waits on another issue gives its slot back, and
-nothing of its work stops, except a parent that an open child of its own holds: its phase stops,
-and it waits in `awaiting_children` until no child under it is open. In `accepting`, `retro` and
-`merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
-that slot there until the merge moves it out of `merging` or until it leaves the workflow; without
-that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
-after `accepting` whose phase keeps a slot waits for one again
-([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
+A slot is one runnable issue, a root or a child, so four runnable issues hold four rows.
+The first admission grants the run permission for its generation.
+A person, prerequisite or open-child wait gives the row back and reserves no capacity, but keeps that permission.
+The run takes its row back in the pass the wait ends, even above the ceiling, without competing with new work.
+Accepting, retro and merging count once regardless of review bindings; a `blocked_by` link there does not stop that work or free its row.
+In `verifying`, after merge, the issue holds no slot.
+The ceiling and admission signals apply only to new runs, which Dispatch's delivery-rank decision orders.
+No priority level bypasses admission.
+See [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label).
 A label an agent session set on an issue in `triage` goes to the controller instead: the controller
 decides whether to admit it or leave it for you, and parks it only when a person asked for that or
 its work is done, folded into another issue or no longer needed.
@@ -193,8 +192,7 @@ ends, comes back for the next look, and goes for good when the check closes.
   dashboard. A person's move takes the tree out at once and the slots its issues held go to the next issues in line; its
   agents stop, each once the turn it is in ends, however long that takes, so a turn already under
   way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off.
-  Taking the label off alone does not stop a tree at work, but a root that waits on a person then
-  leaves the workflow (`phase: done`).
+  Taking the label off alone does not end a started run, including a root waiting on a person.
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
   approval of a parked labelled issue's spec is queued by the daemon when the issue has no
   parent or a parent of another project, and the issue moves to `todo` itself; an approval that

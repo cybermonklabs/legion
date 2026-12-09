@@ -439,7 +439,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		read = max(read, header.Seq)
 		switch header.Type {
 		case "ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited", "comment.created", "comment.answered",
-			"artifact.version", "artifact.approved", "artifact.changes_requested", "artifact.digest":
+			"artifact.version", "artifact.approved", "artifact.changes_requested", "artifact.digest", "issue.force_start_requested":
 		default:
 			continue
 		}
@@ -499,6 +499,13 @@ const catchUpSource = "daemon"
 func catchUpEventID(eventID string) string { return "awaiting-catch-up:" + eventID }
 
 func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact intake.Fact) error {
+	if force, ok := fact.(intake.ForceStart); ok {
+		prepared, err := w.prepareForceStart(ctx, force)
+		if err != nil {
+			return err
+		}
+		fact = prepared
+	}
 	if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, catchUpEventID(eventID), fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply %s: %w", eventID, err)
 	}

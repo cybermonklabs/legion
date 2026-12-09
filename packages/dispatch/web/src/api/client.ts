@@ -13,6 +13,7 @@ import {
   answerNotKept,
   DISPATCH_LOGIN_HEADER,
   everyBuildReadsSearch,
+  FORCE_START_CLIENT_DEADLINE_MS,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -351,6 +352,8 @@ export interface WriteRequest<T = unknown> {
   readonly method: WriteMethod;
   readonly path: string;
   readonly body?: unknown;
+  /** An operation-specific silence budget, kept with the request across retries and reloads. */
+  readonly deadlineMs?: number;
   /** The entity tag `send` sends as `If-Match`, which holds the write to the representation a
    *  read answered under that tag: `PUT /api/v2/comments/{id}/body` writes only where it names the
    *  ETag of the body the comment holds (`commentBodyRequest`). It is the request's own, so it is
@@ -767,6 +770,14 @@ export function issuePatchRequest(key: string, input: Body<"/api/v1/issues/{key}
   return writeRequest("patch", "/api/v1/issues/{key}", { key }, input);
 }
 
+/** The daemon may take the full request window to answer without sending a byte. */
+export function forceStartRequest(key: string) {
+  return {
+    ...writeRequest("post", "/api/v2/issues/{key}/force-start-requests", { key }, {}),
+    deadlineMs: FORCE_START_CLIENT_DEADLINE_MS,
+  };
+}
+
 /** `PATCH /api/v1/priorities/{id}`: the priority's title, description or owner, and its place in
  *  the one order (`rank: {before, after}`, the priorities it lands between, as the issue board's
  *  own drag names them). Each field left out is left alone. `expected` names the title or
@@ -931,9 +942,9 @@ export function agentStateRequest(
  *  to `etag`, the ETag `getCommentBody` answered for the body the edit was made over, which the
  *  request sends as `If-Match` (`WriteRequest.ifMatch`). Dispatch writes it only while the
  *  comment's body and its block ids are still the ones that read answered, and refuses it
- *  `409 PRECONDITION_FAILED` otherwise (`isPreconditionFailed`). The `/api/v1` document, which
- *  `writeRequest` reads routes from, holds no `/api/v2` route, so the request is built here from
- *  the `/api/v2` document's shapes. */
+ *  `409 PRECONDITION_FAILED` otherwise (`isPreconditionFailed`). `writeRequest` builds a
+ *  request's method, path and body alone, and the route's document declares no `If-Match`, so
+ *  the request is built here with the tag it is held to. */
 export function commentBodyRequest(
   id: string,
   input: CommentBodyInput,
@@ -1650,6 +1661,10 @@ export class DispatchApiClient {
 
   async patchIssue(key: string, input: Body<"/api/v1/issues/{key}", "patch">, bounds: WriteBounds) {
     return this.send(issuePatchRequest(key, input), bounds);
+  }
+
+  forceStartRequestState(key: string, request_id: string) {
+    return this.read("/api/v2/issues/{key}/force-start-requests/{request_id}", { key, request_id });
   }
 
   /** `DELETE /api/v1/issues/{key}/claim`: release the claim. A human may release any claim;

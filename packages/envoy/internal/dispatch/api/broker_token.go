@@ -15,6 +15,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -85,8 +86,8 @@ func errNoBrokerConfigured() *apiError {
 // brokerPersonScopes is the person scope alone (brokerTokenActor). It is the default for
 // broker tokens acting for their person, including read-only ones. A confirmed box sign-in,
 // an approve-only token and a Dispatch sign-in each use a different scope set. Every credential
-// using this slice shares it, as personCredential shares model.Scopes, so a request allocates
-// none. Nothing writes it.
+// using this slice shares it, as personCredential shares model.BrowserScopes, so a request
+// allocates none. Nothing writes it.
 var brokerPersonScopes = []string{model.ScopePerson}
 
 // brokerApproveOnlyScopes is what an approve-only token holds (brokerTokenActor): the person and
@@ -298,10 +299,19 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case caller.Approve:
 		scopes = brokerSignInApproveScopes
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson && caller.Consented != nil:
-		// The consented token's scope set as callerOf copied it for this request: each word
-		// consentable (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
-		// which holds no scope. It is the caller's own copy, so the actor holds it as it is.
+		// Consent does not create a person's grant. Verify the current grant on every request,
+		// even when the broker's introspection answer came from its cache. A revoked grant
+		// therefore stops authorizing force-start without waiting for that token to expire.
 		scopes = caller.Consented
+		if slices.Contains(scopes, model.ScopeForceStart) {
+			granted, err := s.deps.Store.PersonHoldsForceStart(r.Context(), model.CanonicalLogin(caller.Person))
+			if err != nil {
+				return model.Actor{}, false, err
+			}
+			if !granted {
+				scopes = withoutForceStart(scopes)
+			}
+		}
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson:
 		scopes = brokerPersonScopes
 	case caller.LegionStatus && oneProject:
