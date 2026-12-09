@@ -22,6 +22,23 @@ export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
  *  at the widths where the filter row is what stays. */
 export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
+/**
+ * How far below the band the row that holds the page's columns stands right now, on the document
+ * element: the Contents pane, and from 1280 px the sidebar, stick under the band in that row
+ * (`contents-frame.tsx`, `IssueOutlinePage.tsx`), and each is as tall as the window less the band
+ * and less this, so its foot stands at the window's foot at every scroll of the page. What stands
+ * between the band and the row - the header's properties line, the view row and, from 761 to
+ * 1279 px, the folded sidebar - scrolls away under the band: at the page's top the columns stand
+ * that much lower and are that much shorter, and as the page scrolls they grow, until the row's
+ * top reaches the band, where they are stuck at their full height and this is 0 px. Unset while
+ * no identity block is drawn or no such row is.
+ */
+export const COLUMNS_DROP_PROPERTY = "--issue-columns-drop";
+
+/** The mark the row of the page's columns carries (`IssueOutlinePage.tsx`), by which the band's
+ *  hook finds it, as it finds the filter row by `FILTER_ROW_ATTRIBUTE`. */
+export const COLUMNS_ROW_ATTRIBUTE = "data-issue-columns";
+
 /** How far the page has to have scrolled before the identity block draws its soft shadow under
  *  its lower line, in CSS pixels: the prototype's own `scrollY > 40` for `#hdr-sticky.stuck`. */
 export const CONDENSED_AFTER = 40;
@@ -105,9 +122,9 @@ export function bringOnScreen(element: HTMLElement): void {
  * the page stands under the block, which decides the edge the block draws: `scrolled` once the
  * page has scrolled at all, which draws its lower line, and `condensed` once the block is stuck
  * to the top of the screen, which draws its soft shadow under that line too: the prototype's
- * `#hdr-sticky.stuck`. The block keeps its size stuck or not, the title its 22 px type and the
- * key its row, as the approved picture of the scrolled page draws them (63 px at 1440 px); the
- * properties line under it is not in the block, and scrolls away under it.
+ * `#hdr-sticky.stuck`. The header then draws its slim band (`IssueHeader.tsx`); its changed height
+ * is published by the resize observer. The properties line is outside the block and scrolls
+ * away under it.
  *
  * The block draws its lower line, 1 px in the page's line colour, from the first pixel the page
  * scrolls, so the properties line passes under an edge and not under a cut (R22 of
@@ -118,6 +135,15 @@ export function bringOnScreen(element: HTMLElement): void {
  * the place the page is about to put the reader back at, in pixels down the document, where it
  * has one (`IssuePage`'s `panelScroll`): the edge is drawn for that place in the commit that
  * restores it, rather than a frame later.
+ *
+ * It also publishes `COLUMNS_DROP_PROPERTY` before the first paint, on window resize and whenever
+ * the band, filter row or columns' parent changes size. The parent reports changes above the row,
+ * including opening the folded sidebar. A page scroll measures the row only before it sticks or
+ * after scrolling back above its sticking point. The value is written only when it changes.
+ *
+ * The property changes only the two columns' heights, not the row's top or the band's height.
+ * Neither column decides the parent's height: the body is at least `min-h-dvh`, and the columns
+ * are at most that tall. Thus the write cannot resize an observed box or change the page's scroll.
  */
 export function useIdentityBlock(
   ref: RefObject<HTMLElement | null>,
@@ -129,13 +155,38 @@ export function useIdentityBlock(
   // The height is measured in a layout effect, so the first frame a reader sees already carries
   // it: a row placed against it on that frame would otherwise be placed against nothing. The
   // filter row is the page body's, drawn beside the header, so it is looked for at each reading
-  // rather than once, and observed from when it is first found.
+  // rather than once, and observed from when it is first found. So is the row of the page's
+  // columns, and the element that holds it is observed.
   useLayoutEffect(() => {
     const block = ref.current;
     if (block === null) return;
     const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
     const sizes = new ResizeObserver(() => publish());
+    const published = document.documentElement.style;
     let watched: Element | null = null;
+    let holder: Element | null = null;
+    // The band's height as last published, the columns' drop as last written (undefined while
+    // unset), and the page's scroll from which the row's top stands at the band or above it, so
+    // that the columns are stuck, as the last reading of the row found them.
+    let band = 0;
+    let drop: number | undefined;
+    let stuckFrom = Number.POSITIVE_INFINITY;
+    const placeColumns = () => {
+      const columns = document.querySelector(`[${COLUMNS_ROW_ATTRIBUTE}]`);
+      const parent = columns?.parentElement ?? null;
+      if (parent !== holder) {
+        if (holder !== null) sizes.unobserve(holder);
+        if (parent !== null) sizes.observe(parent);
+        holder = parent;
+      }
+      const below = columns === null ? undefined : columns.getBoundingClientRect().top - band;
+      stuckFrom = below === undefined ? Number.POSITIVE_INFINITY : window.scrollY + below;
+      const next = below === undefined ? undefined : Math.max(0, below);
+      if (next === drop) return;
+      drop = next;
+      if (next === undefined) published.removeProperty(COLUMNS_DROP_PROPERTY);
+      else published.setProperty(COLUMNS_DROP_PROPERTY, `${next}px`);
+    };
     const publish = () => {
       const row = document.querySelector(`[${FILTER_ROW_ATTRIBUTE}]`);
       if (row !== watched) {
@@ -143,19 +194,29 @@ export function useIdentityBlock(
         if (row !== null) sizes.observe(row);
         watched = row;
       }
-      const band = narrow.matches ? stickyAncestor(row) : block;
-      document.documentElement.style.setProperty(
-        IDENTITY_HEIGHT_PROPERTY,
-        `${band === null ? 0 : Math.round(band.getBoundingClientRect().height)}px`
-      );
+      const stays = narrow.matches ? stickyAncestor(row) : block;
+      band = stays === null ? 0 : Math.round(stays.getBoundingClientRect().height);
+      published.setProperty(IDENTITY_HEIGHT_PROPERTY, `${band}px`);
+      placeColumns();
+    };
+    // Once stuck, the columns keep their full height until the page scrolls back above the
+    // sticking point. Read the scroll offset, but not the row's box, throughout that stretch.
+    const followScroll = () => {
+      if (drop === 0 && window.scrollY >= stuckFrom) return;
+      placeColumns();
     };
     sizes.observe(block);
     narrow.addEventListener("change", publish);
+    window.addEventListener("resize", publish);
+    window.addEventListener("scroll", followScroll, { passive: true });
     publish();
     return () => {
       sizes.disconnect();
       narrow.removeEventListener("change", publish);
-      document.documentElement.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+      window.removeEventListener("resize", publish);
+      window.removeEventListener("scroll", followScroll);
+      published.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+      published.removeProperty(COLUMNS_DROP_PROPERTY);
     };
   }, [ref]);
 

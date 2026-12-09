@@ -23,7 +23,7 @@ import { SIDEBAR_BESIDE_BODY_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
-import { HEADER_SCROLLS_QUERY } from "./identity-block";
+import { COLUMNS_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { FootSlot, OutlineEndSlot } from "./slots/foot";
@@ -159,8 +159,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // into whichever box this is (`SidebarSlot`).
   //
   // Beside the body the sidebar's column stands under the band that stays at the top of the
-  // screen and is never taller than the window less that band, as the Contents pane is
-  // (`contents-frame.tsx`): a sidebar taller than that scrolls inside its own column, so a wheel
+  // screen and ends at the window's foot, as the Contents pane does (`contents-frame.tsx`): it is
+  // never taller than the window less that band and less how far below the band the row it
+  // stands in starts (`identity-block.ts`'s `COLUMNS_DROP_PROPERTY`), which is the properties
+  // line and the view row until the page scrolls them away under the band, so no part of it
+  // stands below the window. A sidebar taller than that scrolls inside its own column, so a wheel
   // over it reads its lower groups and leaves the body where the reader had it, and it stays in
   // view beside a body scrolled deep. A shorter one keeps its own height. Folded, and after the
   // body, it stays in the page's flow.
@@ -183,9 +186,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           px, Tailwind's `lg:`), not at 1280: a column row that began at 1280 drew the pane over
           the Conversation between the two widths (step 9's review, fix 1). The sidebar's own
           column still begins at 1280 (`xl:` on the `aside` below), where it is no longer
-          folded. */}
+          folded. The row carries `COLUMNS_ROW_ATTRIBUTE`, by which the band's hook reads how far
+          below the band it starts, the drop both stuck columns take off their height. */}
       <div
         className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start"
+        {...{ [COLUMNS_ROW_ATTRIBUTE]: "" }}
         {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: afterTheBody ? "" : undefined }}
       >
         <IssueContentsPane {...props} />
@@ -216,7 +221,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         {folded ? null : (
           <aside
             aria-label={CONTROL_LABELS.issue_properties}
-            className={`order-last min-w-0 border-t pt-4 ${PAGE_INSET} ${pageLineBorder} xl:sticky xl:top-[var(--issue-identity-height,0px)] xl:max-h-[calc(100dvh-var(--issue-identity-height,0px))] xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-t-0 xl:border-l xl:pt-2.5`}
+            className={`order-last min-w-0 border-t pt-4 ${PAGE_INSET} ${pageLineBorder} xl:sticky xl:top-[var(--issue-identity-height,0px)] xl:max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-columns-drop,0px))] xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-t-0 xl:border-l xl:pt-2.5`}
             data-issue-sidebar-slot=""
             ref={setSidebarBox}
           />
