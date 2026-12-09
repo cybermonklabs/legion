@@ -1223,7 +1223,7 @@ What that gives, with each job's 90th percentile in minutes:
   envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
   40 minutes);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
-  tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 5.2 - dispatch-browser-pr 14.2,
+  tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 (2.7 in CI job 147844417737 with the 20 s quoted-path proof step) - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
 
 dispatch-browser-pr is the one exception the rule names: at 14.2 minutes it is above the line,
