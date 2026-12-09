@@ -1,13 +1,14 @@
 package daemon
 
-//ci:reads packages/daemon/**/*.go claimsInventory, which internal/daemon's claims-read tests use, walks every non-test .go file under packages/daemon (../..)
-//ci:reads packages/daemon/internal/store/testdata/claims-statements.txt claimsInventory reads each statement's kind through ../store/testdata
+//ci:reads packages/daemon/**/*.go claimsInventory, which internal/daemon's claims-read tests use, walks the checkout's non-test Go source through testcheckout
+//ci:reads packages/daemon/internal/store/testdata/claims-statements.txt claimsInventory reads each statement's kind from the same checkout
 
 import (
 	"bufio"
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
@@ -164,13 +166,18 @@ var inventory struct {
 func claimsInventory(t *testing.T) (*claimwalk.Matcher, map[string]string) {
 	t.Helper()
 	inventory.once.Do(func() {
-		result, err := claimwalk.Walk("../..", "claims")
+		root, err := testcheckout.Path("../..")
+		if err != nil {
+			inventory.err = err
+			return
+		}
+		result, err := claimwalk.Walk(root, "claims")
 		if err != nil {
 			inventory.err = err
 			return
 		}
 		inventory.matcher = result.Matcher()
-		inventory.kinds, inventory.err = readInventoryKinds("../store/testdata/claims-statements.txt")
+		inventory.kinds, inventory.err = readInventoryKinds(filepath.Join(root, "internal", "store", "testdata", "claims-statements.txt"))
 	})
 	if inventory.err != nil {
 		t.Fatalf("read the inventory of claims reads: %v", inventory.err)
