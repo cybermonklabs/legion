@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { LegionActivityRequest, type LegionOwed } from "@legion/contracts/legion-api";
+import type { LegionOwed } from "@legion/contracts/legion-api";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
@@ -22,6 +22,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { until } from "@legion/test-fixtures/wait";
+import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
 
 // The model fallback on the real Oh My Pi (src/model-fallback.ts): only the real binary shows
 // which model each request went to across a provider's refusal. Oh My Pi's router (LINUX-2309's
@@ -287,12 +288,6 @@ interface RunningPane {
 /** `POST /legion/v1/claims/owed`: what a phase worker's claim owes, which its phase reminder asks
  * the daemon as each reminder is due (`owedCheck` in pi-shared's phase-reminder.ts). */
 const OWED_ROUTE = "/legion/v1/claims/owed";
-
-/** `POST /legion/v1/claims/activity`, the session's own report of what it is doing, whose
- * `phase.nextReminderAt` is the phase reminder's wake (`phaseWake` in pi-shared's
- * phase-reminder.ts). The plugin sends one at each turn end it settles, and between turns
- * whenever what it reports changes, so how many come between two turns is the host's timing. */
-const ACTIVITY_ROUTE = "/legion/v1/claims/activity";
 
 /** The stand-in daemon's name for what an implementer's claim owes: its phase, as the daemon
  * names it while FALL-2 stands in implementing (`owedBy`, packages/daemon/internal/api/owed.go),
@@ -663,6 +658,64 @@ const OVERLOAD_COOLDOWN_MS = 3_000;
  * the stronger model again. */
 const COOLDOWN_OVER = ".cooldown-over";
 
+/** What the barrier's release found: the end of the stronger model's cooldown it waited out, and
+ * how many turns the gateway had served when it made `COOLDOWN_OVER`. */
+interface Barrier {
+  readonly cooledUntil: number;
+  readonly served: number;
+}
+
+/** How a task the case started ended: its value, or the error it failed with. */
+type Outcome<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: unknown };
+
+/**
+ * Starts the row's barrier at the weaker model's first turn and owns it to the end of the row. The
+ * release waits, through the shared wait, for the router's cooldown of the stronger model in the
+ * transcript and for that cooldown's end, then makes `COOLDOWN_OVER` in the session's working
+ * directory. Its outcome is read at once, so its failure is never a detached rejection: the case
+ * reads it from the answer. Its teardown is registered now, after the pane's own, so it runs first
+ * (`cleanup` runs the last step registered first): it stops the release's waits, joins it, and
+ * makes `COOLDOWN_OVER`, so the session's shell stops waiting before the pane's files are removed.
+ * It throws a failure of the release that its own stop did not cause.
+ */
+function startBarrier(running: RunningPane): Promise<Outcome<Barrier>> {
+  const stopped = new Error("the row ended before the barrier came down");
+  const stop = new AbortController();
+  const live = (): void => {
+    if (stop.signal.aborted) throw stopped;
+  };
+  const file = path.join(running.workspace, COOLDOWN_OVER);
+  const outcome = (async (): Promise<Barrier> => {
+    const cooledUntil = await until(
+      "the router to record the stronger model's cooldown",
+      async () => {
+        live();
+        return (await running.cooldownEnds(STRONG))[0];
+      }
+    );
+    await until("the stronger model's recorded cooldown to end", () => {
+      live();
+      return Date.now() > cooledUntil;
+    });
+    live();
+    const served = running.served.length;
+    await writeFile(file, "");
+    return { cooledUntil, served };
+  })().then(
+    (value): Outcome<Barrier> => ({ ok: true, value }),
+    (error: unknown): Outcome<Barrier> => ({ ok: false, error })
+  );
+  cleanup.push(async () => {
+    stop.abort();
+    const ended = await outcome;
+    await writeFile(file, "");
+    if (!ended.ok && ended.error !== stopped) throw ended.error;
+  });
+  return outcome;
+}
+
 /** What the weaker model says beside its tool call: the words a settle of the fallback run's end
  * would write into the phase reminder's record as the worker's last message. */
 const FALLBACK_WORDS = "Carrying on with the task on the weaker model.";
@@ -672,25 +725,6 @@ const OWN_WORDS = "Done on the strong model.";
 
 /** The stand-in gateway's Anthropic Messages route, which every turn of these panes goes to. */
 const MESSAGES = "/anthropic/v1/messages";
-
-/** The reminder wake each activity report the pane sent after its `from`th turn's model request,
- * and before its `to`th where `to` is given, names, in order: how far ahead of itself the report
- * put the wake (its `phase.nextReminderAt` less its own `at`), or null for a report that names
- * none. */
-function wakeReports(pane: LegionPane, from: number, to?: number): (number | null)[] {
-  const turns = pane.turns();
-  const start = pane.requests.indexOf(turns[from - 1] as Request);
-  const end =
-    to === undefined ? pane.requests.length : pane.requests.indexOf(turns[to - 1] as Request);
-  if (start < 0 || end < 0) throw new Error(`the pane served no turn ${from} or no turn ${to}`);
-  return pane.requests.slice(start + 1, end).flatMap((request) => {
-    if (request.path !== ACTIVITY_ROUTE) return [];
-    const { at, phase } = LegionActivityRequest.parse(request.body).activity;
-    return [
-      phase.nextReminderAt === null ? null : Date.parse(phase.nextReminderAt) - Date.parse(at),
-    ];
-  });
-}
 
 /** The reminder count and the worker's last message each phase reminder record holds
  * (`PhaseStallEntry`), in order. */
@@ -718,10 +752,8 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let overloads = 0;
-    /** The barrier's release, started at the weaker model's first turn: it waits for the router's
-     * cooldown of the stronger model in the transcript and for that cooldown's end, then makes
-     * `COOLDOWN_OVER`, and answers that end and how many turns the gateway had served then. */
-    let release: Promise<{ readonly cooledUntil: number; readonly served: number }> | undefined;
+    /** The barrier's outcome (`startBarrier`), started at the weaker model's first turn. */
+    let release: Promise<Outcome<Barrier>> | undefined;
     const pane = await fallbackPane({
       role: "implementer",
       prompt: ["Start FALL-2."],
@@ -740,22 +772,7 @@ test.skipIf(skip)(
         if (release !== undefined) {
           return replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
         }
-        release = (async () => {
-          const [cooledUntil] = await until(
-            "the router to record the stronger model's cooldown",
-            async () => {
-              const ends = await running.cooldownEnds(STRONG);
-              return ends.length > 0 && ends;
-            }
-          );
-          await until(
-            "the stronger model's recorded cooldown to end",
-            () => Date.now() > (cooledUntil as number)
-          );
-          const served = running.served.length;
-          await writeFile(path.join(running.workspace, COOLDOWN_OVER), "");
-          return { cooledUntil: cooledUntil as number, served };
-        })();
+        release = startBarrier(running);
         // Its first turn calls one tool, which runs until the barrier comes down.
         return replies(
           [
@@ -770,7 +787,9 @@ test.skipIf(skip)(
     });
 
     const models = pane.models();
-    const barrier = await release;
+    const outcome = await release;
+    if (outcome?.ok === false) throw outcome.error;
+    const barrier = outcome?.value;
     // The barrier came down while the weaker model's one turn held its call: the overloaded
     // request and that turn were all the gateway had served.
     expect(barrier?.served).toBe(2);
@@ -824,8 +843,8 @@ test.skipIf(skip)(
     // And its wake: no activity report from the overloaded request to the return names one, and
     // the reports after the reminder's turn name the one wake that turn's settle armed, the next
     // reminder's (`reminderMs`).
-    expect(wakeReports(pane, 1, 3).filter((wake) => wake !== null)).toEqual([]);
-    const wakes = wakeReports(pane, 4).filter((wake) => wake !== null);
+    expect(wakeReportsAfter(pane, 1, 3).filter((wake) => wake !== null)).toEqual([]);
+    const wakes = wakeReportsAfter(pane, 4).filter((wake) => wake !== null);
     expect(wakes).toHaveLength(1);
     expect(wakes[0]).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
     expect(wakes[0]).toBeGreaterThan(DEFAULT_STALL_LIMITS.reminderMs - 60_000);
