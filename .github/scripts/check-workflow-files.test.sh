@@ -1769,4 +1769,67 @@ check "names the file and says it is not valid YAML" \
   "$(contains "$out" '^::error file=.github/actions/broken/action.yml::.github/actions/broken/action.yml is not valid YAML: ')"
 check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot read its text for an expression")"
 
+echo "case: workflow mapping aliases are refused on their own written lines"
+alias_case() {
+  local name=$1 text=$2 line=$3 expected=$4 count=${5:-1}
+  root=$(fixture "alias-$name")
+  printf '%s\n' "$text" > "$root/.github/workflows/ci.yaml"
+  run_check "$root"
+  check "$name exits 1" "$(is "$status" 1)"
+  check "$name reports the alias's line and reason" \
+    "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=$line::.github/workflows/ci.yaml${colon}$line: $expected")"
+  check "$name reports each key once" "$(is "$(errors "$out")" "$count")"
+}
+alias_case repeated $'name: Build\non: push\nenv:\n  &proxy HTTP_PROXY: x\n  *proxy : y\njobs: {}\n' 5 \
+  "the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again"
+alias_case elsewhere $'name: Build\non: push\nenv:\n  NO_PROXY: localhost\n  &proxy HTTP_PROXY: x\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      HTTP_PROXY: y\n      *proxy : z\n    steps:\n      - run: echo build\n' 11 \
+  "the mapping key 'HTTP_PROXY', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 10 again"
+alias_case value $'name: Build\non: push\nenv:\n  ANCHOR: &key HTTP_PROXY\n  HTTP_PROXY: y\n  *key : z\njobs: {}\n' 6 \
+  "the mapping key 'HTTP_PROXY', written as the alias \*key, is the key 'HTTP_PROXY' of line 5 again"
+alias_case once $'name: Build\non: push\nenv:\n  NAME: &key HTTP_PROXY\n  *key : x\njobs: {}\n' 5 \
+  "the mapping key 'HTTP_PROXY' is written as the alias \*key"
+alias_case folded $'name: Build\non: push\nenv:\n  HTTP_PROXY: y\n  &proxy http_proxy: x\n  *proxy : z\njobs: {}\n' 6 \
+  "the mapping key 'http_proxy', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again after upper-casing" 2
+alias_case sequence $'name: Build\non: push\nenv:\n  SEQ: &s [a]\n  *s : x\njobs: {}\n' 5 \
+  "a mapping key is written as the alias \*s"
+alias_case merge $'name: Build\non: push\nenv:\n  &m <<: {A: 1}\n  *m : {B: 2}\njobs: {}\n' 5 \
+  "the mapping key '<<', written as the alias \*m, is the key '<<' of line 4 again"
+alias_case workflow $'&key name: Build\non: push\n*key : Again\njobs: {}\n' 3 \
+  "the mapping key 'name', written as the alias \*key, is the key 'name' of line 1 again"
+alias_case job $'name: Build\non: push\njobs:\n  build:\n    &key runs-on: ubuntu-latest\n    *key : ubuntu-latest\n    steps:\n      - run: echo build\n' 6 \
+  "the mapping key 'runs-on', written as the alias \*key, is the key 'runs-on' of line 5 again"
+alias_case with $'name: Build\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: example/action@v1\n        with:\n          &key input: x\n          *key : y\n' 10 \
+  "the mapping key 'input', written as the alias \*key, is the key 'input' of line 9 again"
+
+# The router also reads action metadata through UniqueKeyLoader. Keep a workflow error beside
+# the bad action so that reporting the action cannot discard an earlier workflow refusal.
+root=$(fixture action-key-errors)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: CI
+on: pull_request
+jobs:
+  changes:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+YAML
+printf 'name: Caches\non: push\njobs: {}\n' > "$root/.github/workflows/ci-caches.yaml"
+ln -s "$script_dir/ci-ok-classes.jq" "$root/.github/scripts/ci-ok-classes.jq"
+mkdir -p "$root/.github/actions/broken"
+for fault in repeated-key aliased-merge-key; do
+  if [ "$fault" = repeated-key ]; then
+    printf 'name: Broken\nname: Again\nruns: {using: composite, steps: []}\n' \
+      > "$root/.github/actions/broken/action.yml"
+  else
+    printf 'name: Broken\n&merge <<: {}\n*merge : value\nruns: {using: composite, steps: []}\n' \
+      > "$root/.github/actions/broken/action.yml"
+  fi
+  run_check "$root"
+  check "reports an error annotation for the action for $fault" \
+    "$(contains "$out" '^::error file=.github/actions/broken/action.yml::')"
+  check "keeps the workflow's earlier error for $fault" \
+    "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')"
+done
+
 summary "check-workflow-files.sh"

@@ -35,7 +35,7 @@ go_test(
         "main_test.go",
         "specifiers_test.go",
     ],
-    # Bazel supplies the signal/cleanup test's prebuilt :legion-carry through LEGION_CARRY_BIN.
+    # Bazel supplies the command tests' prebuilt :legion-carry through LEGION_CARRY_BIN.
     # The specifier tests copy their fixture from ../../internal/transform/testdata/specifiers.
     data = [
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
@@ -58,5 +58,6 @@ go_test(
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/vcs",
     ],
 )

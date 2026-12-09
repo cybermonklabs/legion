@@ -196,7 +196,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow path model the path checks import.
+# Job test: the shared YAML loader.
 harness_test(
     name = "workflow_paths_test",
     src = "workflow_paths.test.sh",
@@ -357,14 +357,13 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check. A case holds the guide that names the check to exist.
+# Job test: the workflow boundary harness.
 harness_test(
     name = "check_workflow_files_test",
     src = "check-workflow-files.test.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -377,7 +376,6 @@ harness_test(
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -1617,7 +1615,6 @@ harness_test(
     src = "check-workflow-files.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         ":all_files",
-        "//:.github/ci-notes/README.md",
         "//:dispatch_spec",
         "//.github/actions:tree",
     ],
