@@ -269,7 +269,7 @@ func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Rep
 		})
 	}
 	visibility, err := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindGuardRead),
+		Curl: leakguardCurl, LsRemoteOrigin: leakguardLsRemoteOrigin, BeforeCurl: call.curlRead(ghKindGuardRead),
 		GhRead: ghGuardRead(call.env, call.relays, onRead), Env: environ,
 	}).FreshVisibility(bounded, repo.String())
 	if status, ok := signalled(ctx); ok {

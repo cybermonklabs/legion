@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -30,11 +31,13 @@ var legionBuildDir string
 // legionBuild builds this package's `legion` once for the whole test binary and answers its
 // path: the binary a caller runs, with no test code linked in, which is what clitest and the
 // invocation table drive. Every test that runs it only runs it, so one build serves them all. It
-// links leakguardtest.NoCurl as its guards' curl (leakguardtest.NoCurlLinked), as TestMain gives
-// this binary's own: the built binary reads no LEGION_CMD_TEST_CURL, and without the link its
-// guards would run the system's /usr/bin/curl, with a token of the test's bundle, wherever their
-// REST read through a stand-in gh fails on its connection or is stopped by its bound (INFRA-3904).
-// It links the same path as its record's curl and tlsTimeoutStamps as its record's stamps
+// links leakguardtest.NoCurl as its guards' curl and leakguardtest.NoGitHub as the origin of their
+// reads with no credential (leakguardtest.NoNetworkLinked), as TestMain gives this binary's own.
+// The built binary reads no LEGION_CMD_TEST_CURL. Without the link, wherever its guards' REST read
+// through a stand-in gh fails on its connection or is stopped by its bound, they would run the
+// system's /usr/bin/curl with a token of the test's bundle, and then ask github.com with
+// ls-remote (TestNoGuardOfTheseTestsReachesTheNetwork).
+// It links the same curl path as its record's curl and tlsTimeoutStamps as its record's stamps
 // directory, so no record of a TLS handshake timeout it makes probes a host or keeps a stamp of the
 // machine's, as TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its
 // role state volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's
@@ -46,7 +49,7 @@ var legionBuildDir string
 // the product's bounds hold. They go in one -ldflags, since go build takes only the last.
 var legionBuild = sync.OnceValues(func() (string, error) {
 	binary := filepath.Join(legionBuildDir, "legion")
-	ldflags := leakguardtest.NoCurlLinked + " -X main.ghRoleStateBase=" + noRoleState +
+	ldflags := leakguardtest.NoNetworkLinked + " -X main.ghRoleStateBase=" + noRoleState +
 		" -X main.tlsTimeoutCurl=" + leakguardtest.NoCurl + " -X main.tlsTimeoutStampDir=" + tlsTimeoutStamps
 	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
 		ldflags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
@@ -322,6 +325,144 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 			}
 		}
 	})
+}
+
+// No guard in these tests reaches the network on its own, in the test binary run as `legion`
+// (TestMain) or in the `legion` these tests build (legionBuild). Its read through curl
+// finds no curl (leakguardtest.NoCurl) and asks for no token. Its read with no credential, `git
+// ls-remote <origin>/<owner>/<name>.git HEAD`, runs the first git on PATH. Where no test stands in
+// for that git, it is the real one, and the origin is leakguardtest.NoGitHub, which the real git
+// refuses with no network. So a row that stands in for neither gets a refusal that names them, and
+// the network decides nothing.
+//
+// Each case runs one of the three commands whose guard makes these reads, through a git on PATH
+// that records each call, refuses one that names github.com, and runs the compiled git for the
+// rest:
+//   - `legion gh`'s answer to the shared check's own visibility read (answerVisibilityRead);
+//   - a guarded `legion gh pr create` (runGh);
+//   - `legion leak-check pre-push` of a push that deletes a ref (runLeakCheckPrePush).
+//
+// Under the fixture rule file, each reads the visibility of one of two repositories:
+//   - a repository of an owner the bundle holds no directory for, which the guard reads with
+//     ls-remote alone; `legion gh` refuses a call that names one before its guard runs, so no
+//     guarded call reads it;
+//   - a repository the bundle serves, whose REST read the stand-in gh fails on its TLS handshake,
+//     so the guard reads through curl and then with ls-remote, whatever its bound.
+//
+// Normally the stand-in gh answers every read, so only these cases show that the guard of each of
+// the three commands is handed the origin, and that each link of the built `legion` still names a
+// variable the linker sets: a rename would make the linker drop the -X without a word.
+func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
+	t.Parallel()
+	gitProgram := fixturegit.CompiledGit(t)
+	root, defaultDir := gitCredentialBundle(t)
+	help, err := filepath.Abs(ghHelpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unserved, served = "other-owner/invented-repo", "acme/widgets"
+	tlsTimeout := "case \" $* \" in *\" --include \"*) echo 'Get \"https://api.github.com/repos/" + served + "\": net/http: TLS handshake timeout' >&2; exit 1;; esac\n"
+	for _, legion := range []struct {
+		name string
+		// path is the program the gh wrapper runs as `legion gh`, and env what it runs with
+		// beside each case's own.
+		path func(t *testing.T) string
+		env  []string
+	}{
+		{"the test binary as legion", func(t *testing.T) string { return legionCopy(t) }, append([]string{testMainEnv + "=1"}, testDeadlineEnviron()...)},
+		{"the built legion", buildLegion, nil},
+	} {
+		for _, command := range []struct {
+			name string
+			// args is the command after `legion` for a repository's slug, env what it runs with
+			// beside the rest, stdin what it reads, and code the status it refuses with.
+			args  func(slug string) []string
+			env   func(slug string) []string
+			stdin string
+			code  int
+			// unserved is whether the command's guard reads a repository of an owner the bundle
+			// holds no directory for.
+			unserved bool
+		}{
+			{
+				name: "the shared check's visibility read", code: 1, unserved: true,
+				args: func(slug string) []string { return append([]string{"gh"}, leakguard.VisibilityReadArgs(slug)...) },
+				env:  func(slug string) []string { return []string{leakguard.VisibilityReadVar + "=" + slug} },
+			},
+			{
+				name: "a guarded gh call", code: 2,
+				args: func(slug string) []string {
+					return []string{"gh", "pr", "create", "-R", slug, "--title", "a title the rules pass"}
+				},
+				env: func(string) []string { return nil },
+			},
+			{
+				name: "a pre-push", stdin: refusedRefDeletion, code: leakguard.StatusSetupFailure, unserved: true,
+				args: func(slug string) []string {
+					return []string{"leak-check", "pre-push", "origin", "https://github.com/" + slug + ".git"}
+				},
+				env: func(string) []string { return nil },
+			},
+		} {
+			for _, tc := range []struct {
+				name, slug string
+				// stub is what the stand-in gh runs before the visibility answer every stand-in gh
+				// gives (ghStandInPrefix).
+				stub string
+				// says is what the refusal names beside ls-remote's.
+				says []string
+			}{
+				{name: "an unserved owner's repository", slug: unserved},
+				{name: "gh fails its TLS handshake", slug: served, stub: tlsTimeout, says: []string{"there is no curl at " + leakguardtest.NoCurl}},
+			} {
+				if tc.slug == unserved && !command.unserved {
+					continue
+				}
+				t.Run(legion.name+": "+command.name+": "+tc.name, func(t *testing.T) {
+					program := legion.path(t)
+					stub := filepath.Join(t.TempDir(), "gh")
+					if err := execfile.Write(stub, []byte(strings.Replace(ghStandInPrefix(help), "#!/bin/sh\n", "#!/bin/sh\n"+tc.stub, 1)), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					wrappers, calls := t.TempDir(), filepath.Join(t.TempDir(), "git-calls")
+					if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec '"+program+"' gh \"$@\"\n"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					git := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>" + shellprefix.Literal(calls) + "\n" +
+						"case \" $* \" in *github.com*) echo 'the recording git asks no github.com' >&2; exit 128;; esac\n" +
+						"exec " + shellprefix.Literal(gitProgram) + " \"$@\"\n"
+					if err := execfile.Write(filepath.Join(wrappers, "git"), []byte(git), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					args := command.args(tc.slug)
+					cmd := exec.Command(program, args...)
+					cmd.Dir = t.TempDir()
+					cmd.Env = slices.Concat([]string{
+						"PATH=" + wrappers + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+						"LEGION_GH_PATH=" + stub, "GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root, "XDG_STATE_HOME=" + t.TempDir(),
+						"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
+						leakguard.RulesFileVar + "=" + leakguardtest.WriteRules(t, t.TempDir()),
+					}, command.env(tc.slug), legion.env)
+					code, out, stderr := runLegionCommand(t, cmd, command.stdin)
+					if code != command.code || len(out) != 0 {
+						t.Errorf("legion %q, reading the visibility of %s = exit %d, stdout %q, stderr %q; want exit %d and nothing on stdout", args, tc.slug, code, out, stderr, command.code)
+					}
+					for _, want := range append([]string{"git ls-remote of " + tc.slug + " exited 128"}, tc.says...) {
+						if !strings.Contains(stderr, want) {
+							t.Errorf("legion %q printed %q on stderr, which does not name %q", args, stderr, want)
+						}
+					}
+					asked := readRecord(t, calls)
+					if !strings.Contains(asked, " ls-remote "+leakguardtest.NoGitHub+"/"+tc.slug+".git HEAD") {
+						t.Errorf("the guard's git calls were %q; want its ls-remote of %s/%s.git", asked, leakguardtest.NoGitHub, tc.slug)
+					}
+					if strings.Contains(asked, "github.com") {
+						t.Errorf("the guard's git calls were %q, which ask github.com", asked)
+					}
+				})
+			}
+		}
+	}
 }
 
 // The legion these tests build links this test binary's deadline (legionBuild,

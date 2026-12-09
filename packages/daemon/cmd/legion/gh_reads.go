@@ -35,6 +35,15 @@ var ghProvenCheckSHA256 = ghroute.ReadsProvenCheckSHA256
 // /usr/bin/curl; only tests set it, as they set ghProvenCheckSHA256 (TestMain).
 var leakguardCurl string
 
+// leakguardLsRemoteOrigin is the origin of the reads with no credential in every guard this binary
+// builds (leakguard.Options.LsRemoteOrigin), handed at the same call sites as leakguardCurl: the
+// visibility read with ls-remote and the fork parent's reads of a push. The credential helper's
+// fork read makes neither read, only the read through curl, and is handed it all the same, so no
+// guard of this binary is built without it. It is empty in the binary, where those reads ask
+// github.com. Only tests set it: TestMain, and the -X of leakguardtest.NoNetworkLinked in a
+// `legion` they build. Then a read that no stand-in git answers reaches no network.
+var leakguardLsRemoteOrigin string
+
 // ghRoleStateBase is the role state volume base directory every leakguard of `legion gh` and
 // `legion leak-check` keeps private and internal visibility answers under (leakguard.Options.RoleState),
 // and `legion gh` its copies of gh's help (newGhHelpKeep): leakguard.RoleStateBase in the binary,

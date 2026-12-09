@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Test-built `legion` binaries now link `leakguardtest.NoNetworkLinked`,
+  which disables both curl and anonymous `git ls-remote` fallback reads to
+  `github.com` inside leak-guard commands, and a module-wide AST census
+  verifies that every test build of `./cmd/legion` either links
+  `NoNetworkLinked` or records why it reaches no guard read.
+time: 2026-12-09T05:59:08Z
+custom:
+  Issue: pr8343
