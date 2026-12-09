@@ -117,7 +117,7 @@ func printedSize(text string) int {
 // that is a struct, an array, a slice or a map, and its address where it is anything else.
 func (d *describer) top(v reflect.Value) {
 	if v.Kind() != reflect.Pointer {
-		d.value(v)
+		d.value(v, false)
 		return
 	}
 	switch {
@@ -129,20 +129,21 @@ func (d *describer) top(v reflect.Value) {
 		switch v.Elem().Kind() {
 		case reflect.Struct, reflect.Array, reflect.Slice, reflect.Map:
 			d.text("&")
-			d.value(v.Elem())
+			d.value(v.Elem(), false)
 		default:
 			d.text(fmt.Sprintf("0x%x", v.Pointer()))
 		}
 	}
 }
 
-// value prints v, part of the reading, or the reading itself where it is no pointer (top). A value
-// reached through an unexported field is one reflect lets no caller interface, so it prints by no
-// method (printsByMethod) and, where it is a pointer, as its address.
-func (d *describer) value(v reflect.Value) {
+// value prints v, part of the reading, or the reading itself where it is no pointer (top).
+// private stays true below an unexported field, even where reflect clears its restriction on
+// interfacing an exported descendant. Such a value prints by no method and follows no pointer.
+func (d *describer) value(v reflect.Value, private bool) {
 	if d.cut {
 		return
 	}
+	private = private || !v.CanInterface()
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
@@ -150,7 +151,7 @@ func (d *describer) value(v reflect.Value) {
 			return
 		}
 	}
-	if printsByMethod(v) {
+	if !private && printsByMethod(v) {
 		d.text(fmt.Sprintf("%+v", v.Interface()))
 		return
 	}
@@ -158,10 +159,10 @@ func (d *describer) value(v reflect.Value) {
 	case reflect.String:
 		d.text(v.String())
 	case reflect.Interface:
-		d.value(v.Elem())
+		d.value(v.Elem(), private)
 	case reflect.Pointer:
-		if v.CanInterface() && basic(v.Elem().Kind()) {
-			d.value(v.Elem())
+		if !private && basic(v.Elem().Kind()) {
+			d.value(v.Elem(), private)
 			return
 		}
 		d.text(fmt.Sprintf("0x%x", v.Pointer()))
@@ -175,24 +176,43 @@ func (d *describer) value(v reflect.Value) {
 				d.text(" ")
 			}
 			d.text(v.Type().Field(i).Name + ":")
-			d.value(v.Field(i))
+			d.value(v.Field(i), private)
 		}
 		d.text("}")
 	case reflect.Array:
-		d.elements(v)
+		d.elements(v, private)
 	case reflect.Slice:
-		d.within(v, func() { d.elements(v) })
+		d.within(v, func() { d.elements(v, private) })
 	case reflect.Map:
-		d.within(v, func() { d.entries(v) })
-	default:
-		// A basic value prints as %+v prints it; a channel, a function and an unsafe.Pointer, which
-		// hold nothing a reader could read, print as their address or <nil>, as %+v prints them.
-		d.text(fmt.Sprintf("%+v", v))
+		d.within(v, func() { d.entries(v, private) })
+	// fmt can invoke the underlying methods of a reflect.Value. Give it only native scalars here.
+	case reflect.Bool:
+		d.text(fmt.Sprintf("%+v", v.Bool()))
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		d.text(fmt.Sprintf("%+v", v.Int()))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		d.text(fmt.Sprintf("%+v", v.Uint()))
+	case reflect.Float32:
+		d.text(fmt.Sprintf("%+v", float32(v.Float())))
+	case reflect.Float64:
+		d.text(fmt.Sprintf("%+v", v.Float()))
+	case reflect.Complex64:
+		d.text(fmt.Sprintf("%+v", complex64(v.Complex())))
+	case reflect.Complex128:
+		d.text(fmt.Sprintf("%+v", v.Complex()))
+	case reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		if v.IsNil() {
+			d.text("<nil>")
+		} else {
+			d.text(fmt.Sprintf("0x%x", v.Pointer()))
+		}
+	case reflect.Invalid:
+		d.text("<invalid reflect.Value>")
 	}
 }
 
 // elements prints the elements of v, an array or a slice, as %+v prints them.
-func (d *describer) elements(v reflect.Value) {
+func (d *describer) elements(v reflect.Value, private bool) {
 	d.text("[")
 	for i := range v.Len() {
 		if d.cut {
@@ -201,13 +221,13 @@ func (d *describer) elements(v reflect.Value) {
 		if i > 0 {
 			d.text(" ")
 		}
-		d.value(v.Index(i))
+		d.value(v.Index(i), private)
 	}
 	d.text("]")
 }
 
 // entries prints the entries of v, a map, as %+v prints them: in the order of their keys.
-func (d *describer) entries(v reflect.Value) {
+func (d *describer) entries(v reflect.Value, private bool) {
 	d.text("map[")
 	if d.cut {
 		return
@@ -225,9 +245,9 @@ func (d *describer) entries(v reflect.Value) {
 		if i > 0 {
 			d.text(" ")
 		}
-		d.value(e.key)
+		d.value(e.key, private)
 		d.text(":")
-		d.value(e.value)
+		d.value(e.value, private)
 	}
 	d.text("]")
 }
@@ -252,9 +272,8 @@ func (d *describer) within(v reflect.Value, print func()) {
 	print()
 }
 
-// printsByMethod reports whether v prints by a Format, Error or String method, as %+v prints it:
-// a value reached through an unexported field, which reflect lets no caller interface, prints by
-// none.
+// printsByMethod reports whether v can print by a Format, Error or String method, as %+v prints it.
+// Its caller separately excludes values below an unexported ancestor.
 func printsByMethod(v reflect.Value) bool {
 	if !v.CanInterface() {
 		return false
