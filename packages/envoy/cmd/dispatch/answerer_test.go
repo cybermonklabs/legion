@@ -98,9 +98,6 @@ func TestResolveBootConfigRefusesEveryAnswererShapeItCannotUse(t *testing.T) {
 	quota := func(value string) map[string]string {
 		return azureChatEnvironment(map[string]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": value})
 	}
-	chatQuota := func(value string) map[string]string {
-		return endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKENS_PER_MINUTE": value})
-	}
 	const endpointShape = "(expected an absolute https URL with a host and no query or fragment, the base URL the chat completions route is appended to)"
 	// offCluster is the refusal of DISPATCH_CHAT_ENDPOINT's http URL on a host that is not
 	// cluster-local.
@@ -112,7 +109,6 @@ func TestResolveBootConfigRefusesEveryAnswererShapeItCannotUse(t *testing.T) {
 	// setting alone, as it does a user name, a password and an "@" past the host.
 	const queried = " cannot be read: it holds a query or a fragment, which an endpoint's URL has none of"
 	const quotaShape = "(expected a positive integer, the deployment's tokens-per-minute quota)"
-	const chatQuotaShape = "(expected a positive integer, the chat model's tokens-per-minute quota)"
 	type refusal struct {
 		name   string
 		env    map[string]string
@@ -177,12 +173,6 @@ func TestResolveBootConfigRefusesEveryAnswererShapeItCannotUse(t *testing.T) {
 			[]string{"DISPATCH_CHAT_TOKEN_FILE is required when DISPATCH_ANSWERER is endpoint"}},
 		{"endpoint without a model", endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_MODEL": ""}),
 			[]string{"DISPATCH_CHAT_MODEL is required when DISPATCH_ANSWERER is endpoint"}},
-		{"endpoint without a quota", chatQuota(""),
-			[]string{"DISPATCH_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is endpoint: the chat model's tokens-per-minute quota"}},
-		{"a zero chat quota", chatQuota("0"), []string{`DISPATCH_CHAT_TOKENS_PER_MINUTE="0" ` + chatQuotaShape}},
-		{"a negative chat quota", chatQuota("-120000"), []string{`DISPATCH_CHAT_TOKENS_PER_MINUTE="-120000" ` + chatQuotaShape}},
-		{"a fractional chat quota", chatQuota("1.5"), []string{`DISPATCH_CHAT_TOKENS_PER_MINUTE="1.5" ` + chatQuotaShape}},
-		{"a chat quota that is not a number", chatQuota("120k"), []string{`DISPATCH_CHAT_TOKENS_PER_MINUTE="120k" ` + chatQuotaShape}},
 	}
 	// Each group is refused by the place that does not read it, whether that place is the other
 	// one or no answerer at all.

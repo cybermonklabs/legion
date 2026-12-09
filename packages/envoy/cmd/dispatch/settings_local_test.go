@@ -478,7 +478,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_AGENT_HOOKS": "1"}); !boot.AgentHooks {
 			t.Error("DISPATCH_TEST_AGENT_HOOKS=1: the agent's hooks are off")
 		}
-		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Loop: true}); !slices.Contains(env, "DISPATCH_TEST_AGENT_HOOKS=1") {
+		if env := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Loop: true}); !slices.Contains(env, "DISPATCH_TEST_AGENT_HOOKS=1") {
 			t.Errorf("the agent's environment with its hooks on is %v, want DISPATCH_TEST_AGENT_HOOKS=1", env)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_AGENT_HOOKS": "1"}, "DISPATCH_TEST_HOOKS=1 required")
@@ -523,10 +523,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot.AgentProcs != 1 {
 			t.Errorf("DISPATCH_TEST_AGENT_PROCS=1: AgentProcs = %d", boot.AgentProcs)
 		}
-		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Procs: boot.AgentProcs}); !slices.Contains(env, "GOMAXPROCS=1") {
+		if env := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Procs: boot.AgentProcs}); !slices.Contains(env, "GOMAXPROCS=1") {
 			t.Errorf("the agent's environment with DISPATCH_TEST_AGENT_PROCS=1 is %v, want GOMAXPROCS=1", env)
 		}
-		unset := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{})
+		unset := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{})
 		if at := slices.IndexFunc(unset, func(entry string) bool { return strings.HasPrefix(entry, "GOMAXPROCS=") }); at < 0 {
 			t.Errorf("unset: the agent's environment is %v, want a GOMAXPROCS", unset)
 		} else if procs, err := strconv.Atoi(strings.TrimPrefix(unset[at], "GOMAXPROCS=")); err != nil || procs < 1 || procs > agentMaxProcs {
@@ -548,10 +548,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot.AgentGrowAfter != 5*time.Second {
 			t.Errorf("DISPATCH_TEST_AGENT_GROW_AFTER=5s: AgentGrowAfter = %v", boot.AgentGrowAfter)
 		}
-		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{GrowAfter: boot.AgentGrowAfter}); !slices.Contains(env, "DISPATCH_TEST_AGENT_GROW_AFTER=5s") {
+		if env := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{GrowAfter: boot.AgentGrowAfter}); !slices.Contains(env, "DISPATCH_TEST_AGENT_GROW_AFTER=5s") {
 			t.Errorf("the agent's environment is %v, want DISPATCH_TEST_AGENT_GROW_AFTER=5s", env)
 		}
-		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "DISPATCH_TEST_AGENT_GROW_AFTER=") }) {
+		if env := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "DISPATCH_TEST_AGENT_GROW_AFTER=") }) {
 			t.Errorf("unset: the agent's environment is %v, want no DISPATCH_TEST_AGENT_GROW_AFTER", env)
 		}
 		for _, invalid := range []string{"soon", "-1s", "0s"} {
@@ -577,10 +577,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if want := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC); !boot.AgentNow.Equal(want) {
 			t.Errorf("DISPATCH_TEST_AGENT_NOW=2026-11-18T12:00:00Z: AgentNow = %v, want %v", boot.AgentNow, want)
 		}
-		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Now: boot.AgentNow}); !slices.Contains(env, "DISPATCH_TEST_AGENT_NOW=2026-11-18T12:00:00Z") {
+		if env := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{Now: boot.AgentNow}); !slices.Contains(env, "DISPATCH_TEST_AGENT_NOW=2026-11-18T12:00:00Z") {
 			t.Errorf("the agent's environment is %v, want DISPATCH_TEST_AGENT_NOW=2026-11-18T12:00:00Z", env)
 		}
-		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "DISPATCH_TEST_AGENT_NOW=") }) {
+		if env := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "DISPATCH_TEST_AGENT_NOW=") }) {
 			t.Errorf("unset: the agent's environment is %v, want no DISPATCH_TEST_AGENT_NOW", env)
 		}
 		for _, invalid := range []string{"2026-11-18", "noon", "2026-11-18 12:00:00Z", "2026-11-18T12:00:00"} {

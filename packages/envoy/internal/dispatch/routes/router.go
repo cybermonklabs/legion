@@ -185,6 +185,8 @@ type AppContextOptions struct {
 	Answerer api.Answerer
 	// AnswerModel is the model the Answerer was configured with. See api.DepsInput.
 	AnswerModel string
+	// AgentUnavailable is the boot's reason for not starting its agent. See api.DepsInput.
+	AgentUnavailable string
 	// Decider is the measured decision model, nil for none; cmd/dispatch builds it
 	// (newDecider). See api.DepsInput.
 	Decider *api.Decider
@@ -364,6 +366,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:               opts.Embedder,
 		Answerer:               opts.Answerer,
 		AnswerModel:            opts.AnswerModel,
+		AgentUnavailable:       opts.AgentUnavailable,
 		Decider:                opts.Decider,
 		GoingRunWindow:         opts.GoingRunWindow,
 		RewriteDefine:          opts.RewriteDefine,

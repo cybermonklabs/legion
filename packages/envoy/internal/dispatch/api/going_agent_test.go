@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -88,6 +89,10 @@ func newGoingAgentRig(t *testing.T, adjust func(*AgentListener)) goingAgentRig {
 // newGoingAgentRigOver is the rig over rig, a writes rig whose Envoy listener the test chose.
 func newGoingAgentRigOver(t *testing.T, rig goingWritesRig, adjust func(*AgentListener)) goingAgentRig {
 	t.Helper()
+	// This rig starts a working agent and ends short answers. Unavailable tests use explicit defaults.
+	if rig.served.deps.Answerer == nil {
+		rig.served.deps.Answerer = &fakeAnswerer{frames: []going.Event{going.End(0, 0)}}
+	}
 	createInteractionIssue(t, rig.mux, "DEMO", "The project's first issue", "Context\n")
 	hooks := &goingAgentHooks{hooks: map[string]goingAgentHook{}}
 	rig.served.wrapInProcess(hooks.wrap)

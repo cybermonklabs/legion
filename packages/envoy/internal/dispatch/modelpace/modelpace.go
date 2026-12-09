@@ -5,11 +5,11 @@
 // that limiter: a caller whose ceiling is under the deployment's rate leaves the rest of the rate
 // to the others, and a caller whose ceiling is the rate can take all of it.
 //
-// A deployment's rate is, in order: its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas),
-// else the quota a caller's own setting states for it (Share.StatesQuota, the answerer's
-// chat tokens-per-minute setting), else the largest ceiling any caller sets for it. So
-// where no quota is set, the caller with the largest ceiling can hold back every other caller of
-// its deployment; a quota above each caller's ceiling leaves each of them a part. An external
+// A deployment's rate is, in order: the quota a caller's own setting states for its exact key
+// (Share.StatesQuota, the answerer's chat tokens-per-minute setting), else its quota from
+// DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas), else the largest ceiling any caller sets.
+// So where no quota is set, the caller with the largest ceiling can hold back every other caller
+// of its deployment. A quota above each caller's ceiling leaves each of them a part. An external
 // reservation is then subtracted only from its full deployment key. Each limiter holds a
 // minute's effective tokens as its burst. Calls reserve estimates before they are made (Charge);
 // callers that settle actual usage charge any excess as debt (Caller.Owe).
@@ -96,7 +96,7 @@ type deployment struct {
 
 // tokensPerMinute is the deployment's rate, 0 where nothing sets one.
 func (d *deployment) tokensPerMinute() int {
-	tokens := cmp.Or(d.quota, d.stated, d.ceiling)
+	tokens := cmp.Or(d.stated, d.quota, d.ceiling)
 	if tokens <= 0 {
 		return 0
 	}
@@ -125,9 +125,8 @@ type Share struct {
 	// limiter; zero or less sets no ceiling of its own, and the deployment's limiter alone paces
 	// it.
 	TokensPerMinute int
-	// StatesQuota says TokensPerMinute is the deployment's quota too, as either answerer
-	// form's chat tokens-per-minute setting is: the deployment's rate where Config.Quotas
-	// names none for it, before its external reservation is subtracted.
+	// StatesQuota says a positive TokensPerMinute states the quota for this exact deployment
+	// key, ahead of Config.Quotas' by-name value and before its external reservation.
 	StatesQuota bool
 }
 

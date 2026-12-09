@@ -277,16 +277,18 @@ func (state *startupState) serve() {
 	// and starts again after each exit.
 	var agent agentShutdown
 	var supervisor *agentSupervisor
-	if listening, err := background.ListenAgent(boot.RuntimeDir); err != nil {
-		slog.Warn("dispatch: listen for the command bar's agent; its runs wait for a server process that does", "error", err)
-	} else if executable, err := agentExecutable(); err != nil {
-		slog.Error("dispatch: find this binary to start the agent process from; its runs wait for a server process that does", "error", err)
-		agent = listening
-	} else {
-		env := agentEnvironment(boot.Answerer, listening.Path(), limits, boot.TrustFile,
-			agentTestHooks{Loop: boot.AgentHooks, GrowAfter: boot.AgentGrowAfter, Procs: boot.AgentProcs, Now: boot.AgentNow})
-		supervisor = startAgentSupervisor(listening, []string{executable, "agent"}, env, limits)
-		agent = supervisor
+	if boot.AgentUnavailable == "" {
+		if listening, err := background.ListenAgent(boot.RuntimeDir); err != nil {
+			slog.Warn("dispatch: listen for the command bar's agent; its runs wait for a server process that does", "error", err)
+		} else if executable, err := agentExecutable(); err != nil {
+			slog.Error("dispatch: find this binary to start the agent process from; its runs wait for a server process that does", "error", err)
+			agent = listening
+		} else {
+			env := agentEnvironment(boot, listening.Path(), limits, boot.TrustFile,
+				agentTestHooks{Loop: boot.AgentHooks, GrowAfter: boot.AgentGrowAfter, Procs: boot.AgentProcs, Now: boot.AgentNow})
+			supervisor = startAgentSupervisor(listening, []string{executable, "agent"}, env, limits)
+			agent = supervisor
+		}
 	}
 	registerProcessMetrics(met, processFigures{started: started, readCacheBytes: documentService.ReadCacheBytes,
 		listAnswerBytes: background.ListAnswerBytes, runs: background.GoingRunCounts, agent: supervisor})

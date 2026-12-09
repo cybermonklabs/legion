@@ -1,10 +1,19 @@
 kind: Changed
 body: |-
-  Dispatch uses one chat deployment quota: `DISPATCH_CHAT_TOKENS_PER_MINUTE` for endpoint
-  models or `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for Azure. An entry for that deployment
-  in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` must match it; otherwise startup refuses both
-  settings and values. The agent keeps 75% in its own process. The short answer and every
-  server model group with the exact same kind, endpoint host and deployment name share the
-  other 25% through modelpace. Other deployment keys keep their full quota. Short-answer
-  retries reserve tokens per HTTP attempt, and actual usage past those draws becomes shared
-  debt. Startup validates the effective server share against each caller's minimum call cost.
+  Dispatch uses one positive chat quota Q: `DISPATCH_CHAT_TOKENS_PER_MINUTE` for endpoint
+  models or `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for Azure. Q governs the chat deployment's
+  exact key: kind, endpoint host and deployment name. A conflicting entry in
+  `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` warns once at boot, naming both settings and values and
+  the change: remove the chat entry or set it to Q. Another key with the same name keeps the
+  entry's quota. An available agent keeps floor(3Q/4) in its own process. The short answer
+  and every server model group on the exact chat key share floor(Q/4) through modelpace.
+  If Q exceeds the largest least charge L on that key but its quarter does not, the server
+  boots with no agent and keeps all of Q. One warning names the setting, Q, the quarter,
+  the caller, L and the required Q of at least 4·(L+1). The capability route reports why the
+  agent is unavailable. Q itself and each group's own ceiling must still exceed its least
+  call charge or boot refuses. Short-answer retries reserve tokens per HTTP attempt, and
+  actual usage past those draws becomes shared debt.
+  Starting a background run without an answering model or an available agent still answers
+  201. The creation transaction stores the failed run and its terminal frame with
+  `NO_MODEL_CONFIGURED`, or the same `AGENT_UNAVAILABLE` reason as the capability route.
+  No worker is notified. The read and stream show the terminal outcome.

@@ -107,6 +107,11 @@ export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
  *  `contracts.GoingErrorNoModelConfigured`. */
 export const GOING_ERROR_NO_MODEL_CONFIGURED = "NO_MODEL_CONFIGURED";
 
+/** A background run that cannot start because the configured chat quota cannot serve the
+ *  agent's share. Its reason text is the capability route's agent_unavailable value.
+ *  Generated into Go as `contracts.GoingErrorAgentUnavailable`. */
+export const GOING_ERROR_AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE";
+
 /** The error code of a run the model service refused or failed; it names no detail, because a
  *  model service's own text is not shown to a reader. Generated into Go as
  *  `contracts.GoingErrorAnswerFailed`. */

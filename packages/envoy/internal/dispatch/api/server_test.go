@@ -258,8 +258,9 @@ type testServerOptions struct {
 	answerer Answerer
 	// answerModel is the model the answerer was configured with, as the capability route names
 	// it; decider is the decision model, nil (every test but the capability's own) for none.
-	answerModel string
-	decider     *Decider
+	answerModel      string
+	agentUnavailable string
+	decider          *Decider
 	// goingRunWindow is the window of a short answer (Deps.GoingRunWindow); zero keeps
 	// contracts.GoingRunWindow, and a test of a run that reaches its window sets a short one.
 	goingRunWindow time.Duration
@@ -632,6 +633,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Embedder:               options.embedder,
 		Answerer:               options.answerer,
 		AnswerModel:            options.answerModel,
+		AgentUnavailable:       options.agentUnavailable,
 		Decider:                options.decider,
 		GoingRunWindow:         options.goingRunWindow,
 		Files:                  options.files,

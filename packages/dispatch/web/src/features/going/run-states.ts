@@ -6,8 +6,10 @@
  */
 
 import {
+  GOING_ERROR_AGENT_UNAVAILABLE,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
+  GOING_ERROR_NO_MODEL_CONFIGURED,
 } from "@legion/contracts/going";
 
 import { clockWords } from "../search/blocks/block-cells";
@@ -279,8 +281,9 @@ export function waitWords(until: string): string {
 
 /**
  * How the end of a run in `state`, stopped or failed with `reason` (its end frame's, or its
- * record's), reads for its person (design v2, state 9, rule 7): never a code or the reason's own
- * words, which are written for a developer, and one next step. A bound is a pause: "Stopped at
+ * record's), reads for its person (design v2, state 9, rule 7): developer failures get the
+ * sentences below, while agent unavailability keeps the capability's setting and repair reason.
+ * A bound is a pause: "Stopped at
  * Standard's time limit", with how long the model was busy where the reason says it was busy for
  * more than half the time ("· the model was busy for 52s of it"), what the run did so far
  * (`didSoFar`, "read 14 items") and Continue, with Continue in Deep below Deep. A stop the model's
@@ -364,8 +367,11 @@ export function endWords(
       };
     }
     case "failed": {
-      if (code === "NO_MODEL") {
+      if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
         return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
+      }
+      if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
+        return { action: undefined, continueInDeep: false, noModel: false, text: reason };
       }
       const failure = FAILURE_WORDS[code];
       return {

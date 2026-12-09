@@ -411,6 +411,10 @@ type bootConfig struct {
 	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
 	// model configured, which the server says at boot rather than refusing to start.
 	Answerer answererConfig
+	// AgentUnavailable is why this process cannot start a configured chat model's agent.
+	// Empty means the chat quota can serve the split, or no answerer is configured.
+	// The boot resolves it after Writing, before any limiter or agent is built.
+	AgentUnavailable string
 	// Decision is the decision model the command bar asks before it answers
 	// (DISPATCH_DECISION_MODEL, _ENDPOINT and _TOKEN_FILE), checked whole; newDecider builds it,
 	// or none, which the server says at boot rather than refusing to start.

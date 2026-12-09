@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"maps"
 	"strconv"
 	"strings"
@@ -240,10 +239,9 @@ func leastCharged(t *testing.T) (least, bound int) {
 // ones. So it is with the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment,
 // and a quota for a deployment no group names is not judged by this rule. A group beside the
 // stand-in model is paced as any other, so it is held to the same charge. A group on the
-// answerer's deployment (the same kind, endpoint host and deployment) shares the server's
-// remaining quarter, even when an equal named quota also states Q; an answerer on
-// another endpoint host, of another deployment or beside a group of another kind is another
-// limiter and is not judged. The test models serve Rewrite and Define's rewrites and definitions,
+// answerer's deployment (the same kind, endpoint host and deployment) leaves the agent off when
+// its quarter cannot serve the group's least charge. Another endpoint host, deployment or kind
+// is another limiter. The test models serve Rewrite and Define's rewrites and definitions,
 // so each kind's ceiling and each test model's quota are held to the charge of the shortest of
 // those.
 func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
@@ -301,15 +299,14 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 				answererQuota: quota, prefix + "ENDPOINT": "https://chat.example/openai/v1", prefix + "DEPLOYMENT": "chat-deployment",
 			}), overrides))
 		}
+		refusedWith(t, onAnswerer(at, nil), answererQuota+"="+at+" is not more than "+charged)
 		chatAt, chatOver := strconv.Itoa(4*least), strconv.Itoa(4*(least+1))
-		refusedWith(t, onAnswerer(chatAt, nil), answererQuota+"="+chatAt+" leaves a server share of "+at+", not more than "+charged+
-			", which go to the answerer's deployment ("+prefix+"DEPLOYMENT)"+why)
+		requireChatAgentAvailability(t, resolveWith(t, onAnswerer(chatAt, nil)), false, 4*least)
 		starts(t, "the server share one over the charge", onAnswerer(chatOver, nil))
 		starts(t, "a group on another endpoint host", onAnswerer(chatAt, map[string]string{prefix + "ENDPOINT": "https://models.example/models"}))
 		starts(t, "a group of another deployment", onAnswerer(chatAt, map[string]string{prefix + "DEPLOYMENT": "grok-4.7"}))
 		starts(t, "an equal named quota leaves the server share one over", onAnswerer(chatOver, map[string]string{quotas: "chat-deployment=" + chatOver}))
-		refusedWith(t, onAnswerer(chatAt, map[string]string{quotas: "chat-deployment=" + chatAt}),
-			answererQuota+"="+chatAt+" leaves a server share of "+at+", not more than "+charged)
+		requireChatAgentAvailability(t, resolveWith(t, onAnswerer(chatAt, map[string]string{quotas: "chat-deployment=" + chatAt})), false, 4*least)
 		starts(t, "a group of another kind", azureChatEnvironment(anthropicGroup(prefix, map[string]string{
 			answererQuota: chatAt, prefix + "ENDPOINT": "https://chat.example", prefix + "DEPLOYMENT": "chat-deployment",
 		})))
@@ -335,89 +332,83 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 				"DISPATCH_TEST_MODELS_AZURE_ENDPOINT": "https://chat.example/models",
 			}))
 		}
+		refusedWith(t, onAnswerer(at), answererQuota+"="+at+" is not more than "+at+", the least the azure test models'")
 		chatAt, chatOver := strconv.Itoa(4*least), strconv.Itoa(4*(least+1))
-		refusedWith(t, onAnswerer(chatAt), answererQuota+"="+chatAt+" leaves a server share of "+at+", not more than "+at+", the least the azure test models' rewrites and definitions are charged (a reply bound of "+strconv.Itoa(bound)+
-			" tokens and the shortest system prompt of those calls), which go to the answerer's deployment (DISPATCH_TEST_MODELS)"+why)
+		requireChatAgentAvailability(t, resolveWith(t, onAnswerer(chatAt)), false, 4*least)
 		starts(t, "the server share one over the charge", onAnswerer(chatOver))
 	})
 }
 
-// The boot refuses the answerer's quota exactly where the pacer would refuse a group's call for
-// good. Each row is Rewrite and Define's group beside an answerer whose remaining server share
-// is the least the group's calls are charged. The boot is asked first. Both then join one pacer
-// as main joins them (newAnswerer, modelGroup.pace), and the group is charged a call of the
-// shortest system prompt of the rewrites and definitions and a user message of one token, as it
-// charges every call (modelpace.Caller.WaitFor): the pacer refuses it for good in the rows the
-// boot refuses, and serves it in the others. The boot models how the pacer picks a deployment's
-// rate and what it charges, and this holds the two together.
-func TestTheBootRefusesTheAnswerersQuotaWhereThePacerRefusesTheCall(t *testing.T) {
+// A group whose least call fits Q but not its quarter keeps the whole chat quota, with no agent.
+// Another deployment key keeps both its own rate and the chat key's healthy split.
+func TestTheBootKeepsTheWholeChatQuotaWhenTheGroupsCallNeedsIt(t *testing.T) {
+	t.Parallel()
 	least, bound := leastCharged(t)
 	runes, err := reviewer.LeastSystemPromptRunes(reviewer.DefaultRules, reviewer.PurposeRewrite, reviewer.PurposeDefine)
 	if err != nil {
 		t.Fatal(err)
 	}
-	at, over := strconv.Itoa(4*least), strconv.Itoa(4*(least+1))
 	for name, row := range map[string]struct {
-		overrides      map[string]string
-		named, refused bool
+		overrides map[string]string
+		named     bool
+		sameKey   bool
 	}{
-		"a group on the answerer's deployment":                  {refused: true},
-		"a group on another endpoint host":                      {overrides: map[string]string{rewriteDefineModel + "ENDPOINT": "https://models.example/models"}},
-		"a group of another deployment":                         {overrides: map[string]string{rewriteDefineModel + "DEPLOYMENT": "grok-4.7"}},
-		"an equal named quota still reserves the agent's share": {named: true, refused: true},
+		"a group on the answerer's deployment": {sameKey: true},
+		"a group on another endpoint host":     {overrides: map[string]string{rewriteDefineModel + "ENDPOINT": "https://models.example/models"}},
+		"a group of another deployment":        {overrides: map[string]string{rewriteDefineModel + "DEPLOYMENT": "grok-4.7"}},
+		"an equal named quota":                 {named: true, sameKey: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := func(quota string) map[string]string {
-				values := azureChatEnvironment(withOverrides(azureGroup(rewriteDefineModel, map[string]string{
-					"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": quota,
-					rewriteDefineModel + "ENDPOINT":         "https://chat.example/openai/v1",
-					rewriteDefineModel + "DEPLOYMENT":       "chat-deployment",
-				}), row.overrides))
-				if row.named {
-					values[deploymentQuotasSetting] = "chat-deployment=" + quota
-				}
-				return values
-			}
-			if _, err := resolveBootConfig(bootEnvironment(env(at))); (err != nil) != row.refused {
-				t.Errorf("the boot: %v, want refused %t", err, row.refused)
-			}
-			// Resolve a usable share, then lower Q to the rejected effective server share.
-			boot := resolveWith(t, env(over))
-			boot.Answerer.TokensPerMinute = 4 * least
-			if row.named {
-				boot.Writing.DeploymentQuotas["chat-deployment"] = 4 * least
-			}
-			cfg, err := boot.modelPacingConfig()
-			if err != nil {
-				t.Fatal(err)
-			}
-			pacer := modelpace.New(cfg)
-			if _, err := newAnswerer(boot.Answerer, pacer); err != nil {
-				t.Fatalf("newAnswerer: %v", err)
-			}
-			pace, err := boot.Writing.RewriteDefineModel.pace(pacer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var want error
-			if row.refused {
-				want = modelpace.ErrPastDeadline
-			}
-			if err := pace.WaitFor(t.Context(), runes+modelpace.CharsPerToken, bound); !errors.Is(err, want) {
-				t.Errorf("the pacer, charged the shortest call: %v, want %v", err, want)
+			for _, quota := range []int{2 * least, 4*least + 3, 4 * (least + 1)} {
+				t.Run(strconv.Itoa(quota), func(t *testing.T) {
+					value := strconv.Itoa(quota)
+					env := azureChatEnvironment(withOverrides(azureGroup(rewriteDefineModel, map[string]string{
+						"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": value,
+						rewriteDefineModel + "ENDPOINT":         "https://chat.example/openai/v1",
+						rewriteDefineModel + "DEPLOYMENT":       "chat-deployment",
+					}), row.overrides))
+					if row.named {
+						env[deploymentQuotasSetting] = "chat-deployment=" + value
+					}
+					boot := resolveWith(t, env)
+					configured := !row.sameKey || quota >= 4*(least+1)
+					server := going.ServerTokensPerMinute(quota)
+					if !configured {
+						server = quota
+						for _, text := range []string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", value, "25%", "Rewrite and Define", strconv.Itoa(least), strconv.Itoa(4 * (least + 1))} {
+							if !strings.Contains(boot.AgentUnavailable, text) {
+								t.Errorf("reason %q omits %q", boot.AgentUnavailable, text)
+							}
+						}
+					}
+					requireChatAgentAvailability(t, boot, configured, server)
+					cfg, err := boot.modelPacingConfig()
+					if err != nil {
+						t.Fatal(err)
+					}
+					pacer := modelpace.New(cfg)
+					if _, err := newAnswerer(boot.Answerer, pacer); err != nil {
+						t.Fatal(err)
+					}
+					pace, err := boot.Writing.RewriteDefineModel.pace(pacer)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := pace.WaitFor(t.Context(), runes+modelpace.CharsPerToken, bound); err != nil {
+						t.Errorf("the shortest group call: %v, want served", err)
+					}
+				})
 			}
 		})
 	}
 }
 
-// Every answerer attempt reserves its prompt estimate. Its mandatory rules and search schema
-// (going.LeastCallChars) set a lower bound, so an effective server share no greater than that
-// bound serves no call. Both forms refuse such a share, with or without an equal named quota,
-// and accept a share one token above it. Raw caller ceilings keep their own lower bound too.
+// Every answerer attempt reserves its prompt estimate. Q must exceed that least charge.
+// When Q fits it but the quarter does not, both forms boot with no agent and the full server rate.
 func TestAQuotaNoAnswererCallFitsRefusesBoot(t *testing.T) {
+	t.Parallel()
 	const why = ": each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
 	least := modelpace.Charge(going.LeastCallChars(), 0)
-	at, over := strconv.Itoa(4*least), strconv.Itoa(4*(least+1))
 	charged := strconv.Itoa(least) + ", the least the answerer's calls are charged (its system prompt and its search tool, and no reply bound)"
 	for _, row := range []struct {
 		place, deployment, setting string
@@ -428,17 +419,30 @@ func TestAQuotaNoAnswererCallFitsRefusesBoot(t *testing.T) {
 	} {
 		t.Run(row.place, func(t *testing.T) {
 			for _, named := range []bool{false, true} {
-				values := map[string]string{row.setting: at}
-				if named {
-					values[deploymentQuotasSetting] = row.deployment + "=" + at
-				}
-				refusedWith(t, row.env(values), row.setting+"="+at+" leaves a server share of "+strconv.Itoa(least)+", not more than "+charged+why)
-				values[row.setting] = over
-				if named {
-					values[deploymentQuotasSetting] = row.deployment + "=" + over
-				}
-				if got := resolveWith(t, row.env(values)).Answerer.TokensPerMinute; got != 4*(least+1) {
-					t.Errorf("the server share one over the least charge: Q=%d, want %s", got, over)
+				for _, quota := range []int{2 * least, 4*least + 3, 4 * (least + 1)} {
+					t.Run("named="+strconv.FormatBool(named)+"/Q="+strconv.Itoa(quota), func(t *testing.T) {
+						value := strconv.Itoa(quota)
+						values := map[string]string{row.setting: value}
+						if named {
+							values[deploymentQuotasSetting] = row.deployment + "=" + value
+						}
+						boot := resolveWith(t, row.env(values))
+						configured := quota >= 4*(least+1)
+						server := going.ServerTokensPerMinute(quota)
+						if !configured {
+							server = quota
+							warnings := boot.chatQuotaWarnings()
+							if len(warnings) != 1 || warnings[0] != boot.AgentUnavailable {
+								t.Fatalf("warnings = %q, want the one availability reason %q", warnings, boot.AgentUnavailable)
+							}
+							for _, text := range []string{row.setting, value, "25%", "the answerer", strconv.Itoa(least), strconv.Itoa(4 * (least + 1))} {
+								if !strings.Contains(boot.AgentUnavailable, text) {
+									t.Errorf("reason %q omits %q", boot.AgentUnavailable, text)
+								}
+							}
+						}
+						requireChatAgentAvailability(t, boot, configured, server)
+					})
 				}
 			}
 			raw := strconv.Itoa(least)

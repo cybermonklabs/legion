@@ -340,10 +340,12 @@ type goingNewRun struct {
 	conversation      string
 	continues         *string
 	origin            searchorigin.Origin
+	// unavailable ends the run at creation with this reason instead of queuing it.
+	unavailable string
 }
 
-// insertGoingRun writes run in tx, queued at the shape this build saves (goingRunShape), as the
-// request that starts it does, and answers the run as the insert wrote it.
+// insertGoingRun writes run and its interaction in tx at this build's shape. An unavailable
+// run is already failed with its terminal frame. Every other run is queued for a worker.
 func insertGoingRun(ctx context.Context, tx pgx.Tx, run goingNewRun) (goingRun, error) {
 	chip, err := nullableJSON(run.chip)
 	if err != nil {
@@ -351,11 +353,13 @@ func insertGoingRun(ctx context.Context, tx pgx.Tx, run goingNewRun) (goingRun, 
 	}
 	written, err := scanGoingRun(tx.QueryRow(ctx, `
 		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode, line, state, shape,
-		  client, caller_kind, caller_id)
-		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''), 'queued', $11, $12, $13, $14)
+		  client, caller_kind, caller_id, stop_reason, finished_at)
+		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''),
+		  case when $15 = '' then 'queued' else 'failed' end, $11, $12, $13, $14,
+		  nullif($15, ''), case when $15 = '' then null else now() end)
 		returning `+goingRunColumns,
 		run.id, run.login, run.words, chip, run.conversation, run.continues, run.kind, run.level, run.mode, run.line, goingRunShape,
-		run.origin.Client(), run.origin.CallerKind(), run.origin.CallerID()))
+		run.origin.Client(), run.origin.CallerKind(), run.origin.CallerID(), run.unavailable))
 	if err != nil {
 		return goingRun{}, fmt.Errorf("record the run: %w", err)
 	}
@@ -365,6 +369,15 @@ func insertGoingRun(ctx context.Context, tx pgx.Tx, run goingNewRun) (goingRun, 
 	}
 	if err := writeGoingRunInteraction(ctx, tx, run.id, run.login, project, run.conversation, written.CreatedAt); err != nil {
 		return goingRun{}, err
+	}
+	if run.unavailable != "" {
+		frame, err := json.Marshal(agentwire.EndFrame{State: agentwire.StateFailed, Reason: run.unavailable, Offers: []string{}})
+		if err != nil {
+			return goingRun{}, err
+		}
+		if err := appendGoingRunFrames(ctx, tx, run.id, []agentwire.Frame{{Name: agentwire.FrameEnd, Data: frame}}); err != nil {
+			return goingRun{}, fmt.Errorf("end the unavailable run: %w", err)
+		}
 	}
 	return written, nil
 }

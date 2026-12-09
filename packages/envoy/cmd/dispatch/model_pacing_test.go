@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,7 +181,7 @@ func TestChatQuotaSharesRoundDownAndKeepPositiveMinima(t *testing.T) {
 			boot := bootConfig{Answerer: answererConfig{
 				Place: placeAnswererEndpoint, Endpoint: "https://chat.example", Model: "chat", TokensPerMinute: row.quota,
 			}}
-			if got := boot.Answerer.serverTokensPerMinute(); got != row.server {
+			if got := boot.serverTokensPerMinute(); got != row.server {
 				t.Errorf("server share = %d, want %d", got, row.server)
 			}
 			cfg, err := boot.modelPacingConfig()
@@ -219,7 +220,7 @@ func pacingRequestTokens(t *testing.T, request goingtest.ReceivedRequest) int {
 	return modelpace.Charge(chars, 0)
 }
 
-func TestChatDeploymentQuotaMismatchRefusesBoot(t *testing.T) {
+func TestChatDeploymentQuotaMismatchWarnsAndKeepsTheChatQuota(t *testing.T) {
 	t.Parallel()
 	for name, form := range map[string]struct {
 		env                 func(map[string]string) map[string]string
@@ -229,20 +230,47 @@ func TestChatDeploymentQuotaMismatchRefusesBoot(t *testing.T) {
 		"endpoint": {endpointChatEnvironment, "DISPATCH_CHAT_TOKENS_PER_MINUTE", "chat-model"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, other := range []int{239_999, 240_001} {
-				_, err := resolveBootConfig(bootEnvironment(form.env(map[string]string{
-					form.setting: "240000", deploymentQuotasSetting: fmt.Sprintf("%s=%d", form.deployment, other),
-				})))
-				if err == nil {
-					t.Fatal("two different chat quotas were accepted")
-				}
-				for _, text := range []string{deploymentQuotasSetting, fmt.Sprint(other), form.setting, "240000"} {
-					if !strings.Contains(err.Error(), text) {
-						t.Errorf("refusal %q omits %q", err, text)
+			for _, other := range []int{1, 239_999, 240_001} {
+				t.Run(fmt.Sprint(other), func(t *testing.T) {
+					boot := resolveWith(t, form.env(map[string]string{
+						form.setting: "240000", deploymentQuotasSetting: fmt.Sprintf("%s=%d", form.deployment, other),
+					}))
+					warnings := boot.chatQuotaWarnings()
+					if len(warnings) != 1 {
+						t.Fatalf("warnings = %q, want one mismatch warning", warnings)
 					}
-				}
+					for _, text := range []string{deploymentQuotasSetting, fmt.Sprint(other), form.setting, "240000", "governs", "Remove", "set it to 240000"} {
+						if !strings.Contains(warnings[0], text) {
+							t.Errorf("warning %q omits %q", warnings[0], text)
+						}
+					}
+					requireChatAgentAvailability(t, boot, true, 60_000)
+					cfg, err := boot.modelPacingConfig()
+					if err != nil {
+						t.Fatal(err)
+					}
+					chat, err := boot.Answerer.share()
+					if err != nil {
+						t.Fatal(err)
+					}
+					pacer := modelpace.New(cfg)
+					if got := pacer.Join(chat).PerMinute(); got != 60_000 {
+						t.Fatalf("chat rate = %d, want 60000", got)
+					}
+					for _, key := range []modelpace.Deployment{
+						{Kind: chat.Deployment.Kind, Host: "other.example", Name: chat.Deployment.Name},
+						{Kind: "another-kind", Host: chat.Deployment.Host, Name: chat.Deployment.Name},
+					} {
+						if got := pacer.Join(modelpace.Share{Deployment: key}).PerMinute(); got != other {
+							t.Errorf("another key %+v has rate %d, want the named quota %d", key, got, other)
+						}
+					}
+				})
 			}
-			resolveWith(t, form.env(map[string]string{form.setting: "240000", deploymentQuotasSetting: form.deployment + "=240000"}))
+			equal := resolveWith(t, form.env(map[string]string{form.setting: "240000", deploymentQuotasSetting: form.deployment + "=240000"}))
+			if warnings := equal.chatQuotaWarnings(); len(warnings) != 0 {
+				t.Errorf("equal quotas warn: %q", warnings)
+			}
 		})
 	}
 }
@@ -262,5 +290,86 @@ func TestWithoutAConfiguredAgentTheServerKeepsTheWholeQuota(t *testing.T) {
 	caller := modelpace.New(cfg).Join(modelpace.Share{Deployment: modelpace.Deployment{Kind: "azure", Host: "models.example", Name: "chat"}, TokensPerMinute: 10 * quota})
 	if err := caller.Wait(t.Context(), quota); err != nil || held != 0 {
 		t.Fatalf("without a configured agent, the full quota was not available: %v, held %s", err, held)
+	}
+}
+
+// requireChatAgentAvailability checks the one boot decision at its environment and limiter
+// consumers. Process tests separately prove that an unavailable agent never starts.
+func requireChatAgentAvailability(t *testing.T, boot bootConfig, configured bool, server int) {
+	t.Helper()
+	if got := boot.agentConfigured(); got != configured {
+		t.Errorf("agent configured = %t, want %t, reason %q", got, configured, boot.AgentUnavailable)
+	}
+	if (boot.AgentUnavailable == "") != configured {
+		t.Errorf("agent reason = %q, configured = %t", boot.AgentUnavailable, configured)
+	}
+	env := agentEnvironment(boot, "agent.sock", agentLimits(0), "", agentTestHooks{})
+	if got := slices.Contains(env, "DISPATCH_ANSWERER="+boot.Answerer.Place); got != configured {
+		t.Errorf("agent environment = %v, want model configured %t", env, configured)
+	}
+	if !configured && slices.ContainsFunc(env, func(value string) bool {
+		return strings.HasPrefix(value, "DISPATCH_CHAT_") || strings.HasPrefix(value, "DISPATCH_AZURE_")
+	}) {
+		t.Errorf("unavailable agent receives chat settings: %v", env)
+	}
+	if got := boot.serverTokensPerMinute(); got != server {
+		t.Errorf("server allowance = %d, want %d", got, server)
+	}
+	cfg, err := boot.modelPacingConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !configured && len(cfg.ExternalReservations) != 0 {
+		t.Errorf("unavailable agent reserves tokens: %v", cfg.ExternalReservations)
+	}
+	share, err := boot.Answerer.share()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := modelpace.New(cfg).Join(share)
+	if got := caller.PerMinute(); got != server {
+		t.Errorf("chat limiter = %d, want %d", got, server)
+	}
+	if err := caller.Wait(t.Context(), answererLeastCharge+1); err != nil {
+		t.Errorf("the least answerer call and one question token: %v, want served", err)
+	}
+}
+
+func TestEndpointWithoutAValidQuotaKeepsTheShortAnswerAvailable(t *testing.T) {
+	t.Parallel()
+	for _, quota := range []string{"", "0", "-1", "1.5", "120k", strings.Repeat("9", 40)} {
+		t.Run(fmt.Sprintf("quota=%q", quota), func(t *testing.T) {
+			boot := resolveWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKENS_PER_MINUTE": quota}))
+			requireChatAgentAvailability(t, boot, false, 0)
+			warnings := boot.chatQuotaWarnings()
+			if len(warnings) != 1 || !strings.Contains(warnings[0], "Set DISPATCH_CHAT_TOKENS_PER_MINUTE to the chat model's tokens a minute") {
+				t.Fatalf("warnings = %q, want one warning naming the setting and fix", warnings)
+			}
+			for name, row := range map[string]struct {
+				named, ceiling, want int
+			}{
+				"the named quota":     {named: 120_000, ceiling: 240_000, want: 120_000},
+				"the largest ceiling": {ceiling: 240_000, want: 240_000},
+				"no pacing":           {},
+			} {
+				t.Run(name, func(t *testing.T) {
+					cfg, err := boot.modelPacingConfig()
+					if err != nil {
+						t.Fatal(err)
+					}
+					cfg.Quotas = map[string]int{boot.Answerer.Model: row.named}
+					pacer := modelpace.New(cfg)
+					share, err := boot.Answerer.share()
+					if err != nil {
+						t.Fatal(err)
+					}
+					answer := pacer.Join(share)
+					pacer.Join(modelpace.Share{Deployment: share.Deployment, TokensPerMinute: row.ceiling})
+					if got := answer.PerMinute(); got != row.want {
+						t.Errorf("short answer rate = %d, want %d", got, row.want)
+					}
+				})
+			}
+		})
 	}
 }

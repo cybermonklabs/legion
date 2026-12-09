@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import {
+  GOING_ERROR_AGENT_UNAVAILABLE,
+  GOING_ERROR_NO_MODEL_CONFIGURED,
+} from "@legion/contracts/going";
 
 import { STARTED_RUN, stateOfRecord, withRunFrame } from "./run-frames";
 import {
@@ -328,15 +332,33 @@ test("a failure is one sentence and one action, with no code", () => {
 });
 
 test("a run that failed because the Dispatch has no answering model says the one sentence and offers nothing", () => {
-  expect(
-    endWords(
-      "failed",
-      "NO_MODEL: this server names no chat model (DISPATCH_ANSWERER), so its agent cannot work the run",
-      "standard",
-      ""
-    )
-  ).toEqual({ action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS });
+  for (const reason of [
+    "NO_MODEL: this server names no chat model (DISPATCH_ANSWERER), so its agent cannot work the run",
+    GOING_ERROR_NO_MODEL_CONFIGURED,
+  ]) {
+    expect(endWords("failed", reason, "standard", "")).toEqual({
+      action: undefined,
+      continueInDeep: false,
+      noModel: true,
+      text: NO_MODEL_WORDS,
+    });
+  }
   expect(NO_MODEL_WORDS).toBe("Answers are off on this Dispatch: it has no answering model.");
+});
+
+test("a quota-unavailable agent shows the capability reason and offers no retry", () => {
+  for (const detail of [
+    "DISPATCH_CHAT_TOKENS_PER_MINUTE is missing. Set it to the chat model's tokens a minute",
+    "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=2000 leaves a 25% share of 500, not more than the answerer's least charge of 1000. Set it to at least 4004",
+  ]) {
+    const reason = `${GOING_ERROR_AGENT_UNAVAILABLE}: ${detail}`;
+    expect(endWords("failed", reason, "standard", "")).toEqual({
+      action: undefined,
+      continueInDeep: false,
+      noModel: false,
+      text: reason,
+    });
+  }
 });
 
 test("a run that has not stopped or failed has no end words, and a reason's code is its first word", () => {

@@ -450,10 +450,33 @@ The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
 Every caller of one model deployment in a Dispatch process shares one quota, which `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` sets as `name=tokens_per_minute,…`.
+The chat deployment's positive quota Q takes precedence on its exact key (kind, endpoint host and deployment name).
+Set it through `DISPATCH_CHAT_TOKENS_PER_MINUTE` for `endpoint`, or `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for `azure`.
+A conflicting entry in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` warns once at boot, naming both settings and numbers.
+Remove that chat entry or set it to Q.
+Another deployment key with the same name keeps the entry's quota.
+
+The Azure form requires a positive Q.
+An endpoint answerer with no valid `DISPATCH_CHAT_TOKENS_PER_MINUTE` still serves short answers and warns once.
+Its rate is the named deployment quota, else the largest caller ceiling, else unlimited.
+Its background agent does not start.
+Set the setting to the chat model's tokens a minute.
+
+With an available agent, it receives floor(3Q/4) and server callers on the exact chat key share floor(Q/4).
+Let L be the largest least charge of those server callers.
+If Q exceeds L but its quarter does not, Dispatch boots with no agent and the server keeps all of Q.
+The boot warns once, naming Q, its setting, the quarter, the caller and L.
+Set Q to at least 4·(L+1) to enable the agent.
+`GET /api/v1/going/capability` includes optional `agent_unavailable` with the reason in these two unavailable cases.
+The member is absent when the agent is available or no answering model is configured.
+Starting a run still answers 201, but the stored run is already failed with the same `AGENT_UNAVAILABLE` reason and a terminal frame.
+With no answering model, its reason is `NO_MODEL_CONFIGURED`.
+No worker is notified, and the run's read and stream show that outcome without waiting for an agent.
+
 Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent.
 Dispatch does not start when the group's `_TOKENS_PER_MINUTE`, or its deployment's quota, is not more than the least a call is charged: that bound and the shortest system prompt of a rewrite or a definition.
 So set well more: the group makes at most about ceiling / (bound + prompt) calls a minute.
-Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota of the answerer's deployment, is not more than the least an answerer call is charged: its rules and its search tool, which every call sends.
+Nor does Dispatch start when a positive chat quota Q itself, or the deployment quota used without Q, is not more than the answerer's least charge: its rules and its search tool, which every call sends.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
 

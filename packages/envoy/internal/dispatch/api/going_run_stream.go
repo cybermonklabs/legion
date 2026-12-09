@@ -190,12 +190,11 @@ type goingRunInput struct {
 // a broker-issued token, the deployment's shared token and a service-account token are refused
 // 403 RUN_NEEDS_PERSON_CREDENTIAL, before anything is written. A follow-up names the run it
 // continues, which must be the caller's own, the newest run of its conversation and ended; it
-// joins that run's conversation. The run is written queued, with its grant, under the person's
-// run lock, which refuses it 429 GOING_RUN_QUEUE_FULL where the person has as many runs queued as
-// one may (admitGoingRun), and announced on GoingRunsChannel so a waiting claim takes it. The row
-// keeps the caller and the client of this request (searchorigin.ForAnswerRun): the run's tools
-// search long after this request is answered, in process and with no User-Agent, and each of
-// their searches is recorded as the answerer's for them (routeCall).
+// joins that run's conversation. An available agent's run is written queued with its grant,
+// under the person's run lock, and announced on GoingRunsChannel. A run with no answering model
+// or an unavailable agent is written failed with its terminal frame instead, with no grant or
+// worker notification. The row keeps the caller and client (searchorigin.ForAnswerRun), which
+// each tool's later searches use.
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	grant, err := s.goingGrantOf(r)
 	if err != nil {
@@ -264,7 +263,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run := goingNewRun{id: uuid.NewString(), login: grant.login, words: words, chip: chip, kind: input.Kind, level: level, mode: mode, line: input.Line,
-		origin: searchorigin.ForAnswerRun(r)}
+		origin: searchorigin.ForAnswerRun(r), unavailable: s.goingAgentUnavailable()}
 	run.conversation = run.id
 	var follows string
 	if continues := strings.TrimSpace(input.Continues); continues != "" {
@@ -320,20 +319,31 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := recordGoingGrant(r.Context(), tx, run.id, grant); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// Delivered when the transaction commits, so no claim reads the queue before the run is in it.
-	if _, err := tx.Exec(r.Context(), `select pg_notify($1, $2)`, GoingRunsChannel, "ready"); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("announce the run: %w", err))
-		return
+	if run.unavailable == "" {
+		if err := recordGoingGrant(r.Context(), tx, run.id, grant); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// Delivered only once the queued run and its grant commit.
+		if _, err := tx.Exec(r.Context(), `select pg_notify($1, $2)`, GoingRunsChannel, "ready"); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("announce the run: %w", err))
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, started)
+}
+
+// goingAgentUnavailable is the reason a new background run cannot be worked. The capability
+// route reports the same value for a configured answerer, and model_configured for none.
+func (s *server) goingAgentUnavailable() string {
+	if s.deps.Answerer == nil {
+		return contracts.GoingErrorNoModelConfigured
+	}
+	return s.deps.AgentUnavailable
 }
 
 // goingRunEnded reports whether a run in state has ended: done, stopped or failed.

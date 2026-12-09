@@ -7142,16 +7142,32 @@ An `azure` group reads the shared Azure sign-in, so a deployment with neither an
 ### One pacer per deployment
 
 Every caller of a model deployment in one process charges one token limiter (`internal/dispatch/modelpace`), keyed by the caller's kind, the endpoint's host and the deployment's name or model id.
-The limiter chooses the quota in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` (`name=tokens_per_minute,…`), else a caller's stated quota, else its callers' largest ceiling.
-The chat deployment has one quota Q: `DISPATCH_CHAT_TOKENS_PER_MINUTE` for `endpoint`, or `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for `azure`; both forms require it and state the whole Q to modelpace.
-If `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names the chat deployment, its number must equal Q; boot refuses a mismatch and names both settings and numbers.
-The server starts its agent with `agentEnvironment(boot.Answerer,…)`, so the agent has a configured chat model exactly when the answerer does; there is no independent off setting.
+The limiter chooses a caller's positive stated quota for its exact key, else the quota in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` (`name=tokens_per_minute,…`), else its callers' largest ceiling.
+The chat deployment has one quota Q: `DISPATCH_CHAT_TOKENS_PER_MINUTE` for `endpoint`, or `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for `azure`.
+The Azure form requires Q to be a positive integer.
+The endpoint form boots without a valid Q and warns once, naming the setting and the change: set it to the chat model's tokens a minute.
+Its short answer then uses the named deployment quota, else the largest caller ceiling, else no pacing.
+Its agent does not start because it cannot reserve 75% of an unknown quota.
+A positive Q governs the exact chat key even if `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names a different number.
+A mismatch warns once at boot, naming both settings and numbers and the change: remove the chat entry or set it to Q.
+Another key with the same deployment name keeps the entry's quota.
+After resolving the answerer and all writing callers, boot decides whether the chat quota can serve the agent and the server together.
+The server starts an available agent with `agentEnvironment(boot,…)`.
 The agent receives Q unchanged and paces itself at floor(3Q/4) in its separate process (`going.AgentTokensPerMinute`).
 The server shares floor(Q/4) between the short answer and every model group with the exact chat key (`going.ServerTokensPerMinute`).
 It reserves Q minus that server allowance outside modelpace's limiter, so any indivisible remainder stays unused rather than increasing either share.
 A group of another kind, on another endpoint host, or with another deployment name keeps its full quota, even if just its name matches chat.
-Without a configured agent model there is no reservation, so the server keeps the full quota.
-Positive integer shares never round down to unlimited; boot's minimum-call checks refuse chat quotas whose server share cannot serve a call.
+If Q exceeds the largest least charge L of a server caller on the exact chat key, but floor(Q/4) does not, the server boots with no agent and keeps all of Q.
+It warns once, naming the setting, Q, the quarter, the caller and L, and the change: set Q to at least 4·(L+1).
+`GET /api/v1/going/capability` includes optional `agent_unavailable` with the reason for an unknown quota or an unusable split.
+That member is absent when the agent is available or no answering model is configured.
+`GET /api/v2/settings/text-model` still answers only `model_configured`.
+`POST /api/v1/going/runs` still answers 201 when the agent is unavailable, with an already-failed run and its terminal frame committed together.
+Its reason is the same `AGENT_UNAVAILABLE` reason as the capability.
+With no answering model, it instead fails with `NO_MODEL_CONFIGURED`.
+Neither case records a worker grant or sends a worker notification, and the read and stream show the terminal outcome.
+With no configured agent model there is no reservation, so the server keeps the full quota.
+Positive integer shares never round down to unlimited.
 Each caller's own tokens-per-minute setting is a ceiling on its share inside that limiter, and each limiter holds a minute's tokens as its burst.
 So a caller whose ceiling is under the deployment's rate leaves the rest to the others, and where no quota is set, the caller with the largest ceiling can take the whole rate; a quota above each caller's ceiling leaves each of them a part.
 The answerer joins this one pacer at boot; a call it cannot pace inside the run's time left is never sent and ends the run `SERVER_BUSY`, while a window ending with a model reply outstanding ends it `ANSWER_DID_NOT_ARRIVE`.
@@ -7164,7 +7180,8 @@ The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`,
 So a minute's quota not more than that prompt and the reply bound could serve no call, and each Rewrite and each Define would fail.
 The boot is refused, naming the setting, its value and that least charge (`refuseQuotaNoCallFits`), when the group's `_TOKENS_PER_MINUTE` is not more than it, and when the quota that paces the group's deployment is not more than it.
 The effective rate is the quota selected above, less the external reservation for the exact chat key, regardless of whether Q was also named in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`.
-Boot validates this server share for the answerer and every same-key model group, not the full Q; caller ceilings cannot widen it.
+Boot refuses Q itself when it cannot serve a caller's least charge, and refuses a group's own ceiling on the same basis.
+The server-share check instead decides agent availability, leaving the whole Q to the server when the quarter cannot serve a call.
 The answerer's least charge uses its actual rules and mandatory search tool, including the argument schema (`going.LeastCallChars`); optional reads, the question and its results add to it.
 A quota for a deployment that no set group, no test model and not the answerer names is not held to one.
 Set well more, since each call also carries its text: the group serves at most about ceiling / (bound + prompt) calls a minute.

@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -324,6 +325,102 @@ func TestTheRunStreamResumes(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAnUnavailableAgentRunIsCreatedFailedWithItsTerminalFrame(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		answerer Answerer
+		reason   string
+	}{
+		"no answerer":              {reason: contracts.GoingErrorNoModelConfigured},
+		"endpoint quota unknown":   {answerer: &fakeAnswerer{}, reason: contracts.GoingErrorAgentUnavailable + ": DISPATCH_CHAT_TOKENS_PER_MINUTE is missing or invalid. Set it to the chat model's tokens a minute"},
+		"server quarter too small": {answerer: &fakeAnswerer{}, reason: contracts.GoingErrorAgentUnavailable + ": DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=2000 leaves a 25% share of 500, not more than the least charge 1000. Set it to at least 4004"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			options := testServerOptions{answerer: row.answerer}
+			if row.answerer != nil {
+				options.agentUnavailable = row.reason
+			}
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			watch, err := database.Pool.Dedicated(t.Context(), "unavailable-run-notifications")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = watch.Close(context.Background()) })
+			if _, err := watch.Exec(t.Context(), "listen "+GoingRunsChannel); err != nil {
+				t.Fatal(err)
+			}
+			var capability struct {
+				ModelConfigured  bool   `json:"model_configured"`
+				AgentUnavailable string `json:"agent_unavailable"`
+			}
+			if err := json.Unmarshal([]byte(readGoingCapability(t, handler)), &capability); err != nil {
+				t.Fatal(err)
+			}
+			reason := contracts.GoingErrorNoModelConfigured
+			if row.answerer != nil {
+				reason = capability.AgentUnavailable
+			}
+			if capability.ModelConfigured != (row.answerer != nil) || reason != row.reason {
+				t.Fatalf("capability = %+v, want reason %q", capability, row.reason)
+			}
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/going/runs",
+				map[string]any{"words": "what changed?", "mode": goingModeAsk}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("create: status=%d body=%s, want 201", response.Code, response.Body.String())
+			}
+			run := decodeBody[goingRun](t, response)
+			if run.State != agentwire.StateFailed || run.StopReason == nil || *run.StopReason != reason || run.FinishedAt == nil {
+				t.Fatalf("created run = %+v, want failed with %q and a finish time", run, reason)
+			}
+			read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/runs/"+run.ID, nil, "alice")
+			if read.Code != http.StatusOK {
+				t.Fatalf("read: status=%d body=%s", read.Code, read.Body.String())
+			}
+			stored := decodeBody[goingRun](t, read)
+			if stored.State != agentwire.StateFailed || stored.StopReason == nil || *stored.StopReason != reason || stored.FinishedAt == nil {
+				t.Fatalf("stored run = %+v, want failed with %q", stored, reason)
+			}
+			stream := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/runs/"+run.ID+"/events", nil, "alice")
+			if stream.Code != http.StatusOK {
+				t.Fatalf("stream: status=%d body=%s", stream.Code, stream.Body.String())
+			}
+			var frames []goingStreamFrame
+			var frame goingStreamFrame
+			for _, line := range strings.Split(stream.Body.String(), "\n") {
+				if frame.take(line) && frame.name != "" {
+					frames = append(frames, frame)
+					frame = goingStreamFrame{}
+				}
+			}
+			if len(frames) != 1 || frames[0].id != "1" || frames[0].name != agentwire.FrameEnd {
+				t.Fatalf("stream = %q, want the one terminal frame", stream.Body.String())
+			}
+			var end agentwire.EndFrame
+			if err := json.Unmarshal([]byte(frames[0].data), &end); err != nil || end.State != agentwire.StateFailed || end.Reason != reason {
+				t.Fatalf("terminal frame = %+v, want failed with %q: %v", end, reason, err)
+			}
+			listener := &AgentListener{s: served}
+			if claimed, err := listener.claimOne(t.Context(), "unavailable-worker", []string{run.ID}, 0); err != nil || claimed != nil {
+				t.Errorf("worker claim = %+v, %v, want no run", claimed, err)
+			}
+			const barrier = "unavailable-run-notification-barrier"
+			if _, err := watch.Exec(t.Context(), "select pg_notify($1, $2)", GoingRunsChannel, barrier); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				notification, err := watch.WaitForNotification(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if notification.Payload == barrier {
+					break
+				}
+				t.Errorf("an unavailable run notified a worker: %+v", notification)
+			}
+		})
+	}
 }
 
 // TestTheInboxReadsAPageOfWaitingPlansInTwoRoundTrips: GET /api/v1/me/going-plans reads a page of

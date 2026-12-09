@@ -15,6 +15,7 @@ import (
 	// Rewrite and Define support Anthropic model groups, whose SDK this registers (agentloop/doc.go).
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -271,9 +272,6 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 	if cfg.DeploymentQuotas, err = deploymentQuotas(env); err != nil {
 		return writingSettings{}, err
 	}
-	if err := answerer.refuseQuotaMismatch(cfg.DeploymentQuotas); err != nil {
-		return writingSettings{}, err
-	}
 	if err := refuseQuotaNoCallFits(cfg, answerer); err != nil {
 		return writingSettings{}, err
 	}
@@ -291,26 +289,16 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 // its whole reply bound before the call is sent, and refuses for good a call that costs more than
 // a minute's whole quota; every call's user message holds some of the text. Under such a quota
 // every call would fail with nothing at boot saying why: each Rewrite and each Define would fail,
-// and each question would end unanswered. Three settings can be a group's quota, and each is
-// weighed as the pacer reads it, from the shares main joins the pacer with (modelGroup.share,
-// answererConfig.share):
-//
-//   - the group's own _TOKENS_PER_MINUTE ceiling;
-//   - the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment, which is then
-//     the deployment's base rate;
-//   - the effective server share of the answerer's chat quota after the agent reservation, if
-//     the group's deployment has the same key (pacedDeployment), even when an equal quota is
-//     named above. An answerer of another kind, on another endpoint host or of another deployment
-//     is another limiter, and is not weighed.
-//
-// The answerer's ceiling states Q for either form. Its effective server share, after the
-// configured agent's reservation, is also held to the answerer's own least call charge. A test
-// model serves Rewrite and Define, so it is held to their shortest call. Unused deployments'
-// quotas are not weighed.
+// and each question would end unanswered. A group's own ceiling and its deployment's whole
+// quota must each exceed that charge. The answerer's stated quota takes precedence on its exact
+// deployment key. Otherwise a quota named by DISPATCH_MODEL_DEPLOYMENT_QUOTAS governs.
+// The answerer's own whole quota has the same floor. Unused quotas are not weighed.
+// Whether the server's quarter can serve these callers decides agent availability separately
+// (resolveAgentAvailability), without refusing a boot whose whole quotas can serve them.
 func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig) error {
 	const why = "each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
-	// The answerer states the whole quota for either form; the agent's reservation is outside
-	// the server's limiter, so validate the smaller server share for every exact-key caller.
+	// The answerer states a quota only for its exact key. With no endpoint quota, the by-name
+	// quota or the largest caller ceiling paces that key instead.
 	stated, err := answerer.share()
 	if err != nil {
 		return err
@@ -323,14 +311,17 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig) error {
 		if 0 < asked.TokensPerMinute && asked.TokensPerMinute <= least {
 			return fmt.Errorf("%s=%d is not more than %s: %s", ceiling, asked.TokensPerMinute, charged, why)
 		}
-		quota, named := cfg.DeploymentQuotas[asked.Deployment.Name]
-		if named && quota <= least {
+		if answerer.Place != "" && stated.TokensPerMinute > 0 && stated.Deployment == asked.Deployment {
+			if stated.TokensPerMinute <= least {
+				return fmt.Errorf("%s=%d is not more than %s, which go to the answerer's deployment (%s): %s",
+					answerer.quotaSetting(), stated.TokensPerMinute, charged, deployment, why)
+			}
+		} else if quota, named := cfg.DeploymentQuotas[asked.Deployment.Name]; named && quota <= least {
 			return fmt.Errorf("%s names %s=%d, not more than %s, which go to that deployment (%s): %s",
 				deploymentQuotasSetting, asked.Deployment.Name, quota, charged, deployment, why)
 		}
 		return nil
 	}
-	serverTokens := answerer.serverTokensPerMinute()
 	// refuse weighs a set group's ceiling, then the quota that paces its deployment, against the
 	// least its calls are charged. ceiling and deployment are the settings that name the group's
 	// two.
@@ -350,10 +341,6 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig) error {
 		if err := weigh(asked, least, charged, ceiling, deployment); err != nil {
 			return err
 		}
-		if answerer.Place != "" && stated.Deployment == asked.Deployment && serverTokens <= least {
-			return fmt.Errorf("%s=%d leaves a server share of %d, not more than %s, which go to the answerer's deployment (%s): %s",
-				answerer.quotaSetting(), stated.TokensPerMinute, serverTokens, charged, deployment, why)
-		}
 		return nil
 	}
 	spec := rewriteDefineModelSpec
@@ -370,17 +357,65 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig) error {
 	if answerer.Place == "" {
 		return nil
 	}
-	// The answerer's own calls, on its share, whose ceiling its form states, and on its
-	// deployment's limiter, paced at the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for it.
+	// The answerer's own ceiling and its deployment's whole quota must serve its least call.
 	charged := fmt.Sprintf("%d, the least the answerer's calls are charged (its system prompt and its search tool, and no reply bound)", answererLeastCharge)
 	if err := weigh(stated, answererLeastCharge, charged, answerer.quotaSetting(), answerer.deploymentSetting()); err != nil {
 		return err
 	}
-	if serverTokens <= answererLeastCharge {
-		return fmt.Errorf("%s=%d leaves a server share of %d, not more than %s: %s",
-			answerer.quotaSetting(), stated.TokensPerMinute, serverTokens, charged, why)
-	}
 	return nil
+}
+
+// resolveAgentAvailability leaves the agent off when the chat quota is unknown or its server
+// quarter cannot serve the largest least charge on the exact chat key. The whole quota and each
+// caller's own ceiling have already passed refuseQuotaNoCallFits.
+func resolveAgentAvailability(answerer answererConfig, writing writingSettings) (string, error) {
+	if answerer.Place == "" {
+		return "", nil
+	}
+	if answerer.TokensPerMinute <= 0 {
+		return contracts.GoingErrorAgentUnavailable + ": the command bar's agent is unavailable because DISPATCH_CHAT_TOKENS_PER_MINUTE is missing or is not a positive integer. Set DISPATCH_CHAT_TOKENS_PER_MINUTE to the chat model's tokens a minute", nil
+	}
+	chat, err := answerer.share()
+	if err != nil {
+		return "", err
+	}
+	least, caller := answererLeastCharge, "the answerer"
+	include := func(spec modelGroupSpec, group modelGroup) error {
+		if group.Kind == "" {
+			return nil
+		}
+		share, err := group.share()
+		if err != nil {
+			return err
+		}
+		if share.Deployment != chat.Deployment {
+			return nil
+		}
+		charge, err := spec.leastCharge(writing.ReviewerRules)
+		if err != nil {
+			return err
+		}
+		if charge > least {
+			least, caller = charge, spec.whose+" "+spec.calls
+		}
+		return nil
+	}
+	if err := include(rewriteDefineModelSpec, writing.RewriteDefineModel); err != nil {
+		return "", err
+	}
+	for _, name := range slices.Sorted(maps.Keys(writing.TestModels)) {
+		group := writing.TestModels[name]
+		if err := include(testModelSpec(group.Kind), group); err != nil {
+			return "", err
+		}
+	}
+	server := going.ServerTokensPerMinute(answerer.TokensPerMinute)
+	if server <= least {
+		return fmt.Sprintf("%s: the command bar's agent is unavailable because %s=%d leaves a 25%% server share of %d, not more than the least charge for %s, %d tokens. Set %s to at least %d",
+			contracts.GoingErrorAgentUnavailable, answerer.quotaSetting(), answerer.TokensPerMinute, server, caller, least,
+			answerer.quotaSetting(), 4*(least+1)), nil
+	}
+	return "", nil
 }
 
 // modelGroupsReadSignIn reports whether a model group reads the shared Azure sign-in beside an

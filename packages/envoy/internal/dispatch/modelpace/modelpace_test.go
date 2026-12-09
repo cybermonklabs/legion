@@ -208,19 +208,29 @@ func hostOf(t *testing.T, raw string) string {
 	return parsed.Host
 }
 
-// A deployment's rate is its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS, else the quota a
-// caller's setting states for it (the answerer's), else the largest ceiling any caller sets; a
-// deployment nothing sets a rate for is not paced.
-func TestADeploymentsRateIsItsQuotaElseTheStatedElseTheLargestCeiling(t *testing.T) {
+// A positive stated quota governs its exact key, ahead of a by-name quota and the largest
+// caller ceiling. Without any of those, the deployment is not paced.
+func TestADeploymentsRateIsItsStatedQuotaElseTheNamedElseTheLargestCeiling(t *testing.T) {
+	t.Parallel()
 	deployment := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
 	for name, row := range map[string]struct {
 		quotas map[string]int
 		shares []Share
 		want   rate.Limit
 	}{
-		"the quota": {
+		"the stated quota overrides the named quota": {
+			quotas: map[string]int{"chat": 3000},
+			shares: []Share{{TokensPerMinute: 6000, StatesQuota: true}, {TokensPerMinute: 12000}},
+			want:   100,
+		},
+		"the named quota without a stated quota": {
 			quotas: map[string]int{"chat": 6000},
-			shares: []Share{{TokensPerMinute: 9000, StatesQuota: true}, {TokensPerMinute: 12000}},
+			shares: []Share{{TokensPerMinute: 9000}, {TokensPerMinute: 12000}},
+			want:   100,
+		},
+		"a zero stated quota leaves the named quota": {
+			quotas: map[string]int{"chat": 6000},
+			shares: []Share{{StatesQuota: true}, {TokensPerMinute: 12000}},
 			want:   100,
 		},
 		"the stated quota, the answerer's": {
@@ -297,9 +307,10 @@ func TestWaitRefusesACallPastItsDeadlineAndGivesItsTokensBack(t *testing.T) {
 }
 
 func TestExternalReservationAppliesOnlyToTheExactDeployment(t *testing.T) {
+	t.Parallel()
 	c := newClock()
 	chat := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
-	cfg := c.config(map[string]int{"chat": 6000})
+	cfg := c.config(map[string]int{"chat": 12_000})
 	cfg.ExternalReservations = map[Deployment]int{chat: 4500}
 	pacer := New(cfg)
 	answerer := pacer.Join(Share{Deployment: chat, TokensPerMinute: 6000, StatesQuota: true})
@@ -322,9 +333,13 @@ func TestExternalReservationAppliesOnlyToTheExactDeployment(t *testing.T) {
 		"name": {Kind: chat.Kind, Host: chat.Host, Name: "other"},
 	} {
 		c.slept = 0
-		caller := pacer.Join(Share{Deployment: key, TokensPerMinute: 6000, StatesQuota: true})
-		if err := caller.Wait(t.Context(), 6000); err != nil || c.slept != 0 {
-			t.Errorf("another %s lost the chat reservation: %v, held %s", name, err, c.slept)
+		want := 12_000
+		if name == "name" {
+			want = 24_000
+		}
+		caller := pacer.Join(Share{Deployment: key, TokensPerMinute: 24_000})
+		if err := caller.Wait(t.Context(), want); err != nil || c.slept != 0 || caller.PerMinute() != want {
+			t.Errorf("another %s lost its own quota: %v, held %s, rate %d, want %d", name, err, c.slept, caller.PerMinute(), want)
 		}
 	}
 }

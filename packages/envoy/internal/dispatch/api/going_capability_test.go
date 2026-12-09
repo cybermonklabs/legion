@@ -85,6 +85,45 @@ func TestGoingCapabilityWithNothingConfiguredReadsEveryPartUnset(t *testing.T) {
 	}
 }
 
+func TestGoingCapabilityReportsAnUnavailableAgentOnlyWithAnAnswerer(t *testing.T) {
+	t.Parallel()
+	const reason = "DISPATCH_CHAT_TOKENS_PER_MINUTE is missing. Set it to the chat model's tokens a minute"
+	for name, row := range map[string]struct {
+		options testServerOptions
+		want    string
+	}{
+		"available":   {options: testServerOptions{answerer: &fakeAnswerer{}}},
+		"unavailable": {options: testServerOptions{answerer: &fakeAnswerer{}, agentUnavailable: reason}, want: reason},
+		"no answerer": {options: testServerOptions{agentUnavailable: reason}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, _, _, _ := newRegisteredTestServer(t, row.options)
+			var capability map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(readGoingCapability(t, handler)), &capability); err != nil {
+				t.Fatal(err)
+			}
+			value, present := capability["agent_unavailable"]
+			if present != (row.want != "") {
+				t.Fatalf("agent_unavailable = %s, present %t, want %q", value, present, row.want)
+			}
+			if present {
+				var got string
+				if err := json.Unmarshal(value, &got); err != nil || got != row.want {
+					t.Errorf("agent_unavailable = %s, want %q: %v", value, row.want, err)
+				}
+			}
+			setting := dispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/text-model", nil, "alice")
+			if setting.Code != http.StatusOK {
+				t.Fatalf("text-model: status=%d body=%s", setting.Code, setting.Body.String())
+			}
+			members := decodeBody[map[string]json.RawMessage](t, setting)
+			if len(members) != 1 || string(members["model_configured"]) != strconv.FormatBool(row.options.answerer != nil) {
+				t.Errorf("text-model = %s, want model_configured alone", setting.Body.String())
+			}
+		})
+	}
+}
+
 // The four parts read apart: each one configured alone reads configured and leaves the other
 // three unset, so a deployment that answers and cannot decide is told from one that does
 // neither, and the session from the label. The models are named; their endpoints never are.

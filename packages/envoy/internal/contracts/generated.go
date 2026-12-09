@@ -282,6 +282,10 @@ const GoingEventError = "error"
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
 const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
+
+// GoingErrorAgentUnavailable ends a background run whose configured model quota cannot serve
+// its agent. The reason carries the same text as the capability route's agent_unavailable.
+const GoingErrorAgentUnavailable = "AGENT_UNAVAILABLE"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
 const GoingErrorAnswerWithdrawnByRun = "ANSWER_WITHDRAWN_BY_RUN"

@@ -97,15 +97,16 @@ const (
 // goingCapability is what GET /api/v1/going/capability answers, and all it answers: each of the
 // four things the command bar needs, apart, so the bar can tell a deployment that answers and
 // cannot decide from one that does neither, and model_configured beside them, which says what
-// answer.configured says for a client that reads that member alone. The models are
-// named, since a name is what an operator and the production check compare with the record; no
-// endpoint and no credential has a field here, so none can appear in the answer.
+// answer.configured says for a client that reads that member alone. The optional agent_unavailable
+// names why a configured answering model cannot serve the background agent's share.
+// The models are named for operators to compare. No endpoint or credential has a field here.
 type goingCapability struct {
-	ModelConfigured bool                    `json:"model_configured"`
-	Answer          goingAnswerCapability   `json:"answer"`
-	Decision        goingDecisionCapability `json:"decision"`
-	Session         goingSettingCapability  `json:"session"`
-	Label           goingSettingCapability  `json:"label"`
+	ModelConfigured  bool                    `json:"model_configured"`
+	AgentUnavailable string                  `json:"agent_unavailable,omitempty"`
+	Answer           goingAnswerCapability   `json:"answer"`
+	Decision         goingDecisionCapability `json:"decision"`
+	Session          goingSettingCapability  `json:"session"`
+	Label            goingSettingCapability  `json:"label"`
 }
 
 // textModelSetting is what GET /api/v2/settings/text-model answers, and all it answers: whether
@@ -918,6 +919,7 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Answerer != nil {
 		blocks, known := s.deps.Answerer.Blocks()
 		capability.ModelConfigured = true
+		capability.AgentUnavailable = s.goingAgentUnavailable()
 		capability.Answer = goingAnswerCapability{Configured: true, Model: s.deps.AnswerModel, Blocks: goingBlocks{blocks: blocks, known: known}}
 	}
 	if decider := s.deps.Decider; decider != nil {

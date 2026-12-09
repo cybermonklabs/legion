@@ -207,6 +207,7 @@ func (startup *startupState) configureRuntime() {
 		built.Answerer = answerer
 		built.AnswerModel = boot.Answerer.Model
 	}
+	built.AgentUnavailable = boot.AgentUnavailable
 	built.Decider = decider
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {

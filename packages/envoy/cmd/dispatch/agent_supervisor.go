@@ -192,7 +192,7 @@ func (h agentTestHooks) procs() int {
 // endpoint by (trustFile, SSL_CERT_FILE), where it names one - nothing of the server's own
 // environment, so the agent holds no secret of Dispatch. hooks turns the agent's test hooks on,
 // which only a server under its own test hooks asks for.
-func agentEnvironment(chat answererConfig, socket string, limits agentMemory, trustFile string, hooks agentTestHooks) []string {
+func agentEnvironment(boot bootConfig, socket string, limits agentMemory, trustFile string, hooks agentTestHooks) []string {
 	env := []string{
 		"DISPATCH_AGENT_SOCKET=" + socket,
 		"DISPATCH_AGENT_SLOTS=" + strconv.Itoa(limits.Slots),
@@ -214,6 +214,10 @@ func agentEnvironment(chat answererConfig, socket string, limits agentMemory, tr
 	if !hooks.Now.IsZero() {
 		set("DISPATCH_TEST_AGENT_NOW", hooks.Now.Format(time.RFC3339Nano))
 	}
+	if !boot.agentConfigured() {
+		return env
+	}
+	chat := boot.Answerer
 	set("DISPATCH_ANSWERER", chat.Place)
 	switch chat.Place {
 	case placeAnswererAzure:

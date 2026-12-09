@@ -144,6 +144,10 @@ type Deps struct {
 	// it (cmd/dispatch: DISPATCH_AZURE_CHAT_DEPLOYMENT or DISPATCH_CHAT_MODEL); empty with no
 	// Answerer.
 	AnswerModel string
+	// AgentUnavailable is why this process cannot run the command bar's agent with its
+	// configured answerer. Empty means no quota restriction, including with no answerer.
+	// The capability route reports it only beside a configured answerer.
+	AgentUnavailable string
 	// Decider is the decision model, a measured one (NewDecider), or nil where the deployment
 	// configured none or named a model the record does not hold (cmd/dispatch:
 	// DISPATCH_DECISION_MODEL and its endpoint and token file), which the capability route
@@ -464,6 +468,8 @@ type DepsInput struct {
 	Answerer Answerer
 	// AnswerModel is the model the Answerer was configured with; see Deps.AnswerModel.
 	AnswerModel string
+	// AgentUnavailable is the boot's reason for not starting its agent. See Deps.AgentUnavailable.
+	AgentUnavailable string
 	// Decider is the measured decision model, nil for none; see Deps.Decider. cmd/dispatch
 	// builds it (newDecider).
 	Decider *Decider
@@ -648,6 +654,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Embedder:               input.Embedder,
 		Answerer:               input.Answerer,
 		AnswerModel:            strings.TrimSpace(input.AnswerModel),
+		AgentUnavailable:       strings.TrimSpace(input.AgentUnavailable),
 		Decider:                input.Decider,
 		GoingRunWindow:         input.GoingRunWindow,
 		RewriteDefine:          input.RewriteDefine,

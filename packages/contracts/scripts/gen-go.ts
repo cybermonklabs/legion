@@ -155,6 +155,7 @@ import {
 } from "../src/envoy-session";
 import {
   GOING_ANSWER_WORD_MAX,
+  GOING_ERROR_AGENT_UNAVAILABLE,
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_STOPPED,
@@ -617,6 +618,10 @@ const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
 const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIGURED)}
+
+// GoingErrorAgentUnavailable ends a background run whose configured model quota cannot serve
+// its agent. The reason carries the same text as the capability route's agent_unavailable.
+const GoingErrorAgentUnavailable = ${JSON.stringify(GOING_ERROR_AGENT_UNAVAILABLE)}
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
 const GoingErrorAnswerWithdrawnByRun = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN)}

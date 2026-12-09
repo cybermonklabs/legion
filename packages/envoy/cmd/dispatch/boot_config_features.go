@@ -203,6 +203,10 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.AgentUnavailable, err = resolveAgentAvailability(boot.Answerer, boot.Writing)
+	if err != nil {
+		return bootConfig{}, err
+	}
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.
 	if !devSignIn && boot.Embedder.Place == embed.PlaceDev {
