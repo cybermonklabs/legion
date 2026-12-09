@@ -3,8 +3,8 @@
 job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
 restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
 jobs that ci-ok's accounting reads, with no `always()` in the job condition of a job that can carry
-ci-ok, what ci-caches.yaml's browser-binaries fill must run, what a
-job that runs the results action may run go test with, and what
+ci-ok, what ci-caches.yaml's browser-binaries fill must run, what a job that runs the results action
+may run go test with, and what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
 which calls it, and the program checks of .dispatch/spec must hold. None of them reads which files
 a change touched.
@@ -32,7 +32,8 @@ from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import EMBEDDED, Evaluator, Refused, input_enabled, interpolate, matrix_rows, runs, text_of
+from ci_router_outputs import (EMBEDDED, STRING, Evaluator, Refused, input_enabled, interpolate, matrix_rows, runs,
+                               text_of)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -2309,8 +2310,8 @@ def quoted_names(named: str) -> set:
 
 # A job that can be named ci-ok must not keep always() true after the whole run is cancelled.
 # Only job conditions are read: the verdict's reconcile step still needs always(). A
-# single-quoted expression string calls nothing, and '' escapes a quote inside one.
-STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+# single-quoted string calls nothing; ci_router_outputs.STRING reads one ('' is a quote inside it).
+STRING_LITERAL = re.compile(STRING)
 ALWAYS_FUNCTION = re.compile(r"\balways\s*\(\s*\)", re.I)
 
 
@@ -2332,7 +2333,6 @@ def check_ci_ok_cancellation(document: dict, problems: list) -> None:
                                             f"`if:` calls `always()` (`if: {squash(condition)}`), which is true on a "
                                             f"cancelled run too: use `!cancelled()` so failures and skips still reach "
                                             f"the verdict without starting it after the whole run is cancelled"))
-
 
 
 def check_ci_ok(documents: dict, problems: list) -> None:
