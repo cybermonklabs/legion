@@ -323,8 +323,8 @@ type Delivery struct {
 	// promptResulted), so a send refused before then records nothing, and a task the issue
 	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
-	// StartAt is where this task starts the working copy every role of its issue shares before it
-	// is sent: a task of a next change written before the generation's start at the branch ran,
+	// StartAt is where this task starts the working copy before it is sent: a task of a next change
+	// written before the generation's start at the branch ran,
 	// whose start row names the issue's branch and the base the branch moved to
 	// (RequestDeliver.StartAt). Its send asks the runtime to start the working copy there
 	// (Runtime.StartAtBranch) before the adoption and the prompt, under the adoption's hold
@@ -1040,7 +1040,7 @@ func (c Claim) openRoundHoldsTask() bool {
 // from the record), a task carrying news of the approved design still has some to say
 // (currentNews, which renders it again from the record), the root of a root architect's task of a
 // run has an architect to hear it, the claim's connection is registered, and — for a
-// task that adopts the shared working copy (adopts) — no other claim holds its adoption
+// task that adopts the shared working copy (adopts) — no other claim holds adoption
 // (Deps.IssueInTurn). A missing connection is not a failure —
 // the shim's next hello sends it. A delivery an earlier daemon may have sent is sent again only
 // after the agent says it is not already in a turn; if it is, that turn is taken as the
@@ -2531,9 +2531,9 @@ func (m *Machine) adopts(d Delivery) bool {
 }
 
 // issueInTurn names another claim of this claim's issue that holds adoption (ClaimHoldsAdoption).
-// The answer is the state those claims'
-// machines keep (Deps.IssueInTurn reads StateWorking, which a turn's start sets and its end
-// clears, and the send in flight those machines publish beside it) rather than a second record of
+// The answer is the state those claims' machines keep (Deps.IssueInTurn reads StateWorking,
+// which a turn's start sets and its end clears, and the send in flight those machines publish
+// beside it) rather than a second record of
 // who is in a turn kept beside them: the machines' own state is the only account that moves with
 // everything that ends a turn — the agent's own end of it, a process found dead, a suspension, a
 // close — where a record of turn times would have to be told of each of those again.
@@ -2575,13 +2575,12 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 	return nil
 }
 
-// startAtBranch starts the working copy every role of the issue shares at the issue's branch
-// before d, a task of a next change written before the generation's start at the branch ran,
-// reaches the agent (Delivery.StartAt): the runtime asks the claim's shim (Runtime.StartAtBranch).
-// Who starts, and when, is startSend and sendPending's hold, which holds the start while another
-// claim of the issue is in a turn. A start the shim answers is logged here, once, at Info, with
-// the commit the working copy left and the one it stands on now. A refusal is logged where the
-// send's outcome is (refused).
+// startAtBranch starts the working copy at the issue's branch before d, a task of a next change
+// written before the generation's start at the branch ran, reaches the agent (Delivery.StartAt).
+// The runtime asks the claim's shim (Runtime.StartAtBranch). Who starts, and when, is startSend
+// and sendPending's hold, which waits while another claim holds adoption. A start the shim
+// answers is logged here, once, at Info, with the commit the working copy left and the one it
+// stands on now. A refusal is logged where the send's outcome is (refused).
 func (m *Machine) startAtBranch(ctx context.Context, token claim.Token, loc *runtime.Locator, d *Delivery) (runtime.StartedAt, error) {
 	if loc == nil {
 		return runtime.StartedAt{}, fmt.Errorf("start the working copy of %s at %s: the claim has no locator", token, d.StartAt.Bookmark)

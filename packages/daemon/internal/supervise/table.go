@@ -46,10 +46,10 @@ type StreamTurnStart struct {
 type StreamTurnEnd struct{ Claim claim.Token }
 
 // IssueTurnEnded is a turn ending on another claim of this claim's issue, posted by the daemon to
-// every other claim once that turn's own machine has recorded its end. A phase task waiting to
-// adopt the shared working copy (sendPending) may go now. It carries no fact of its own — the
-// send asks again which claims hold adoption — so a turn another role began meanwhile can
-// leave the task held.
+// every other claim of the issue once that turn's own machine has recorded its end. A phase task
+// waiting to adopt the shared working copy (sendPending) may go now. It carries no fact of its
+// own — the send asks again which claims hold adoption — so a turn another role began meanwhile
+// can leave the task held.
 type IssueTurnEnded struct{ Claim claim.Token }
 
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read
@@ -995,10 +995,9 @@ type RequestDeliver struct {
 	// gives way to a task of an entry while no turn has taken it (Machine.supersedes), since the
 	// start of an entry carries the same news itself.
 	NewsOnly bool
-	// StartAt is where the task starts the working copy every role of its issue shares before it
-	// is sent: the issue's branch and the base it moved to, for a task of a next change written
-	// before the generation's start at the branch ran (record.SuperviseRequest.StartAt). Every
-	// other task names none (Delivery.StartAt).
+	// StartAt is where the task starts the working copy before it is sent: the issue's branch and
+	// the base it moved to, for a task of a next change written before the generation's start ran
+	// (record.SuperviseRequest.StartAt). Every other task names none (Delivery.StartAt).
 	StartAt runtime.StartAt
 	// ResumesNothing marks the daemon's own task that carries no ID and is no operator's: the
 	// controller keeper's start message (internal/daemon's controllerKeeper.ready). A suspended
@@ -2886,8 +2885,8 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // and a stop made first would retire a refused task the role is still owed.
 //
 // Every end this records is counted (TurnsEnded), the compaction's below included, so the daemon
-// can post it to the issue's other claims once this decision is published (its wakeIssue): a phase
-// task one of them holds rather than adopt the working copy they share under this turn may go now.
+// can post it to the issue's other claims once this decision is published (its wakeIssue).
+// A phase task waiting to adopt the shared working copy may then proceed.
 //
 // A claim working because its session is being compacted is left exactly where it is: a turn
 // can start and end under the compaction — an Envoy follow-up, or the turn of a prompt Oh My Pi

@@ -1607,9 +1607,9 @@ type Deps struct {
 	// BranchStarted reads whether the issue's mark that its start of the working copy at its branch
 	// ran stands at d's generation (Delivery.StartAt, the daemon's issues.branch_started_generation),
 	// and MarkBranchStarted raises that mark to d's generation, answering nil only once the mark is
-	// durable. A phase task that adopts the shared working copy and was written before the mark
-	// stands names the branch, so more than one task of a generation can carry a start. The send
-	// that runs the generation's start moves that copy, and its worker then works in it.
+	// durable. Every phase worker's task of a next change written before the mark stands names the
+	// branch, so more than one task of a generation can carry a start. The send that runs the
+	// generation's start moves the working copy, and its worker then works in it.
 	//
 	// So a send that still owes its start reads the mark before the start, and starts nothing
 	// where the mark stands at its task's generation: another task of the generation started the
