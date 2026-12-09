@@ -133,6 +133,10 @@
       "types": "./test/attempt-order-shards.ts",
       "bun": "./test/attempt-order-shards.ts"
     },
+    "./update-answered": {
+      "types": "./src/update-answered.ts",
+      "bun": "./src/update-answered.ts"
+    },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
       "bun": "./test/daemon-state.ts"

@@ -142,7 +142,18 @@ describe("the built Codex plugin", () => {
       "PostToolUse",
       "SessionEnd",
       "SessionStart",
+      "Stop",
       "UserPromptSubmit",
+    ])
+    const stopHooks = (
+      hooks.hooks["Stop"] as { hooks: { type: string; command: string; timeout: number }[] }[]
+    ).flatMap((group) => group.hooks)
+    expect(stopHooks).toEqual([
+      {
+        type: "command",
+        command: `bun "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
+        timeout: 20,
+      },
     ])
     const commands: string[] = Object.values(hooks.hooks)
       .flat()
