@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The Dispatch v1 and v2 OpenAPI documents describe the retryable
+  `409 EARLIER_VERSION_INDEX_OWED` answer with `Retry-After: 1` for document edits and issue or
+  project uploads that cannot pay an earlier version's owed block index before writing the next
+  version. The v1 descriptions cover edits by artifact id and by issue or project slug. The v2
+  route refusal lists and error-code index include the new 409. Both documents also include the
+  test-hooks-only owed-version fault routes:
+  `PUT /api/v1/artifacts/{id}/_test/owed-version-faults/{fault}` and
+  `PUT /api/v2/_test/artifacts/{id}/owed-version-faults/{fault}`.
+  They arm `failed-payment`, `paid-inside` or `gone-on` and answer 204.
+  The v2 error-code index includes `400 FAULT_INPUT` for an unknown fault.
+  These routes are marked `x-test-hook` and exist only with the test hooks enabled.
+time: 2026-12-07T19:30:48Z
+custom:
+  Issue: pr7790
