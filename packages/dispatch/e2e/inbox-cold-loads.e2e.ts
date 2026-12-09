@@ -31,7 +31,7 @@
  */
 import { appendFileSync } from "node:fs";
 
-import type { InboxRowType } from "../web/src/features/inbox/list-row";
+import type { InboxThreadType } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getInbox, requestApproval } from "./api";
 import { decisionBlock } from "./inbox-reading-pane";
@@ -73,7 +73,7 @@ const VIEWPORT = { height: 950, width: 1440 };
 const VIEWS: readonly {
   path: string;
   query: string | null;
-  types: readonly InboxRowType[] | undefined;
+  types: readonly InboxThreadType[] | undefined;
 }[] = [
   { path: "/", query: null, types: undefined },
   { path: "/?type=reply", query: "comment,message", types: ["comment", "message"] },

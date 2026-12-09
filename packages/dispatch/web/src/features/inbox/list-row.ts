@@ -10,7 +10,7 @@
  */
 
 import type { InboxThreadKind } from "@legion/contracts";
-import { INBOX_THREAD_TYPES, inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
 import type {
   ApprovalGateLine,
@@ -29,13 +29,6 @@ import { askUrgency } from "./ask-urgency";
 
 /** One row of the Inbox list: an open ask, or a thread of the reader's own. */
 export type InboxListRow = { kind: "ask"; ask: InboxRow } | { kind: "thread"; thread: MyReplyRow };
-
-/** What type of row this is, as the Type filter, the Type grouping and the row's own icon name
- *  it: the type of the item the row starts from. An ask comes in three - a question, a decision
- *  and an approval - and so does an ask's thread; a thread that starts from no ask is a comment
- *  thread, an issue message thread or a message the reader sent an agent session. */
-export const INBOX_ROW_TYPES = INBOX_THREAD_TYPES;
-export type InboxRowType = InboxThreadType;
 
 /** The id a thread's row carries: its kind and its thread id. */
 function threadRowId(thread: MyReplyRow): string {
@@ -130,11 +123,14 @@ export function rowAssignee(row: InboxListRow, viewer: string): string | null {
   return row.kind === "ask" ? askWaitingOnPerson(row.ask) : viewer;
 }
 
-/** What type of row this is. An ask is a decision when it was written as a document's typed
- *  block, an approval when it is a document review, and a question otherwise - today's
- *  `askKind` rule, which named the row's badge before it named its icon. A thread takes the type
- *  of the item it starts from (`threadType`). */
-export function rowType(row: InboxListRow): InboxRowType {
+/** What type of row this is, as the Type filter, the Type grouping and the row's own icon name
+ *  it (`INBOX_THREAD_TYPES`): the type of the item the row starts from. An ask is a decision when
+ *  it was written as a document's typed block, an approval when it is a document review, and a
+ *  question otherwise - today's `askKind` rule, which named the row's badge before it named its
+ *  icon. A thread takes the type of the item it starts from (`threadType`): an ask's thread its
+ *  ask's, else a comment thread, an issue message thread or a message the reader sent an agent
+ *  session. */
+export function rowType(row: InboxListRow): InboxThreadType {
   if (row.kind === "thread") return threadType(row.thread);
   if (isDecisionAsk(row.ask)) return "decision";
   return row.ask.kind === "approval" ? "approval" : "question";
