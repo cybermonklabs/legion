@@ -62,7 +62,7 @@ body: |-
   it serves, which tries again each minute while another session holds the lock and stops once all
   eleven are valid. A pod killed in mid-build leaves its backend building and holding the lock, so
   the next process waits for that backend to end, then drops the INVALID index it left and builds it
-  again. The build's lock watch, which reads what a build waits for from 12 s into a wait, and a
+  again. The build's lock watch, which reads what a build waits for from 12 s into its statement, and a
   holder's diagnosis after a wait that timed out, read on a second connection of the shared pool
   (`pgmigrate.Locking.WatchConn`), so a build that waits long opens no connection beyond
   `store.ConnectionsPerProcess`; a watch that gets none within 5 s counts that reading as failed
