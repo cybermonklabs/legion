@@ -539,6 +539,43 @@ filegroup(
     ],
 )
 
+# Each Bazel test caller hashes its own workflow, not the full github_workflows filegroup.
+# keep
+exports_files(
+    [
+        ".github/workflows/ci-job-broker-client.yaml",
+        ".github/workflows/ci-job-broker-multiprocess.yaml",
+        ".github/workflows/ci-job-ci-filters.yaml",
+        ".github/workflows/ci-job-ci-images.yaml",
+        ".github/workflows/ci-job-claude-envoy.yaml",
+        ".github/workflows/ci-job-conflicts-script.yaml",
+        ".github/workflows/ci-job-contracts.yaml",
+        ".github/workflows/ci-job-dispatch-memory.yaml",
+        ".github/workflows/ci-job-dispatch-multiprocess.yaml",
+        ".github/workflows/ci-job-dispatch-ui.yaml",
+        ".github/workflows/ci-job-envoy-client.yaml",
+        ".github/workflows/ci-job-envoy-e2e-local.yaml",
+        ".github/workflows/ci-job-envoy-go-build.yaml",
+        ".github/workflows/ci-job-envoy-go-checks.yaml",
+        ".github/workflows/ci-job-envoy-go-claim-model.yaml",
+        ".github/workflows/ci-job-envoy-go-race-api.yaml",
+        ".github/workflows/ci-job-envoy-infra-go.yaml",
+        ".github/workflows/ci-job-envoy-session-stall.yaml",
+        ".github/workflows/ci-job-listener-server-change.yaml",
+        ".github/workflows/ci-job-merge-window-image.yaml",
+        ".github/workflows/ci-job-pi-envoy.yaml",
+        ".github/workflows/ci-job-pi-legion.yaml",
+        ".github/workflows/ci-job-pi-shared.yaml",
+        ".github/workflows/ci-job-plugin-pack.yaml",
+        ".github/workflows/ci-job-private-names-port.yaml",
+        ".github/workflows/ci-job-sessions-script.yaml",
+        ".github/workflows/ci-job-test-fixtures.yaml",
+        ".github/workflows/ci-job-typecheck.yaml",
+        ".github/workflows/docs-site.yaml",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # Every architecture note, which envoy-go-build's architecture-check step judges whole
 # (.github/actions/architecture-check/action.yml, inputs.path.default), which lint's boundary step
 # reads the module notes among (//.github/ci/jobs:lint_boundary_steps), and which the tests of

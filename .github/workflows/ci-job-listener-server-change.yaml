@@ -79,6 +79,7 @@ jobs:
       - name: Server-change soak of the listener
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-listener-server-change.yaml
           job: listener-server-change
           changes: ${{ inputs.ci-ok-changes }}
           unit: listener-server-change

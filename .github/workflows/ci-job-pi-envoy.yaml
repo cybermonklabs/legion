@@ -89,6 +89,7 @@ jobs:
       - name: Run the reached pi-envoy targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-pi-envoy.yaml
           job: pi-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-envoy

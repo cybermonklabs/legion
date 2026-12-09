@@ -53,6 +53,7 @@ jobs:
       - name: Run the reached conflict measurement script targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-conflicts-script.yaml
           job: conflicts-script
           changes: ${{ inputs.ci-ok-changes }}
           unit: conflicts-script

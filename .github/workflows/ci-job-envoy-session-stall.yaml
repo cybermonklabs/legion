@@ -246,6 +246,7 @@ jobs:
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         with:
+          workflow: .github/workflows/ci-job-envoy-session-stall.yaml
           job: envoy-session-stall
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-session-stall

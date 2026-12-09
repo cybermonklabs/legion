@@ -50,6 +50,7 @@ jobs:
       - name: Run the reached test-fixtures targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-test-fixtures.yaml
           job: test-fixtures
           changes: ${{ inputs.ci-ok-changes }}
           unit: test-fixtures

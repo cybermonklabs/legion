@@ -370,6 +370,7 @@ jobs:
       - name: Run the reached tooling checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-test.yaml
           job: tooling-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: tooling-checks

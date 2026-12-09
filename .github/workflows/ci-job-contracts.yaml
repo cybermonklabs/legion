@@ -53,6 +53,7 @@ jobs:
       - name: Run the reached contracts targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-contracts.yaml
           job: contracts
           changes: ${{ inputs.ci-ok-changes }}
           unit: contracts

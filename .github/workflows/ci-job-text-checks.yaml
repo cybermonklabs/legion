@@ -168,6 +168,7 @@ jobs:
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-text-checks.yaml
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks

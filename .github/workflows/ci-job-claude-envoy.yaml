@@ -72,6 +72,7 @@ jobs:
       - name: Run the reached Claude Envoy plugin targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-claude-envoy.yaml
           job: claude-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy

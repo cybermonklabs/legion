@@ -160,6 +160,7 @@ jobs:
       - name: Run the reached pi-legion targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-pi-legion.yaml
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
@@ -213,6 +214,7 @@ jobs:
       - name: Run the reached pi-legion-build targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-pi-legion.yaml
           job: pi-legion-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion-build

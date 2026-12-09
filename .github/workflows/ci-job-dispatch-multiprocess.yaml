@@ -107,6 +107,7 @@ jobs:
       - name: Two-process tests of the Dispatch server
         uses: ./.github/actions/bazel-test
         with:
+          workflow: .github/workflows/ci-job-dispatch-multiprocess.yaml
           job: dispatch-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-multiprocess

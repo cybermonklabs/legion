@@ -9,6 +9,11 @@ Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU 
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 
+For sandboxed service tests, `.github/actions/bazel-test` hashes the calling workflow file, passed through its required `workflow` input, plus `.github/ci-images.yaml` and `.github/ci-tools.yaml` into `LEGION_TEST_RUNTIME_ID`.
+The action refuses a missing or empty workflow file.
+`.bazelrc` passes that identity through `--test_env`, so a service image or tool pin change invalidates cached results even when its connection address stays the same.
+An edit to another workflow does not change this job's runtime identity; an edit to either central pin file changes every caller's identity.
+
 To read one Bazel leg's logs or one job's `go-test-events` artifact:
 
 ```sh

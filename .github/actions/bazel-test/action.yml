@@ -44,6 +44,9 @@ inputs:
   job:
     description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
     required: true
+  workflow:
+    description: The repository-relative path of the calling workflow file.
+    required: true
   changes:
     description: >-
       `toJSON(needs.changes)` of the job (a called workflow takes it as an input from its caller,
@@ -113,6 +116,7 @@ runs:
       shell: bash
       env:
         JOB: ${{ inputs.job }}
+        WORKFLOW_FILE: ${{ inputs.workflow }}
         CHANGES: ${{ inputs.changes }}
         UNIT: ${{ inputs.unit }}
         LEG: ${{ inputs.leg }}
@@ -122,12 +126,16 @@ runs:
         GO_CPU_EXEC: ${{ inputs.go-cpu-exec }}
         LIST_ONLY: ${{ inputs.list-only }}
         DOWNLOAD: ${{ steps.download.outcome }}
-        # Service addresses alone do not identify a server. These immutable service image and
-        # runtime-tool pins enter every test action key, including sandboxed service tests.
-        # Hashing every workflow deliberately over-invalidates when another job's setup changes.
-        LEGION_TEST_RUNTIME_ID: ${{ hashFiles('.github/workflows/*.yaml', '.github/workflows/*.yml', '.github/ci-images.yaml', '.github/ci-tools.yaml') }}
       run: |
         set -euo pipefail
+        if [ ! -f "$WORKFLOW_FILE" ] || [ ! -s "$WORKFLOW_FILE" ]; then
+          echo "::error::bazel-test: workflow must name a non-empty file: $WORKFLOW_FILE" >&2
+          exit 1
+        fi
+        # The calling workflow and central image/tool pins identify its service runtime.
+        # Another workflow's setup must not invalidate this job's cached test results.
+        LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+        LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
         case "$COMMAND" in
           test | build) ;;
           *) echo "::error::bazel-test: command is $COMMAND, and a unit is run with test or build" >&2; exit 1 ;;
