@@ -229,7 +229,7 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// by another door.
 		//
 		// Measured in an issue pod on 2026-11-10, against nats-server
-		// 2.10.22, of the 2.10 line this package's image is (the image reports v2.10.29 now), one
+		// 2.10.22, one
 		// round being create, publish 12, delete, create again, read. Under a load of four busy
 		// loops on its two CPUs, 9 of 10,000 rounds of delete-then-create came back holding all 12
 		// messages, and 0 of 10,000 rounds that purged first did. A run that also read the store

@@ -145,6 +145,8 @@ filegroup(
         # stands.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
+        # role_model_doc_test.go reads it beside the README above.
+        "deploy/kubernetes/operator-route/overlay.yml",
     ] + glob(["docs/rollbacks/*.md"]),
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
@@ -340,6 +342,19 @@ exports_files(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/tests3:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".github/merge-group-cancels.cases.json",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
+        "//packages/envoy/mergegroupcancel:__pkg__",
     ],
 )
 
