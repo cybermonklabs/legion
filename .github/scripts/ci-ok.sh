@@ -52,19 +52,27 @@
 #
 # Its inputs, from the ci-ok job's step and from ci-ok-report.sh:
 #   NEEDS              `changes`' result and outputs, as `toJSON(needs.changes)` gives them, and
-#                      every other job's result, in the shape `toJSON(needs)` would give it. One
-#                      of those outputs, `filter_verdicts`, is the paths filter's own answer for
-#                      every filter rather than a gate on a job: it is how a job a pull request
-#                      held back is told from one its paths never selected (ci-ok.jq).
-#   EVENT              `github.event_name`.
+#                      every other job's result, in the shape `toJSON(needs)` would give it. Two
+#                      of those outputs are no gate on a job: `bazel_units`, the tool's own answer
+#                      for every job before the label terms, which is how a job a pull request
+#                      held back is told from one the change never reached (ci-ok.jq), and
+#                      `selector_failed`, which `changes` writes `true` when it could not answer
+#                      which targets the change reaches: it then starts every job whole, so
+#                      every other rule here passes, and this verdict fails the run on that
+#                      output alone.
+#   EVENT              the event the run is judged as: `pull_request` where the changes job's
+#                      pull_request output says the run selects as a pull request (a dispatch
+#                      naming as-pull-request-labels does too), else `github.event_name`.
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is
 #                      'true' (ci-ok.jq). ci-ok-classes.sh reads it off ci.yaml's jobs.
-#   PULL_REQUEST_ONLY  a JSON array of the SELECTED_BY jobs whose `if:` also admits only
-#                      pull_request: one is selected only when EVENT is pull_request too.
+#   PULL_REQUEST_ONLY  a JSON array of the SELECTED_BY jobs whose `if:` also holds
+#                      `needs.changes.outputs.pull_request == 'true'`: one is selected only when
+#                      EVENT is pull_request too.
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs.
-#   MERGE_GROUP_ONLY   a JSON array of the SELECTED_BY jobs whose `if:` also admits only
-#                      merge_group: one is selected only when EVENT is merge_group too.
+#   MERGE_GROUP_ONLY   a JSON array of the SELECTED_BY jobs whose `if:` also holds
+#                      `github.event_name == 'merge_group'`: one is selected only when EVENT is
+#                      merge_group too, which it is on a merge_group run alone (EVENT above).
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs. No pull request runs such a
 #                      job, so none holds it back, and its skip there gets no not-run line.
 #                      (A job an event must hold back in any other way needs no list: `changes`
@@ -78,8 +86,8 @@
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
-#                      ci.yaml's jobs too, and check-ci-filters.sh holds every job of that file but
-#                      those CI_OK_EXEMPT names to exactly one of the four classes.
+#                      ci.yaml's jobs too, and check-workflow-files.sh (rule 16) refuses a job of that
+#                      file, but those CI_OK_EXEMPT names, that falls in none of the four classes.
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the
@@ -94,20 +102,21 @@
 # prints every job's result and whether it was selected, and an `::error::` for each failure
 # naming the job, its result and why.
 #
-# A job its paths selected and a pull request held back (`.github/scripts/ci-ok.jq#gated`) did not run at this
+# A job the tool reached and a pull request held back (`.github/scripts/ci-ok.jq#gated`) did not run at this
 # head, and the verdict accepts its skip as it accepts any job changes did not select. Its own
 # line reads `<job>: skipped (...)` among the jobs that ran, and the pass line says every job
 # changes selected succeeded, so a reader of a green ci-ok could take it for a job that passed.
 # So after the verdict, pass or fail, each such job gets a line of its own, `not run at this head:
-# <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own
-# generator selects against its own base, which may be fewer than this head's selection, and
+# <job> (reached by the tool, held back on a pull request; the merge queue runs the suites
+# bazel-diff reaches from its own base, which may be fewer than this head's selection, and
 # lane:<output> runs it here only for a need the pull request names)`, naming the job's
 # own `changes` output, the job summary lists those lines apart from the jobs that ran and passed,
 # and one notice annotation carries them all, which GitHub shows on the pull request's checks, so
-# the pull request's page says what a green ci-ok did not run. No job runs in part: each runs all
-# its steps wherever it runs, or its own output skips it, so a success is the whole job's. A run
-# that held nothing back writes no summary and no notice: only a pull request can hold a job back,
-# so ci-ok-report.sh's merge-group calls, inside other jobs, never write one.
+# the pull request's page says what a green ci-ok did not run. A job that runs runs the units and
+# legs whose targets the tool reached, and a unit it skips is one the change does not reach, so a
+# success covers every part of the job the change can affect. A run that held nothing back writes
+# no summary and no notice: only a pull request can hold a job back, so ci-ok-report.sh's
+# merge-group calls, inside other jobs, never write one.
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... MERGE_GROUP_ONLY=... ALWAYS_RUN=... \
@@ -196,7 +205,9 @@ include "ci-ok";
     if $job == "changes" then
       ["info", "changes: \($result)"],
       (select($result != "success")
-       | ["error", "changes ended \($result); it selects the jobs from this head's diff, so ci-ok passes only when it succeeded"])
+       | ["error", "changes ended \($result); it selects the jobs from this head's diff, so ci-ok passes only when it succeeded"]),
+      (select($out.selector_failed == "true")
+       | ["error", "changes could not answer which targets this change reaches (needs.changes.outputs.selector_failed is true), so it started every job whole and this run cannot pass; its log says what failed"])
     elif ($always | any(. == $job)) then
       ["info", "\($job): \($result)"],
       (select($result != "success")
@@ -205,7 +216,7 @@ include "ci-ok";
       selection($job) as $s
       | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why))"],
         (select($s.gated and $result == "skipped")
-         | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
+         | ["not_run", "not run at this head: \($job) (reached by the tool, held back on a pull request; \(queue_runs), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
         if $result == "absent" then
           ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to needs.changes.outputs.\($map[$job]); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
         elif $s.selected and $result != "success" then
@@ -239,7 +250,7 @@ while IFS=$'\t' read -r level text; do
 done <<<"$rows"
 
 # The job summary, written only when a pull request held a job back (the header says why): the
-# jobs that ran and passed, and apart from them each job its paths selected that did not run at
+# jobs that ran and passed, and apart from them each job the tool reached that did not run at
 # this head.
 if [ "${#not_run[@]}" -gt 0 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   verdict=success
@@ -247,7 +258,7 @@ if [ "${#not_run[@]}" -gt 0 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   passed_text=none
   [ "${#passed[@]}" -eq 0 ] || passed_text=$(jq -rn '$ARGS.positional | join(", ")' --args "${passed[@]}")
   {
-    echo "### ci-ok: $verdict, and not every job its paths selected ran at this head"
+    echo "### ci-ok: $verdict, and not every job the tool reached ran at this head"
     echo
     echo "**Not run at this head**, so this verdict says nothing of them:"
     echo
@@ -260,7 +271,7 @@ fi
 # Actions keeps at most ten notices a step. %0A is a workflow command's newline.
 if [ "${#not_run[@]}" -gt 0 ]; then
   notice=$(printf '%s%%0A' "${not_run[@]}")
-  echo "::notice title=ci-ok did not run every job this head's paths selected::${notice%\%0A}"
+  echo "::notice title=ci-ok did not run every job the tool reached at this head::${notice%\%0A}"
 fi
 
 if [ "${#errors[@]}" -gt 0 ]; then

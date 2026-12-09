@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "first_line": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "supertag": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "supertag",
+    "first_line"
+  ],
+  "type": "object"
+}
