@@ -33,6 +33,7 @@
  * | The row first opened                           | no (4) | no (4)  | no (4)  |
  * | The row folded, filtered out or scrolled past  | no (5) | no (5)  | no (5)  |
  * | The session leaves the list, or none is listed | no (6) | no (6)  | no (6)  |
+ * | The reads that group the rows still out (2 s)  | no (14)| no (14) | no (14) |
  * | A list item drawn as a group's heading         | no (7) | no (7)  | no (7)  |
  * | The page reloaded, then back (off)             | cell   | cell    | cell    |
  * | The message replied to leaves the list         | cell   | cell    | cell    |

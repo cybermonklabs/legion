@@ -6325,6 +6325,8 @@ test("j focuses the row it steps to when a focus inside that row named it last",
 // its loading state, though the roster has come in, and once they answer each row is first drawn
 // in its group, and each heading says how many rows it holds.
 test("the list draws its rows only once the reads that place a row in its group answer", async () => {
+  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
+  jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ sessions: held.promise });
 
@@ -6332,7 +6334,8 @@ test("the list draws its rows only once the reads that place a row in its group 
     await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
     // The roster's first frame has come in, so what holds the list is the count read.
     await waitFor(() => expect(serveListViews().agents.frames()).toBeGreaterThan(0));
-    await afterFrameAndTasks();
+    // What the frame sets off, to a zero-delay timer, has run.
+    await tick(0);
     expect(await screen.findByRole("status", { name: "Loading agents" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 
@@ -6344,6 +6347,7 @@ test("the list draws its rows only once the reads that place a row in its group 
     expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
     expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
   } finally {
+    realClock();
     page.view.unmount();
     page.restore();
   }
@@ -6515,6 +6519,67 @@ test("a session count read asked again after it failed keeps every row, its draf
     expect(broadcast.isConnected).toBe(true);
   } finally {
     page.view.unmount();
+    page.restore();
+  }
+});
+
+// The hold ends once on a mount, for good. A first count read whose retry the network paused is not
+// fetching, so the hold ends and the rows are drawn; when the network returns, that same first
+// fetch goes on, out again with no answer. The rows stay as the reader left them, a draft in one
+// included: the loading state in their place would unmount them.
+test("a first count read the network paused keeps every row and its draft when it goes on after the rows drew", async () => {
+  const online = onlineManager.isOnline();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The count read is tried once more after a failure, with no wait, once the network is there.
+  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
+  const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const resumed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ queryClient, sessions: failed.promise });
+  const countRead = () => page.queryClient.getQueryState(sessionAskCountsQuery().queryKey);
+
+  try {
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(serveListViews().agents.frames()).toBeGreaterThan(0));
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+
+    // The network goes, and the first attempt fails: its retry waits for the network.
+    act(() => onlineManager.setOnline(false));
+    page.getSessionAskCounts.mockReturnValue(resumed.promise);
+    await act(async () =>
+      failed.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }))
+    );
+    await tick(0);
+    expect(countRead()?.fetchStatus).toBe("paused");
+    const region = screen.getByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = within(planner).getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
+    await type(user, field, "Half a thought");
+
+    // The network returns: the first fetch goes on with its retry, which is out with no answer,
+    // and nothing has answered or failed for good on this mount.
+    act(() => onlineManager.setOnline(true));
+    await tick(0);
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(2);
+    expect(countRead()).toMatchObject({
+      dataUpdateCount: 0,
+      errorUpdateCount: 0,
+      fetchStatus: "fetching",
+      status: "pending",
+    });
+    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
+    expect(card(region, "Planner")).toBe(planner);
+    expect(field.isConnected).toBe(true);
+    expect(field.value).toBe("Half a thought");
+  } finally {
+    // The page and its reads go before the network is put back, so no read paused offline goes on.
+    page.view.unmount();
+    page.queryClient.clear();
+    onlineManager.setOnline(online);
+    realClock();
     page.restore();
   }
 });
