@@ -116,7 +116,7 @@ func (k watchMadeKV) Watch(ctx context.Context, keys string, opts ...jetstream.W
 // nothing else: the scan sits inside kvwatch.scanFirstDelivery, through drainScan, with an empty
 // channel, so roleClaimsUntil's visit function never runs and the scan's own stop cannot fire. Nor
 // does its idle bound end it during the case: that bound runs on the registry's timer clock, which
-// smallRoleBucketRegistry's registry (coldRegistry) holds still. So the only thing that can answer
+// unreadableRoleBucketRegistry's registry (coldRegistry) holds still. So the only thing that can answer
 // this deregistration is the bound its caller holds, on the request's deadline, which is on the
 // case's own fake. Run the listing as r.roleClaimsUntil(ctx) with no bus.Bounded around it and
 // Remove does not answer at all, so the case's wait for its answer gives up (testwait.Receive); in
@@ -124,13 +124,12 @@ func (k watchMadeKV) Watch(ctx context.Context, keys string, opts ...jetstream.W
 // request's deadline, and only once the scan had ended, which stops its watch. So the case moves
 // its fake clock past the request's deadline once the listing has made its watch, and the answer
 // must come with that watch still running. The stalled scan does not outlive the test: the
-// registry's connection closes at cleanup (smallRoleBucketRegistry), which closes the real
+// registry's connection closes at cleanup (unreadableRoleBucketRegistry), which closes the real
 // watcher's updates, so the stalled watcher closes its own (earlyEndKV) and the scan ends on that.
 func TestTheDeregistrationFallbackAnswersItsRequestWhileItsListingIsStillStalled(t *testing.T) {
 	t.Parallel()
 	const session = "ses_stalled_listing"
-	held := []string{"stalled-held-a", "stalled-held-b"}
-	reg, _, _ := smallRoleBucketRegistry(t, session, held)
+	reg, _ := unreadableRoleBucketRegistry(t, session, nil)
 	// after 0, ended false: the watcher forwards nothing and never ends, the stalled scan
 	// earlyEndKV documents. made closes once the listing has made its watch, and stopped once
 	// its scan, ending, stops it (stopSignalledKV).
