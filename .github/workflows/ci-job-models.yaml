@@ -1033,11 +1033,15 @@ jobs:
         with:
           java: ${{ !startsWith(matrix.part, 'plan-workflow-simulator-') }}
       # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
+      - id: patched-quint
+        if: startsWith(matrix.part, 'plan-workflow-') && !startsWith(matrix.part, 'plan-workflow-simulator-')
+        name: Install patched Quint 0.35.0 npm build for plan-workflow TLC compiles
+        uses: ./.github/actions/install-patched-quint
       - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-') }}
         name: Read the plan-workflow part's kind, text, shard, plan and properties
         env:
           PART: ${{ matrix.part }}
-          TOOLS: ${{ steps.tools.outcome }}
+          TOOLS: ${{ steps.tools.outcome == 'success' && (steps.patched-quint.outcome == 'success' || steps.patched-quint.outcome == 'skipped') && 'success' || 'failure' }}
           HOLDS: *holds
           DEEP_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
           FAMILY_KEEPS: '{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'

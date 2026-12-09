@@ -188,6 +188,14 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_patched_quint",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-patched-quint:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_pulumi",
     srcs = [
         ":ci_tools",
@@ -1040,6 +1048,7 @@ job_steps_test(
     data = [
         ":action_install_elan",
         ":action_install_model_tools",
+        ":action_install_patched_quint",
         ":action_setup_bun",
         ":model_results",
         "//.github/scripts:plan-workflow-deep-part.sh",
@@ -1293,6 +1302,7 @@ job_steps_test(
         ":action_install_gotestsum",
         ":action_install_helm",
         ":action_install_jj",
+        ":action_install_patched_quint",
         ":action_install_pulumi",
         ":action_install_uv",
         ":action_setup_bazel",

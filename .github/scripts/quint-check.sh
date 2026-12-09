@@ -32,6 +32,8 @@
 #       TLC's own command on the module Quint transpiles (below), for bounds the simulator cannot reach, keeping
 #       TLC's trace of a violation at <trace file>. `violation` names exactly one property. Each property is an
 #       invariant, or with --temporal a temporal property, which TLC then checks apart from every invariant.
+#       When QUINT_TLC_COMPILE is set, only the `compile --target=tlaplus` step inside TLC checks uses it; every
+#       typecheck, test, hold, and violate simulator run continues to use QUINT.
 #
 # Quint exits 1 for a violation and for an error alike, so hold and violate read Quint's verdict from the `status`
 # of its --out JSON with jq, and violate a `violation` from its trace too. Any other status fails the check, and so
@@ -243,6 +245,9 @@ need_tlc() {
   jar=$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/lib/apalache.jar
   [[ -x $java ]] || refuse "no Java at $java"
   [[ -f $jar ]] || refuse "no Apalache jar at $jar"
+  quint_compile=${QUINT_TLC_COMPILE:-$quint}
+  command -v -- "$quint_compile" >/dev/null 2>&1 ||
+    refuse "no Quint compiler at '$quint_compile': set QUINT_TLC_COMPILE to an executable wrapper, or unset it to use QUINT"
   PATH=$JAVA_HOME/bin:$PATH
   heap=${heap:-12G}
   workers=${workers:-4}
@@ -364,7 +369,7 @@ check_tlc() {
 
   # The TLA+ is Quint's standard output, which begins with its `---- MODULE` line; anything else there is
   # Quint's notice of a failure or of a tool it tried to fetch.
-  local compile=("$quint" compile --target=tlaplus --main "$model" --invariant "$invariant"
+  local compile=("$quint_compile" compile --target=tlaplus --main "$model" --invariant "$invariant"
     --apalache-version "$APALACHE_VERSION" --verbosity=0 "$file")
   say "transpile: $(shown "${compile[@]}")"
   local started=$SECONDS

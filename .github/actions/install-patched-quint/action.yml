@@ -1,0 +1,19 @@
+name: Install patched Quint 0.35.0 npm build for TLC compiles
+description: >-
+  Installs the pinned @informalsystems/quint 0.35.0 npm tarball from .github/ci-tools.yaml,
+  applies the compact-export patch, verifies the SHA-256 digest of every patched file, and
+  exports QUINT_TLC_COMPILE so .github/scripts/quint-check.sh uses the patched build only for
+  quint compile --target=tlaplus while keeping the standalone Quint binary for every simulator,
+  test, typecheck, and hold step.
+runs:
+  using: composite
+  steps:
+    - name: Setup Node 24 for patched Quint TLC compiles
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: "24"
+    - name: Install and verify patched Quint 0.35.0
+      shell: bash
+      run: |
+        set -euo pipefail
+        bash "$GITHUB_ACTION_PATH/install.sh" "$RUNNER_TEMP/patched-quint" >> "$GITHUB_ENV"
