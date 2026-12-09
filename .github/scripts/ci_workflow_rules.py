@@ -52,7 +52,6 @@ REPO = Path.cwd().resolve()
 # private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
 # test's fixture of another rule) is held to none of ROUTER_RULES.
 ROUTER_JOB = "changes"
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
 
 @dataclass(frozen=True)
@@ -1277,8 +1276,9 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
         held = []
         for path, job_id, action, run in found:
             restored_key, restored_paths = str(run.get("key", "")).rstrip(), path_lines(run.get("path", ""))
-            if any(INPUT_READ.search(body) for text in (restored_key, str(run.get("path", "")))
-                   for body in EXPRESSION.findall(text)):
+            if any(INPUT_READ.search(QUOTED_STRING.sub(" ", body))
+                   for text in (restored_key, str(run.get("path", "")))
+                   for body in quote_aware_expressions(text)):
                 problems.append(error(path, f"job {job_id} restores cache family {family} through action {action} "
                                             f"under key `{restored_key}` into {', '.join(restored_paths) or '(no path)'}, "
                                             f"a key or a path that still reads an input of the action: this check "
@@ -1875,10 +1875,10 @@ RESULTS_WHY = {
           f"workflow, and no step joins the tailnet ({TAILNET_ACTION}) or writes results to Dispatch through the "
           f"secrets broker ({RESULTS_ACTION})"),
 }
-# How rules (d) and (q) read a GitHub expression (quote_aware_expressions): it ends at the first
-# `}}` outside a single-quoted string (QUOTED_STRING), and a quoted string reads no context. The
-# contexts they look for in it: vars and secrets, in any case. A name inside a quote, or after a
-# dot (steps.secrets), is no context.
+# How rule 14's key/path scan and rules 19 (d) and (q) read a GitHub expression
+# (quote_aware_expressions): it ends at the first `}}` outside a single-quoted string
+# (QUOTED_STRING), and a quoted string reads no context. They look for inputs, vars and secrets
+# in any case. A name inside a quote, or after a dot (steps.secrets), is no context.
 EXPRESSION_OPEN = "${{"
 QUOTED_STRING = re.compile(STRING)
 VARS_CONTEXT = re.compile(r"(?<![\w.'\"-])vars(?![\w-])", re.I)
