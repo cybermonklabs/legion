@@ -88,14 +88,10 @@ func (c *gitHubSnippetFiles) waitForClaim(ctx context.Context, key string) error
 	if c.lost != nil {
 		c.lost(key)
 	}
-	timer := time.NewTimer(25 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+	if !waitFor(ctx, 25*time.Millisecond) {
 		return ctx.Err()
-	case <-timer.C:
-		return nil
 	}
+	return nil
 }
 
 // gitHubSnippetPublication stores only evidence the credential actually established. A PUBLIC

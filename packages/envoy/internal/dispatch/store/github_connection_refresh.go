@@ -33,10 +33,7 @@ const (
 // claimant's outcome is committed or its claim lapses, and never spends the same refresh token.
 // The claimant holds no transaction and no database connection while it asks GitHub (provider),
 // and records the outcome in a statement conditioned on its own claim and on the connection still
-// being connected, so an unlink or a revocation meanwhile defeats it. Those two conditions hold
-// the connection at the generations of the claim: every write that moves a connection's
-// generations either clears its claim (an unlink, a new link, another refresh's outcome) or leaves
-// it not connected (a revocation), and only a write at c's generations claims it again:
+// being connected, so an unlink or a revocation meanwhile defeats it:
 //
 //   - a new pair is sealed and written under the next token generation, its lifetimes counted from
 //     the database's time of the claim (the claimed connection's Now); where the connection moved
@@ -50,6 +47,11 @@ const (
 //     as it was, expired, for a later read to refresh;
 //   - a connection with no refresh token, or whose refresh token has expired, becomes
 //     reconnect_required without asking GitHub.
+//
+// Those two conditions hold the connection at the generations of the claim: every write that
+// moves a connection's generations either clears its claim (an unlink, a new link, another
+// refresh's outcome) or leaves it not connected (a revocation), and a claim is written only at
+// the generations its claimant read.
 //
 // The refresh and the write of its outcome run on ctx's values without its cancellation, so a
 // request that stops waiting cannot leave a spent refresh token unrecorded. The error names what
