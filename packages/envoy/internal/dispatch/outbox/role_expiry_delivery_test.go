@@ -616,8 +616,8 @@ func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T
 // subject and naming the copy that role's kept lane holds; one stored on another role's expiry
 // subject than its own role's; one naming a sequence where its role's kept lane holds the copy of
 // another post's delivery (noticedCopy); and one whose dedupe key is the outbox's while its source
-// event id names a post, a copy that is neither kind of copy Dispatch answers for
-// (bus.ClassifyKeptCopy), which no reader may take for an outbox copy's and a delivery's alike.
+// event id names a post, a copy of no kind Dispatch answers for (bus.ClassifyKeptCopy), which no
+// reader may take for an outbox copy's and a delivery's alike.
 // With any one of the checks taken away, its notice settles the attempt.
 func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 	for _, tc := range []struct {
