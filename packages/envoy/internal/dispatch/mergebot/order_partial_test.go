@@ -13,6 +13,7 @@ import (
 )
 
 func TestReauditThreeWayRankOrder(t *testing.T) {
+	t.Parallel()
 	p, q, r := readyPull(1, 1), readyPull(2, 1), readyPull(3, 1)
 	p.Rank.Project, p.Rank.BoardRank = "ONE", "z"
 	q.Rank.Project, q.Rank.BoardRank = "TWO", "m"
