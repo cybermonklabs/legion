@@ -266,9 +266,24 @@ func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser
 // JetStream through a static user of its own, or through a client the service it starts admits.
 func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
+	return noFileStoreLimit.startClusterWithCallout(t, n, keys, static...)
+}
+
+// StartClusterWithCallout is StartClusterWithCallout with each member taking l as its file store
+// limit.
+func (l FileStoreLimit) StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
+	t.Helper()
+	l.require(t)
+	return l.startClusterWithCallout(t, n, keys, static...)
+}
+
+// startClusterWithCallout starts the cluster StartClusterWithCallout describes, each member taking
+// l as its file store limit, or none for noFileStoreLimit.
+func (l FileStoreLimit) startClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
+	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	cluster := startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	cluster := l.startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)...))
 	cluster.readySeed = readySeed
 	cluster.AwaitReady(t)
 	for _, server := range cluster.Servers {
