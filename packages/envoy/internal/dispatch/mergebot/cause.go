@@ -222,7 +222,7 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 			for _, p := range t.Inputs {
 				inputs[p] = true
 			}
-			ct := CauseTarget{Label: t.Label, Status: t.Status}
+			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys)}
 			for _, m := range members {
 				if rule.reaches(m, inputs) {
 					ct.Members = append(ct.Members, m.Number)

@@ -1,0 +1,1 @@
+{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_dirs":[".github/workflows"],"packages":["","pkg"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"],"failed_input_keys":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}]}
