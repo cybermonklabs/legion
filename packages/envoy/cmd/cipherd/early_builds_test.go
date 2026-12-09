@@ -6,10 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
+// waitCipherdEarlyBuilds is set by TestMain before it runs tests. The outage joins all selected
+// builds so none competes with its timing checks.
+var waitCipherdEarlyBuilds func()
+
 // startCipherdEarlyBuilds starts the named build-cost, outage, multiprocess and stress rows' builds.
 // Other isolated consumers still build on demand. The outage needs its tagged binaries at once;
 // ordinary CLI users keep their niced, untagged build. The outage alone starts neither that CLI
-// nor the ordinary broker. The returned wait runs before cmdtest.Run removes the binaries.
+// nor the ordinary broker. The outage joins every selected build before its setup; TestMain also
+// runs the returned wait before cmdtest.Run removes the binaries.
 func startCipherdEarlyBuilds() func() {
 	var waits []func()
 	plainCLI := selectedCipherdTest(

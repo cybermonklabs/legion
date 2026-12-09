@@ -28,8 +28,8 @@ func TestMain(m *testing.M) {
 	}
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
-		wait := startCipherdEarlyBuilds()
-		defer wait()
+		waitCipherdEarlyBuilds = startCipherdEarlyBuilds()
+		defer waitCipherdEarlyBuilds()
 		return m.Run()
 	}))
 }

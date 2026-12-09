@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
   The agent-secrets and broker tests start selected shared binary builds before the tests
-  need them. Background builds remain niced; the broker outage test starts its two tagged
-  builds without nice and uses the tagged CLI for key generation and fetching too.
+  need them. The broker tests' early ordinary CLI build stays niced; the outage test
+  starts its two tagged builds without nice and uses the tagged CLI for key generation
+  and fetching too.
+  The outage test waits for every selected early build before its setup and timing checks.
   The store-free build checks run in parallel. Each consumer still checks its build result,
   and both test harnesses wait for background builds before they remove the binaries.
   The sign-in renewal tests observe live renewals and detached-process restarts instead
