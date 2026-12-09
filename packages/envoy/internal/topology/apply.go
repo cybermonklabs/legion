@@ -33,7 +33,8 @@ func (c Change) String() string {
 // Refusal is a difference Apply leaves as the hub holds it, sending no request for it, and the
 // reason: a byte limit, a message limit, a per-subject message limit, an age or a replica count
 // above the declared one, which a lower value would cut; a change of retention, which could delete
-// stored messages; or a change nats-server makes on no update.
+// stored messages; a change nats-server makes on no update; or, in the fresh consumer-name mode,
+// any field of a declared consumer, to which Apply then sends no create or update.
 type Refusal struct {
 	Difference
 	// Reason is why Apply leaves the difference.
@@ -66,11 +67,22 @@ func (r *Refusal) Error() string {
 // no request and returns a Refusal, all of them joined in its error, beside the changes it made. It
 // deletes nothing, and where nothing differs it sends no request but the reads. Any other error
 // ends it at once, with the changes it made so far. ctx bounds each request.
-func Apply(ctx context.Context, js nats.JetStreamContext, stores []Store) ([]Change, error) {
+//
+// In the fixed consumer-name mode (FixedNames) it works on consumers as above. In the fresh mode
+// (FreshNames) it makes no declared consumer and sends no consumer request but the reads: it never
+// makes one under its declared name, whether it just made the consumer's stream or the hub held
+// it, since a creator in that mode never makes a consumer again under its old name, and Dispatch
+// makes its durable under a fresh name. A declared consumer the hub holds under its declared name
+// it compares as above, and returns each field that differs as a Refusal, sending no update:
+// nats.go v1.55.0's JetStreamContext.UpdateConsumer sends no update action
+// (createConsumerRequest, jsm.go:432-435), so nats-server takes it as a create-or-update, which
+// would make the consumer again under its declared name were it deleted between the read and the
+// update.
+func Apply(ctx context.Context, js nats.JetStreamContext, stores []Store, names ConsumerNames) ([]Change, error) {
 	var changes []Change
 	var refusals []error
 	for _, store := range stores {
-		made, refused, err := applyStore(ctx, js, store)
+		made, refused, err := applyStore(ctx, js, store, names)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -80,9 +92,9 @@ func Apply(ctx context.Context, js nats.JetStreamContext, stores []Store) ([]Cha
 	return changes, errors.Join(refusals...)
 }
 
-// applyStore is Apply's work on one store: the changes it made, the differences it refused, and
-// the error that ended it.
-func applyStore(ctx context.Context, js nats.JetStreamContext, store Store) ([]Change, []error, error) {
+// applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
+// the differences it refused, and the error that ended it.
+func applyStore(ctx context.Context, js nats.JetStreamContext, store Store, names ConsumerNames) ([]Change, []error, error) {
 	name := store.Name()
 	declared := store.Config()
 	info, err := js.StreamInfo(name, nats.Context(ctx))
@@ -91,6 +103,9 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, store Store) ([]C
 			return nil, nil, fmt.Errorf("make %s: %w", named(name, ""), err)
 		}
 		changes := []Change{{Stream: name}}
+		if names == FreshNames {
+			return changes, nil, nil
+		}
 		for _, consumer := range store.Consumers {
 			config := consumer.Config
 			if _, err := js.AddConsumer(name, &config, nats.Context(ctx)); err != nil {
@@ -111,7 +126,7 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, store Store) ([]C
 		}
 	}
 	for _, consumer := range store.Consumers {
-		made, refused, err := applyConsumer(ctx, js, name, update.Replicas, consumer)
+		made, refused, err := applyConsumer(ctx, js, name, update.Replicas, consumer, names)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -122,11 +137,14 @@ func applyStore(ctx context.Context, js nats.JetStreamContext, store Store) ([]C
 }
 
 // applyConsumer is Apply's work on one declared consumer of the stream named stream, which holds
-// streamReplicas copies.
-func applyConsumer(ctx context.Context, js nats.JetStreamContext, stream string, streamReplicas int, consumer Consumer) ([]Change, []error, error) {
+// streamReplicas copies, in the consumer-name mode names.
+func applyConsumer(ctx context.Context, js nats.JetStreamContext, stream string, streamReplicas int, consumer Consumer, names ConsumerNames) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
 	info, err := js.ConsumerInfo(stream, durable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
+		if names == FreshNames {
+			return nil, nil, nil
+		}
 		config := consumer.Config
 		if _, err := js.AddConsumer(stream, &config, nats.Context(ctx)); err != nil {
 			return nil, nil, fmt.Errorf("make %s: %w", named(stream, durable), err)
@@ -136,14 +154,28 @@ func applyConsumer(ctx context.Context, js nats.JetStreamContext, stream string,
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
 	}
+	f := consumerFields(consumer.Config, info.Config, streamReplicas)
+	if names == FreshNames {
+		f.refuseAll(freshNamesUpdate)
+	}
 	update := info.Config
-	changes, refusals := setFields(consumerFields(consumer.Config, info.Config, streamReplicas), stream, durable, &update)
+	changes, refusals := setFields(f, stream, durable, &update)
 	if len(changes) > 0 {
 		if _, err := js.UpdateConsumer(stream, &update, nats.Context(ctx)); err != nil {
 			return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
 		}
 	}
 	return changes, refusals, nil
+}
+
+// refuseAll refuses each field of f that Apply would set, for the reason refused, so that Apply
+// sends no update for any of them; a field already refused keeps its own reason.
+func (f fields[C]) refuseAll(refused string) {
+	for i := range f {
+		if f[i].refused == "" {
+			f[i].refused = refused
+		}
+	}
 }
 
 // setFields writes into config the declared value of each field of f that Apply sets, and returns

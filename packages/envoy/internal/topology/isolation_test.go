@@ -228,7 +228,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
 	js := isolationJetStream(t, conn)
-	changes, err := topology.Apply(testwait.Context(t), js, topology.Declared())
+	changes, err := topology.Apply(testwait.Context(t), js, topology.Declared(), topology.FixedNames)
 	require.NoError(t, err)
 	require.Equal(t, []topology.Change{
 		{Stream: topology.CIRevisionsStream},
@@ -238,9 +238,10 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 	}, changes)
 	h.settle(t, topology.Declared())
-	differences, err := topology.Check(testwait.Context(t), js, topology.Declared())
+	differences, owed, err := topology.Check(testwait.Context(t), js, topology.Declared(), topology.FixedNames)
 	require.NoError(t, err)
 	require.Empty(t, differences)
+	require.Empty(t, owed)
 
 	// Leave every stream in place and only the durable absent, so the control must reach its
 	// consumer create rather than fail on a stream request or on an unreadable inbox.
@@ -251,7 +252,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := topology.Apply(ctx, limitedJS, topology.Declared())
+		_, err := topology.Apply(ctx, limitedJS, topology.Declared(), topology.FixedNames)
 		returned <- err
 	}()
 	create := revisionsRequests(t, 1)[0].subject

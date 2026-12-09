@@ -294,10 +294,16 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 	return js
 }
 
-// apply applies stores to the hub.
+// apply applies stores to the hub in the fixed consumer-name mode.
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]topology.Change, error) {
 	t.Helper()
-	return topology.Apply(testwait.Context(t), h.js, stores)
+	return h.applyIn(t, stores, topology.FixedNames)
+}
+
+// applyIn applies stores to the hub in the consumer-name mode names.
+func (h *hub) applyIn(t *testing.T, stores []topology.Store, names topology.ConsumerNames) ([]topology.Change, error) {
+	t.Helper()
+	return topology.Apply(testwait.Context(t), h.js, stores, names)
 }
 
 // applied applies stores to the hub, fails t on an error, and waits until every member answers
@@ -312,14 +318,25 @@ func (h *hub) applied(t *testing.T, stores []topology.Store) []topology.Change {
 	return changes
 }
 
-// check checks the hub against stores and fails t on an error.
+// check checks the hub against stores in the fixed consumer-name mode, and fails t on an error or
+// on a consumer Check owes another creator, which the fixed mode never does.
 func (h *hub) check(t *testing.T, stores []topology.Store) []topology.Difference {
 	t.Helper()
-	differences, err := topology.Check(testwait.Context(t), h.js, stores)
-	if err != nil {
-		t.Fatalf("check: %v", err)
+	differences, owed := h.checkIn(t, stores, topology.FixedNames)
+	if len(owed) > 0 {
+		t.Fatalf("Check in the fixed mode owed %v to another creator, want nothing owed", owed)
 	}
 	return differences
+}
+
+// checkIn checks the hub against stores in the consumer-name mode names, and fails t on an error.
+func (h *hub) checkIn(t *testing.T, stores []topology.Store, names topology.ConsumerNames) ([]topology.Difference, []topology.Owed) {
+	t.Helper()
+	differences, owed, err := topology.Check(testwait.Context(t), h.js, stores, names)
+	if err != nil {
+		t.Fatalf("check in the %s mode: %v", names, err)
+	}
+	return differences, owed
 }
 
 // settle waits until every member answers for each of stores' streams and routes a publish to it
@@ -1043,6 +1060,137 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withoutConsumers is stores with no declared consumer, for a wait (settle) on what an apply in the
+// fresh consumer-name mode made, which holds no consumer.
+func withoutConsumers(stores []topology.Store) []topology.Store {
+	bare := slices.Clone(stores)
+	for i := range bare {
+		bare[i].Consumers = nil
+	}
+	return bare
+}
+
+// consumersOn is the admin's list of the consumers on stream. The stream info's count of them must
+// agree, so that a list the server never answered does not read as an empty one.
+func (h *hub) consumersOn(t *testing.T, stream string) []string {
+	t.Helper()
+	var names []string
+	for name := range h.admin.ConsumerNames(stream, nats.Context(testwait.Context(t))) {
+		names = append(names, name)
+	}
+	info, err := h.admin.StreamInfo(stream, nats.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read stream %s: %v", stream, err)
+	}
+	if info.State.Consumers != len(names) {
+		t.Fatalf("stream %s counts %d consumers, and its consumer list names %v", stream, info.State.Consumers, names)
+	}
+	return names
+}
+
+// In the fresh consumer-name mode Dispatch makes its durable under a fresh name, so the apply on an
+// empty hub makes the four stores and no consumer, and returns exactly the four; Check then owes
+// the durable to Dispatch on one line and counts no difference.
+func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	changes, err := h.applyIn(t, topology.Declared(), topology.FreshNames)
+	if err != nil {
+		t.Fatalf("the fresh-mode apply: %v", err)
+	}
+	want := []topology.Change{
+		{Stream: "ENVOY_CI_REVISIONS"},
+		{Stream: "KV_envoy_listener"},
+		{Stream: "ENVOY_MEASURE"},
+		{Stream: "KV_legion_tasks"},
+	}
+	if !slices.Equal(changes, want) {
+		t.Fatalf("the fresh-mode apply returned %v, want exactly the four stores %v", changes, want)
+	}
+	h.settle(t, withoutConsumers(topology.Declared()))
+	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
+		t.Fatalf("after the fresh-mode apply %s holds the consumers %v, want none", topology.CIRevisionsStream, consumers)
+	}
+
+	differences, owed := h.checkIn(t, topology.Declared(), topology.FreshNames)
+	if len(differences) > 0 {
+		t.Fatalf("Check in the fresh mode returned the differences %v, want none", differences)
+	}
+	wantOwed := []topology.Owed{{Stream: "ENVOY_CI_REVISIONS", Consumer: "dispatch-ci-revisions"}}
+	if !slices.Equal(owed, wantOwed) {
+		t.Fatalf("Check in the fresh mode owed %v, want exactly %v", owed, wantOwed)
+	}
+	if line, want := owed[0].String(), "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"; line != want {
+		t.Fatalf("the owed line reads %q, want %q", line, want)
+	}
+}
+
+// durableMade has the admin make the revisions stream as its row declares it and, under its fixed
+// name, Dispatch's durable with the row's settings as change leaves them, and waits until every
+// member answers for both.
+func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
+	t.Helper()
+	row := revisionsRow(t)
+	h.cluster.CreateStream(t, row.Config())
+	config := row.Consumers[0].Config
+	change(&config)
+	if _, err := h.admin.AddConsumer(topology.CIRevisionsStream, &config); err != nil {
+		t.Fatalf("make consumer %s on %s: %v", config.Durable, topology.CIRevisionsStream, err)
+	}
+	h.settle(t, []topology.Store{row})
+}
+
+// In the fresh consumer-name mode Check compares a durable of the fixed name that the hub holds
+// field by field, as in the fixed mode: one the admin made with the row's settings differs in
+// nothing and is owed to no one, and one it made with an ack wait of 1 minute differs in that field
+// alone. Apply in the fresh mode leaves that ack wait as the hub holds it: it returns the field as
+// its one refusal, sends no request, and the durable keeps 1 minute.
+func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
+	t.Parallel()
+	t.Run("the row's settings", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		h.durableMade(t, func(*nats.ConsumerConfig) {})
+		watch := h.watchWrites(t)
+		differences, owed := h.checkIn(t, []topology.Store{revisionsRow(t)}, topology.FreshNames)
+		watch.requireNone(t, "Check in the fresh mode")
+		if len(differences) > 0 || len(owed) > 0 {
+			t.Fatalf("Check in the fresh mode returned the differences %v and owed %v, want neither", differences, owed)
+		}
+	})
+	t.Run("an ack wait of 1 minute", func(t *testing.T) {
+		t.Parallel()
+		h := startHub(t)
+		h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
+		watch := h.watchWrites(t)
+		differences, owed := h.checkIn(t, []topology.Store{revisionsRow(t)}, topology.FreshNames)
+		watch.requireNone(t, "Check in the fresh mode")
+		if len(owed) > 0 {
+			t.Fatalf("Check in the fresh mode owed %v, want nothing owed for a durable the hub holds", owed)
+		}
+		want := topology.Difference{
+			Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable,
+			Field: "ack_wait", Declared: "2m0s", Deployed: "1m0s",
+		}
+		if len(differences) != 1 || differences[0] != want {
+			t.Fatalf("Check in the fresh mode returned the differences %v, want exactly %v", differences, want)
+		}
+
+		changes, err := h.applyIn(t, []topology.Store{revisionsRow(t)}, topology.FreshNames)
+		watch.requireNone(t, "Apply in the fresh mode")
+		var refusal *topology.Refusal
+		if !errors.As(err, &refusal) || refusal.Difference != want || err.Error() != refusal.Error() {
+			t.Fatalf("Apply in the fresh mode returned the error %v, want one refusal of %v", err, want)
+		}
+		if len(changes) > 0 {
+			t.Fatalf("Apply in the fresh mode returned the changes %v with its refusal, want none", changes)
+		}
+		if held := h.consumer(t, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable).AckWait; held != time.Minute {
+			t.Fatalf("after the fresh-mode apply the durable's ack wait is %s, want it kept at 1m0s", held)
+		}
+	})
 }
 
 // revisionSubject is the subject of the revision of pull request number n of a test repository.

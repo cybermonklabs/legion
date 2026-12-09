@@ -43,25 +43,53 @@ func named(stream, consumer string) string {
 	return "consumer " + consumer + " on stream " + stream
 }
 
+// Owed is a declared consumer the hub lacks that Check counts as no difference: in the fresh
+// consumer-name mode (FreshNames) its creator makes it, under a fresh name, and Apply never does.
+// Dispatch is the creator of every consumer the table declares.
+type Owed struct {
+	// Stream is the stream's name.
+	Stream string
+	// Consumer is the consumer's declared name.
+	Consumer string
+}
+
+// String is the line that names the consumer and the creator it is owed to.
+func (o Owed) String() string {
+	return named(o.Stream, o.Consumer) + " is owed to its fresh-mode creator, Dispatch"
+}
+
 // Check reads, through js, the stream of each of stores and each of its declared consumers, and
 // returns one difference for each field that differs from its row (streamFields, consumerFields)
 // and one for each stream and consumer the hub lacks; a missing stream's consumers are missing
 // too. It reads each stream's and consumer's info alone and sends no create, update or delete. ctx
 // bounds each read.
-func Check(ctx context.Context, js nats.JetStreamContext, stores []Store) ([]Difference, error) {
+//
+// In the fresh consumer-name mode (FreshNames) it compares a declared consumer the hub holds under
+// its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks,
+// also where it lacks the consumer's stream, as Owed to its fresh-mode creator, which makes it
+// under a fresh name, and not as a difference. In the fixed mode (FixedNames) nothing is owed.
+func Check(ctx context.Context, js nats.JetStreamContext, stores []Store, names ConsumerNames) ([]Difference, []Owed, error) {
 	var differences []Difference
+	var owed []Owed
+	lacks := func(stream, consumer string) {
+		if names == FreshNames {
+			owed = append(owed, Owed{Stream: stream, Consumer: consumer})
+			return
+		}
+		differences = append(differences, Difference{Stream: stream, Consumer: consumer})
+	}
 	for _, store := range stores {
 		name := store.Name()
 		info, err := js.StreamInfo(name, nats.Context(ctx))
 		if errors.Is(err, nats.ErrStreamNotFound) {
 			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
-				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable})
+				lacks(name, consumer.Config.Durable)
 			}
 			continue
 		}
 		if err != nil {
-			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
+			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		for _, field := range streamFields(store.Config(), info.Config) {
 			differences = append(differences, field.difference(name, ""))
@@ -70,18 +98,18 @@ func Check(ctx context.Context, js nats.JetStreamContext, stores []Store) ([]Dif
 			durable := consumer.Config.Durable
 			deployed, err := js.ConsumerInfo(name, durable, nats.Context(ctx))
 			if errors.Is(err, nats.ErrConsumerNotFound) {
-				differences = append(differences, Difference{Stream: name, Consumer: durable})
+				lacks(name, durable)
 				continue
 			}
 			if err != nil {
-				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
+				return differences, owed, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
 			for _, field := range consumerFields(consumer.Config, deployed.Config, info.Config.Replicas) {
 				differences = append(differences, field.difference(name, durable))
 			}
 		}
 	}
-	return differences, nil
+	return differences, owed, nil
 }
 
 // field is one field of a stream's or a consumer's configuration C whose deployed value differs
@@ -153,6 +181,7 @@ const (
 	pushOrPull        = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy  = "nats-server changes no consumer's ack policy in place"
 	changedConsumer   = "nats-server changes no consumer's storage in place"
+	freshNamesUpdate  = "Apply sends no consumer create or update in the fresh consumer-name mode: nats.go's consumer update is a create-or-update, which would make the consumer again under its declared name were it deleted meanwhile"
 )
 
 // streamFields are the fields of step 6 of the table's rules in which deployed, a stream's

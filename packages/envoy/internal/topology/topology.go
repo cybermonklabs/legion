@@ -4,7 +4,9 @@
 // Legion task bucket. Apply makes each store and consumer a hub lacks and updates an existing one
 // toward its declared values; Check reads the hub against the table and changes nothing. Both take
 // the rows they work on: every caller gives them Declared(), and a test may give a copy of some
-// rows with other values.
+// rows with other values. Both also take the consumer-name mode (ConsumerNames): in the fresh mode
+// Apply makes no declared consumer, which its creator makes under a fresh name, and Check owes a
+// missing one to that creator rather than counting it a difference.
 //
 // The package imports the standard library, nats.go and legiontasks, for the task bucket's name,
 // and nothing else of the Envoy module. natsgrant builds the topology service's grant from this
@@ -106,6 +108,33 @@ type Consumer struct {
 	Owner string
 	// Source is where the consumer's settings come from.
 	Source string
+}
+
+// ConsumerNames is the consumer-name mode Apply and Check run in: how the consumer creators of the
+// hub name the consumers they make, which the topology commands read from ENVOY_CONSUMER_NAMES as
+// those creators do. It has exactly two values: FixedNames, its zero value and the mode while
+// ENVOY_CONSUMER_NAMES is unset, and FreshNames.
+type ConsumerNames bool
+
+const (
+	// FixedNames is the mode in which a consumer keeps one name for ever: Apply makes each
+	// declared consumer the hub lacks under its declared name.
+	FixedNames ConsumerNames = false
+	// FreshNames is the mode in which a creator gives a consumer a fresh name each time it makes
+	// it, and never makes a consumer again under its old name, as INFRA-4015's approved
+	// R-fresh-name requires. Dispatch then makes its durable itself, as
+	// DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply makes no declared
+	// consumer and sends no consumer create or update, and Check owes a declared consumer the hub
+	// lacks to Dispatch (Owed) rather than counting it a difference.
+	FreshNames ConsumerNames = true
+)
+
+// String is the mode as ENVOY_CONSUMER_NAMES spells it: "fixed" or "fresh".
+func (m ConsumerNames) String() string {
+	if m == FreshNames {
+		return "fresh"
+	}
+	return "fixed"
 }
 
 // ByteLimit is how a stream's byte limit is sized from measured readings: Budget of messages that
