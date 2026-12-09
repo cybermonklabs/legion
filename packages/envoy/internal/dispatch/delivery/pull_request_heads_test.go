@@ -1502,6 +1502,14 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 			}
 			mustEncode(t, w, payload)
 		})
+		// A head in this repository has its commit messages read before its title decides, since
+		// a commit trailer would outrank the title; the empty page leaves the title's issue in
+		// place. A fork's head attributes nobody, so its commit messages are never read.
+		if tt.headRepo == gadgetsRepo {
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", gadgetsRepo, tt.number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{})
+			})
+		}
 	}
 	const notFound, limited = 529, 530
 	fake.handle("GET /repos/acme/gadgets/pulls/529", func(w http.ResponseWriter, _ *http.Request) {
