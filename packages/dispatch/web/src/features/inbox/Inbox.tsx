@@ -31,6 +31,7 @@ import type { DisplayMenuProps, DisplayMenuSection } from "../../components/Disp
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
 import { firstFocusableIn, focusLost } from "../../components/focus-place";
+import { FoundationMultiSelect } from "../../components/foundation/multi-select";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -3376,8 +3377,10 @@ function InboxBody({
           const counted = (value: string) =>
             threads.answered ||
             (field === "type" && !(INBOX_THREAD_KINDS as readonly string[]).includes(value));
+          // Each field's picker is drawn on the build's foundation
+          // (`components/foundation/foundation.ts`): today's shared list, or a library's.
           return (
-            <MultiSelect
+            <FoundationMultiSelect
               {...filterPanel(field)}
               emptyMessage={`No matching ${DIMENSION_LABELS[field].toLowerCase()}.`}
               key={field}

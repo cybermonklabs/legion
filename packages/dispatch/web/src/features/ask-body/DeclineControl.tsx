@@ -6,6 +6,7 @@ import { type ReactNode, useContext, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
+import { FoundationDialog } from "../../components/foundation/dialog";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -45,7 +46,6 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
@@ -152,35 +152,29 @@ function DeclineDialog({
   // The dialog moves the focus into the box it opens over, which the field hands back as its
   // own element (`MentionFieldHandle`).
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  // Every way out of the dialog is this one: Cancel, Escape (`useDialog`) and the backdrop. While
-  // the decline is out it closes nothing, as the held Cancel button refuses to: the dialog shows
-  // the refusal that may follow over the note it keeps, and outside an Inbox it is the one
-  // surface that refusal is shown on.
+  // Every way out of the dialog is this one: Cancel, Escape and the backdrop. While the decline
+  // is out it closes nothing, as the held Cancel button refuses to: the dialog shows the refusal
+  // that may follow over the note it keeps, and outside an Inbox it is the one surface that
+  // refusal is shown on.
   const close = () => {
     if (!saving) onClose();
   };
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: textareaRef,
-    onClose: close,
-    open: true,
-  });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
   // One answer for both ways out of this box, the button and Ctrl/Cmd+Enter: a decline is sent
   // while none is out and the note is within the bound a pick may have carried it past.
   const canSend = !saving && left >= 0;
 
+  // The dialog is drawn on the build's foundation (`components/foundation/foundation.ts`):
+  // today's `useDialog` box, or a library's dialog.
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${tones.backdrop}`} onClick={close} />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label={ASK_DECLINE_WORDS.decline}
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
-          {...marks?.authorText}
-        >
+    <FoundationDialog
+      backdropClassName={tones.backdrop}
+      initialFocusRef={textareaRef}
+      label={ASK_DECLINE_WORDS.decline}
+      onClose={close}
+      panelClassName={`w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
+      panelMarks={marks?.authorText}
+    >
           <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
             {ASK_DECLINE_WORDS.decline}
           </h2>
@@ -240,9 +234,7 @@ function DeclineDialog({
               {saving ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
             </button>
           </div>
-        </div>
-      </div>
-    </>
+    </FoundationDialog>
   );
 }
 

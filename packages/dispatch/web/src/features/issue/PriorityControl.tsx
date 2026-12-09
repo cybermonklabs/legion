@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import { FoundationSelect } from "../../components/foundation/select";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
@@ -28,7 +28,7 @@ const UNSET = "";
 const PRIORITY_OPTIONS: readonly string[] = [UNSET, "0", "1", "2", "3"];
 
 const PRIORITY_TRIGGER_ATTRIBUTE = "data-issue-priority";
-const PRIORITY_MARKS: ListMarks = { trigger: { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } };
+const PRIORITY_TRIGGER_MARKS = { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } as const;
 /** The priority list's trigger, which the Board's `p` and the issue page's `p`, `0`-`3` and
  *  Escape find it by: the shared list hands out no element of its own. */
 export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
@@ -141,13 +141,12 @@ export function PriorityEditor({
         className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
         {...badgeReachHandlers()}
       >
-        <MultiSelect
+        {/* The pick is drawn on the build's foundation (`components/foundation/foundation.ts`):
+            today's shared list in its single mode, or a library's select. */}
+        <FoundationSelect
           ariaDisabled={disabled}
-          chevron={false}
           emptyMessage="No priority matches that."
           label={`Priority of ${issueKey}`}
-          marks={PRIORITY_MARKS}
-          mode="single"
           onOpenChange={(next) => setOpen(next && !disabled)}
           onPick={(picked) => {
             if (disabled || picked === value) return;
@@ -165,6 +164,7 @@ export function PriorityEditor({
                 : badgeSelectPageTrigger
           }
           triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerMarks={PRIORITY_TRIGGER_MARKS}
           value={value}
         >
           {variant === "header" ? (
@@ -185,7 +185,7 @@ export function PriorityEditor({
               {label}
             </span>
           )}
-        </MultiSelect>
+        </FoundationSelect>
         <PrioritySource
           className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "text-sm leading-5" : "text-xs"}`}
           from={from}

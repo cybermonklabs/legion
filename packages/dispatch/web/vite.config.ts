@@ -12,6 +12,7 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
+import { foundationVariants } from "./foundation-variants";
 import { precompressAssets } from "./src/precompressed-assets";
 
 /**
@@ -231,7 +232,15 @@ export const importRumSDK = () => import(/* @vite-ignore */ url);`,
 
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
+  plugins: [
+    react(),
+    tailwindcss(),
+    notices.page,
+    hiddenSourceMaps,
+    precompressedAssets,
+    rumSDK,
+    foundationVariants,
+  ],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: {

@@ -10,8 +10,9 @@ import {
 import { type BarActionProps, PanelAction } from "./BarAction";
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
-import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
+import type { DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff } from "./focus-place";
+import { FoundationDisplayMenu } from "./foundation/display-menu";
 import { heldPress } from "./held-press";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
@@ -149,7 +150,7 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
       {(close) => (
         <div aria-label="More" className="flex w-full flex-col" onKeyDown={walk} role="menu">
           {display === undefined ? null : (
-            <DisplayMenu {...display} appearance={ITEM_APPEARANCE} role="menuitem" size={size} />
+            <FoundationDisplayMenu {...display} appearance={ITEM_APPEARANCE} role="menuitem" size={size} />
           )}
           {actions.map((action) => (
             <Item action={action} close={close} key={action.label} />

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { Ask, AskRead } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
-import { PanelTrigger } from "../../components/PanelTrigger";
+import { FoundationPopover } from "../../components/foundation/popover";
 import { useTooltips } from "../../components/tooltips";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
@@ -108,26 +108,25 @@ export function AskAsker({
       />
     </>
   );
+  // The popover is drawn on the build's foundation (`components/foundation/foundation.ts`):
+  // today's `PanelTrigger`, whose panel stands on its own layer, or a library's.
   return (
-    <PanelTrigger
-      appearance={{
-        className: `flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`,
-        kind: "class",
-      }}
-      label={
+    <FoundationPopover
+      onOpenChange={onOpenChange}
+      open={open}
+      panelClassName={`flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
+      // session nothing names is An agent there too; its id is the copy's own name.
+      panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}
+      trigger={
         <>
           {label}
           <ChevronIcon expanded={open} />
         </>
       }
-      onOpenChange={onOpenChange}
-      open={open}
-      panelClassName={`z-50 flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
-      // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
-      // session nothing names is An agent there too; its id is the copy's own name.
-      panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}
+      triggerClassName={`flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`}
     >
-      {() => askerPanel}
-    </PanelTrigger>
+      {askerPanel}
+    </FoundationPopover>
   );
 }

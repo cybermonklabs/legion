@@ -29,6 +29,7 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
+import { FoundationActionMenu } from "./foundation/action-menu";
 import { useTooltips } from "./tooltips";
 
 /**
@@ -147,9 +148,10 @@ export function SplitButton({
     item.run();
   };
   // The panel focuses its first control as it opens; the menu moves that on to its first item
-  // that can run, so Enter at once never presses a refused one.
+  // that can run, so Enter at once never presses a refused one. A library's menu
+  // (`FoundationActionMenu`) places its own focus.
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen || FoundationActionMenu !== undefined) return;
     menuItems()
       .find((item) => item.getAttribute("aria-disabled") !== "true")
       ?.focus();
@@ -227,6 +229,9 @@ export function SplitButton({
         </span>
       )}
       <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
+      {/* Today's chevron and menu, or the build's foundation's (`foundation/foundation.ts`). */}
+      {FoundationActionMenu === undefined ? (
+        <>
       <button
         aria-expanded={menuOpen}
         aria-haspopup="menu"
@@ -334,6 +339,25 @@ export function SplitButton({
           </div>
         </AnchoredPanel>
       ) : null}
+        </>
+      ) : (
+        <FoundationActionMenu
+          groups={shown}
+          itemClassName={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemRefusedText}` : ON_PAGE.item}`}
+          keyClassName={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
+          onOpenChange={onMenuOpenChange}
+          onRun={run}
+          open={menuOpen}
+          popupClassName={`w-60 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
+          ruleClassName={`mx-1 my-1 h-px ${tooltips ? menuRule : ON_PAGE.menuRule}`}
+          triggerClassName={`${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`}
+          triggerRef={chevronRef}
+          triggerTitle={tooltips ? "More actions" : undefined}
+          wordsMark={wordsMark}
+        >
+          <ChevronIcon expanded={menuOpen} />
+        </FoundationActionMenu>
+      )}
     </div>
   );
 }

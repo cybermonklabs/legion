@@ -24,9 +24,10 @@ import {
   controlSidePadding,
   NARROW_BELOW,
 } from "./control-names";
-import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
+import type { DisplayMenuProps } from "./DisplayMenu";
 import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
+import { FoundationDisplayMenu } from "./foundation/display-menu";
 import { MoreMenu } from "./MoreMenu";
 import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
@@ -832,10 +833,11 @@ export function ControlRow<TData = unknown>({
       <ColumnsMenu {...columns} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />
     );
   }
-  // The display menu, in its own place, or below 640 px as **More**'s first item.
+  // The display menu, in its own place, or below 640 px as **More**'s first item. In its own
+  // place it is drawn on the build's foundation (`foundation/foundation.ts`).
   if (display !== undefined && !displayInMore) {
     end.push(
-      <DisplayMenu
+      <FoundationDisplayMenu
         {...display}
         appearance={{ kind: "bar", look: { icon: narrowControls ? SLIDERS_GLYPH : undefined } }}
         key="display"

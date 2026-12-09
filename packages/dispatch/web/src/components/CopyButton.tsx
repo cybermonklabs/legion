@@ -6,6 +6,7 @@ import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
+import { FoundationTooltip } from "./foundation/tooltip";
 import { useTooltips } from "./tooltips";
 
 /** Copies `value` to the clipboard and confirms inline for 1.5 s ("Copied") or reports the
@@ -127,6 +128,9 @@ export function CopyButton({
 
   return (
     <>
+      {/* The button's name is its tooltip, drawn on the build's foundation
+          (`foundation/foundation.ts`): today's `title`, or a library's tooltip. */}
+      <FoundationTooltip label={tooltips ? name : undefined}>
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}
@@ -144,7 +148,6 @@ export function CopyButton({
           copy(text);
           returnFocus(trail.current);
         }}
-        title={tooltips ? name : undefined}
         type="button"
       >
         {children === undefined ? null : (
@@ -187,6 +190,7 @@ export function CopyButton({
           )}
         </svg>
       </button>
+      </FoundationTooltip>
       {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}
     </>
   );

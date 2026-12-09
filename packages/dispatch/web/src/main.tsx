@@ -9,6 +9,7 @@ import { BrowserRouter } from "react-router-dom";
 
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
+import { FoundationRoot } from "./components/foundation/root";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
   DeploymentResilience,
@@ -44,7 +45,10 @@ createRoot(root).render(
         <DeploymentResilience />
         <ErrorBoundary region="Dispatch">
           <KeepNewIssuePage>
-            <App />
+            {/* What the build's foundation needs around the app (`components/foundation/root.ts`). */}
+            <FoundationRoot>
+              <App />
+            </FoundationRoot>
           </KeepNewIssuePage>
         </ErrorBoundary>
       </BrowserRouter>
