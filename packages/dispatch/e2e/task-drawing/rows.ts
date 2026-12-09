@@ -59,8 +59,13 @@ export const asker = {
   as: "agent" as const,
 };
 
-/** The words every form and negative fixture holds, which the probes keep a document by. */
+/** The word every form fixture and every negative fixture but the plain paragraph holds, which
+ *  the probes keep a document by. */
 export const FIXTURE_WORDS = ["CHARLIE"];
+
+/** What the probes keep the referenced documents by (`seedReferencedDocuments`): the fixtures'
+ *  word, and the comment itself, since the plain paragraph holds nothing else. */
+export const REFERENCED_WORDS = [...FIXTURE_WORDS, COMMENT];
 
 /** The word every search-origin source holds, which the palette and the picker search for. */
 export const ORIGIN_QUERY = "zqorigin";
@@ -207,7 +212,7 @@ export interface SeededAsk {
 /** The open asks of `fixtures`, one each, on one issue of `PROJECT`, asked by `asker`. */
 export async function seedAsks(fixtures: readonly DrawingFixture[]): Promise<SeededAsk[]> {
   await createProject({ key: PROJECT, name: "Drawing" });
-  const issue = await createIssue({ project: PROJECT, title: "Drawn questions" });
+  const issue = await createIssue({ force: true, project: PROJECT, title: "Drawn questions" });
   const asks: SeededAsk[] = [];
   for (const fixture of fixtures) {
     const ask = await createAsk(issue.key, { question: fixture.markdown }, asker);
@@ -243,7 +248,7 @@ export interface SeededOrigin {
  *  exact bytes as its latest version, as the capture stored them. */
 export async function seedOriginDocuments(names: readonly string[]): Promise<SeededOrigin[]> {
   await createProject({ key: PROJECT, name: "Drawing" });
-  const owner = await createIssue({ project: PROJECT, title: "Search sources" });
+  const owner = await createIssue({ force: true, project: PROJECT, title: "Search sources" });
   const documents: SeededOrigin[] = [];
   for (const name of names) {
     const created = await createIssueArtifact(owner.key, { content: "", name: `${name}.md` });
@@ -257,7 +262,7 @@ export async function seedOriginDocuments(names: readonly string[]): Promise<See
  *  answered by alice. */
 export async function seedOriginAsks(names: readonly string[]): Promise<SeededOrigin[]> {
   await createProject({ key: PROJECT, name: "Drawing" });
-  const owner = await createIssue({ project: PROJECT, title: "Search asks" });
+  const owner = await createIssue({ force: true, project: PROJECT, title: "Search asks" });
   const asks: SeededOrigin[] = [];
   for (const name of names) {
     const source = askSource(originCase(name).source);
@@ -288,7 +293,11 @@ export async function seedReferencedDocuments(): Promise<{
   for (const fixture of [...formFixtures(), ...negativeFixtures()]) {
     targets.push(await seedDocument(fixture, PROJECT, "published"));
   }
-  const source = await createIssue({ project: PROJECT, title: "References to drawn documents" });
+  const source = await createIssue({
+    force: true,
+    project: PROJECT,
+    title: "References to drawn documents",
+  });
   await createComment(
     source.key,
     { body: targets.map((target) => `See dispatch://${target.issueKey}.`).join("\n\n") },
@@ -310,7 +319,7 @@ export async function seedBodies(): Promise<{
 }> {
   const fixture = formFixtures()[0];
   await createProject({ key: PROJECT, name: "Drawing" });
-  const issue = await createIssue({ project: PROJECT, title: "Drawn bodies" });
+  const issue = await createIssue({ force: true, project: PROJECT, title: "Drawn bodies" });
   const trees = { headers: WITH_TREES };
   const comment = await createComment(
     issue.key,

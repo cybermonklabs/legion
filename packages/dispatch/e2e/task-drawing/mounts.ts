@@ -5,9 +5,8 @@
 
 import { connectedDot, documentEditor } from "../editor";
 import { askCard, inboxRow } from "../inbox-pane";
-import { commentField, openRefPicker } from "../ref-picker";
+import { commentField, openFresh } from "../ref-picker";
 import { RENDERED_BODY } from "../reference-surfaces";
-import { openSearchFromRail } from "../search";
 import { settledValue } from "../settled";
 import { expect, type Locator, type Page } from "../test";
 import { type EditorState, keepEditor, settledEditor, VERSION_EDITOR } from "./surfaces";
@@ -142,9 +141,13 @@ export async function hoverPreview(page: Page, targetKey: string): Promise<Locat
   return preview;
 }
 
-/** The search palette, opened from the rail with `query` in its box. */
+/** The search palette, opened from the rail of the settings page with `query` in its box. The
+ *  settings page draws no ask, comment or document text, so each tree the probed functions are
+ *  handed after it is one the palette drew: the Inbox, where `openSearchFromRail` opens it, draws
+ *  each open ask's question from its own Markdown. */
 export async function openSearch(page: Page, query: string): Promise<Locator> {
-  await openSearchFromRail(page, false);
+  await page.goto("/settings");
+  await page.getByRole("button", { name: /^search/i }).click();
   const dialog = page.getByRole("dialog", { name: "Search" });
   await page.getByRole("combobox", { name: "Search" }).fill(query);
   return dialog;
@@ -174,7 +177,8 @@ export async function openPickerAskRow(
   words: string
 ): Promise<{ readonly row: Locator; readonly label: Locator }> {
   await page.goto(`/issues/${issueKey}/conversation`);
-  const list = await openRefPicker(commentField(page), `[[${query}`);
+  // The Comment box keeps an unsent draft across loads, so the door is opened in an emptied box.
+  const list = await openFresh(commentField(page), `[[${query}`);
   const row = list.locator('[role="option"][data-ref-kind="ask"]').filter({ hasText: words });
   await expect(row).toHaveCount(1);
   const label = row.locator("span.truncate.font-medium").first();

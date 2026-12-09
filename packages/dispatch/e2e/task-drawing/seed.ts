@@ -50,7 +50,9 @@ export async function publishedWrite(
   markdown: string
 ): Promise<PublishedWrite> {
   try {
-    const issue = await createIssue({ project, spec: markdown, title });
+    // Rows write one fixture more than once. Without `force`, a later write's possible-duplicate
+    // refusal would be recorded here as the write refusing the fixture's text.
+    const issue = await createIssue({ force: true, project, spec: markdown, title });
     return { accepted: true, artifactId: issue.primary_artifact_id, issueKey: issue.key };
   } catch (error) {
     return { accepted: false, refusal: error instanceof Error ? error.message : String(error) };
@@ -90,7 +92,7 @@ export async function seedDocument(
       version: 1,
     };
   }
-  const issue = await createIssue({ project, title: `Seeded ${fixture.name}` });
+  const issue = await createIssue({ force: true, project, title: `Seeded ${fixture.name}` });
   const yjs = fixture.yjs ?? yjsUpdateOf(fixture.tree);
   const version = await storeVersion(issue.primary_artifact_id, fixture.markdown, yjs);
   return {

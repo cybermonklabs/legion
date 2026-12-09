@@ -91,6 +91,7 @@ import {
   PROJECT,
   paintInputs,
   probeContext,
+  REFERENCED_WORDS,
   searchHit,
   seedAsks,
   seedBodies,
@@ -106,19 +107,20 @@ import {
   formOf,
   markerAbsence,
   RowEvidence,
+  settledEditor,
   shownText,
   watchAnswers,
 } from "./task-drawing/surfaces";
 import {
   blockIdsOf,
   COMMENT,
-  comparable,
+  comparableDifferences,
   htmlOccurrences,
   treeDifferences,
 } from "./task-drawing/trees";
-import { type Browser, type BrowserContext, expect, type Locator, test } from "./test";
+import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
-import { readStored, sameStored } from "./witness/shadow";
+import { readStored, sameStored, type StoredState, storedForRecord } from "./witness/shadow";
 
 /** A context signed in as alice whose pages report each tree the probed functions are handed,
  *  keeping those that hold one of `words`. */
@@ -128,6 +130,30 @@ async function probedContext(browser: Browser, words: readonly string[]): Promis
   return context;
 }
 
+/** What the live row records of a document whose stored tree never became its editor's: the last
+ *  stored state read, and the editor's tree as it opened and as it stands now, each with its
+ *  differences from the stored tree (`comparableDifferences`, the editor's value first). An
+ *  editor that moved on after it opened reads apart from a store that never caught up. */
+async function liveTreeMismatch(
+  page: Page,
+  opened: DocumentJSON,
+  stored: StoredState | undefined
+): Promise<Record<string, unknown>> {
+  const now = await settledEditor(page, "document").then(
+    (state) => state.doc,
+    (error: unknown) => `the editor could not be read again: ${String(error)}`
+  );
+  const against = (tree: DocumentJSON | string): string[] | null =>
+    stored === undefined || typeof tree === "string"
+      ? null
+      : comparableDifferences(stored.tree, tree, blockIdsOf(stored.tree));
+  return {
+    editorNow: { differences: against(now), tree: now },
+    editorOpened: { differences: against(opened), tree: opened },
+    stored: stored ?? "no stored state was read",
+  };
+}
+
 // SLOW(>=2s): fourteen documents written through the published write or the test hook, each
 // opened in the live editor and read through its ProseMirror view and the stored Yjs history.
 test("task drawing/live: the live editor hides only the task form's comment and keeps its box, state, block, tree and selection", async ({
@@ -135,6 +161,7 @@ test("task drawing/live: the live editor hides only the task form's comment and 
 }, testInfo) => {
   test.setTimeout(240_000);
   await createProject({ key: PROJECT, name: "Drawing" });
+  const mount = "/issues/<key>/spec, the live editor (taskFormCommentPlugin)";
   const evidence = new RowEvidence(testInfo, "task drawing/live");
   const alice = await asUser(browser, "alice");
   try {
@@ -144,24 +171,37 @@ test("task drawing/live: the live editor hides only the task form's comment and 
       const latest = await latestText(seeded.artifactId);
       expectKept(latest.tree, fixture, `${fixture.name}: /text`);
       const { root, state } = await openLiveDocument(page, seeded.issueKey);
-      // The drawing writes nothing: the editor's tree is the stored Yjs tree of the document.
-      await expect
-        .poll(
-          async () => {
-            const stored = await readStored(seeded.artifactId);
-            const ids = blockIdsOf(stored.tree);
-            return (
-              JSON.stringify(comparable(stored.tree, ids)) ===
-              JSON.stringify(comparable(state.doc, ids))
-            );
-          },
-          { message: `${fixture.name}: the editor's tree is the stored live tree` }
-        )
-        .toBe(true);
+      // The drawing writes nothing: the editor's tree as it opened is the stored Yjs tree of the
+      // document, read until the store holds what the editor derives as it loads (a heading's id,
+      // `DERIVED_ATTRIBUTES` of `@legion/proof-editor/sync-wire`), which the server stores
+      // without a version. A tree that never matches is recorded whole before the row fails.
+      const last: { stored?: StoredState } = {};
+      try {
+        await expect
+          .poll(
+            async () => {
+              const stored = storedForRecord(await readStored(seeded.artifactId));
+              last.stored = stored;
+              return comparableDifferences(stored.tree, state.doc, blockIdsOf(stored.tree));
+            },
+            {
+              message: `${fixture.name}: the editor's tree is the stored live tree (each difference names the editor's value, then the stored one)`,
+            }
+          )
+          .toEqual([]);
+      } catch (error) {
+        evidence.add({
+          fixture: fixture.name,
+          live: await liveTreeMismatch(page, state.doc, last.stored),
+          mount,
+          provenance: seeded.provenance,
+        });
+        throw error;
+      }
       evidence.add({
         fixture: fixture.name,
         input: { mode: "Yjs-bound live editor", response: latest.tree },
-        mount: "/issues/<key>/spec, the live editor (taskFormCommentPlugin)",
+        mount,
         provenance: seeded.provenance,
         render: "completed",
         ...(await expectEditorDrawing(root, state, fixture, `${fixture.name} in the live editor`)),
@@ -630,7 +670,7 @@ test("task drawing/inline-fragment: a reference's hover card draws the target's 
   test.setTimeout(240_000);
   const { sourceKey, targets } = await seedReferencedDocuments();
   const evidence = new RowEvidence(testInfo, "task drawing/inline-fragment");
-  const alice = await probedContext(browser, FIXTURE_WORDS);
+  const alice = await probedContext(browser, REFERENCED_WORDS);
   try {
     const page = await alice.newPage();
     const answers = watchAnswers(page, (path) => path.endsWith("/text"));
@@ -685,7 +725,7 @@ test("task drawing/headline: the reference picker's ask row projects its matched
 }, testInfo) => {
   test.setTimeout(120_000);
   const asks = await seedOriginAsks(["ask-question", "ask-comment-split-pieces"]);
-  const host = await createIssue({ project: PROJECT, title: "Picker host" });
+  const host = await createIssue({ force: true, project: PROJECT, title: "Picker host" });
   const evidence = new RowEvidence(testInfo, "task drawing/headline");
   const alice = await probedContext(browser, [ORIGIN_QUERY]);
   try {

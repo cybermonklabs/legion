@@ -205,15 +205,31 @@ export function treeDifferences(
   return differences;
 }
 
-/** `tree` as two builds' editors are compared: every attribute whose value is null left out, as
- *  Yjs stores none, and each `blockId` the fixture did not hold renamed by the order it first
- *  appears in, since a block a key creates is given a fresh id by each page. The fixture's own
- *  ids stay as they are. These are the only fields left out of the comparison. */
+/** `value` with the keys of every object in it in sorted order, at every depth. */
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedKeys);
+  if (value === null || typeof value !== "object") return value;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    sorted[key] = sortedKeys((value as Record<string, unknown>)[key]);
+  }
+  return sorted;
+}
+
+/** `tree` as two editors' trees, or a stored tree and an editor's, are compared: every attribute
+ *  whose value is null left out, as Yjs stores none, and each `blockId` the fixture did not hold
+ *  renamed by the order it first appears in, since a block a key creates is given a fresh id by
+ *  each page. The fixture's own ids stay as they are. These are the only fields left out of the
+ *  comparison. The keys of each attribute set and mark are put in sorted order, which says
+ *  nothing about the tree: a Yjs element keeps its attributes in the order they were first set,
+ *  which for a tree the server wrote is by name (`Attrs.entries`, `pmdoc/attrs.go`), while
+ *  ProseMirror's `toJSON` writes them in its schema's order. */
 export function comparable(tree: DocumentJSON, fixtureIds: ReadonlySet<string>): DocumentJSON {
   const renamed = new Map<string, string>();
   const walk = (node: DocumentJSON): DocumentJSON => {
     const attrs: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(node.attrs ?? {})) {
+    for (const key of Object.keys(node.attrs ?? {}).sort()) {
+      const value = node.attrs?.[key];
       if (value === null || value === undefined) continue;
       if (key === "blockId" && typeof value === "string" && !fixtureIds.has(value)) {
         const name = renamed.get(value) ?? `new-block-${renamed.size + 1}`;
@@ -221,18 +237,69 @@ export function comparable(tree: DocumentJSON, fixtureIds: ReadonlySet<string>):
         attrs[key] = name;
         continue;
       }
-      attrs[key] = value;
+      attrs[key] = sortedKeys(value);
     }
     const content = childrenOf(node).map(walk);
+    const marks = node.marks ?? [];
     return {
       type: node.type,
       ...(Object.keys(attrs).length === 0 ? {} : { attrs }),
       ...(content.length === 0 ? {} : { content }),
       ...(node.text === undefined ? {} : { text: node.text }),
-      ...(node.marks === undefined || node.marks.length === 0 ? {} : { marks: node.marks }),
+      ...(marks.length === 0 ? {} : { marks: sortedKeys(marks) as DocumentJSON["marks"] }),
     };
   };
   return walk(tree);
+}
+
+/** Where `actual` differs from `expected`, both read as `comparable` reads them under
+ *  `fixtureIds`, each difference a sentence with its path that names `actual`'s value, then
+ *  `expected`'s: a node's type, its text, its marks, every attribute either tree holds, and its
+ *  children. Unlike `treeDifferences`, an attribute only `actual` holds is a difference too, so
+ *  the answer is empty exactly where the two comparable trees are equal. */
+export function comparableDifferences(
+  expected: DocumentJSON,
+  actual: DocumentJSON,
+  fixtureIds: ReadonlySet<string>
+): string[] {
+  const differences: string[] = [];
+  // Both the comparison and the sentence read a value this way, so an absent one is named.
+  const spelled = (value: unknown): string =>
+    value === undefined ? "absent" : JSON.stringify(value);
+  const walk = (wanted: DocumentJSON, held: DocumentJSON, at: string): void => {
+    if (wanted.type !== held.type) {
+      differences.push(`${at}: a ${held.type}, not a ${wanted.type}`);
+      return;
+    }
+    const keys = new Set([...Object.keys(wanted.attrs ?? {}), ...Object.keys(held.attrs ?? {})]);
+    const fields: [string, unknown, unknown][] = [
+      ["text", wanted.text, held.text],
+      ["marks", wanted.marks, held.marks],
+    ];
+    for (const key of [...keys].sort()) {
+      fields.push([`attrs.${key}`, wanted.attrs?.[key], held.attrs?.[key]]);
+    }
+    for (const [field, want, have] of fields) {
+      if (spelled(want) !== spelled(have)) {
+        differences.push(`${at}: ${field} ${spelled(have)}, not ${spelled(want)}`);
+      }
+    }
+    const wantedChildren = childrenOf(wanted);
+    const heldChildren = childrenOf(held);
+    if (wantedChildren.length !== heldChildren.length) {
+      differences.push(
+        `${at}: ${heldChildren.length} children, not ${wantedChildren.length} ` +
+          `(${heldChildren.map((child) => child.type).join(",")} for ` +
+          `${wantedChildren.map((child) => child.type).join(",")})`
+      );
+      return;
+    }
+    wantedChildren.forEach((child, index) => {
+      walk(child, heldChildren[index], `${at}.${index}:${child.type}`);
+    });
+  };
+  walk(comparable(expected, fixtureIds), comparable(actual, fixtureIds), "doc");
+  return differences;
 }
 
 /** Every `blockId` `tree` holds. */

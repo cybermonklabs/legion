@@ -29,7 +29,7 @@
  */
 
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
@@ -243,7 +243,8 @@ function probePlan(dist: string): ProbePlan {
       if (index >= 0) wanted.set(`${index}:${lines.get(target.name)}`, target);
     }
     if (wanted.size === 0) continue;
-    const chunkFile = map.file ?? file.slice(0, -".map".length);
+    // A map's `file` may name its chunk with or without the `assets/` directory it was built in.
+    const chunkFile = basename(map.file ?? file.slice(0, -".map".length));
     const code = readFileSync(join(dist, "assets", chunkFile), "utf8");
     const lineStarts = [0];
     for (let index = code.indexOf("\n"); index >= 0; index = code.indexOf("\n", index + 1)) {

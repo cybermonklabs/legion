@@ -14,7 +14,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { documentEditor } from "../editor";
 import { expect, type Page } from "../test";
 import { type EditorState, expectHtmlFollowsPredicate, settledEditor } from "./surfaces";
-import { comparable, htmlOccurrences } from "./trees";
+import { comparable, comparableDifferences, htmlOccurrences } from "./trees";
 
 /** Puts ProseMirror's caret at `offset` into the first paragraph of the document's first task,
  *  once the editor has the focus, and waits until the view holds it. */
@@ -90,20 +90,21 @@ export async function compareStep(
     pinned: await settledEditor(pinned, "document"),
   });
   // Both pages apply the step on their own timing, so both are read until they agree or the
-  // project's timeout says the head and pinned main took the step differently.
+  // project's timeout says the head and pinned main took the step differently. The poll answers
+  // each difference, so a timeout names it: the head's value first, then pinned main's.
   await expect
     .poll(
       async () => {
         const both = await read();
-        return (
-          JSON.stringify(comparable(both.head.doc, fixtureIds)) ===
-            JSON.stringify(comparable(both.pinned.doc, fixtureIds)) &&
-          JSON.stringify(both.head.selection) === JSON.stringify(both.pinned.selection)
-        );
+        const differences = comparableDifferences(both.pinned.doc, both.head.doc, fixtureIds);
+        const held = JSON.stringify(both.head.selection);
+        const wanted = JSON.stringify(both.pinned.selection);
+        if (held !== wanted) differences.push(`selection ${held}, not ${wanted}`);
+        return differences;
       },
       { message: `${step}: the head's tree and selection are pinned main's` }
     )
-    .toBe(true);
+    .toEqual([]);
   const both = await read();
   expect(comparable(both.head.doc, fixtureIds), `${step}: tree`).toEqual(
     comparable(both.pinned.doc, fixtureIds)

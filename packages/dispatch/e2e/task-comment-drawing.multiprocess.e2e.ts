@@ -90,6 +90,7 @@ import {
   PROJECT,
   paintInputs,
   probeContext,
+  REFERENCED_WORDS,
   type SeededAsk,
   type SeededOrigin,
   searchHit,
@@ -610,7 +611,7 @@ test("task drawing/inline-fragment against pinned main: the hover card draws as 
         field: "markdown_tree",
         url: new RegExp(`/artifacts/${target.artifactId}/text$`),
       })),
-    FIXTURE_WORDS
+    REFERENCED_WORDS
   );
   try {
     const path = `/issues/${sourceKey}/conversation`;
@@ -673,7 +674,7 @@ test("task drawing/headline against pinned main: the picker's ask row projects w
 }, testInfo) => {
   test.setTimeout(180_000);
   const asks = await seedOriginAsks(["ask-question", "ask-comment-split-pieces"]);
-  const host = await createIssue({ project: PROJECT, title: "Picker host" });
+  const host = await createIssue({ force: true, project: PROJECT, title: "Picker host" });
   const question = asks.find(({ name }) => name === "ask-question");
   if (question === undefined) throw new Error("the ask-question case was not seeded");
   const evidence = new RowEvidence(testInfo, "task drawing/headline (pinned)");
