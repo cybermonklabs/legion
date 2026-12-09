@@ -1,0 +1,79 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cut": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "user",
+        "agent"
+      ],
+      "type": "string"
+    },
+    "origins": {
+      "description": "The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "person": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project_scope": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "scopes": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "service": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "sign_in_required": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "kind",
+    "person",
+    "session",
+    "service",
+    "project",
+    "project_scope",
+    "scopes",
+    "cut",
+    "sign_in_required"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "job": {
+      "type": "string"
+    },
+    "runner": {
+      "type": "string"
+    },
+    "selector": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "runner",
+    "selector",
+    "job"
+  ],
+  "type": "object"
+}
