@@ -3,9 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "storetest",
     srcs = [
-        "ownserver.go",
-        "ownserver_linux.go",
-        "ownserver_other.go",
         "pending.go",
         "replaced_subjects.go",
         "storetest.go",
@@ -17,7 +14,6 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/advisory",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -33,6 +29,9 @@ go_test(
         "lockwait_test.go",
         "login_test.go",
         "main_test.go",
+        "ownserver_linux_test.go",
+        "ownserver_other_test.go",
+        "ownserver_test.go",
         "storetest_test.go",
         "url_test.go",
     ],
@@ -49,6 +48,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testcheckout",

@@ -20,97 +20,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// What RunWithOwnServers finds and makes once for the test binary, from which OwnServer starts
-// each server of a test's own. A binary whose TestMain does not run RunWithOwnServers sets none of
-// them, and OwnServer fails each test that asks it for a server there, naming RunWithOwnServers.
-var (
-	// pristineData is the untouched data directory: initdb made it with OwnServer's settings, and no
-	// server ever starts on it, so each copy OwnServer makes of it is a cluster no server has run
-	// yet, as one a fresh initdb made would be.
-	pristineData string
-	// ownServerPostgres is the path of postgres, from the directory the initdb that made
-	// pristineData came from (serverPrograms), so the server and its data are of one major.
-	ownServerPostgres string
-	// ownServerErr is why RunWithOwnServers made no untouched data directory, which OwnServer
-	// reports to each test that asks it for a server: a serverUnavailable, naming a missing program
-	// or a root process, skips the test (testdb.SkipOutsideCI), and any other error, such as
-	// initdb's with what it wrote, fails it.
-	ownServerErr error
-)
-
-// RunWithOwnServers is the TestMain of a test binary whose tests call OwnServer, around m.Run:
-//
-//	func TestMain(m *testing.M) { os.Exit(storetest.RunWithOwnServers(m)) }
-//
-// Before any test runs, it has initdb make the one untouched data directory OwnServer copies for
-// each server it starts, in a directory of the binary's own under TMPDIR
-// (storetest-pristine-<digits>). It then runs the tests, removes that directory whatever they did,
-// and answers m.Run's code for TestMain to exit with; the removal is deferred, so it runs before
-// that exit. A binary's tests that call OwnServer can run in parallel from the binary's start, so
-// an initdb of each one's own, or a lazy one run by the first test to ask, would be paid inside a
-// test; here it is paid once for the binary, outside every test. go test parses its flags inside
-// m.Run, so a default a TestMain sets before it, such as its package's -parallel, still yields to
-// the command line. A binary that a kill, a test's panic or go test's alarm (-timeout) ends leaves
-// the directory behind; it can go once the binary has exited.
-func RunWithOwnServers(m *testing.M) int {
-	dir, postgres, err := makePristineData()
-	if dir != "" {
-		defer os.RemoveAll(dir)
-	}
-	pristineData, ownServerPostgres, ownServerErr = dir, postgres, err
-	return m.Run()
-}
-
-// makePristineData has initdb make the untouched data directory, with trust authentication, UTF8
-// and the C locale whatever the machine's is, syncing nothing to disk (--no-sync), and answers it
-// with the path of postgres. Where it made none it answers why: a serverUnavailable for a program
-// that is missing or a process that runs as root, which both programs refuse, and an error for any
-// other failure, initdb's with what it wrote. A directory initdb failed in is answered with the
-// error, so that RunWithOwnServers removes it too.
-func makePristineData() (dir, postgres string, err error) {
-	initdb, postgres, err := serverPrograms()
-	if err != nil {
-		return "", "", err
-	}
-	if os.Geteuid() == 0 {
-		return "", "", serverUnavailable("a Postgres server of the test's own cannot start: the test runs as root, and initdb and postgres refuse to run as root")
-	}
-	dir, err = os.MkdirTemp("", "storetest-pristine-")
-	if err != nil {
-		return "", "", fmt.Errorf("make the test binary's untouched data directory: %w", err)
-	}
-	if out, err := exec.Command(initdb, "-D", dir, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-locale", "--no-sync", "--no-instructions").CombinedOutput(); err != nil {
-		return dir, "", fmt.Errorf("%s: %v\n%s", initdb, err, out)
-	}
-	return dir, postgres, nil
-}
-
-// ownServerPort is the port a server of OwnServer's is told. It binds no TCP port, since the
+// ownServerPort is the port a server of ownServer's is told. It binds no TCP port, since the
 // server listens on no TCP address: it names the server's socket file, .s.PGSQL.5432, in a
 // directory no other server uses, so every such server can have the same one.
 const ownServerPort = 5432
 
-// OwnServer starts a Postgres server of t's own and returns its URL as the server's superuser,
-// postgres, naming its postgres database: for a test whose server no other test or test binary
-// may reach, such as one that holds a lock every broker test binary on a shared server takes, or
-// one whose measurement other tests' load on a shared server could change. The programs are
-// initdb and postgres (serverPrograms), which RunWithOwnServers finds once for the test binary. A
+// ownServer starts a Postgres server of t's own and returns its URL as the server's superuser,
+// postgres, naming its postgres database: for a test whose server no other test binary may reach,
+// such as one that holds a lock every broker test binary on a shared server takes. The programs
+// are initdb and postgres (serverPrograms), which TestMain finds once for the test binary. A
 // program that is missing, or a process that runs as root, which both programs refuse, skips t,
-// naming it, and fails t on GitHub Actions (testdb.SkipOutsideCI). A test of a binary whose
-// TestMain does not run RunWithOwnServers fails, naming it.
+// naming it, and fails t on GitHub Actions (testdb.SkipOutsideCI).
 //
 // The data directory, data under t.TempDir(), is a copy of the test binary's one untouched data
-// directory, which RunWithOwnServers has initdb make before any test runs, with trust
+// directory, which TestMain has initdb make before any test runs (main_test.go), with trust
 // authentication, UTF8 and the C locale whatever the machine's is, syncing nothing to disk
-// (--no-sync). The copy is there because a binary's tests that call OwnServer can run in parallel
-// from the binary's start, so an initdb of each one's own, or a lazy one run by the first test to
-// ask, would be paid inside a test: in an issue pod initdb took about 0.8 s, the copy about
+// (--no-sync). The copy is there because the tests that call ownServer run in parallel from
+// the binary's start, so an initdb of each one's own, or a lazy one run by the first test to ask,
+// would be paid inside a test: in an issue pod initdb took about 0.8 s, the copy about
 // 0.15 s. An initdb that failed fails t with what initdb wrote. postgres runs as a child of the
 // test process with fsync off, listening on no TCP address (listen_addresses is empty) and on one
 // unix socket, in a directory from testtmp, since a socket under t.TempDir() can pass the 107
 // bytes a socket path holds (docs/testing.md, "Unix sockets in Go tests"). That directory is the
 // test's alone (mode 0700), and the URL goes to no other binary. What postgres writes is kept, and
-// printed when t has failed. OwnServer returns once a connection to the postgres database succeeds
+// printed when t has failed. ownServer returns once a connection to the postgres database succeeds
 // (testwait.Until, whose failure names the last error), and fails t at once where postgres exits
 // first. When t ends, a cleanup sends postgres SIGINT, its fast shutdown, waits for it to exit
 // (testwait.Receive) and fails t unless it exited cleanly; the two directories go after it.
@@ -119,8 +52,8 @@ const ownServerPort = 5432
 // (-timeout), sends postgres no SIGINT and removes neither directory. On Linux postgres stops with
 // it all the same: it starts with SIGINT as its parent-death signal (startServer), which the kernel
 // sends it when the thread that started it ends, as each of the binary's threads does when the
-// binary ends; the two directories are left, and so is RunWithOwnServers' untouched one. On any
-// other system postgres keeps running, fsync off, until someone stops it.
+// binary ends; the two directories are left, and so is TestMain's untouched one. On any other
+// system postgres keeps running, fsync off, until someone stops it.
 // pgrep -f 'postgres -D .*/data -p 5432 -c listen_addresses=' prints the pid of each such server
 // still running, kill -INT <pid> stops one as the cleanup does, and ps -o command= -p <pid> shows
 // its data directory after -D: data in t.TempDir(), under TMPDIR (GOTMPDIR where that is set) in a
@@ -132,7 +65,7 @@ const ownServerPort = 5432
 // replace the path and keep the other pairs byte for byte, name the server's other databases.
 // Every connect to it waits until the test binary's deadline (testdb.WithConnectDeadline), as one
 // to serverURL's does.
-func OwnServer(t *testing.T) url.URL {
+func ownServer(t *testing.T) url.URL {
 	t.Helper()
 	var unavailable serverUnavailable
 	if errors.As(ownServerErr, &unavailable) {
@@ -140,9 +73,6 @@ func OwnServer(t *testing.T) url.URL {
 	}
 	if ownServerErr != nil {
 		t.Fatal(ownServerErr)
-	}
-	if pristineData == "" {
-		t.Fatal("storetest.OwnServer has no untouched data directory to copy: the test binary's TestMain runs no storetest.RunWithOwnServers")
 	}
 	data := filepath.Join(t.TempDir(), "data")
 	// Every copy of the untouched directory has the cluster's one system identifier, which only
@@ -215,7 +145,7 @@ func OwnServer(t *testing.T) url.URL {
 }
 
 // serverUnavailable is why no Postgres server of a test's own can start on this machine: a server
-// program missing, or a process that runs as root, which both programs refuse. OwnServer skips its
+// program missing, or a process that runs as root, which both programs refuse. ownServer skips its
 // test with it, and fails the test with it on GitHub Actions (testdb.SkipOutsideCI), where an
 // error of any other kind fails the test everywhere.
 type serverUnavailable string
@@ -226,8 +156,8 @@ func (reason serverUnavailable) Error() string { return string(reason) }
 // where pg_config is on the PATH, as on a Debian or Ubuntu machine, whose server programs are in
 // /usr/lib/postgresql/<major>/bin, off the PATH, and on the PATH where it is not. Both come from
 // the one place, so the two are of one major. One missing there is a serverUnavailable naming it,
-// and a pg_config that names no directory an error. RunWithOwnServers looks them up once for the
-// test binary (makePristineData) and keeps either answer for OwnServer to report.
+// and a pg_config that names no directory an error. TestMain looks them up once for the test
+// binary (makePristineData) and keeps either answer for ownServer to report.
 func serverPrograms() (initdb, postgres string, err error) {
 	find := exec.LookPath
 	if pgConfig, err := exec.LookPath("pg_config"); err == nil {

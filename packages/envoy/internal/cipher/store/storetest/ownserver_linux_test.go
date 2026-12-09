@@ -6,7 +6,7 @@ import (
 	"syscall"
 )
 
-// startServer starts server, the test's own postgres (OwnServer), with SIGINT, its fast shutdown,
+// startServer starts server, the test's own postgres (ownServer), with SIGINT, its fast shutdown,
 // as its parent-death signal: where the test binary ends without running the cleanup that stops
 // postgres, killed or ended by go test's alarm (-timeout), the kernel sends postgres that SIGINT,
 // so it does not run on with nothing left to stop it. The kernel sends it when the thread that

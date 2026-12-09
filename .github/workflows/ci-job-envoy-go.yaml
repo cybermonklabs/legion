@@ -58,6 +58,12 @@ jobs:
       fail-fast: false
       matrix:
         leg: [1, 2, 3, 4, 5]
+        # Leg 2 alone starts the comparison's Postgres service below; this adds no leg.
+        # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-starts-a-second-postgres-service
+        include:
+          - leg: 2
+            comparison:
+              postgres: true
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
     # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
@@ -70,6 +76,25 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      # The server only requests' no-index block comparison uses, started in leg 2 alone: an empty
+      # image disables the service in the other legs.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-starts-a-second-postgres-service
+      hot-reads-postgres:
+        # The shared postgres service's image (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ${{ matrix.comparison.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037' || '' }}
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5433:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
@@ -140,6 +165,14 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # The same read-back for the comparison's service, in the leg that starts it.
+      - name: Read the comparison service's settings back
+        if: matrix.comparison.postgres
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.hot-reads-postgres.id }}" hot-reads-postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -185,6 +218,9 @@ jobs:
           BASELINE_SHA: ${{ steps.migration-base.outputs.base }}
           # requests' applyHotReadIndex runs this head executable's migrate command.
           HOT_READS_BROKER_BIN: ${{ steps.hot-reads-broker.outputs.binary }}
+          # requests' TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase measures on
+          # this server alone: hot-reads-postgres in leg 2, and empty in the legs that start none.
+          HOT_READS_COMPARISON_DATABASE_URL: ${{ matrix.comparison.postgres && 'postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' || '' }}
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
