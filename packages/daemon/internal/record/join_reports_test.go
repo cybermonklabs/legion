@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// joinedPlan is the plan of issue at generation on the default steps a project names from this
-// release on with no planner: one task default whose steps are `implementer tester+reviewer
-// acceptance:owner`, running at its tester's step 2, the first step of the join.
+// joinedPlan is an explicitly stored joined default plan of issue at generation, with no planner:
+// one task default whose steps are `implementer tester+reviewer acceptance:owner`, running at its
+// tester's step 2, the first step of the join. This release's new default plans are serial.
 func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 0, Source: PlanSourceDefault, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
@@ -41,8 +41,8 @@ func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []Pla
 // and a task the plan does not hold are refused by each writer.
 //
 // The fault it catches is a read of an issue's running steps that gives a task one step whatever
-// its plan joins, under which the reviewer of the default steps is no running step in testing, and
-// a report that is not kept, under which the join moves on its first report.
+// its plan joins, under which the reviewer of a stored tester+reviewer join is no running step in
+// testing, and a report that is not kept, under which the join moves on its first report.
 func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()

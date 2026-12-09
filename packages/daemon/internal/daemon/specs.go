@@ -437,12 +437,12 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 		if err != nil || recorded == nil {
 			return err
 		}
-		stored, err := w.records.Plan(ctx, tx, issue, recorded.Generation)
+		planned, err := w.records.HasPlan(ctx, tx, issue, recorded.Generation)
 		if err != nil {
 			return err
 		}
 		task := ""
-		if stored != nil {
+		if planned {
 			_, agent, _ := token.Cut()
 			step, running := recorded.StepOfClaimAgent(agent)
 			if !running || step.Role != role {
@@ -450,11 +450,13 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role cla
 			}
 			task = step.Task
 		}
-		pr, err := w.records.PullRequestOfTask(ctx, tx, issue, task)
-		if err != nil || pr == nil {
+		pulls, err := w.records.TaskPullRequestRows(ctx, tx, issue)
+		if err != nil {
 			return err
 		}
-		head = pr.HeadSHA
+		if at := slices.IndexFunc(pulls, func(pr record.PullRequest) bool { return pr.Task == task }); at >= 0 {
+			head = pulls[at].HeadSHA
+		}
 		return nil
 	}); err != nil {
 		return "", fmt.Errorf("read the pull request head of %s: %w", issue, err)

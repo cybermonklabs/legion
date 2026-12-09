@@ -397,6 +397,59 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	}
 }
 
+// Admission records both members on their own scopes. A numbered follower must not fall back
+// to its plain role claim, and another promotion must not duplicate either open record.
+func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
+	t.Parallel()
+	for _, joined := range []struct {
+		words string
+		at    phase.Phase
+		roles []claim.Role
+	}{
+		{"tester+reviewer", phase.Testing, []claim.Role{claim.RoleTester, claim.RoleReviewer}},
+		{"reviewer+tester", phase.Reviewing, []claim.Role{claim.RoleReviewer, claim.RoleTester}},
+	} {
+		t.Run(joined.words, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, joined.at)
+			seedRunningPlan(t, pool, root.Key, root.Generation, 2, "implementer", joined.words)
+			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = role || '-2'
+				where issue = $1 and generation = $2 and position in (2, 3)`, root.Key, int64(root.Generation)); err != nil {
+				t.Fatalf("name the joined agents: %v", err)
+			}
+			// Promotion precedes the boot pass: this run must get a counted start, not an
+			// uncounted upgrade row that StartStepRecord correctly leaves open.
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.StartStepRecord(ctx, tx, root)
+			})
+			onStored(t, pool, engine, root.Key, engine.StartStepRecord)
+			writes := stepWrites(t, pool, root.Key)
+			if len(writes) != 2 {
+				t.Fatalf("two promotions wrote %+v, want one start of each joined step", writes)
+			}
+			for i, role := range joined.roles {
+				want, err := claim.AgentToken("legion", root.Key, claim.Agent(string(role)+"-2"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				write := writes[i]
+				place := record.StepPlace{Task: "a", Kind: "step", Place: i + 2}
+				if !isStart(write) || write.Task != "a" || write.Step != i+2 || write.Role != string(role) ||
+					write.Agent != string(want) || write.ID != StepID(root.Key, root.Generation, place, 1) {
+					t.Fatalf("the %s's promotion record = %+v, want step %d of a under %s", role, write, i+2, want)
+				}
+			}
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != joined.at {
+				t.Fatalf("promotion changed the join phase to %s, want %s", got.Phase, joined.at)
+			}
+			if got := taskOf(t, pool, engine, root.Key); got.Place != stepPlace(2) {
+				t.Fatalf("promotion changed the join's place to %+v, want step 2", got.Place)
+			}
+		})
+	}
+}
+
 // The end of a step carries the session and the model the daemon reads of its agent at that end,
 // one read's pair, and the handoff record the ending role's completion named; the start carries
 // neither, since Dispatch keeps the first value it is given of each field and only the end names

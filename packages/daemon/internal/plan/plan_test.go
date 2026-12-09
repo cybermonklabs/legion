@@ -121,8 +121,8 @@ func TestAnAgentsIDIsOneExactlyForOneAgent(t *testing.T) {
 	}
 }
 
-// The default steps walk today's line: the five steps' phases in order, the tester's and the
-// reviewer's too although the two run together, then Legion's own retro and merge.
+// The default steps walk today's serial line: the five steps' phases in order, the tester before
+// the reviewer, then Legion's own retro and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
 	if got := Line(defaultSteps(t), true); !reflect.DeepEqual(got, phase.Order) {
 		t.Fatalf("Line(default steps) = %v, want %v", got, phase.Order)

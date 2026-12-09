@@ -675,7 +675,7 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 			if view.Token == except || view.Issue != of {
 				continue
 			}
-			if ClaimHoldsAdoption(commits, view) {
+			if ClaimHoldsAdoption(commits, &view) {
 				return view.Token, true
 			}
 		}
@@ -809,7 +809,7 @@ func TestReviewLaunchProvenanceProtectsSharedTurnsAndSends(t *testing.T) {
 						SendInFlight: sending}
 					shared := role != claim.RoleController &&
 						(role == claim.RoleTester || role == claim.RoleArchitect || cloneGeneration != 2)
-					if got := ClaimHoldsAdoption(deployment.CommitsInPhase, view); got != (shared && (state == StateWorking || sending)) {
+					if got := ClaimHoldsAdoption(deployment.CommitsInPhase, &view); got != (shared && (state == StateWorking || sending)) {
 						t.Errorf("role=%s clone-generation=%d state=%s sending=%t holds=%t, shared=%t",
 							role, cloneGeneration, state, sending, got, shared)
 					}
@@ -820,7 +820,7 @@ func TestReviewLaunchProvenanceProtectsSharedTurnsAndSends(t *testing.T) {
 	// The nil callback retains the built-in policy and still protects an unproven reviewer.
 	for _, generation := range []uint64{0, 1} {
 		view := ClaimView{Claim: Claim{Role: claim.RoleReviewer, State: StateWorking, Generation: 1, ReviewLaunchGeneration: generation}}
-		if got := ClaimHoldsAdoption(nil, view); got != (generation == 0) {
+		if got := ClaimHoldsAdoption(nil, &view); got != (generation == 0) {
 			t.Errorf("built-in fallback at clone-generation=%d holds=%t", generation, got)
 		}
 	}

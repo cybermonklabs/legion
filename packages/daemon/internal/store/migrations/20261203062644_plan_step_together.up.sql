@@ -1,8 +1,8 @@
 -- 20261203062644_plan_step_together.up.sql — the mark of a step that runs together with the step
 -- before it.
 --
--- A plan joins two or more steps of one task with `+` (`tester+reviewer`, plan.ParseSteps, and a
--- project's default_steps, which join the tester and the reviewer from this release on). Each step
+-- Stored plans can join two or more steps of one task with `+` (`tester+reviewer`,
+-- plan.ParseSteps). Public plan registration and default_steps stay serial in this release. Each step
 -- of a join keeps its own place, one role at each, as plan_steps holds them, and the join is a mark
 -- on each step of it after the first (plan.Step.Together, record.PlanStep.Together):
 --
@@ -32,8 +32,8 @@
 -- be read by this release after a roll forward, in the middle of that walk. With the column
 -- dropped and the row deleted, store.apply runs this file again at the roll forward, which adds
 -- the column again, with no step joined. What the way back costs: a task whose steps a plan joined
--- walks them one after the other under the release before, the tester before the reviewer on the
--- default steps, and after the roll forward too. The release before also refuses a `legion.yaml`
+-- walks them one after the other under the release before and after the roll forward too.
+-- The release before also refuses a `legion.yaml`
 -- whose `default_steps` joins steps (`… entry <n> is outside the role grammar`), so a rollback
 -- writes each such entry as its steps, one entry each, before that release boots.
 --

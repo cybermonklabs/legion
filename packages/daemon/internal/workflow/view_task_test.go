@@ -82,6 +82,7 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			seedGatedTree(t, pool)
 			seedLiveAncestor(t, pool)
+			seedJoinedDefaultPlan(t, pool, gatedRoot, 1)
 			complete := func(id string, fact intake.HandoffComplete) {
 				t.Helper()
 				if result := apply(id, fact); result.Refusal != nil {

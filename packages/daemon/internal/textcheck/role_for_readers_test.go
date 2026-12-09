@@ -172,6 +172,8 @@ var roleForReaders = map[readerSite]roleForReader{
 	// record.StepRowOfClaim). A join holds the tester and the reviewer alone (plan's joinRole), so
 	// each step it reads runs as testing or reviewing, never as a phase the architect works.
 	{file: "internal/record/news_holders.go", fn: "joinedPlace"}: {calls: 1, tests: []string{"TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"}},
+	{file: "internal/record/news_holders.go", fn: "NewsClaims.stepWorker"}: {calls: 1, tests: []string{
+		"TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace", "TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry"}},
 	// Whether a review round is open where the issue stands: a running step of the reviewer at the
 	// issue's phase (ReviewOpen), or at the phase it stands at while held (ReviewStands), as the
 	// reviewer of tester+reviewer runs at testing. It answers false at each phase the architect
@@ -180,8 +182,8 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/record/record.go", fn: "Issue.ReviewOpen"}:   {calls: 1, tests: []string{"TestAJoinKeepsEachReportUntilItsTaskMoves"}},
 	{file: "internal/record/record.go", fn: "Issue.ReviewStands"}: {calls: 1, tests: []string{"TestAReviewOutsideReviewingRecordsNoRound"}},
 	// The role of each step of the join a task stands at, by the phase its step runs as: the tester
-	// and the reviewer, the only roles plan.Supported joins (joinRole), so testing and reviewing and
-	// never a phase the architect works.
+	// and the reviewer, the only roles the stored join engine runs together (runsTogether), so
+	// testing and reviewing and never a phase the architect works. Public joins stay refused.
 	{file: "internal/workflow/join.go", fn: "Engine.settleJoin"}: {calls: 1, tests: []string{"TestOneReturnCarriesBothReports"}},
 	{file: "internal/workflow/join.go", fn: "Walk.joinedPlace"}:  {calls: 1, tests: []string{"TestTesterAndReviewerStartOnTheSameHead"}},
 }

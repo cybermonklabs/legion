@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -83,7 +83,7 @@ func TestOwnerStepsWalkWaitsForBothJoinedReports(t *testing.T) {
 		r.on(r.issues[i].key)
 		t.Logf("%s: %s", r.key, tc.name)
 		version := record.PlanVersion{Issue: r.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()}
-		task := record.PlanTask{Issue: r.key, Generation: 1, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+		task := record.PlanTask{Issue: r.key, Generation: 1, Task: stepplan.DefaultTask, BlockText: "The project's default steps.",
 			StepsByDefault: true, State: record.TaskWaiting}
 		reviewerFirst := tc.steps[2] == "reviewer"
 		if reviewerFirst {

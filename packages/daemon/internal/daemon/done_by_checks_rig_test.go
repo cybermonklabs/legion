@@ -420,9 +420,9 @@ func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) st
 }
 
 // walkToReview walks the walk's issue, a root, from its first step to its review at head: its
-// planning, its implementing and its testing. On the default steps, whose tester and reviewer run
-// together, the issue then stands in testing, its reviewer started beside its tester at the
-// implementer's pass; on steps that keep the tester before the reviewer it stands in reviewing
+// planning, its implementing and its testing. On explicitly stored steps that join the tester and
+// reviewer, the issue then stands in testing, its reviewer started beside its tester at the
+// implementer's pass. On serial steps, including this release's default, it stands in reviewing
 // (walkTesting).
 func (r *doneByChecksRig) walkToReview(head string) {
 	r.t.Helper()
@@ -458,20 +458,18 @@ func (r *doneByChecksRig) walkImplementing(head string) {
 	})
 }
 
-// walkTesting is one round of the tester, which passes. On the default steps of an issue admitted
-// on this release, whose tester and reviewer run together, the pass moves nothing until the review
-// is in, so the issue stays in testing; on steps that keep the tester before the reviewer, the pass
-// moves it to reviewing (testedInto).
+// walkTesting is one round of the tester, which passes. On stored steps whose tester and reviewer
+// run together, the pass moves nothing until the review is in, so the issue stays in testing.
+// On serial steps, including this release's default, the pass moves it to reviewing (testedInto).
 func (r *doneByChecksRig) walkTesting() {
 	r.t.Helper()
 	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion, r.testedInto(r.key)) })
 }
 
 // testedInto is the phase issue, an issue of the run, reaches at its tester's pass: testing where
-// its stored steps run the tester and the reviewer together (runsTogetherOf), the default steps of
-// an issue admitted on this release, since the pass moves nothing until the review is in; and
-// reviewing on steps that keep the tester before the reviewer, a run with no plan rows or on the
-// default steps of the release before.
+// its stored steps run the tester and the reviewer together (runsTogetherOf), since the pass moves
+// nothing until the review is in; and reviewing on serial steps, including this release's default
+// and a run with no plan rows.
 func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
 	r.t.Helper()
 	if r.runsTogetherOf(issue) {
@@ -482,8 +480,8 @@ func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
 
 // walkReview is the reviewer's round on pull request number at head, which it ends with its own
 // approval (reviewOf), and which moves the issue to accepting: its tester passed at head, so on
-// the default steps the approval is the last report of the join, and on steps that keep the tester
-// before the reviewer the issue stood in reviewing.
+// stored joined steps the approval is the last report of the join. On serial steps, including
+// this release's default, the issue stood in reviewing.
 func (r *doneByChecksRig) walkReview(number int, head string) {
 	r.t.Helper()
 	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })

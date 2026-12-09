@@ -93,7 +93,8 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, m
 // worker of that step (StepWorkerAt) over the step's row among the member's phases rows
 // (readPhases), the row of the step's task and its own place (StepRowOf), and for a run with no
 // plan rows the role's row now (PhaseRowOf, RowNow), as RoleRowAt reads every role of such a run.
-// The plan of the member's run (readPlan) is read before the row, once for each issue.
+// An ordinary or leading built-in step whose own row stands needs no plan read: StepWorkerAt
+// resolves its worker from that row. Other steps read the plan once per issue (readPlan).
 // Each step of a join stands at the place of the join's first step (RunningOf), and the plan
 // gives a later step of the join its own place (joinedPlace).
 // Both the row lookup and StepWorkerAt read that place, so a later step of a join never reads
@@ -110,18 +111,21 @@ func (c *NewsClaims) stepWorker(ctx context.Context, tx pgx.Tx, records Store, m
 	if err != nil {
 		return PhaseRow{}, "", false, err
 	}
-	stored, err := c.readPlan(ctx, tx, records, member)
-	if err != nil {
-		return PhaseRow{}, "", false, err
-	}
 	place, steps := step.Place, []PlanStep(nil)
-	if stored != nil {
-		steps = stored.Steps[step.Task]
-		place = joinedPlace(steps, step)
-	}
 	row, found := StepRowOf(rows, step.Role, step.Task, place.Position)
-	if found != RowOfTheStep && stored == nil {
-		row, found = PhaseRowOf(rows, step.Role), RowNow
+	if step.Role != phase.RoleFor(step.Phase) || found != RowOfTheStep {
+		stored, err := c.readPlan(ctx, tx, records, member)
+		if err != nil {
+			return PhaseRow{}, "", false, err
+		}
+		if stored != nil {
+			steps = stored.Steps[step.Task]
+			place = joinedPlace(steps, step)
+		}
+		row, found = StepRowOf(rows, step.Role, step.Task, place.Position)
+		if found != RowOfTheStep && stored == nil {
+			row, found = PhaseRowOf(rows, step.Role), RowNow
+		}
 	}
 	token, err := StepWorkerAt(c.project, member.Key, step.Role, row, found, place, steps)
 	if err != nil {

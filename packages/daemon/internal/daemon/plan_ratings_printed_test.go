@@ -21,8 +21,7 @@ import (
 )
 
 // ownerStepsDefault is the default steps of a project that names none as the run's plan record
-// names them on Dispatch, one word for each step (plan.Words, record.PlanRecordTask), so the tester
-// and the reviewer, which run together (`tester+reviewer` in the plan's own words), are two words.
+// names them on Dispatch, one word for each serial step (plan.Words, record.PlanRecordTask).
 // It is typed here rather than read from the production list, so a change of that list fails the
 // tests that read them.
 var ownerStepsDefault = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}

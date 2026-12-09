@@ -6,10 +6,10 @@ import (
 )
 
 // A step word that joins steps that run together with `+` is each of its steps on the line a plan
-// orders the issue's phases by, each naming its own phase in the word's order: the default steps
-// that join the tester and the reviewer put the phases in the default steps' own order, which
-// reads as no line of the plan's own (nil), and a join in the other order puts reviewing before
-// testing. A join that holds a step of no phase, the merger's, reads the default steps. The fault
+// orders the issue's phases by, each naming its own phase in the word's order. A stored join of the
+// tester and reviewer in the serial default's phase order reads as no line of the plan's own
+// (nil), and a join in the other order puts reviewing before testing. A join that holds a step of
+// no phase, the merger's, reads the default steps. The fault
 // it catches is the word read whole, `tester+reviewer` as a role of the deployment, which would put
 // the phase step where the tester and the reviewer stand (its control: planLine with the word
 // uncut, under which the second row reads design, implementing, step, retro and merging).
@@ -19,7 +19,7 @@ func TestAJoinedStepWordIsEachOfItsStepsOnThePlansLine(t *testing.T) {
 		steps []string
 		want  []string
 	}{
-		{"the default steps, the tester and the reviewer joined", []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}, nil},
+		{"stored steps in the default phase order, the tester and reviewer joined", []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}, nil},
 		{"the reviewer joined to the tester", []string{"implementer", "reviewer+tester"},
 			[]string{phaseDesign, phaseImplementing, phaseReviewing, phaseTesting, phaseRetro, phaseMerging}},
 		{"a join of keyed steps", []string{"implementer", "tester:t+reviewer:r", "acceptance:owner"},

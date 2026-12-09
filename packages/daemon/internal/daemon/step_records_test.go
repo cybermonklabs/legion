@@ -214,7 +214,7 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 // holds exactly one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
-	r := newStepRecordsRig(t, 1)
+	r := newStepRecordsRig(t, 1, (*stepRecordsRig).seedStoredDefaultReviewJoin)
 	r.plan()
 	r.implement()
 	tester := r.worker(claim.RoleTester)

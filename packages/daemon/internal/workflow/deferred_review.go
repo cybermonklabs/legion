@@ -15,7 +15,7 @@ import (
 
 // technicalReviewReadOwed is the rule both the completion and the read scheduler use.
 func (e *Engine) technicalReviewReadOwed(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if e.cfg.ReadMergeState == nil || !issue.ReviewOpen() || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
+	if reviewer.Role != claim.RoleReviewer || e.cfg.ReadMergeState == nil || !issue.ReviewOpen() || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
 		return false
 	}
 	_, owed := record.OwedMergeForward(*pr, issue.Phase)
@@ -124,6 +124,11 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err
 			}
+			continue
+		}
+		// The due read also takes testing, where a stored join runs the reviewer. A wait in serial
+		// testing stays for the serial review that follows, which can still answer it.
+		if !issue.ReviewOpen() {
 			continue
 		}
 		if err := e.finishDeferredReview(ctx, tx, *issue, row, &pr, "the wait for a merge-state answer expired"); err != nil {

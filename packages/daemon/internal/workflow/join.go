@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The steps a plan joins with `+` (record.PlanStep.Together: `tester+reviewer`, the default
-// steps' third word) run together. A join stands at the place of its first step and at the phase
-// that step runs as, tester+reviewer at testing, and its steps start there together, on the head
+// The steps a plan joins with `+` (record.PlanStep.Together, as in `tester+reviewer`) run
+// together. A join stands at the place of its first step and at the phase that step runs as,
+// tester+reviewer at testing, and its steps start there together, on the head
 // the move into it names (Engine.start). Each of them that has not reported is a running step of
 // the issue at that phase with its own role (pods.RunningColumn, record.RunningOf). Each report is
 // kept where its role keeps it, on its phases row: the tester's completion, its verdict, its commit
@@ -404,10 +404,11 @@ func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, s
 	if err != nil {
 		return err
 	}
+	reports := strings.Join(said, ", ")
 	reason := fmt.Sprintf("the steps that run together reported on different heads: %s, and the pull request's head is %s, so each step whose report is of another head runs again on %s; a report counts for the head its handoff record names",
-		strings.Join(said, ", "), pr.HeadSHA, pr.HeadSHA)
+		reports, pr.HeadSHA, pr.HeadSHA)
 	e.logOnCommit(ctx, "workflow: the steps of a join reported on more than one head", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
-		"reports", strings.Join(said, ", "), "head", pr.HeadSHA)
+		"reports", reports, "head", pr.HeadSHA)
 	return e.start(ctx, tx, again, again.walk.endingRole(again.issue.Phase),
 		record.WaitedStart{StartReport: startReport(again.issue, record.PhaseRow{}, pr), StartReason: reason})
 }

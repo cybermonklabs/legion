@@ -500,12 +500,11 @@ func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 // child's own status before the todo, as the daemon's status write makes it: a todo that only
 // repeats what Dispatch last showed moves nothing. The run's phases are then completed by their
 // roles until holder is the child's first open step (record.Issue.FirstOpenStep), which holds its
-// phase for news. On the release before's default steps (newsModel.joined false) that is the
-// tester in testing or the reviewer in reviewing, so the tester's entry wrote the tester's record,
-// and the reviewer's the reviewer's where holder is the reviewer. On this release's, it is the
-// tester at testing's join before it reports, or the reviewer once the tester has reported; the
-// join starts the tester and the reviewer together, so the tester's entry wrote the tester's
-// record and the reviewer's entry the reviewer's, either way.
+// phase for news. On serial default steps (newsModel.joined false) that is the tester in testing
+// or the reviewer in reviewing, so the tester's entry wrote the tester's record, and the reviewer's
+// the reviewer's where holder is the reviewer. On explicitly stored joined steps it is the tester
+// at testing's join before it reports, or the reviewer once the tester has reported; the join
+// starts the tester and the reviewer together, so their entries wrote both records, either way.
 func (m *newsModel) reenterChild(holder claim.Role) {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
@@ -545,7 +544,7 @@ func (m *newsModel) reenterChild(holder claim.Role) {
 }
 
 // reenter is a re-entry of the child (reenterChild) whose next run is brought to the reviewer's
-// step (reviewing on the release before's default steps; on this release's, the tester's pass
+// step (reviewing on serial default steps; on explicitly stored joined steps, the tester's pass
 // taken on the join, leaving the reviewer the one running step in testing), and the outbox runs
 // the reviewer's start of the phase where the claim can take it (startReviewer). The run began
 // under an open gate: no opening is owed to it.
@@ -571,12 +570,12 @@ func (m *newsModel) startReviewer() {
 // tester's record. The tester starts the turn of that task, which confirms it, and completes its
 // step in that turn; its turn goes on, so its credit stands and is not final.
 //
-// On the release before's default steps (newsModel.joined false) the run stops in testing and the
+// On serial default steps (newsModel.joined false) the run stops in testing and the
 // tester's pass moves the child into reviewing. The reviewer is a fresh agent of the run: its entry
 // writes its record from the tester's as every reader reads it then, its stored versions and
 // opening with that standing credit copied and bound to the tester's confirmation
 // (record.Store.BaselineAgentTold), so the tester's give-back of it later lowers both records, and
-// its fold makes it final on both. On this release's the run stops in testing at the
+// its fold makes it final on both. On explicitly stored joined steps the run stops in testing at the
 // tester+reviewer join before either reports, and the tester's pass leaves the child in testing
 // with the reviewer its one running step. The reviewer's entry was raised with the tester's at the
 // start of the join, before the tester's turn, so its record holds none of the tester's credit.

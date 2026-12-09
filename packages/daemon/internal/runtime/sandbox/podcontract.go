@@ -195,7 +195,7 @@ func (r *Runtime) livePodBelow(issue string, below func(Contracts, PodContract) 
 // recorded at or above the ReviewRoles capability. It reads the informers' stores and the
 // runtime's clock alone, as PodLacksTaskBranch does.
 func (r *Runtime) PodLacksReviewClone(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
-	if !r.reviewClone(role) {
+	if role == claim.RoleReviewer || r.contracts.ReviewRoles <= 0 || !r.reviewClone(role) {
 		return "", runtime.DriftReason{}, false
 	}
 	pod, live := r.IssuePodContract(issue)

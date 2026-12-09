@@ -1103,6 +1103,13 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 	if err != nil {
 		return "", "", "", err
 	}
+	if !rebuilt && !w.joins() {
+		work = held.Task
+		if merged != "" {
+			work += " " + merged + "."
+		}
+		return work, "", "", nil
+	}
 	implementer, err := e.phaseRowOn(ctx, tx, back, w, claim.RoleImplementer)
 	if err != nil {
 		return "", "", "", err

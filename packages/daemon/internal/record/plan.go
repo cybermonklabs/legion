@@ -1470,8 +1470,8 @@ var (
 		pods.AgentWaitersColumn("i.key", "i.generation") + ") > 0"
 )
 
-// hasPlan says whether issue has plan rows at generation.
-func (s *Postgres) hasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
+// HasPlan says whether issue has plan rows at generation.
+func (s *Postgres) HasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var has bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_plans where issue = $1 and generation = $2)`,
 		issue, int64(generation)).Scan(&has); err != nil {
@@ -1485,7 +1485,7 @@ func (s *Postgres) hasPlan(ctx context.Context, tx pgx.Tx, issue string, generat
 // implementer's phases row (ImplementerCounts).
 func (s *Postgres) ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error) {
 	describe := fmt.Sprintf("read the counts of returns of task %s of %s at generation %d", task, issue, generation)
-	has, err := s.hasPlan(ctx, tx, issue, generation)
+	has, err := s.HasPlan(ctx, tx, issue, generation)
 	if err != nil {
 		return ReturnCounts{}, err
 	}
@@ -1527,7 +1527,7 @@ func ImplementerCounts(rows []PhaseRow) ReturnCounts {
 // with the counts alone).
 func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, c ReturnCounts) error {
 	describe := fmt.Sprintf("put the counts of returns of task %s of %s at generation %d", task, issue, generation)
-	has, err := s.hasPlan(ctx, tx, issue, generation)
+	has, err := s.HasPlan(ctx, tx, issue, generation)
 	if err != nil {
 		return err
 	}

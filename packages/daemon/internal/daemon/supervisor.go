@@ -125,7 +125,7 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 		if view.Token == except || view.Issue != issue {
 			continue
 		}
-		if supervise.ClaimHoldsAdoption(s.deps.RoleCommits, view) {
+		if supervise.ClaimHoldsAdoption(s.deps.RoleCommits, &view) {
 			return view.Token, true
 		}
 	}

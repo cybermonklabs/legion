@@ -92,13 +92,11 @@ type Walk struct {
 }
 
 // todaysSteps is the steps of the task default of a run with no plan rows, which walks today's
-// line, phase.Order: the five steps of the release before this one's default steps, the tester
-// before the reviewer, written here rather than read from config.Project.RunsByDefault, whose
-// steps join the tester and the reviewer from this release on, and never the configured
-// project's, so such a run walks today's line as it walked it whatever the default steps and
-// `default_steps` say, and its places, and the ids of its records, stay where the release before
-// put them. Each takes the type of its role among Legion's own (record.BuiltinDeployment),
-// whatever the deployment defines. They are read once.
+// line, phase.Order: the five serial steps, the tester before the reviewer. They are written here
+// rather than read from config.Project.RunsByDefault or the configured project's default_steps,
+// so such a run walks the fixed line whatever the current defaults say. Its places, and the ids
+// of its records, stay where the release before put them. Each takes the type of its role among
+// Legion's own (record.BuiltinDeployment), whatever the deployment defines. They are read once.
 var todaysSteps = planSteps(record.BuiltinDeployment, "", 0, defaultTask, []plan.Step{
 	{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"},
 })

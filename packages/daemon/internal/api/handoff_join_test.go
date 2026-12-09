@@ -41,7 +41,7 @@ func seedJoin(t *testing.T, h *harness, key string) {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 42,
-			Branch: "legion/" + key, HeadSHA: headSHA, MergeState: record.MergeStateClean})
+			Branch: claim.IssueBranch(key), HeadSHA: headSHA, MergeState: record.MergeStateClean})
 	}); err != nil {
 		t.Fatalf("seed the join of %s: %v", key, err)
 	}

@@ -33,6 +33,7 @@ go_test(
         "place_test.go",
         "plan_test.go",
         "slug_test.go",
+        "staged_join_test.go",
         "validate_test.go",
         "words_test.go",
     ],

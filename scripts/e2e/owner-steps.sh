@@ -2,8 +2,10 @@
 # The live proof that the plan the owner of an issue gives picks which of today's steps run and in
 # which order: the owner writes plan.md with the real `dispatch` CLI and gives it to Legion with
 # register_plan before the issue's gate opens, and the whole daemon runs the steps that plan names,
-# in its order, with joined steps together. The last step starts the merger and the retro together.
-# An issue whose owner gives no plan runs the project's default steps. The driver
+# in its order. This release refuses a `+` join in a plan given through register_plan and in a
+# project's default_steps, so only joined steps that the store already holds run together. The
+# last step starts the merger and the retro together. An issue whose owner gives no plan runs the
+# project's default steps. The driver
 # (packages/daemon/internal/daemon/owner_steps_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's
 # packages/envoy on a database of its own, boots the whole daemon with dispatch_url at it over five
@@ -24,11 +26,11 @@
 #   - steps-read: `dispatch steps --issue <KEY>` as the person prints task a's step 1 implementer
 #     and step 2 reviewer, plus the retro and the merge, each ended passed, and no other run; the
 #     line `task a needs …` of the plan before them is no run, and the check passes over it;
-#   - walk-default-steps: the second issue, given no plan, walks planning, implementing, then
-#     testing with the reviewer beside the tester, accepting (the architect's sign-off), and
-#     merging with the retro beside it. Its merge takes it to verifying or done. It holds
-#     issue_plans version 0 of the source default, its task default done, plan_steps at places
-#     1 to 5, one start of each step, and seven records of task default in `dispatch steps`;
+#   - walk-default-steps: the second issue, given no plan, walks planning, implementing, testing,
+#     then reviewing, accepting (the architect's sign-off), and merging with the retro beside it.
+#     Its merge takes it to verifying or done. It holds issue_plans version 0 of the source
+#     default, its task default done, plan_steps at places 1 to 5, one start of each step, and
+#     seven records of task default in `dispatch steps`;
 #   - control-default-rows-deleted: the third issue, given no plan, has its plan rows deleted while
 #     its planner works; the check of walk-default-steps' rows fails on it, naming its issue_plans
 #     rows as none;

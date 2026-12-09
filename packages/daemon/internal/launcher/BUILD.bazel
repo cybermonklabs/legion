@@ -17,6 +17,7 @@ go_library(
         "roleinit.go",
         "roleinit_linux.go",
         "roleinit_other.go",
+        "roleinit_review_linux.go",
         "sessionpeer.go",
         "testpg.go",
         "volumedelete.go",
@@ -148,6 +149,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -176,14 +178,12 @@ go_test(
         "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/daemon/internal/claim",
             "//packages/daemon/internal/execfile",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
             "//packages/daemon/internal/runtime/shellprefix",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/daemon/internal/claim",
             "//packages/daemon/internal/execfile",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",

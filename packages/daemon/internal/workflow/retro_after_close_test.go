@@ -96,11 +96,11 @@ func (r *retroRig) runTodaysLineTo(t *testing.T, key string, at phase.Phase) {
 	r.walkTo(t, key, at)
 }
 
-// walkTo moves key on through the default steps from where it stands until it stands in at:
-// implementing, testing, where the tester and the reviewer run together on the default steps,
-// reviewing on a line that does not join them, accepting, retro or merging. Each move is the
-// trigger of the phase it stands in, into the next phase of its run's line (Walk.Line), past each
-// step the plan joins to the step it stands at, since a join moves as one (joinedTable). The
+// walkTo moves key on through its steps from where it stands until it stands in at:
+// implementing, testing, reviewing, accepting, retro or merging. This release's defaults are
+// serial; an explicitly stored join moves as one. Each move is the trigger of the phase it
+// stands in, into the next phase of its run's line (Walk.Line), past each step the plan joins to
+// the step it stands at, since a join moves as one (joinedTable). The
 // owner's sign-off moves a run of today's line into retro, which starts the retro's step row and
 // queues the implementer's start of the retro, and a run of the retro beside the merge into
 // merging, which starts the merger and opens the retro beside it.

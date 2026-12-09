@@ -226,7 +226,7 @@ func (r *reasons) refusals() []Refusal {
 // each other (cycles), named by its first task in id order with the chain from that task. It
 // refuses no plan for a step the plan lacks. A role block's name is judged here although Supported
 // refuses every role block in this release, so that no release takes such a name, and so is a key
-// of a join, although Supported refuses every join that holds acceptance. The other refusals of a
+// of a join, although Supported refuses every public join in this release. The other refusals of a
 // plan no release carries out need an attribute or a block that Supported refuses in this release,
 // so the release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds
 // each kind.
@@ -570,14 +570,14 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // role but acceptance, acceptance with a key but owner or with none, a role named at two steps,
 // no implementer, each step of a role that reads the implementer's pull request with no
 // implementer step before it, each step after the implementer's whose role d gives the type
-// implementation, since Legion's retro is done by the implementer, and each join of steps
-// (Step.Together) that holds a step of a role but the tester and the reviewer (runsTogether). Any
-// other key is taken: it names the agent of its steps (AgentOf). Its steps stand in any other
-// order: the planner at any place, the tester, the reviewer and the acceptance in any order after
-// the implementer, the tester and the reviewer joined in either order, a role of the deployment of
-// the type implementation before the implementer, and a role of the deployment of another type at
-// any place. A task that names no steps runs the project's default steps, which the configuration
-// loader holds to these same checks, so none of its step causes apply. Its reasons are bounded as
+// implementation, since Legion's retro is done by the implementer, and every public join of steps
+// (Step.Together), with another reason for a join that holds a role outside runsTogether. Any
+// other key is taken: it names the agent of its steps (AgentOf). Its unjoined steps stand in any
+// other order: the planner at any place, the tester, the reviewer and acceptance in any order
+// after the implementer, a role of the deployment of the type implementation before the implementer,
+// and a role of the deployment of another type at any place. A task that names no steps runs the
+// project's default steps, which the configuration loader holds to these same checks, so none of
+// its step causes apply. Its reasons are bounded as
 // reasons bounds each kind. The role each write of an issue records of its task's step
 // (pods.StepRoleSQL) reads a run's one task, so a release that takes more than one changes that
 // read too; the read of an issue's running steps (pods.RunningColumn) reads each of its tasks.
@@ -714,7 +714,7 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 	}
 }
 
-// runsTogether is each role whose steps this release runs together with another step (Step.Together):
+// runsTogether is each role whose stored steps this release runs together with another step (Step.Together):
 // the tester and the reviewer, which each read the head of the implementer's pull request and
 // report on it, so the two read one head and the task returns once for both. A join of the
 // implementer, the planner or acceptance, or of a role the deployment defines, waits for a later

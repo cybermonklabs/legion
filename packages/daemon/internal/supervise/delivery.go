@@ -2517,7 +2517,7 @@ func ClaimUsesSharedWorkspace(commits func(claim.Role) bool, c *Claim) bool {
 
 // ClaimHoldsAdoption reports whether view's claim uses the shared checkout
 // (ClaimUsesSharedWorkspace) and has a turn or send in flight.
-func ClaimHoldsAdoption(commits func(claim.Role) bool, view ClaimView) bool {
+func ClaimHoldsAdoption(commits func(claim.Role) bool, view *ClaimView) bool {
 	if !ClaimUsesSharedWorkspace(commits, &view.Claim) {
 		return false
 	}

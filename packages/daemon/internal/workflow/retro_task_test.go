@@ -160,8 +160,7 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 // merged into main, whose retro task names the root architect's. Both merge in testing, after the
 // implementer's move on, which no merge into another issue's branch lets the issue make
 // (record.LetsImplementationMove), and walk on from there to the retro by the moves walkTo makes
-// (retroRig.walkTo, which starts its walk at implementing and moves a join of the default steps,
-// the tester and the reviewer, as one).
+// (retroRig.walkTo, which starts its walk at implementing and also handles explicitly stored joins).
 func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNamesNoRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

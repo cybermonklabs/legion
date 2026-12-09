@@ -1,7 +1,7 @@
 -- 20261203095600_join_reports.up.sql — what a task keeps of the reports of the steps that run
 -- together at its place.
 --
--- The steps a plan joins with `+` (plan_steps.together, `tester+reviewer` on the default steps)
+-- The steps a stored plan joins with `+` (plan_steps.together, as in `tester+reviewer`)
 -- start together on one head when the task reaches the join's first step, and the task moves once,
 -- when each of them has reported there (the workflow's join). The reports themselves are each
 -- role's phases row (the tester's verdict, commit and handoff record; the reviewer's decision at its
@@ -32,7 +32,7 @@
 -- of these, so it boots and writes its tasks with the columns in place, each at its default, and
 -- boots after the transaction too. It walks the steps of a join one after the other, so a task
 -- that stood at a join at the rollback stands under it at the join's first step alone, the tester
--- on the default steps: where the join had taken the tester's report, that report moved nothing
+-- in a stored tester+reviewer join: where the join had taken the tester's report, that report moved nothing
 -- and no tester runs. An architect moves a task back from accepting alone, so its move is refused
 -- there, and the agent of that first step moves the task (request_backward_move) once an operator
 -- starts it again (legion claims stop, then legion claims retry, of its claim). With the columns

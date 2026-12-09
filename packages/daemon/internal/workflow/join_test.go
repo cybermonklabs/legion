@@ -24,6 +24,12 @@ import (
 // next fact is the implementer's report.
 func joinRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
+	return joinRootInOrder(t, false)
+}
+
+// joinRootInOrder is joinRoot with either stored order of the tester and reviewer.
+func joinRootInOrder(t *testing.T, reviewerFirst bool) (*pgxpool.Pool, *Engine, record.Issue) {
+	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
@@ -32,7 +38,7 @@ func joinRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedTreeLifecycle(t, pool, root.Key)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
-	seedJoinedDefaultPlan(t, pool, root.Key, root.Generation)
+	seedDefaultReviewJoin(t, pool, root.Key, root.Generation, reviewerFirst)
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
@@ -46,6 +52,12 @@ func joinRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // The real default fixture stays tied to the serial project default.
 func seedJoinedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
+	seedDefaultReviewJoin(t, pool, key, generation, false)
+}
+
+// seedDefaultReviewJoin stores either join order without using the public plan loader.
+func seedDefaultReviewJoin(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, reviewerFirst bool) {
+	t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
@@ -53,9 +65,13 @@ func seedJoinedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generat
 		{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
 		{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 		{Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
-		{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
+		{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
 		{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
 	}
+	if reviewerFirst {
+		steps[2], steps[3] = steps[3], steps[2]
+	}
+	steps[3].Together = true
 	for i := range steps {
 		steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = key, generation, plan.DefaultTask, i+1
 	}
@@ -158,13 +174,14 @@ func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 func TestOneReturnCarriesBothReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		tester      string
-		review      string
-		testerFirst bool
-		returnTo    int
-		rounds      int
-		back        phase.Phase
+		name          string
+		tester        string
+		review        string
+		testerFirst   bool
+		reviewerFirst bool
+		returnTo      int
+		rounds        int
+		back          phase.Phase
 	}{
 		{name: "a tester's fail and a request for changes", tester: "fail", review: "changes_requested", testerFirst: true, rounds: 1, back: phase.Implementing},
 		{name: "a request for changes and then a tester's fail", tester: "fail", review: "changes_requested", rounds: 1, back: phase.Implementing},
@@ -172,9 +189,17 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 		{name: "a tester's pass and a request for changes", tester: "pass", review: "changes_requested", testerFirst: true, rounds: 1, back: phase.Implementing},
 		{name: "a request for changes and then a tester's fail naming the planner", tester: "fail", review: "changes_requested", returnTo: 1, rounds: 1,
 			back: phase.Planning},
+		{name: "later tester names the planner before the reviewer reports", tester: "fail", review: "changes_requested", testerFirst: true,
+			reviewerFirst: true, returnTo: 1, rounds: 1, back: phase.Planning},
+		{name: "later tester names the planner after the reviewer reports", tester: "fail", review: "approved",
+			reviewerFirst: true, returnTo: 1, back: phase.Planning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, root := joinRoot(t)
+			pool, engine, root := joinRootInOrder(t, tc.reviewerFirst)
+			at := phase.Testing
+			if tc.reviewerFirst {
+				at = phase.Reviewing
+			}
 			implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
 			const said = "Name the rollback path."
 			first, second := func() { testerReports(t, pool, engine, root.Key, tc.tester, headOne, "test-1", tc.returnTo) },
@@ -185,8 +210,8 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 
 			first()
 
-			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
-				t.Fatalf("%s after the first report stands in %s, want testing: no return before each step of the join reported", root.Key, got.Phase)
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != at {
+				t.Fatalf("%s after the first report stands in %s, want %s: no return before each step of the join reported", root.Key, got.Phase, at)
 			}
 			if starts := roleStartsOf(t, pool, root.Key, phase.RoleFor(tc.back)); len(starts) != 0 {
 				t.Fatalf("the %s's starts after the first report = %+v, want none", phase.RoleFor(tc.back), starts)
@@ -217,7 +242,11 @@ func TestOneReturnCarriesBothReports(t *testing.T) {
 			if got := taskOf(t, pool, engine, root.Key).Counts; got.Rounds != tc.rounds || got.Pass != 1 {
 				t.Fatalf("the counts after the return = %+v, want %d review round(s) and one pass", got, tc.rounds)
 			}
-			if got, want := joinEndsTold(t, pool, root.Key), []string{"tester testing " + tc.tester, "reviewer reviewing "}; !slices.Equal(got, want) {
+			want := []string{"tester testing " + tc.tester, "reviewer reviewing "}
+			if tc.reviewerFirst {
+				slices.Reverse(want)
+			}
+			if got := joinEndsTold(t, pool, root.Key); !slices.Equal(got, want) {
 				t.Fatalf("the architect was told the ends %q of the join's steps, want %q", got, want)
 			}
 		})

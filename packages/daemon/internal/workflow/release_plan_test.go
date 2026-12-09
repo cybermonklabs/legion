@@ -104,8 +104,8 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 		apply := applyFacts(t, pool, engine)
 		root := stepRoot(t, pool, phase.Admitted)
 		key, gen := root.Key, root.Generation
-		// The release before's default steps, the tester before the reviewer: no release before
-		// this one joined steps (config.Project.RunsByDefault joins them from this release on).
+		// The release before's serial default steps, which this release also keeps by default.
+		// An already-stored join is independent of the current project's defaults.
 		seedPlanOfTheReleaseBefore(t, pool, key, gen, record.PlanSourceDefault, plan.DefaultTask, "The project's default steps.", true,
 			[]plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}})
 		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

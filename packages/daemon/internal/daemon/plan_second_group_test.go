@@ -55,12 +55,12 @@ func (r *ownerStepsRig) planningRow() record.Assignment {
 
 // The project declares the experiment planning at mode on at its arm b, so the experiment's whole
 // share is on the second group, whose issues run the project's default steps. The issue drawn
-// there starts at planning. While its implementer works, its owner gives plan.md with the one
-// block default and a new text. register_plan answers 200 and names step 2, the implementer. The
-// issue keeps its group, the version keeps the source default, and the tester's and the
-// reviewer's start tasks hold the new text and the project's default steps. While the reviewer
-// works, the owner gives a version whose block
-// default names steps. Legion refuses it PLAN_NOT_TAKEN, not PLAN_REFUSED, and keeps the version
+// there starts at planning on explicitly stored joined defaults, while the current project
+// default stays serial. While its implementer works, its owner gives plan.md with the one block
+// default and a new text. register_plan answers 200 and names step 2, the implementer. The issue
+// keeps its group, the version keeps the source default, and the tester's and the reviewer's start
+// tasks hold the new text and the stored joined steps. While the reviewer works, the owner gives
+// a version whose block default names steps. Legion refuses it PLAN_NOT_TAKEN, not PLAN_REFUSED, and keeps the version
 // in force. The control takes out the exception for a change of the text alone: Legion then
 // refuses the first version PLAN_NOT_TAKEN, and the test fails there.
 func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
@@ -72,6 +72,7 @@ func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
 	if got := r.planningRow(); got != secondGroup {
 		t.Fatalf("%s was drawn into %+v, want %+v: the experiment's whole share is on its arm b", r.key, got, secondGroup)
 	}
+	r.seedStoredDefaultReviewJoin()
 	r.openGate(phase.Planning)
 	r.plan()
 	implementer := r.worker(claim.RoleImplementer)

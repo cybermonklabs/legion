@@ -47,11 +47,11 @@ import (
 //
 // Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
 // stops at its tester's step while a person approves a version that changes the work, and its
-// tester takes the phase task that tells it and completes in that turn. On the release before's
-// default steps the reviewer, a fresh agent of the run, then starts from the tester's record as
-// every reader reads it, the tester's credit, not final while the tester's turn runs, copied onto
-// the reviewer's record and bound to the tester's confirmation (record.Store.BaselineAgentTold); on
-// this release's, whose join starts the reviewer beside the tester, the reviewer's record was
+// tester takes the phase task that tells it and completes in that turn. On the serial default
+// steps the reviewer, a fresh agent of the run, then starts from the tester's record as every
+// reader reads it, the tester's credit, not final while the tester's turn runs, copied onto the
+// reviewer's record and bound to the tester's confirmation (record.Store.BaselineAgentTold). On
+// the explicitly stored joined steps, the reviewer's record was
 // written before the tester's turn and holds none of its credit. A person then approves another
 // version, and the reviewer's phase start tells that one from there. A seed makes two: the first
 // tester's turn ends in a provider error once the reviewer has taken that news to its result, which
@@ -120,13 +120,13 @@ import (
 // (design_news_credit_test.go) pins it.
 //
 // With no variable set it runs newsModelCISeed and newsModelReplacementSeed for 40 steps each, a few
-// seconds, on the release before's default steps (newNewsModel's joined false): a seed whose run
+// seconds, on serial default steps (newNewsModel's joined false): a seed whose run
 // reaches eighteen of the twenty kinds of step and that each of the record's rules, put back wrong
 // one at a time, fails (newsModelCISeed says how that was read), and a seed that fails where a
 // running turn's task is replaced by a step that cannot replace it (newsModelReplacementSeed). It
-// also runs newsModelCISeed on this release's default steps, whose tester and reviewer start
-// together, so a hand-over's reviewer enters beside its tester and takes none of its credit, where
-// on the release before's it enters after the tester's turn and takes its standing credit.
+// also runs newsModelCISeed on explicitly stored joined steps, whose tester and reviewer start
+// together, so a hand-over's reviewer enters beside its tester and takes none of its credit.
+// On the serial default it enters after the tester's turn and takes its standing credit.
 // LEGION_NEWS_MODEL_SEED runs one seed, LEGION_NEWS_MODEL_RUNS runs seeds 1 to that many (1 runs
 // seed 1 alone), each on both steps, LEGION_NEWS_MODEL_STEPS sets the steps each drives, and
 // LEGION_NEWS_MODEL_TRACE prints each seed's steps and the state each left. A seed's steps are its

@@ -27,10 +27,10 @@ const (
 
 // todaysDefaultRoles is the roles of the steps of a project that names no default_steps, in their
 // order: today's line up to the owner's acceptance. todaysDefaultWords is those steps as the plan
-// writes them (plan.Written), the tester and the reviewer run together.
+// writes them (plan.Written), with the tester before the reviewer.
 var todaysDefaultRoles = []string{"planner", "implementer", "tester", "reviewer", "acceptance"}
 
-var todaysDefaultWords = []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}
+var todaysDefaultWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
 // architectClaim is the claim of the architect of the tree of root, the owner who gives every plan
 // of these tests (record.ArchitectOfTree).
@@ -102,7 +102,6 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	for i, role := range todaysDefaultRoles {
 		steps[i] = record.PlanStep{Issue: key, Generation: generation, Task: "default", Position: i + 1, Role: role, Type: types[i]}
 	}
-	steps[3].Together = true // tester+reviewer
 	steps[4].AgentKey = "owner"
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPlan(context.Background(), tx, version, tasks, steps); err != nil {
@@ -417,6 +416,23 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		readmitAndOpen(t, pool, admission)
 
 		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
+	})
+
+	t.Run("a new generation takes serial defaults and leaves the stored joined generation unchanged", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		lingeringRoot(t, pool)
+		seedDefaultPlan(t, pool, pathsRoot, 1)
+		if _, err := pool.Exec(t.Context(), `update plan_steps set together = true
+			where issue = $1 and generation = 1 and task = 'default' and position = 4`, pathsRoot); err != nil {
+			t.Fatalf("seed the earlier generation's stored join: %v", err)
+		}
+		old := storedPlanAt(t, pool, pathsRoot, 1)
+
+		readmitAndOpen(t, pool, admission)
+
+		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
+		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
 	})
 
 	t.Run("a carried orphan goes on at the step it stood at, with the same place and counts", func(t *testing.T) {

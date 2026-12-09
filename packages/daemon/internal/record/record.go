@@ -4290,6 +4290,8 @@ type Store interface {
 	// nil where the generation has no plan rows: an issue that ran before plans, and a generation
 	// no plan reached yet.
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
+	// HasPlan reads whether the run has a plan without loading its tasks or steps.
+	HasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// PlansOf is the plan of each of issues at the issue's own generation, by issue, as Plan
 	// answers it, a plan that holds no task among them, read in one statement whatever the number of
 	// issues; an issue with no plan rows at its generation has no entry. It is read beside PhasesOf

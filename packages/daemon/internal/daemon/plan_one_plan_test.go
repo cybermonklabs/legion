@@ -366,7 +366,7 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 // issues are walked. C, D, E and F run on a project whose default steps start with the planner,
 // and G on one whose default steps name no planner.
 //
-// Issue C runs the project's default steps. Its planner writes plan.md with the block default and
+// Issue C runs stored joined default steps. Its planner writes plan.md with the block default and
 // three task blocks under it by parent. The three have needs and serves, and a comment is anchored
 // on t2. The plan review approves that version. While the implementer works, the owner gives a
 // version that changes only the text of default, and while the tester and the reviewer work a
@@ -420,6 +420,7 @@ func (r *ownerStepsRig) ownersTextOverThePlannersBlocks() {
 	t := r.t
 	t.Helper()
 	const cOne, cTwo = "Owner text one", "Owner text two"
+	r.seedStoredDefaultReviewJoin()
 	r.editPlan(r.specs[r.key], map[string]any{"op": "insert", "after": "end", "markdown": threeRequirements}, 2)
 	r.openGateAt(2, phase.Planning)
 	planner := r.worker(claim.RolePlanner)

@@ -738,7 +738,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 			}) {
 				continue
 			}
-			if err := e.startNamedStep(ctx, tx, s, step); err != nil {
+			if err := e.startNamedStep(ctx, tx, s.of(claim.Role(step.role)), step); err != nil {
 				return err
 			}
 		}

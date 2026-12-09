@@ -1346,10 +1346,10 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // returnToOf is the place of the earlier step a failed step's report names as the one its task
 // returns to (fact.ReturnTo), the zero place where it names none, or the refusal of the step it
 // names (returnStep), judged on s's walk, the task whose step reports: the place of that step on
-// the walk's line, by its position. It is judged against the place of the step that reports: where
-// the task stands for a current completion, and the place of the role's own step for a role that
-// has left it (Walk.placeOfRole), so of two steps that run as step, the reporting role's own; a
-// role with no step of the task names no place, which returnStep refuses. It is judged before
+// the walk's line, by its position. It is judged against the reporting role's own step for a
+// current later member of a join or a role that has left its step (Walk.placeOfRole). Every other
+// current completion is judged where the task stands. A role with no step of the task names no
+// place, which returnStep refuses. It is judged before
 // anything is written, so a refusal moves nothing and leaves the handoff record the report names
 // unused (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps
 // the refusal under the report's key (intake.ApplyFact): the same report again is answered
@@ -1360,7 +1360,7 @@ func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported p
 	}
 	issue, w := s.issue, s.walk
 	site := standingIn(reported)
-	if !current {
+	if !current || reported != issue.Phase {
 		place, _ := w.placeOfRole(fact.Role)
 		site = placeNamed(place, reported)
 	}
