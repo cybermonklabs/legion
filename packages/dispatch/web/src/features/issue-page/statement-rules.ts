@@ -190,15 +190,14 @@ export interface CheckStanding {
  * **For a check that is due, the latest evidence at the basis decides.** A check with no result
  * that counts for something reads No result, and one whose payload carries no `pass_stands` reads
  * Could not read, as `checkState` reads them. Else, where a result stands for something at the
- * basis, the newest of them is the check's state: a fail there is Failed, whatever older pass the
- * server still counts as standing (`pass_stands` says yes for any pass at a basis, later fails or
- * not), and a pass there is Passed. A newer result at another commit, or at one Dispatch could not
- * place, says nothing about the basis, so it neither hides a fail there nor turns a pass there
- * over; and a result recorded against words the check no longer has stands for nothing, since it
- * is evidence about a check that no longer reads that way. The results read sends no verdict but
- * `pass` and `fail` (`api/results.go` refuses any other). Where nothing stands at the basis, it is
- * `checkState`'s answer: Out of date for a newest result at another commit or over moved words,
- * Retracted, Cannot tell, or Failed for a newest fail at a commit Dispatch could not place.
+ * basis, the newest of them is the check's state: a fail there is Failed, and a pass there is
+ * Passed. A newer result at another commit, or at one Dispatch could not place, says nothing
+ * about the basis, so it neither hides a fail there nor turns a pass there over; and a result
+ * recorded against words the check no longer has stands for nothing, since it is evidence about
+ * a check that no longer reads that way. The results read sends no verdict but `pass` and `fail`
+ * (`api/results.go` refuses any other). Where nothing stands at the basis, it is `checkState`'s
+ * answer: Out of date for a newest result at another commit or over moved words, Retracted,
+ * Cannot tell, or Failed for a newest fail at a commit Dispatch could not place.
  */
 export function checkStanding(check: CheckStateReads): CheckStanding {
   if (check.pass_stands?.reason === "not_yet_due") return { state: "not-yet-due" };
