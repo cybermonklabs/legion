@@ -411,15 +411,17 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	}
 }
 
-// AttemptsWithin is the number of attempts RetryLockTimeouts makes under the zero Locking's budget
-// and pauses when every attempt spends wait on the clock and then times out. On a fake clock each
-// attempt moves the fake by wait and fails with a *LockTimeoutError, and the test moves the fake
-// to each pause the retry arms until the retry gives up; the attempts it made are AttemptsWithin's
-// count. Under production's three-minute budget that count is 20 attempts that each give up at
-// once (the 20th starts at 174 s, a 21st would at 184 s), 19 that each wait 500 ms (the 19th
-// starts at 173 s, a 20th would at 183.5 s), 14 that each wait LockTimeout (the 14th starts at
-// 179 s, a 15th would at 194 s) and 2 that each wait 120 s (a third would start at 246 s).
-func TestAttemptsWithinCountsTheAttemptsOfARetryThatAlwaysTimesOut(t *testing.T) {
+// RetryLockTimeouts, under the zero Locking's budget and pauses, makes as many attempts at a step
+// as that budget holds when every attempt spends wait on the clock and then times out: the first
+// attempt, which every step makes, and one more after each pause while it would start within the
+// budget. On a fake clock each attempt moves the fake by wait and fails with a *LockTimeoutError,
+// and the test moves the fake to each pause the retry arms until the retry gives up, then counts
+// the attempts it made and reads the error it returned. Under production's three-minute budget
+// that count is 20 attempts that each give up at once (the 20th starts at 174 s, a 21st would at
+// 184 s), 19 that each wait 500 ms (the 19th starts at 173 s, a 20th would at 183.5 s), 14 that
+// each wait LockTimeout (the 14th starts at 179 s, a 15th would at 194 s) and 2 that each wait
+// 120 s (a third would start at 246 s).
+func TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds(t *testing.T) {
 	t.Parallel()
 	if LockTimeoutRetryBudget != 3*time.Minute || LockTimeout != 5*time.Second {
 		t.Fatalf("LockTimeoutRetryBudget is %v and LockTimeout %v, want 3m0s and 5s, the bounds the rows count under", LockTimeoutRetryBudget, LockTimeout)
@@ -430,9 +432,6 @@ func TestAttemptsWithinCountsTheAttemptsOfARetryThatAlwaysTimesOut(t *testing.T)
 	}{{0, 20}, {500 * time.Millisecond, 19}, {LockTimeout, 14}, {120 * time.Second, 2}} {
 		t.Run(row.wait.String(), func(t *testing.T) {
 			t.Parallel()
-			if got := AttemptsWithin(row.wait); got != row.want {
-				t.Errorf("AttemptsWithin(%v) = %d, want %d", row.wait, got, row.want)
-			}
 			timedOut := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
 			fake := clocktest.New(time.Unix(0, 0).UTC())
 			var attempts atomic.Int32
@@ -445,8 +444,8 @@ func TestAttemptsWithinCountsTheAttemptsOfARetryThatAlwaysTimesOut(t *testing.T)
 				})
 			}()
 			_, err := driveRetry(t, fake, done)
-			if got, want := int(attempts.Load()), AttemptsWithin(row.wait); got != want {
-				t.Errorf("RetryLockTimeouts made %d attempts that each waited %v, want AttemptsWithin's %d", got, row.wait, want)
+			if got := int(attempts.Load()); got != row.want {
+				t.Errorf("RetryLockTimeouts made %d attempts that each waited %v, want %d", got, row.wait, row.want)
 			}
 			var lockTimeout *LockTimeoutError
 			if !errors.As(err, &lockTimeout) || lockTimeout != timedOut {

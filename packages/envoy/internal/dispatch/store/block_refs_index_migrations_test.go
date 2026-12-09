@@ -53,10 +53,11 @@ type blockRefsDropWait struct {
 // pgmigrate.LockTimeoutRetryPause up to pgmigrate.LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then
 // 10 s), while what the run's timed-out attempts and pauses have spent, plus the next pause, fits
 // within its retry budget (pgmigrate.LockTimeoutRetryBudget, three minutes): up to fourteen
-// attempts at production's 5 s (pgmigrate.AttemptsWithin(pgmigrate.LockTimeout)). A reader that
-// outlasts them all has the runner give up, and the boot exits. The migration's own set local
-// lock_timeout of 120 s is what lets the drop wait a reader out in one wait, up to 120 s, rather
-// than give up at the runner's lock_timeout on each attempt.
+// attempts at production's 5 s (pgmigrate's
+// TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds). A reader that outlasts them all has
+// the runner give up, and the boot exits. The migration's own set local lock_timeout of 120 s is
+// what lets the drop wait a reader out in one wait, up to 120 s, rather than give up at the
+// runner's lock_timeout on each attempt.
 //
 // The store runs under shortLockTimeout on a fake clock. The reader holds ACCESS SHARE on
 // block_refs, on a connection of its own, which the runner's first lock, SHARE UPDATE EXCLUSIVE on

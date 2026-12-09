@@ -453,14 +453,14 @@ func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]set
 // keeps the attempts frequent: uncapped, the pauses would reach 64 s within LockTimeoutRetryBudget,
 // and a lull between the holders could come and go with no attempt in it, where capped, the
 // budget's three minutes hold fourteen attempts that each wait 5 s and twenty that each give up
-// at once (AttemptsWithin). A holder that ends within a pause, or soon after, lets the next
-// attempt through; holders that outlive every attempt fail the start. Each lock wait is bounded by
-// its lock_timeout — the Locking's Timeout (LockTimeout in production), FirstLockTimeout for the
-// first lock, a migration's own SET LOCAL lock_timeout, or IndexBuildTimeout
-// (IndexBuildLockTimeout in production) for a concurrent build or drop or the drop of a build's
-// leftover — not the whole attempt: a read of a table that an earlier statement in the transaction
-// already locked ACCESS EXCLUSIVE waits through the later statements' lock waits, their execution
-// and the commit or rollback too.
+// at once (lock_test.go's TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds). A holder
+// that ends within a pause, or soon after, lets the next attempt through; holders that outlive
+// every attempt fail the start. Each lock wait is bounded by its lock_timeout — the Locking's
+// Timeout (LockTimeout in production), FirstLockTimeout for the first lock, a migration's own
+// SET LOCAL lock_timeout, or IndexBuildTimeout (IndexBuildLockTimeout in production) for a
+// concurrent build or drop or the drop of a build's leftover — not the whole attempt: a read of a
+// table that an earlier statement in the transaction already locked ACCESS EXCLUSIVE waits through
+// the later statements' lock waits, their execution and the commit or rollback too.
 const (
 	LockTimeoutRetryPause    = 2 * time.Second
 	LockTimeoutRetryPauseMax = 10 * time.Second
@@ -735,32 +735,12 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 
 // triesAgain is the rule for a step's next attempt once its run has spent spent of budget: it
 // runs, after pause, only while spent plus pause fits within budget, so a next attempt due exactly
-// at the budget still runs; AttemptsWithin counts by it too.
+// at the budget still runs.
 func triesAgain(spent, pause, budget time.Duration) bool { return spent+pause <= budget }
 
 // nextPause is the pause after pause between a step's timed-out attempts: twice it, at most
-// LockTimeoutRetryPauseMax. retryLockTimeouts and AttemptsWithin both step their pauses by it.
+// LockTimeoutRetryPauseMax. retryLockTimeouts steps its pauses by it.
 func nextPause(pause time.Duration) time.Duration { return min(2*pause, LockTimeoutRetryPauseMax) }
-
-// AttemptsWithin is how many attempts RetryLockTimeouts makes at a step within
-// LockTimeoutRetryBudget, under its pauses (LockTimeoutRetryPause, doubling up to
-// LockTimeoutRetryPauseMax), when every attempt spends wait on the clock and then times out, for
-// a step begun with none of the budget spent: the first attempt, which every step makes, and one
-// more after each pause while it would start within the budget (triesAgain, the loop's own rule).
-// That is 20 where each attempt gives up at once, 19 where each waits 500 ms and 14 where each
-// waits LockTimeout, the wait of a migration that sets no lock_timeout of its own. An attempt
-// spends more than its wait where the diagnosis of its holders takes time, so the runner makes at
-// most this many. A wait below zero counts as zero, since no attempt takes less than no time.
-func AttemptsWithin(wait time.Duration) int {
-	wait = max(wait, 0)
-	attempts, spent, pause := 1, wait, LockTimeoutRetryPause
-	for triesAgain(spent, pause, LockTimeoutRetryBudget) {
-		attempts++
-		spent += pause + wait
-		pause = nextPause(pause)
-	}
-	return attempts
-}
 
 // attemptsMade words n attempts for the error a retry gives up with: "1 attempt", "3 attempts".
 func attemptsMade(n int) string {

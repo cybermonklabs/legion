@@ -138,7 +138,8 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 // pgmigrate.LockTimeout), so three attempts spend at most 6.6 s of it, while a fourth attempt would
 // start after a pause of 8 s, at 14 s or more, past the budget. Under production's
 // pgmigrate.LockTimeoutRetryBudget the runner would go on trying for three minutes of the fake's
-// time, twenty attempts where they take none of it (pgmigrate.AttemptsWithin).
+// time, twenty attempts where they take none of it (pgmigrate's
+// TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds).
 var threeAttempts = pgmigrate.Locking{RetryBudget: 10 * time.Second}
 
 // threeAttemptCount is the attempts threeAttempts makes, on a fake clock, of a step whose lock wait
