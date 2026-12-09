@@ -121,8 +121,11 @@ export function measureLayout(): LayoutReading {
   /** A clipped inline piece's ellipsis stands for its whole formula drawing, including KaTeX's
    *  atomic inline boxes such as a rule or a fraction. */
   const INLINE_FORMULA_PIECE = "[data-math='inline'] > [data-math-preview] .base";
-  /** The boxes that may scroll sideways inside their own box. */
+  /** The boxes the box-scroll check skips whole, their own text included: each may scroll
+   *  sideways inside its own box for anything it holds. */
   const SCROLLS_FOR = `${HOLDS_WIDE}, ${FORMULA_BOX}`;
+  /** An issue map's own box, which may scroll sideways for what it holds and is excused for that
+   *  alone (isExemptOverflowSource): its own text running past its edges is still a breach. */
   const MAP_BOX = "[data-layout-scroll='map']";
   /** A line's or a box's horizontal extent. */
   type Span = { readonly left: number; readonly right: number };

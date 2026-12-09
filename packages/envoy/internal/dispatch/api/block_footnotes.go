@@ -37,8 +37,7 @@ type blockTreeSource struct {
 // (rendered), a server render's or a stored row's, which ParseRendered reads in the rendering's
 // grammar (math). A stored row's grammar is its stamp's (pmdoc.StampReadsMath), so the row reads
 // as ParseStoredRendering reads it. The text's display tree is read in the same grammar
-// (grammar): pmdoc.DisplayGrammarNow for request input and pmdoc.DisplayRenderingGrammar for a
-// rendering.
+// (grammar).
 type renderingRead struct {
 	rendered, math bool
 }
