@@ -250,11 +250,6 @@ type TurnOutcomeResponse struct {
 	Failed     bool `json:"failed"`
 }
 
-// MaxModelRequests is the most requests one report of model requests carries, and one beyond it
-// is refused rather than read. When a host sends its requests is in its reporter's header:
-// claudebridge's modelRequests and packages/pi-legion/src/model-requests.ts.
-const MaxModelRequests = 200
-
 // ModelRequestsRequest is a host's report of the model requests of the sessions it runs for one
 // claim's launch: its own session's, each subagent's it starts, and the controller's for the
 // controller's claim (api's modelRequests). The caller is exactly one of AgentCaller and

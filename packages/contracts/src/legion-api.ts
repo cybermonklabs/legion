@@ -2299,7 +2299,8 @@ export const LegionTurnOutcomeResponse = z.object({
 
 export type LegionTurnOutcome = z.output<typeof LegionTurnOutcomeResponse>;
 
-/** The most requests one report of model requests carries (`claim.MaxModelRequests`). */
+/** The most requests one report of model requests carries: `scripts/gen-go.ts` emits it into the
+ * daemon as `claim.MaxModelRequests`, which its refusal of a longer report reads. */
 export const LEGION_MAX_MODEL_REQUESTS = 200;
 
 /** A text field of a model request the daemon requires, named `field`: refused where Go's
