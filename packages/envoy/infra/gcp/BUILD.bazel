@@ -146,6 +146,7 @@ go_test(
         "shell_test.go",
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
+        "zz_forced_freeze_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:listener_go_srcs",  # keep

@@ -53,6 +53,7 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the NATS container's address: %v", err)
 	}
+	natsURL = forcedHold(t, natsURL)
 	conn, err := natsgo.Connect(natsURL, natsgo.Timeout(5*time.Second))
 	if err != nil {
 		t.Fatalf("connect to NATS: %v", err)
