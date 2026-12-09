@@ -1853,11 +1853,13 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 # ------------------------------------------------- the merge-group terms (rule 30)
 # The merge queue's replacement run is a workflow_dispatch that runs again a merge group's lost unit
 # (.github/scripts/ci-replacement.sh), and each job and step that group's run would run must run on
-# it, with the base that run recorded. So a condition that runs a job or a step only on a positive
-# `github.event_name == 'merge_group'` test also admits a run whose changes job wrote
-# merge_group_base, which it writes on a validated replacement alone, and a read of
-# github.event.merge_group.base_sha falls back to it, in the spelling its place reads it in
-# (GROUP_TERMS). The re-run guard `(github.event_name != 'merge_group' || github.run_attempt == '1')`
+# it, with the base that run recorded. The positive `github.event_name == 'merge_group'` test
+# therefore has the marker `!= ''` as a sibling disjunct, with any surrounding conjuncts kept:
+# the marker admits the replacement without bypassing those other gates. A read of
+# github.event.merge_group.base_sha has the recorded base as its immediate next `||` operand,
+# so an empty event base reads that base, not a boolean, quoted text or an earlier fallback.
+# A mention of the marker elsewhere provides neither behavior. GROUP_TERMS gives each place's
+# spelling. The re-run guard `(github.event_name != 'merge_group' || github.run_attempt == '1')`
 # is no positive test and holds on a replacement. The exceptions: a job CI_OK_EXEMPT names (outside
 # ci-ok's accounting, it judges nothing a replacement owes), ci-ok's own steps among them, and the
 # ci-ok-report action, which no workflow file holds; each is matched by its file and its job, never
@@ -1877,24 +1879,97 @@ GROUP_TERMS = {
 def _expressions(text: str) -> list:
     """The expressions of a value: each `${{ }}` in it, or the whole value where it holds none (a
     bare `if:`)."""
-    found = EXPRESSION.findall(text)
+    found = list(quote_aware_expressions(text))
     return found if found else [text]
+
+
+def _group_structure(text: str) -> tuple:
+    """Rule 30's logical groups, as (operator, children), or ("", operand text).
+    Like ci-ok-classes.jq's conjuncts, split only outside parentheses and quoted strings.
+    Commas separate function arguments; other syntax stays opaque. No values are evaluated."""
+    text = text.strip()
+    cuts = defaultdict(list)
+    groups = []
+    depth = 0
+    for token in re.finditer(rf"{QUOTED_STRING.pattern}|\|\||&&|[(),]", text):
+        part = token.group()
+        if part == "(":
+            if depth == 0:
+                opening = token.start()
+            depth += 1
+        elif part == ")":
+            depth -= 1
+            if depth == 0:
+                groups.append((opening, token.end()))
+        elif depth == 0 and part in (",", "||", "&&"):
+            cuts[part].append((token.start(), token.end()))
+    if groups == [(0, len(text))]:
+        return _group_structure(text[1:-1])
+    for operator in (",", "||", "&&"):
+        if cuts[operator]:
+            children = []
+            start = 0
+            for before, after in cuts[operator]:
+                children.append(_group_structure(text[start:before]))
+                start = after
+            children.append(_group_structure(text[start:]))
+            return operator, children
+    if text.startswith("!") and not text.startswith("!="):
+        return "!", [_group_structure(text[1:])]
+    if groups:
+        children = []
+        start = 0
+        for before, after in groups:
+            children.append(("", text[start:before]))
+            children.append(_group_structure(text[before + 1:after - 1]))
+            start = after
+        children.append(("", text[start:]))
+        return "()", children
+    return "", text
+
+
+def _group_term_missing(structure: tuple, reference: re.Pattern, replacement: re.Pattern,
+                        *, fallback: bool = False, negated: bool = False) -> bool:
+    """Whether a reference lacks its replacement sibling: any disjunct for a positive event test,
+    the immediate next disjunct for a base read. A negated event test is not positive; a negated
+    base still reads the base. Opaque operands are scanned for unquoted, unprotected references."""
+    operator, parts = structure
+    if not operator:
+        if negated and not fallback:
+            return False
+        return any(match.lastgroup == "read" for match in re.finditer(
+            rf"{QUOTED_STRING.pattern}|(?P<read>{reference.pattern})", parts, re.I))
+    if operator == "!" and not fallback:
+        return _group_term_missing(parts[0], reference, replacement, negated=not negated)
+    for index, part in enumerate(parts):
+        if operator == "||" and not negated and not part[0] and reference.fullmatch(part[1]):
+            siblings = parts[index + 1:index + 2] if fallback else parts
+            if any(not sibling[0] and replacement.fullmatch(sibling[1]) for sibling in siblings):
+                continue
+        if _group_term_missing(part, reference, replacement, fallback=fallback, negated=negated):
+            return True
+    return False
 
 
 def _group_term_problems(file: str, where: str, holder: dict, term: str, problems: list) -> None:
     """Rule 30 for one job or step `holder` of `file`: its own condition, and every read of the
     group's base in it, its steps aside."""
     condition = str(holder.get("if", ""))
-    if MERGE_GROUP_TEST.search(condition) and term.lower() not in condition.lower():
+    marker = re.compile(rf"{re.escape(term)}\s*!=\s*''", re.I)
+    if any(MERGE_GROUP_TEST.search(expression)
+           and _group_term_missing(_group_structure(expression), MERGE_GROUP_TEST, marker)
+           for expression in _expressions(condition)):
         problems.append(error(file, f"{where} runs only on a merge group (`github.event_name == 'merge_group'`) and "
-                                    f"its condition holds no term for the merge queue's replacement run: add "
+                                    f"its condition has no effective replacement marker beside that test: add "
                                     f"`|| {term} != ''` beside the merge-group test, so the replacement of the "
                                     f"group's lost work runs it as the group's run would (rule 30)"))
     held = {k: v for k, v in holder.items() if k not in ("if", "steps")}
+    recorded_base = re.compile(re.escape(term), re.I)
     for value in [condition] + [text for _, text in strings_of(held)]:
         for expression in _expressions(value):
-            if GROUP_BASE_READ.search(expression) and term.lower() not in expression.lower():
-                problems.append(error(file, f"{where} reads github.event.merge_group.base_sha with no fallback to the "
+            if (GROUP_BASE_READ.search(expression)
+                    and _group_term_missing(_group_structure(expression), GROUP_BASE_READ, recorded_base, fallback=True)):
+                problems.append(error(file, f"{where} reads github.event.merge_group.base_sha with no immediate fallback to the "
                                             f"replacement run's recorded base: read "
                                             f"`github.event.merge_group.base_sha || {term}` (rule 30)"))
                 return

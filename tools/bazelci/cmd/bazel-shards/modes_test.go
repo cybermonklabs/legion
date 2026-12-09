@@ -478,8 +478,8 @@ func checkOutputs(t *testing.T, r planRun, kind runKind, file *configurations.Fi
 // empty matrix [] with its gate false), and a projection that disagrees with that plan in any one
 // output fails the same reading. The modes: an ordinary push, a request of every source job of
 // .github/ci/configurations.json, a refusal, the release comparison, a replacement of each unit
-// form (shard, browser and lint entries, browser-report, priority-conflicts, changes) and a
-// reconcile run, a dispatch of main, a deep run, the daily schedule, a merge group whose plan
+// form (shard, browser and lint entries, browser-report, priority-conflicts, changes),
+// a dispatch of main, a deep run, the daily schedule, a merge group whose plan
 // holds work for all six jobs and one whose plan holds no lint entry.
 func TestSchedulingOutputsMatchPlan(t *testing.T) {
 	f := newModesFixture(t)
@@ -528,7 +528,6 @@ func TestSchedulingOutputsMatchPlan(t *testing.T) {
 		{name: "a replacement of lint:lint", kind: runKind{"workflow_dispatch", "replacement", "lint:lint"}, flags: replacement("lint:lint", original.out),
 			check: replays("lint", "lint")},
 		{name: "a replacement of browser-report", kind: runKind{"workflow_dispatch", "replacement", "browser-report"}, flags: replacement("browser-report", original.out)},
-		{name: "a reconcile replacement of browser-report", kind: runKind{"workflow_dispatch", "replacement", "browser-report"}, flags: replacement("browser-report", original.out)},
 		{name: "a replacement of priority-conflicts", kind: runKind{"workflow_dispatch", "replacement", "priority-conflicts"}, flags: replacement("priority-conflicts", original.out)},
 		{name: "a replacement of changes", kind: runKind{"workflow_dispatch", "replacement", "changes"}, flags: replacement("changes", ""),
 			check: func(t *testing.T, p *shardPlan) {
