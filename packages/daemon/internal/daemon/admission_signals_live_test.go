@@ -1126,6 +1126,9 @@ func (r *admissionSignalsLive) settings() {
 	child := r.file("Spruce disabled-signal gate", design.Key)
 	r.todo(child)
 	r.force(child, "refused", "FORCE_START_DESIGN_GATE")
+	// As in force-ineligible, a person ends the child once its refusal is shown, so the design
+	// root's end hands no unfinished child to Legion while the next decision is read.
+	r.endByPerson(child)
 	r.endByPerson(design)
 	r.assertHeld(last.Key)
 	r.decision("rank with signals off and ceiling full")
