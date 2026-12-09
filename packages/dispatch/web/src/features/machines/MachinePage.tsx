@@ -89,7 +89,7 @@ function MachineView({ host }: { host: string }): ReactNode {
   // bare `@1` would name a window on every server of the machine at once (`windowChoice`).
   const [picked] = useCappedAddressParam("window");
   // Share these reads across panes; per-pane hooks would multiply requests.
-  const sessionCounts = useSessionAskCounts().data;
+  const sessionCounts = useSessionAskCounts();
   const agentState = useQuery(userAgentStateQuery()).data;
   const counts = useMemo<PaneCounts>(
     () => ({

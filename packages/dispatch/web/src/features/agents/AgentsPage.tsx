@@ -14,7 +14,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
+import { agentMessagesQuery, sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
@@ -41,6 +41,7 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { useIsHuman } from "../../hooks/useIsHuman";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -69,7 +70,6 @@ import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/Targ
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
-import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -101,7 +101,7 @@ import {
   searchWords,
   useAgentFilters,
 } from "./agent-search";
-import { sessionTallies } from "./ask-tally";
+import { type NeedsYouBySession, sessionTallies } from "./ask-tally";
 import { deliveryAttempts } from "./attempts";
 import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
@@ -1329,6 +1329,52 @@ function WindowedList({
   );
 }
 
+/** How long after the Agents page mounts the reads that place a row in its group may hold its
+ *  list: a first screen has 2.5 s, and this leaves the rows' own draw the rest. A read that fails
+ *  and is tried again twice, 500 ms apart, usually ends inside it, so on that path too each row is
+ *  first drawn in the group the answer gives it. */
+export const GROUPING_HOLD_MS = 2_000;
+
+/** What puts a session in Needs you while either read that places a row in its group has not
+ *  answered: nothing. */
+const NO_NEEDS_YOU: NeedsYouBySession = new Map();
+
+/** Whether `read`, one of the reads that place a row in its group, has its first fetch since the
+ *  page mounted out, retries included: a fetch with no answer is out (`isLoading`), and the read
+ *  has neither answered nor failed for good on this mount (`isFetchedAfterMount`). A later fetch
+ *  of a read that failed is also out with no answer, but TanStack keeps the count of that failure,
+ *  so it is not a first fetch. A read the page does not ask, or one whose fetch the network has
+ *  paused, is not fetching, so it is not out either. */
+function firstFetchOut(read: {
+  readonly isFetchedAfterMount: boolean;
+  readonly isLoading: boolean;
+}): boolean {
+  return read.isLoading && !read.isFetchedAfterMount;
+}
+
+/**
+ * Whether the list's first draw waits for the reads that place a row in its group, given whether
+ * either of them has its first fetch out (`firstFetchOut`). A row drawn before their answers is
+ * drawn in a group an answer can move it out of, and a press on it as it moves reaches no row. So
+ * the list waits from the page's mount until no such fetch is out, or until `GROUPING_HOLD_MS` has
+ * passed, whichever comes first. After that time the rows are drawn as they are after a read that
+ * failed, and the answer can still move them when it comes. Once the hold ends, it does not start
+ * again while the page stays mounted: a later fetch, or a paused fetch that goes on, would put the
+ * loading state in place of rows that hold the reader's draft, selection or focus. The timer
+ * starts at the mount, and is cleared when the hold ends, so a grouping that answered in time
+ * causes no render when the time runs out.
+ */
+function useGroupingHold(out: boolean): boolean {
+  const [ended, setEnded] = useState(!out);
+  if (!ended && !out) setEnded(true);
+  useEffect(() => {
+    if (ended) return;
+    const timer = window.setTimeout(() => setEnded(true), GROUPING_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [ended]);
+  return !ended && out;
+}
+
 /**
  * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
  * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
@@ -1346,7 +1392,10 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
-  const sessionCountsRead = useSessionAskCounts();
+  // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys: a
+  // count read of their own, with no ask row, asked only for a person, as `useSessionAskCounts`
+  // asks it. The page reads the read's state as well as its data (`firstFetchOut`).
+  const sessionCountsRead = useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() });
   const sessionCounts = sessionCountsRead.data;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
@@ -1358,17 +1407,18 @@ export function AgentsPage(): ReactNode {
   // Needs you beside the asks that wait on them.
   const agentStateRead = useQuery(userAgentStateQuery());
   const agentStates = agentStateRead.data ?? {};
-  // These two reads place a session in Needs you, so a row drawn before they answer would be
-  // drawn in one group and moved to another a moment later, under the reader's press. The page
-  // draws no row while either is out on its first read. A read with data, one that failed, one
-  // out again after a failure and one that cannot fetch (disabled, or paused offline) hold
-  // nothing: a failed read never hides the list.
-  const groupingPending = [sessionCountsRead, agentStateRead].some(
-    (read) => read.isLoading && !read.isFetched
-  );
-  // A read with no answer - it failed, or the viewer may not ask it - places nobody in Needs
-  // you, so the headings draw no group sizes then.
+  // Whether the grouping is the answered one. Until the session counts and the agent state have
+  // each answered, no session is put in Needs you (`grouped`), and each group heading is drawn
+  // without its count rather than with one taken from a read that has not come in (or whose first
+  // read failed). Every row pill is absent at zero, so none of them draws a number from such a read
+  // either. The rows themselves wait, for a time, for both reads' first fetches
+  // (`useGroupingHold`), so a row is first drawn in the group their answers put it in. After a read
+  // that failed, or once the time has run out, Active, Idle and Quiet still place each row by its
+  // own activity.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
+  const groupingHeld = useGroupingHold(
+    firstFetchOut(sessionCountsRead) || firstFetchOut(agentStateRead)
+  );
   // Count agent-turn asks independently: subtracting from open_asks would charge the reader's
   // questions to the agent. Snoozing defers the reader's work, not whose turn it is.
   const tallies = useMemo(() => sessionTallies(sessionCounts ?? []), [sessionCounts]);
@@ -1414,8 +1464,12 @@ export function AgentsPage(): ReactNode {
   if (selected.size === 0 && chosenOpen) setChosenOpen(false);
   // Not memoised: the grouping is a function of the clock, and is recomputed on every render of
   // this page. Every listed session is grouped, the ones the filters exclude included: their
-  // rows stay mounted, hidden, like a collapsed group's.
-  const grouped = groupAgents(agents, pinned, needsYouBySession, agentStates, Date.now());
+  // rows stay mounted, hidden, like a collapsed group's. Needs you takes both reads: while either
+  // has not answered, neither puts a session there, so no row is drawn there from half of what
+  // places it.
+  const grouped = groupingAnswered
+    ? groupAgents(agents, pinned, needsYouBySession, agentStates, Date.now())
+    : groupAgents(agents, pinned, NO_NEEDS_YOU, {}, Date.now());
   const words = searchWords(filters.search);
   const matches = (agent: Agent, group: AgentGroup) =>
     matchesFilters(agent, group, filters, words, issueKeysBySession.get(agent.session_id) ?? []);
@@ -1632,16 +1686,17 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  if (isPending) return <LoadingSkeleton label="Loading agents" />;
+  // The skeleton holds until a first read of the list settles (`useAgentRows`) and, for a time,
+  // until the reads that group its rows have each answered or failed for good (`groupingHeld`): a
+  // poll that is out keeps the page the last read settled, its header, its rows and its note of a
+  // failure.
+  if (isPending || groupingHeld) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each
   // holds - a draft, a send's refusal, an upload. With no rows there is nothing to keep. A list
   // that is refilling is no failure to report, and the page says so in its place.
   if (isError && agents.length === 0 && !refilling) {
     return <p className={dangerText}>Could not load agents: {error}</p>;
   }
-  // The rows wait for the reads that group them (`groupingPending`), after the rows read's own
-  // failure, so a page with no rows to draw says why at once.
-  if (groupingPending) return <LoadingSkeleton label="Loading agents" />;
 
   return (
     <section

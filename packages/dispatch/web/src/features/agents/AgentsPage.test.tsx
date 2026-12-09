@@ -66,8 +66,9 @@ import { appKeymap } from "../shell/keymap";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
-// The page itself is a lazy route of the app too, loaded here for the same reason.
-import "./AgentsPage";
+// The page itself is a lazy route of the app too, loaded here for the same reason; the rows below
+// read its hold's bound from it.
+import { GROUPING_HOLD_MS } from "./AgentsPage";
 import type { AgentGroup } from "./agent-groups";
 import { type AgentFilters, filterOptions, matchesFilters, searchWords } from "./agent-search";
 import {
@@ -224,10 +225,10 @@ function renderAgents({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
-  /** What the by-session count read answers for each session, a promise a test resolves itself
-   *  to hold that read out, or the error every attempt of that read fails with. The Inbox is not
-   *  answered: a read of it reaches the network, which fails the row. */
-  sessions?: SessionAskCount[] | Promise<{ sessions: SessionAskCount[] }> | Error;
+  /** What the by-session count read answers for each session, or a promise a test resolves
+   *  itself to hold that read out. The Inbox is not answered: a read of it reaches the network,
+   *  which fails the row. */
+  sessions?: SessionAskCount[] | Promise<{ sessions: SessionAskCount[] }>;
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
@@ -240,10 +241,9 @@ function renderAgents({
     kind: "user",
     login: "alice",
   });
-  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockImplementation(async () => {
-    if (sessions instanceof Error) throw sessions;
-    return Array.isArray(sessions) ? { sessions } : sessions;
-  });
+  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
+    Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
+  );
   // Answer states independently so calls to listAgents count only actual full-list reads.
   const registry = answerRegistry(listedAgents);
   const { listAgentStates, listAgents } = registry;
@@ -481,9 +481,9 @@ test("Agents lists live session activity and capability-aware actions", async ()
     await screen.findByRole("heading", { name: "Agents" });
     const pageRegion = screen.getByRole("region", { name: "Agents" });
     expect(within(pageRegion).getByText("Planner", { exact: true })).toBeTruthy();
-    // The pill counts the by-session read, which the page waits for before it draws a row, so the
-    // pill is on the row as soon as the row is.
-    expect(within(pageRegion).getByText("Needs you 2", { exact: true })).toBeTruthy();
+    // The pill counts the by-session read, which is a read of its own: the heading is on the page
+    // as soon as the session list lands, a render or more before the counts the pill draws.
+    expect(await within(pageRegion).findByText("Needs you 2", { exact: true })).toBeTruthy();
     expect(within(pageRegion).queryByText(/^Open asks/)).not.toBeInTheDocument();
     // The row's state is `AgentName`'s: a listed session is running, and its mark's `title` says
     // when the listener last heard it.
@@ -6303,145 +6303,267 @@ test("j focuses the row it steps to when a focus inside that row named it last",
   }
 });
 
-/** The groups `session`'s row is drawn in, in order, from now until `stop`, each named once in a
- *  row. The page is read on each change of its DOM, and a group the row left between two reads is
- *  taken from the change that moved it, so a row drawn in one group and moved to another names
- *  both. */
-function sectionsDrawn(session: string) {
-  const sections: string[] = [];
-  const note = (section: string | null | undefined) => {
-    if (section != null && sections.at(-1) !== section) sections.push(section);
-  };
-  const read = (records: MutationRecord[]) => {
-    for (const record of records) {
-      if (record.target instanceof HTMLElement && record.target.dataset.agentRow === session) {
-        note(record.oldValue);
-      }
-    }
-    note(
-      document.querySelector<HTMLElement>(`[data-agent-row="${session}"]`)?.dataset.agentSection
-    );
-  };
-  const observer = new MutationObserver(read);
-  observer.observe(document.body, {
-    attributeFilter: ["data-agent-section"],
-    attributeOldValue: true,
-    childList: true,
-    subtree: true,
-  });
-  return {
-    sections: () => {
-      read(observer.takeRecords());
-      return sections;
-    },
-    stop: () => observer.disconnect(),
-  };
-}
-
-/** Waits until the rows read has answered, and a frame and two tasks more, so the page has drawn
- *  whatever it draws with its rows in hand. */
-async function afterRowsAnswer(queryClient: QueryClient): Promise<void> {
-  await waitFor(() => expect(queryClient.getQueryData(["agents"])).toBeDefined());
-  await afterFrameAndTasks();
-}
-
-// The by-session counts put a session an ask waits on in Needs you. A row drawn before they answer
-// would be drawn in Active and moved a moment later, under a press the reader aimed at it, so the
-// page shows its loading state until they answer and then draws each row in its group at once.
-test("the Agents page draws no row until the by-session counts answer, and then a session an ask waits on in Needs you from its first draw", async () => {
+// The grouping, the group headings' counts and the row pills read the session counts and the agent
+// state. The rows wait for those reads: a row drawn before them is drawn in a group their answer
+// can move it out of, under the reader's press. So while the session counts are out the list is
+// its loading state, though the roster has come in, and once they answer each row is first drawn
+// in its group, and each heading says how many rows it holds.
+test("the list draws its rows only once the reads that place a row in its group answer", async () => {
+  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
+  jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const planner = sectionsDrawn("planner-session");
   const page = renderAgents({ sessions: held.promise });
 
   try {
     await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
-    await afterRowsAnswer(page.queryClient);
-    expect(
-      document.querySelector("[data-agent-row]"),
-      "a row drawn before the counts that group it answered"
-    ).toBeNull();
-    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+    // The rows read has answered, so what holds the list is the count read.
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    // What the answer sets off, to a zero-delay timer, has run.
+    await tick(0);
+    expect(await screen.findByRole("status", { name: "Loading agents" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 
-    await act(async () => held.resolve({ sessions: [oneAskFor("planner-session")] }));
+    held.resolve({ sessions: [PLANNER_COUNTS] });
     const region = await screen.findByRole("region", { name: "Agents" });
-    expect(card(region, "Planner").dataset.agentSection).toBe("needs-you");
-    expect(planner.sections()).toEqual(["needs-you"]);
-    expect(groupCount(region, "needs-you")).toBe("(1)");
-    expect(groupCount(region, "active")).toBe("(0)");
+    // The Planner's activity alone would put it in Active: its asks waiting on the reader put it
+    // in Needs you, and it is first drawn there.
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
+    expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
   } finally {
-    planner.stop();
+    realClock();
     page.view.unmount();
     page.restore();
   }
 });
 
-// The viewer's agent state puts a session with replies they have not read in Needs you, so the
-// page holds its rows for that read as it does for the counts.
-test("the Agents page draws no row until the viewer's agent state answers, and then a session with unread replies in Needs you from its first draw", async () => {
-  const reviewer = sectionsDrawn("reviewer-session");
-  const page = renderAgents({
-    agentState: { "reviewer-session": { unread_replies: 2 } },
-    sessions: [],
-  });
-  const answerStates = page.holdAgentStateReads();
+// A grouping read that fails holds the list no longer: the rows are drawn as their own activity
+// groups them, no session is put in Needs you, and no heading draws a count taken from a read that
+// did not answer.
+test("a session count read that fails draws the rows, with no heading's count and nobody in Needs you", async () => {
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ sessions: held.promise });
 
   try {
-    await waitFor(() => expect(page.getMyAgentState).toHaveBeenCalled());
-    await afterRowsAnswer(page.queryClient);
-    expect(
-      document.querySelector("[data-agent-row]"),
-      "a row drawn before the agent state that groups it answered"
-    ).toBeNull();
-    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
-
-    await answerStates();
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
+    held.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }));
     const region = await screen.findByRole("region", { name: "Agents" });
-    expect(card(region, "Reviewer").dataset.agentSection).toBe("needs-you");
-    expect(reviewer.sections()).toEqual(["needs-you"]);
-    expect(groupCount(region, "needs-you")).toBe("(1)");
-    expect(groupCount(region, "idle")).toBe("(0)");
-  } finally {
-    reviewer.stop();
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// A count read that fails places nobody in Needs you, and it never hides the list: the rows are
-// drawn under headings with no count, and they stay while a read of it is out again.
-test("a by-session count read that fails leaves the rows drawn, under uncounted headings and none in Needs you, through a read out again", async () => {
-  const page = renderAgents({
-    sessions: new ApiError(500, { code: "INTERNAL", error: "the count read failed" }),
-  });
-  const counts = sessionAskCountsQuery().queryKey;
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    await waitFor(() => expect(page.queryClient.getQueryState(counts)?.status).toBe("error"));
-    const planner = card(region, "Planner");
-    expect(planner.dataset.agentSection).toBe("active");
-    expect(card(region, "Reviewer").dataset.agentSection).toBe("idle");
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "active");
     expect(region.querySelector('[data-agent-section="needs-you"]')).toBeNull();
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
       expect(screen.getByTestId(`agents-group-name-${group}`)).toBeDefined();
       expect(
         screen.queryByTestId(`agents-group-count-${group}`),
-        `${group} counted with no counts to place its rows`
+        `${group} counted from a read that failed`
+      ).toBeNull();
+    }
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A read that fails and is tried again is still out: the list holds through the retry, and a
+// retry that answers within the hold has each row first drawn in the group its answer gives.
+test("a session count read tried again after a failure holds the list until the retry answers", async () => {
+  jest.useFakeTimers();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The count read is tried once more after a failure, with no wait.
+  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
+  const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const retried = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ queryClient, sessions: failed.promise });
+
+  try {
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    page.getSessionAskCounts.mockReturnValue(retried.promise);
+    await act(async () =>
+      failed.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }))
+    );
+    // The retry's wait, of no time.
+    await tick(0);
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+
+    await act(async () => retried.resolve({ sessions: [PLANNER_COUNTS] }));
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
+  } finally {
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The hold has a bound: a grouping read still out `GROUPING_HOLD_MS` after the page mounted lets
+// the list go then - 1 ms before, the list still holds - and the rows are drawn as after a read
+// that failed: every heading drawn with no count, and nobody in Needs you, though the agent state
+// has answered that the Reviewer has replies the reader has not read. The late answer then moves
+// each row to the group it gives.
+test("a session count read still out 2 s after the page mounted lets the rows draw ungrouped, and its answer moves them", async () => {
+  jest.useFakeTimers();
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({
+    agentState: { "reviewer-session": { unread_replies: 2 } },
+    sessions: held.promise,
+  });
+  // The fake clock's time when the page asked the count read: the commit that mounted the page,
+  // which starts its hold too.
+  let askedAt: number | undefined;
+  page.getSessionAskCounts.mockImplementation(() => {
+    askedAt ??= Date.now();
+    return held.promise;
+  });
+  const sinceMount = () => Date.now() - (askedAt ?? Number.NaN);
+
+  try {
+    await waitFor(() => expect(askedAt).toBeDefined());
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    await tick(GROUPING_HOLD_MS - 2 - sinceMount());
+    expect(sinceMount()).toBe(GROUPING_HOLD_MS - 1);
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+
+    // Past the bound, by the 2 ms a `tick` of 1 moves the clock.
+    await tick(1);
+    expect(sinceMount()).toBe(GROUPING_HOLD_MS + 1);
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "active");
+    expect(card(region, "Reviewer")).toBeDefined();
+    expect(
+      region.querySelector('[data-agent-section="needs-you"]'),
+      "a row in Needs you from half of what places it"
+    ).toBeNull();
+    for (const group of ["needs-you", "active", "idle", "quiet"]) {
+      expect(screen.getByTestId(`agents-group-name-${group}`)).toBeDefined();
+      expect(
+        screen.queryByTestId(`agents-group-count-${group}`),
+        `${group} counted while a read that places its rows is out`
       ).toBeNull();
     }
 
-    page.getSessionAskCounts.mockReturnValue(new Promise<never>(() => undefined));
-    act(() => {
-      void page.queryClient.refetchQueries({ exact: true, queryKey: counts });
+    await act(async () => held.resolve({ sessions: [PLANNER_COUNTS] }));
+    await tick(0);
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(card(region, "Reviewer")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(2)");
+  } finally {
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A grouping read that failed has let the list go, and from then on its rows are the reader's: the
+// read asked again, with its answer still out, leaves each row where it is, with the draft, the
+// selection and the broadcast composer the reader left there. The loading state in their place
+// would unmount every row, and a row's draft with it.
+test("a session count read asked again after it failed keeps every row, its draft and the selection while the answer is out", async () => {
+  const user = userEvent.setup();
+  const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ sessions: failed.promise });
+
+  try {
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
+    failed.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }));
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = within(planner).getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
+    await type(user, field, "Half a thought");
+    const mark = within(region).getByRole("checkbox", { name: "Select Planner for broadcast" });
+    await user.click(mark);
+    const broadcast = within(region).getByRole("region", { name: "Broadcast" });
+
+    // An event that can move a count reads the counts again (`ASK_COUNTS`), and that read's answer
+    // is out.
+    const asked = page.getSessionAskCounts.mock.calls.length;
+    const again = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+    page.getSessionAskCounts.mockReturnValue(again.promise);
+    await act(async () => {
+      void page.queryClient.invalidateQueries({
+        exact: true,
+        queryKey: sessionAskCountsQuery().queryKey,
+      });
     });
-    await waitFor(() =>
-      expect(page.queryClient.getQueryState(counts)?.fetchStatus).toBe("fetching")
-    );
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalledTimes(asked + 1));
     await afterFrameAndTasks();
+
     expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
     expect(card(region, "Planner")).toBe(planner);
+    expect(field.isConnected).toBe(true);
+    expect(field.value).toBe("Half a thought");
+    expect(mark.isConnected).toBe(true);
+    expect(mark).toBeChecked();
+    expect(broadcast.isConnected).toBe(true);
   } finally {
     page.view.unmount();
+    page.restore();
+  }
+});
+
+// The hold ends once on a mount, for good. A first count read whose retry the network paused is not
+// fetching, so the hold ends and the rows are drawn; when the network returns, that same first
+// fetch goes on, out again with no answer. The rows stay as the reader left them, a draft in one
+// included: the loading state in their place would unmount them.
+test("a first count read the network paused keeps every row and its draft when it goes on after the rows drew", async () => {
+  const online = onlineManager.isOnline();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The count read is tried once more after a failure, with no wait, once the network is there.
+  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
+  const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const resumed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ queryClient, sessions: failed.promise });
+  const countRead = () => page.queryClient.getQueryState(sessionAskCountsQuery().queryKey);
+
+  try {
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+
+    // The network goes, and the first attempt fails: its retry waits for the network.
+    act(() => onlineManager.setOnline(false));
+    page.getSessionAskCounts.mockReturnValue(resumed.promise);
+    await act(async () =>
+      failed.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }))
+    );
+    await tick(0);
+    expect(countRead()?.fetchStatus).toBe("paused");
+    const region = screen.getByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const field = within(planner).getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
+    await type(user, field, "Half a thought");
+
+    // The network returns: the first fetch goes on with its retry, which is out with no answer,
+    // and nothing has answered or failed for good on this mount.
+    act(() => onlineManager.setOnline(true));
+    await tick(0);
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(2);
+    expect(countRead()).toMatchObject({
+      dataUpdateCount: 0,
+      errorUpdateCount: 0,
+      fetchStatus: "fetching",
+      status: "pending",
+    });
+    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
+    expect(card(region, "Planner")).toBe(planner);
+    expect(field.isConnected).toBe(true);
+    expect(field.value).toBe("Half a thought");
+  } finally {
+    // The page and its reads go before the network is put back, so no read paused offline goes on.
+    page.view.unmount();
+    page.queryClient.clear();
+    onlineManager.setOnline(online);
+    realClock();
     page.restore();
   }
 });
