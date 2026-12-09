@@ -11,15 +11,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type {
-  Actor,
-  Artifact,
-  ArtifactApproval,
-  ArtifactReview,
-  Ask,
-  Priorities,
-  Subscriber,
-} from "../../api/types";
+import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -102,6 +94,7 @@ import {
   splitToken,
   threadOf,
   tokens,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
@@ -177,6 +170,7 @@ const reviews: ArtifactReview[] = [
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-notes",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-10T00:00:00Z",
@@ -190,6 +184,7 @@ const reviews: ArtifactReview[] = [
     actor: { id: "bob", kind: "user" },
     artifact_id: "artifact-notes",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -362,8 +357,8 @@ function answerDefaults(): void {
 /** The document the approval chips speak for. */
 const notes = doc("artifact-notes", "notes.md");
 
-function notesWith(approval: ArtifactApproval): Artifact {
-  return { ...notes, approval };
+function notesWith(approval: UncarriedApproval): Artifact {
+  return { ...notes, approval: { ...approval, carries_version: null } };
 }
 
 /** The gate's two steps as Details draws them: the spec waits on a request for its version 1,
@@ -1580,7 +1575,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "connected",
       "Connecting to the document…",
       "The document could not load",
-      "offline · 2 edits saved in this browser, not sent yet.",
+      "offline · 2 edits saved in this browser, not confirmed by Dispatch yet.",
     ],
   ],
   [mountNamed("ProofDocument, two open decisions and a block's references"), ["Should we ship?"]],
@@ -2881,7 +2876,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         "connected",
         "Connecting to the document…",
         "The document could not load",
-        "offline · 2 edits saved in this browser, not sent yet.",
+        "offline · 2 edits saved in this browser, not confirmed by Dispatch yet.",
       ]);
     }
   );
@@ -3424,7 +3419,7 @@ test("inside NoTooltips the words come from the page's word list and carry their
       expectMarks(view.container, [
         ["connected", "author-text"],
         ["The document could not load", "author-text"],
-        ["2 edits saved in this browser, not sent yet.", "author-text"],
+        ["2 edits saved in this browser, not confirmed by Dispatch yet.", "author-text"],
       ]);
     }
   );

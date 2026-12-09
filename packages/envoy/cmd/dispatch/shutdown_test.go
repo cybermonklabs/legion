@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -224,60 +225,74 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	// The edit's settlement queues behind the same lock inFlightSettleDelay after the edit, so a
 	// count of waiters could pass with the title change still on its way: watch the title change's
 	// own backend.
-	waitForRenameBehind(t, database, holder)
+	titlePID := waitForRenameBehind(t, database, holder)
 	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
-	// The title change is one waiter and the settlement the edit's timer starts is the second. The
-	// wait has no bound of its own. A settlement takes the issue's lock before it commits, so none
-	// commits while the row holds that lock, and a document that owes no settlement now was settled
-	// before the row took it: the edit's timer fired first, and no second waiter will come. The row
-	// fails at once on that, naming it.
-	queued := testwait.Until(t, "the edit's settlement timer to queue its settlement behind the issue lock beside the title change (the count waiting on it)", func() (int, bool) {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+	// The timer's settlement names its own transaction under the test hooks. No other owner-lock
+	// waiter can stand in for it. The wait has no bound of its own. A settlement takes the issue's
+	// lock before it commits, so none commits while the row holds that lock, and a document that
+	// owes no settlement now was settled before the row took it: the edit's timer fired first, and
+	// no timer settlement will queue. The row fails at once on that, naming it.
+	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if count < 2 && !settlementOwed(t, database, artifactID) {
+		if len(pids) == 0 && !settlementOwed(t, database, artifactID) {
 			number, _, _ := latestVersion(t, database, artifactID)
 			t.Fatalf("the edit's settlement timer fired and its settlement committed before the row took the issue's lock: "+
-				"the document owes no settlement %v after the edit, its latest version is %d, and %d waits on the lock, "+
+				"the document owes no settlement %v after the edit, its latest version is %d, and no settlement waits on the lock, "+
 				"so the signal would find nothing owed (inFlightSettleDelay %v is shorter than the row's steps from the edit to the lock)",
-				time.Since(edited), number, count, inFlightSettleDelay)
+				time.Since(edited), number, inFlightSettleDelay)
 		}
-		return count, count >= 2
+		if len(pids) > 1 {
+			t.Fatalf("before SIGTERM, settlement backends %v queue behind the issue lock, want exactly the timer's one settlement", pids)
+		}
+		return pids, len(pids) == 1
 	})
-	t.Logf("the edit's settlement queued behind the issue lock %v after the edit, with %d waiting on it", time.Since(edited), queued)
+	timerPID := timer[0]
+	t.Logf("the edit's settlement queued behind the issue lock %v after the edit", time.Since(edited))
 
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
 	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
 	// Shutdown's worker for the document reads that it owes a settlement and runs its own, which
-	// queues behind the issue's lock as the third waiter: the timer that fired stays registered
-	// while its settlement waits there, so Shutdown settles the document as one whose timer was
-	// armed, loading its room if need be (settleRoomWithin's mayLoad), and no check between its read
-	// and the issue's lock ends that settlement here. Only then is the lock released, so Shutdown
-	// has read the document owing its settlement before the timer's settlement can commit. The wait
-	// has no bound of its own. Shutdown's drain budget ending before its settlement reaches the lock
-	// makes the third waiter impossible, and the process logs it: the row fails at once on that line.
-	waiting := testwait.Until(t, "Shutdown's settlement to queue behind the issue lock as the third waiter (the count waiting on it)", func() (int, bool) {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+	// queues behind the issue's lock on a backend distinct from the timer's: the timer that fired
+	// stays registered while its settlement waits there, so Shutdown settles the document as one
+	// whose timer was armed, loading its room if need be (settleRoomWithin's mayLoad), and no check
+	// between its read and the issue's lock ends that settlement here. Only then is the lock
+	// released, so Shutdown has read the document owing its settlement before the timer's can
+	// commit. The wait has no bound of its own. Shutdown's drain budget ending before its
+	// settlement reaches the lock makes that second settlement impossible, and the process logs
+	// it: the row fails at once on that line.
+	notTimer := func(pid uint32) bool { return pid != timerPID }
+	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if count < 3 {
+		queued := slices.ContainsFunc(pids, notTimer)
+		if !queued {
 			output := process.Output.String()
 			for _, stopped := range []string{"stop document settlement before durable append drain", "document settlement stopped at the shutdown budget"} {
 				if strings.Contains(output, stopped) {
-					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with %d waiting on the lock)", stopped, count)
+					t.Fatalf("Shutdown's drain budget stopped its settlement before it queued behind the issue lock (%q, with settlement backends %v behind the lock)", stopped, pids)
 				}
 			}
 		}
-		return count, count >= 3
+		return pids, queued
 	})
+	shutdownPID := waiting[slices.IndexFunc(waiting, notTimer)]
+	if titlePID == timerPID || titlePID == shutdownPID || timerPID == shutdownPID {
+		t.Fatalf("the title change, timer's settlement and Shutdown's settlement must use different backends, got %d, %d and %d", titlePID, timerPID, shutdownPID)
+	}
+	t.Logf("the title change pid %d", titlePID)
+	t.Logf("the timer's settlement pid %d", timerPID)
+	t.Logf("Shutdown's settlement pid %d", shutdownPID)
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
 	process.WaitExit(t, "SIGTERM")
-	t.Logf("released the issue lock with %d waiting on it; exited %v after SIGTERM", waiting, time.Since(signalled))
+	t.Logf("released the issue lock with settlement backends %v waiting; exited %v after SIGTERM", waiting, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
@@ -1083,21 +1098,12 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 	return holder
 }
 
-// waitForRenameBehind waits for the title change's backend to queue behind holder's lock on the
-// issue (storetest.WaitForStatementBehind, through testwait with no bound of its own; its give-up
-// names the backends it last read running the statement). The title change runs in the Dispatch
-// process, so its backend is found by its statement, the owner-lock statement a PATCH sends first
-// (lockIssueOwners in internal/dispatch/api/issue_parent.go). A settlement sends the same statement
-// for the same lock
-// before it takes its document's advisory lock (settleRoomWithin calls lockArtifactOwner before
-// readLocked takes lockSettlementCursor), so while it waits there it holds no advisory lock but
-// the owner lock's gate, which every write of this build takes shared in that same statement
-// (store.OwnerLockGateNamespace), as the title change does: nothing the database shows tells the
-// two apart. The row calls this before the edit's settle timer can fire (inFlightSettleDelay), so
-// the backend waiting on the owner-lock statement behind holder is the title change's.
-func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) {
+// waitForRenameBehind returns the title change's backend PID once it queues behind holder's
+// issue lock. Under the test hooks the PATCH names its transaction, so another writer running the
+// same owner-lock statement cannot satisfy this wait. The shared wait sets no bound of its own.
+func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
 }
 
 // renameIssue changes the issue's title as the test's login and returns the status Dispatch
@@ -1575,8 +1581,9 @@ func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) 
 // failure, before the whole output. An exit for any reason quotes the output's last lines. An exit
 // on a connection Postgres refused for too many clients (SQLSTATE 53300) quotes that line instead
 // and names the server's max_connections and the client backends open on it then
-// (connectionRefusalCause): the connection ceiling check counts only this binary's Dispatch
-// processes, so a server whose slots other clients hold passes it, and the process fails later.
+// (connectionRefusalCause): the start's guard counts only this binary's Dispatch processes
+// (dispatchSlots) and reads only the server's settings, not the slots in use, so a server whose
+// slots other clients hold passes it, and the process fails later.
 func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 	// Not parallel: its verdict reads every client backend of the Postgres server.
 	exited := func(output, databaseURL string) error {
@@ -1714,6 +1721,9 @@ type dispatchProcess struct {
 	// it is healthy reads the server's connection ceiling through it when Postgres refused the
 	// process a connection for too many clients (connectionRefusalCause).
 	databaseURL string
+	// budget is the connection budget the start's guard answered (requireConnectionCeiling), for
+	// connectionRefusalCause.
+	budget int
 }
 
 // outputs is the whole output of each of its processes under the label a failure gives it, read
@@ -1803,6 +1813,10 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 // caller's environment, and a loopback port the kernel chose and the test holds from that moment,
 // which the process inherits as DISPATCH_LISTEN_FD and serves on, so no other program can take the
 // port before it serves. DISPATCH_PORT names the same port, which Dispatch checks against the socket.
+// A process whose Env names ENVOY_URL and neither of Dispatch's identity settings presents an
+// identity of its own at that listener, as a deployment does: without one Dispatch refuses every
+// send (envoy.ErrNoListenerIdentity). Its ENVOY_ACCOUNT_TOKEN_FILE holds any token, since the
+// tests' stand-in listeners check no bearer.
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	// A slot of the lane's server first (dispatchSlots.take): a parallel test waits here for another
@@ -1811,7 +1825,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	// The server must allow what this process and every other Dispatch process this test binary
 	// runs may open (connection_ceiling_test.go), since a server that allows fewer fails later and
 	// elsewhere.
-	releaseConnections := requireConnectionCeiling(t, databaseURL)
+	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
 	// The process's own database, for the events_start wait; a URL it cannot serve against is
 	// the test's own mistake, not a stall to wait out.
 	config, err := pgx.ParseConfig(databaseURL)
@@ -1858,6 +1872,14 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.SettleDelay > 0 {
 		environment["DISPATCH_TEST_SETTLE_DELAY"] = options.SettleDelay.String()
 	}
+	if budget > 0 {
+		environment["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(budget)
+	}
+	_, tokenFile := options.Env["ENVOY_ACCOUNT_TOKEN_FILE"]
+	_, googleAudience := options.Env["ENVOY_ACCOUNT_GOOGLE_AUDIENCE"]
+	if options.Env["ENVOY_URL"] != "" && !tokenFile && !googleAudience {
+		environment["ENVOY_ACCOUNT_TOKEN_FILE"] = writeFile(t, "envoy-account-token", "dispatch-test-account-token\n")
+	}
 	maps.Copy(environment, options.Env)
 	for _, name := range options.Without {
 		delete(environment, name)
@@ -1875,12 +1897,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	// The process leaves the count and gives back its slot once it has exited and before Exited
 	// closes, so a test that waits on Exited and starts another process is counted with this one
-	// gone: a row that restarts a process one after another asks the server for one process's
-	// worth, not one per start. A start that fails leaves both at the test's cleanup.
+	// gone: a row that restarts a process one after another holds one slot at a time, not one per
+	// start. A start that fails leaves both at the test's cleanup.
 	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: held.Port, database: config.Database, databaseURL: databaseURL}
+	}), port: held.Port, database: config.Database, databaseURL: databaseURL, budget: budget}
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -2027,7 +2049,7 @@ func (p *dispatchProcess) exitCause() string {
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		if strings.Contains(line, tooManyConnections) {
-			return connectionRefusalCause(line, p.databaseURL)
+			return connectionRefusalCause(line, p.databaseURL, p.budget)
 		}
 	}
 	last := lines[max(0, len(lines)-exitCauseLines):]
