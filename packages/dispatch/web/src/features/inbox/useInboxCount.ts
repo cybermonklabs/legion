@@ -7,7 +7,7 @@ import {
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { CredentialPendingRow, SessionAskCount } from "../../api/types";
+import type { CredentialPendingRow } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
 import {
   type CredentialRequests,
@@ -42,12 +42,13 @@ export function useUnreadThreadCount(): number | undefined {
   return useUnreadThreadRead(useIsHuman()).data;
 }
 
-/** Each session's counts of the open asks it wrote that the Inbox lists, and their issue keys
- *  (`GET /api/v1/me/asks/by-session`), which the Agents page and a machine page draw: a count
- *  read with no ask row, asked only for a person, whose sign-in holds the scope it needs.
- *  Undefined until it answers, and after a first read that failed. */
-export function useSessionAskCounts(): readonly SessionAskCount[] | undefined {
-  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() }).data;
+/** The read of each session's counts of the open asks it wrote that the Inbox lists, and their
+ *  issue keys (`GET /api/v1/me/asks/by-session`): a count read with no ask row, asked only for a
+ *  person, whose sign-in holds the scope it needs. A machine page draws its data, which is
+ *  undefined until it answers and after a first read that failed. The Agents page draws it too,
+ *  and reads the read's fetch state as well, for the hold on its rows (`useGroupingHold`). */
+export function useSessionAskCounts() {
+  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() });
 }
 
 /** The one number the Inbox entry carries: the open asks waiting on the reader (`waiting`, the

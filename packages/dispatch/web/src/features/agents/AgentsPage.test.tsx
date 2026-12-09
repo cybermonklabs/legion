@@ -42,7 +42,7 @@ import {
 } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   BroadcastCreated,
@@ -6355,17 +6355,106 @@ test("the list draws its rows only once the reads that place a row in its group 
   }
 });
 
+// A return to the page finds the session counts an earlier visit read still in the cache. An
+// event since then that can move a count (`ASK_COUNTS`) has made that kept answer stale, so the
+// mount reads the counts again, and the list holds through that read as through a first one:
+// drawn from the kept answer, a row would be drawn in a group the new answer can move it out of.
+// So the list is its loading state, though the roster has come in, until the new answer is in,
+// and each row is first drawn in the group that answer gives it.
+test("a session count read asked again on mount over a stale kept answer holds the list until it answers", async () => {
+  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
+  jest.useFakeTimers();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The counts stay fresh as long as the app keeps them (`APP_QUERY_DEFAULTS`), so what makes the
+  // kept answer stale is the event alone.
+  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
+    staleTime: APP_QUERY_DEFAULTS.staleTime,
+  });
+  // The earlier visit's answer: no ask waited on the reader, so the Planner was in Active.
+  queryClient.setQueryData(sessionAskCountsQuery().queryKey, []);
+  // The event, while no page reads the counts: it marks them stale and asks for nothing.
+  void queryClient.invalidateQueries({ exact: true, queryKey: sessionAskCountsQuery().queryKey });
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ queryClient, sessions: held.promise });
+
+  try {
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
+    // The roster's first frame has come in, so what holds the list is the count read.
+    await waitFor(() => expect(serveListViews().agents.frames()).toBeGreaterThan(0));
+    // What the frame sets off, to a zero-delay timer, has run.
+    await tick(0);
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+
+    await act(async () => held.resolve({ sessions: [PLANNER_COUNTS] }));
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    // The new answer puts the Planner in Needs you, and it is first drawn there.
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
+  } finally {
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The opposite return: within the counts' `staleTime` and with no event since, the kept answer is
+// fresh, so the mount does not read the counts again and nothing holds the rows for them. The
+// list is its loading state only until the roster's first frame comes in, and then each row is
+// drawn in the group the kept answer gives it.
+test("a session count read whose kept answer is fresh is not asked on mount, and the rows draw with the roster's first frame", async () => {
+  // On the held clock, so a hold for the counts would still be on when the row reads the list.
+  jest.useFakeTimers();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
+    staleTime: APP_QUERY_DEFAULTS.staleTime,
+  });
+  // The earlier visit's answer: both of the Planner's open asks wait on the reader.
+  queryClient.setQueryData(sessionAskCountsQuery().queryKey, [PLANNER_COUNTS]);
+  // A count read the mount asked would be held, and would hold the list with it.
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ queryClient, sessions: held.promise });
+
+  try {
+    await waitFor(() => expect(serveListViews().agents.frames()).toBeGreaterThan(0));
+    // What the frame sets off, to a zero-delay timer, has run.
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
+    expect(page.getSessionAskCounts).not.toHaveBeenCalled();
+  } finally {
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 // A grouping read that fails holds the list no longer: the rows are drawn as their own activity
 // groups them, no session is put in Needs you, and no heading draws a count taken from a read that
 // did not answer.
 test("a session count read that fails draws the rows, with no heading's count and nobody in Needs you", async () => {
+  // On the held clock, so what ends the hold is the failure and not the page's 2 s bound on it.
+  jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ sessions: held.promise });
+  const mountedAt = Date.now();
 
   try {
     await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
-    held.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }));
-    const region = await screen.findByRole("region", { name: "Agents" });
+    // The roster's first frame has come in, so what holds the list is the count read.
+    await waitFor(() => expect(serveListViews().agents.frames()).toBeGreaterThan(0));
+    await tick(0);
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+
+    await act(async () =>
+      held.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }))
+    );
+    await tick(0);
+    // The clock is still short of the bound, so the failure alone has let the list go.
+    expect(Date.now() - mountedAt).toBeLessThan(GROUPING_HOLD_MS);
+    const region = screen.getByRole("region", { name: "Agents" });
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "active");
     expect(region.querySelector('[data-agent-section="needs-you"]')).toBeNull();
     for (const group of ["needs-you", "active", "idle", "quiet"]) {
@@ -6376,6 +6465,7 @@ test("a session count read that fails draws the rows, with no heading's count an
       ).toBeNull();
     }
   } finally {
+    realClock();
     page.view.unmount();
     page.restore();
   }

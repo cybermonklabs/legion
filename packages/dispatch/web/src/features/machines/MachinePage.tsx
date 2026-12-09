@@ -100,7 +100,7 @@ function MachineView({ host }: { host: string }): ReactNode {
   // them reads `needs-you`, the first of the four states: each session's asks waiting on the
   // reader, from the by-session count read (`useSessionAskCounts`), and its unread replies, from
   // the agent state the shell already reads.
-  const sessionCounts = useSessionAskCounts();
+  const sessionCounts = useSessionAskCounts().data;
   const agentState = useQuery(userAgentStateQuery()).data;
   const counts = useMemo<PaneCounts>(
     () => ({
