@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -70,7 +72,10 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	t.Parallel()
 	iam, directory := groupStands(t)
 	cfg := config.Config{PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix), DirectoryURL: directory.URL, DirectoryAccount: wiredReader}
-	reader := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
+	reader, err := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
+	if err != nil {
+		t.Fatalf("newGroupReader: %v", err)
+	}
 
 	local := memory.New(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+wiredGroup, policy.TierAgent, "team-v1"))
 	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader), reader, metrics.New(), firstGroupReadsWait)
@@ -106,5 +111,50 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 				t.Errorf("%s admits %s: %v, want %v", site, c.login, got, c.want)
 			}
 		}
+	}
+}
+
+// TestDirectoryTestClockOffsetAgesGroupFreshness verifies that newGroupReader wires
+// BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE into groups.Reader.Now so advancing the offset file past
+// groups.StaleAfter marks cached membership stale without altering any other clock, and that a
+// malformed offset file refuses startup naming the setting.
+func TestDirectoryTestClockOffsetAgesGroupFreshness(t *testing.T) {
+	t.Parallel()
+	iam, directory := groupStands(t)
+	offsetFile := filepath.Join(t.TempDir(), "directory-clock-offset")
+	if err := os.WriteFile(offsetFile, []byte("0s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		PolicyConfiguration:          policy.Configuration{Prefix: policytest.Prefix},
+		Secrets:                      awsSecretsConfig(t, policytest.Prefix),
+		DirectoryURL:                 directory.URL,
+		DirectoryAccount:             wiredReader,
+		DirectoryTestClockOffsetFile: offsetFile,
+	}
+	reader, err := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
+	if err != nil {
+		t.Fatalf("newGroupReader: %v", err)
+	}
+	local := memory.New(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+wiredGroup, policy.TierAgent, "team-v1"))
+	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader), reader, metrics.New(), firstGroupReadsWait); err != nil {
+		t.Fatalf("loadFirstPolicy: %v", err)
+	}
+	if listed, fresh := reader.Membership(wiredGroup, wiredMember); !listed || !fresh {
+		t.Fatalf("before clock move: listed=%v fresh=%v; want true, true", listed, fresh)
+	}
+	if err := os.WriteFile(offsetFile, []byte("3h\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if listed, fresh := reader.Membership(wiredGroup, wiredMember); !listed || fresh {
+		t.Fatalf("after +3h clock move: listed=%v fresh=%v; want true, false (stale)", listed, fresh)
+	}
+	badFile := filepath.Join(t.TempDir(), "bad-offset")
+	if err := os.WriteFile(badFile, []byte("not-a-duration\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.DirectoryTestClockOffsetFile = badFile
+	if _, err := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer})); err == nil || !strings.Contains(err.Error(), "BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE") {
+		t.Fatalf("newGroupReader with malformed offset = %v; want error naming BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE", err)
 	}
 }

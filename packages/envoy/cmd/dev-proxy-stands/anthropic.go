@@ -33,11 +33,16 @@ import (
 // The paths these stands answer: generateIdToken under one account's name, the metadata server's
 // access token of the machine's own account, and Anthropic's token exchange.
 const (
-	iamAccountPrefix  = "/v1/projects/-/serviceAccounts/"
-	iamAccountSuffix  = ":generateIdToken"
-	metadataTokenPath = "/computeMetadata/v1/instance/service-accounts/default/token"
-	anthropicExchange = "/v1/oauth/token"
+	iamAccountPrefix     = "/v1/projects/-/serviceAccounts/"
+	iamAccountSuffix     = ":generateIdToken"
+	iamAccessTokenSuffix = ":generateAccessToken"
+	metadataTokenPath    = "/computeMetadata/v1/instance/service-accounts/default/token"
+	anthropicExchange    = "/v1/oauth/token"
 )
+
+// iamStandInAccess opens every access value the IAM stand's generateAccessToken answers: no
+// reader checks its form, and the Directory stand takes whatever value the IAM stand answered.
+const iamStandInAccess = "standin-access-"
 
 // anthropicJWTBearer is the one grant type Anthropic's exchange takes (RFC 7523), and
 // anthropicTokenPrefix what every token it answers opens with: secrets.AnthropicFederation refuses
@@ -103,11 +108,36 @@ type iamStand struct {
 	minted []identityToken
 }
 
-// Answer is generateIdToken's answer, and false for every other request.
+// Answer handles generateIdToken and generateAccessToken, and returns false for every other request.
 func (s *iamStand) Answer(w http.ResponseWriter, _ *http.Request, seen proxyrulestest.Request) bool {
 	rest, ok := strings.CutPrefix(seen.Path, iamAccountPrefix)
 	if !ok {
 		return false
+	}
+	if account, isAccess := strings.CutSuffix(rest, iamAccessTokenSuffix); isAccess && account != "" && !strings.Contains(account, "/") {
+		if seen.Method != http.MethodPost {
+			googleError(w, http.StatusMethodNotAllowed, "generateAccessToken takes POST, not "+seen.Method)
+			return true
+		}
+		if seen.Header.Get("Authorization") != "Bearer "+s.access {
+			googleError(w, http.StatusUnauthorized, "Request had invalid authentication credentials: the bearer is not this machine's access token")
+			return true
+		}
+		var body struct {
+			Scope    []string `json:"scope"`
+			Lifetime string   `json:"lifetime"`
+		}
+		if err := json.Unmarshal([]byte(seen.Body), &body); err != nil || len(body.Scope) == 0 {
+			googleError(w, http.StatusBadRequest, "the body names no scope")
+			return true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		access := iamStandInAccess + randomText(24)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"accessToken": access,
+			"expireTime":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+		return true
 	}
 	account, ok := strings.CutSuffix(rest, iamAccountSuffix)
 	if !ok || account == "" || strings.Contains(account, "/") {

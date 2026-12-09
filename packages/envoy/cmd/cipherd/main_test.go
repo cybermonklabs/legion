@@ -220,9 +220,9 @@ func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	}
 }
 
-// airlockTestSettings is the eighteen test-only settings of the broker's local stack: the
+// airlockTestSettings is the nineteen test-only settings of the broker's local stack: the
 // airlock's eleven, the result grant's one, the time unit's one, project access's one, the proxy
-// chain's three and the judge's one, each as a Config the refusal below reads and as the
+// chain's three, the directory clock's one and the judge's one, each as a Config the refusal below reads and as the
 // environment a real broker is started with, with what else that environment needs for the setting
 // to load at all (with). One row per setting: the refusal has to name whichever one it found,
 // since an operator reads from it which setting to take out.
@@ -258,6 +258,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", func(c *config.Config) { c.ProjectAccessTestFailureTTL = 50 * time.Millisecond }, "50ms", []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
+		{"BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.DirectoryTestClockOffsetFile = "/run/stack/directory-clock-offset" }, "/run/stack/directory-clock-offset", nil},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", func(c *config.Config) { c.ProxyTestRenewalMargin = &margin }, "0s", pool},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", func(c *config.Config) { c.JudgeTestSkipChecks = true }, "true", nil},
 	}
@@ -283,7 +284,7 @@ func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	}
 }
 
-// TestEveryAirlockTestSettingIsFineForALocalRun: all eighteen at once, on the development store
+// TestEveryAirlockTestSettingIsFineForALocalRun: all nineteen at once, on the development store
 // that makes a start a local run, are accepted - and a production start naming none of them is
 // accepted too, since this refusal must not stand in the way of an ordinary boot.
 func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
@@ -293,7 +294,7 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 		setting.cfg(&cfg)
 	}
 	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
-		t.Fatalf("all eighteen on the memory store: want nil, got %v", err)
+		t.Fatalf("all nineteen on the memory store: want nil, got %v", err)
 	}
 	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)

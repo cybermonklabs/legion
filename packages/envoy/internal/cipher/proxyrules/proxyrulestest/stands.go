@@ -43,14 +43,42 @@ type GoogleStand struct {
 	options GoogleOptions
 	// refreshes numbers the tokens this stand has answered, so two mints are told apart.
 	refreshes atomic.Int64
+	mu        sync.Mutex
+	barrier   string
+	barriers  *BarrierSet
 }
 
-func NewGoogleStand(o GoogleOptions) *GoogleStand { return &GoogleStand{options: o} }
+func NewGoogleStand(o GoogleOptions) *GoogleStand {
+	return &GoogleStand{options: o, barriers: NewBarrierSet()}
+}
 
-func (g *GoogleStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
+// SetBarrier holds subsequent token mints at the named barrier ("" clears it).
+func (g *GoogleStand) SetBarrier(name string) {
+	if name != "" {
+		g.barriers.Reset(name)
+	}
+	g.mu.Lock()
+	g.barrier = name
+	g.mu.Unlock()
+}
+
+// Barriers returns the stand's named mint barriers.
+func (g *GoogleStand) Barriers() *BarrierSet {
+	return g.barriers
+}
+
+func (g *GoogleStand) Answer(w http.ResponseWriter, r *http.Request, seen Request) bool {
 	if seen.Method != http.MethodPost {
 		http.Error(w, "the Google stand-in token endpoint takes POST, not "+seen.Method, http.StatusMethodNotAllowed)
 		return true
+	}
+	g.mu.Lock()
+	barrier := g.barrier
+	g.mu.Unlock()
+	if barrier != "" {
+		if !g.barriers.Wait(r.Context(), barrier) {
+			return true
+		}
 	}
 	form, err := formOf(seen)
 	if err != nil || form.Get("grant_type") != "refresh_token" || form.Get("refresh_token") == "" {
@@ -635,57 +663,138 @@ type DispatchAsk struct {
 	Text       string
 }
 
+// DispatchProject is one project's visibility and per-person access for /api/v1/access/projects/{key}.
+type DispatchProject struct {
+	Visibility    string          `json:"visibility"`
+	Owner         string          `json:"owner"`
+	VisibleBy     map[string]bool `json:"visible_by,omitempty"`
+	SlackChannels []string        `json:"slack_channels,omitempty"`
+	Missing       bool            `json:"missing,omitempty"`
+}
+
+// DispatchPerson is one person's member standing for /api/v1/access/person.
+type DispatchPerson struct {
+	MemberKind   string `json:"member_kind"`
+	Held         *bool  `json:"held,omitempty"`
+	AsOf         string `json:"as_of,omitempty"`
+	NotHeldUntil string `json:"not_held_until,omitempty"`
+}
+
 // DispatchOptions is the fixture a DispatchStand answers from.
 type DispatchOptions struct {
 	// Issues are the issues it holds. A key none of them carries is 404 on both issue routes.
 	Issues []DispatchIssue
 	// Asks are the asks it holds. An id none of them carries is 404 on the ask route.
 	Asks []DispatchAsk
+	// Projects are the projects /api/v1/access/projects/{key} answers for.
+	Projects map[string]DispatchProject
+	// People are the people /api/v1/access/person answers for.
+	People map[string]DispatchPerson
 }
 
-// DispatchStand is the four reads the broker's model judge makes of Dispatch: GET
-// /api/v1/issues/{key}, which answers the issue and its primary spec's recorded approval, GET
-// /api/v1/issues/{key}/artifacts/spec/text, which answers that issue's live spec document, GET
-// /api/v1/artifacts/{id}/versions/{n}, which answers the approved immutable version, and GET
-// /api/v1/asks/{id}, which answers one ask of an issue. It answers all four from a fixture,
-// since a Dispatch of its own would want Postgres and a sign-in, and it keeps the one thing of
-// the real API a fixture could quietly lose: a request carrying no bearer is refused 401 before
-// any route is read (api.requireAuthenticated), so a caller that presented no token reads that
-// refusal rather than an issue.
-//
-// Each answer carries the fields of the real one that a reader of those routes reads — key,
-// title, status and the primary artifact's approval of api.getIssue's issue, the markdown of
-// api.getArtifactText's document and of the version route's version, and the id, issue, state,
-// question, options and answer of api.getAsk's ask — and none of the children, open asks,
-// progress, replies, edits and followers those reads also answer: a caller that needs one of
-// those is reading a route this stand does not stand in for.
+// DispatchStand is the judge and project-access routes of Dispatch: GET /api/v1/issues/{key},
+// GET /api/v1/issues/{key}/artifacts/spec/text, GET /api/v1/artifacts/{id}/versions/{n},
+// GET /api/v1/asks/{id}, GET /api/v1/access/projects/{key} and GET /api/v1/access/person.
+// Every route requires a non-empty Bearer token (401 UNAUTHENTICATED otherwise). State may be
+// updated while running via SetIssues, SetAsks, SetFailStatus, SetProjects, SetPeople and
+// SetAccessFailStatus.
 type DispatchStand struct {
-	issues   map[string]DispatchIssue
-	asks     map[string]DispatchAsk
-	versions map[string]DispatchIssue
+	mu               sync.Mutex
+	issues           map[string]DispatchIssue
+	asks             map[string]DispatchAsk
+	versions         map[string]DispatchIssue
+	projects         map[string]DispatchProject
+	people           map[string]DispatchPerson
+	failStatus       int
+	accessFailStatus int
 }
 
 // NewDispatchStand builds one. Install it with Service.AnswerWith(stand.Answer).
 func NewDispatchStand(o DispatchOptions) *DispatchStand {
-	issues := make(map[string]DispatchIssue, len(o.Issues))
-	versions := make(map[string]DispatchIssue)
-	for _, issue := range o.Issues {
-		issues[issue.Key] = issue
-		if issue.Approval != nil && issue.Approval.Version > 0 {
-			versions[issue.ArtifactID+"/versions/"+fmt.Sprint(issue.Approval.Version)] = issue
-		}
+	d := &DispatchStand{
+		issues:   map[string]DispatchIssue{},
+		asks:     map[string]DispatchAsk{},
+		versions: map[string]DispatchIssue{},
+		projects: map[string]DispatchProject{},
+		people:   map[string]DispatchPerson{},
 	}
-	asks := make(map[string]DispatchAsk, len(o.Asks))
-	for _, ask := range o.Asks {
-		asks[ask.ID] = ask
+	d.SetIssues(o.Issues)
+	d.SetAsks(o.Asks)
+	if o.Projects != nil {
+		d.SetProjects(o.Projects)
 	}
-	return &DispatchStand{issues: issues, asks: asks, versions: versions}
+	if o.People != nil {
+		d.SetPeople(o.People)
+	}
+	return d
 }
 
-// Answer is Dispatch's answer to the four reads. Every other request is answered 404 NOT_FOUND,
-// as Dispatch answers a route it does not serve, so a reader that asks for a route this stand
-// does not serve fails rather than reading the service's default body.
-func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
+func (d *DispatchStand) SetIssues(list []DispatchIssue) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.issues = make(map[string]DispatchIssue, len(list))
+	d.versions = map[string]DispatchIssue{}
+	for _, issue := range list {
+		d.issues[issue.Key] = issue
+		if issue.Approval != nil && issue.Approval.Version > 0 && issue.ArtifactID != "" {
+			d.versions[issue.ArtifactID+"/versions/"+fmt.Sprint(issue.Approval.Version)] = issue
+		}
+	}
+}
+
+func (d *DispatchStand) SetAsks(list []DispatchAsk) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.asks = make(map[string]DispatchAsk, len(list))
+	for _, ask := range list {
+		d.asks[ask.ID] = ask
+	}
+}
+
+func (d *DispatchStand) SetFailStatus(status int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.failStatus = status
+}
+
+func (d *DispatchStand) SetProjects(projects map[string]DispatchProject) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.projects = make(map[string]DispatchProject, len(projects))
+	for k, v := range projects {
+		copied := v
+		if v.VisibleBy != nil {
+			copied.VisibleBy = make(map[string]bool, len(v.VisibleBy))
+			for p, ok := range v.VisibleBy {
+				copied.VisibleBy[strings.ToLower(strings.TrimSpace(p))] = ok
+			}
+		}
+		copied.SlackChannels = slices.Clone(v.SlackChannels)
+		d.projects[k] = copied
+	}
+}
+
+func (d *DispatchStand) SetPeople(people map[string]DispatchPerson) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.people = make(map[string]DispatchPerson, len(people))
+	for k, v := range people {
+		d.people[strings.ToLower(strings.TrimSpace(k))] = v
+	}
+}
+
+func (d *DispatchStand) SetAccessFailStatus(status int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.accessFailStatus = status
+}
+
+// Answer is Dispatch's answer to the judge and project-access reads. Every other request is
+// answered 404 NOT_FOUND, as Dispatch answers a route it does not serve.
+func (d *DispatchStand) Answer(w http.ResponseWriter, r *http.Request, seen Request) bool {
+	if seen.Method == http.MethodGet && (seen.Path == "/api/v1/access/person" || strings.HasPrefix(seen.Path, "/api/v1/access/projects/")) {
+		return d.answerAccess(w, r, seen)
+	}
 	name, kind, ok := dispatchRoute(seen)
 	if rest, version := strings.CutPrefix(seen.Path, "/api/v1/artifacts/"); version && seen.Method == http.MethodGet {
 		name, kind, ok = rest, dispatchVersionRoute, true
@@ -699,21 +808,29 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch takes a bearer token")
 		return true
 	}
+	d.mu.Lock()
+	failStatus := d.failStatus
+	issue, issueHeld := d.issues[name]
+	ask, askHeld := d.asks[name]
+	versionIssue, versionHeld := d.versions[name]
+	d.mu.Unlock()
+	if failStatus != 0 {
+		dispatchError(w, failStatus, "INTERNAL", "the stand-in Dispatch failed")
+		return true
+	}
 	if kind == dispatchVersionRoute {
-		issue, held := d.versions[name]
-		if !held {
+		if !versionHeld {
 			dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch holds no such artifact version")
 		} else {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"markdown": issue.Approval.Text, "number": issue.Approval.Version,
-				"named": true, "summary": "approved fixture", "authors": []any{map[string]any{"kind": "user", "id": issue.Approval.By}},
-				"created_at": "2026-01-01T00:00:00Z", "size": len(issue.Approval.Text), "sha256": "fixture-content-hash"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"markdown": versionIssue.Approval.Text, "number": versionIssue.Approval.Version,
+				"named": true, "summary": "approved fixture", "authors": []any{map[string]any{"kind": "user", "id": versionIssue.Approval.By}},
+				"created_at": "2026-01-01T00:00:00Z", "size": len(versionIssue.Approval.Text), "sha256": "fixture-content-hash"})
 		}
 		return true
 	}
 	if kind == dispatchAskRoute {
-		ask, held := d.asks[name]
-		if !held {
+		if !askHeld {
 			dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch holds no ask "+name)
 			return true
 		}
@@ -721,9 +838,8 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		_ = json.NewEncoder(w).Encode(map[string]any{"ask": askBody(ask), "replies": []any{}})
 		return true
 	}
-	issue, held := d.issues[name]
 	switch {
-	case !held:
+	case !issueHeld:
 		dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch holds no issue "+name)
 	case kind == dispatchSpecRoute && issue.Spec == "":
 		dispatchError(w, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "issue "+name+" holds no spec document")
@@ -746,6 +862,92 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		}
 		_ = json.NewEncoder(w).Encode(body)
 	}
+	return true
+}
+
+func (d *DispatchStand) answerAccess(w http.ResponseWriter, r *http.Request, seen Request) bool {
+	token, bearer := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")
+	if !bearer || token == "" {
+		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch takes a bearer token")
+		return true
+	}
+	d.mu.Lock()
+	failStatus := d.accessFailStatus
+	if failStatus != 0 {
+		d.mu.Unlock()
+		dispatchError(w, failStatus, "INTERNAL", "the stand-in Dispatch project access failed")
+		return true
+	}
+	if seen.Path == "/api/v1/access/person" {
+		person := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("person")))
+		p, ok := d.people[person]
+		d.mu.Unlock()
+		kind := "full"
+		held := false
+		asOf := time.Now().UTC().Format(time.RFC3339)
+		until := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+		if ok {
+			if p.MemberKind != "" {
+				kind = p.MemberKind
+			}
+			if p.Held != nil {
+				held = *p.Held
+			}
+			if p.AsOf != "" {
+				asOf = p.AsOf
+			}
+			if p.NotHeldUntil != "" {
+				until = p.NotHeldUntil
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"member_kind": kind, "held": held, "as_of": asOf, "not_held_until": until,
+		})
+		return true
+	}
+	projectKey, _ := strings.CutPrefix(seen.Path, "/api/v1/access/projects/")
+	if projectKey == "" || strings.Contains(projectKey, "/") {
+		d.mu.Unlock()
+		dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch serves no such project path")
+		return true
+	}
+	proj, found := d.projects[projectKey]
+	person := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("person")))
+	p, pFound := d.people[person]
+	d.mu.Unlock()
+	if !found || proj.Missing {
+		dispatchError(w, http.StatusNotFound, "PROJECT_NOT_FOUND", "the stand-in Dispatch holds no project "+projectKey)
+		return true
+	}
+	vis := proj.Visibility
+	if vis == "" {
+		vis = "public"
+	}
+	visible := vis == "public"
+	if person != "" {
+		if explicit, ok := proj.VisibleBy[person]; ok {
+			visible = explicit
+		}
+	}
+	kind := "full"
+	if pFound && p.MemberKind != "" {
+		kind = p.MemberKind
+	}
+	channels := proj.SlackChannels
+	if channels == nil {
+		channels = []string{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"project":        projectKey,
+		"visibility":     vis,
+		"owner":          proj.Owner,
+		"person":         person,
+		"member_kind":    kind,
+		"visible":        visible,
+		"slack_channels": channels,
+	})
 	return true
 }
 
@@ -854,5 +1056,90 @@ func (m *MetadataStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, token)
+	return true
+}
+
+// DirectoryOptions configures a stand-in Google Workspace Directory API.
+type DirectoryOptions struct {
+	// Groups maps each group email to its member user emails.
+	Groups map[string][]string
+}
+
+// DirectoryStand serves GET /admin/directory/v1/groups/{group}/members for groups.Reader.
+type DirectoryStand struct {
+	mu         sync.Mutex
+	groups     map[string][]string
+	failStatus int
+}
+
+func NewDirectoryStand(o DirectoryOptions) *DirectoryStand {
+	d := &DirectoryStand{groups: map[string][]string{}}
+	if o.Groups != nil {
+		d.SetGroups(o.Groups)
+	}
+	return d
+}
+
+func (d *DirectoryStand) SetGroups(groups map[string][]string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.groups = make(map[string][]string, len(groups))
+	for g, members := range groups {
+		d.groups[strings.ToLower(strings.TrimSpace(g))] = slices.Clone(members)
+	}
+}
+
+func (d *DirectoryStand) SetFailStatus(status int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.failStatus = status
+}
+
+func (d *DirectoryStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
+	rest, ok := strings.CutPrefix(seen.Path, "/admin/directory/v1/groups/")
+	if !ok {
+		return false
+	}
+	group, ok := strings.CutSuffix(rest, "/members")
+	if !ok || group == "" || strings.Contains(group, "/") {
+		return false
+	}
+	if seen.Method != http.MethodGet {
+		http.Error(w, "Directory members.list takes GET, not "+seen.Method, http.StatusMethodNotAllowed)
+		return true
+	}
+	token, bearer := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")
+	if !bearer || token == "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": 401, "message": "missing bearer token"}})
+		return true
+	}
+	decoded, err := url.PathUnescape(group)
+	if err != nil {
+		decoded = group
+	}
+	d.mu.Lock()
+	failStatus := d.failStatus
+	members, found := d.groups[strings.ToLower(strings.TrimSpace(decoded))]
+	d.mu.Unlock()
+	if failStatus != 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(failStatus)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": failStatus, "message": "the stand-in Directory failed"}})
+		return true
+	}
+	if !found {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": 404, "message": "group not found"}})
+		return true
+	}
+	items := make([]map[string]string, 0, len(members))
+	for _, email := range members {
+		items = append(items, map[string]string{"email": email, "type": "USER", "role": "MEMBER"})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"members": items})
 	return true
 }

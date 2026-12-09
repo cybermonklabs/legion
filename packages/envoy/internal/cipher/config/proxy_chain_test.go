@@ -83,13 +83,14 @@ func TestTheProxyTestSettingsAreRead(t *testing.T) {
 	e := poolEnv()
 	e["BROKER_PROXY_TEST_CA_URL"] = "http://127.0.0.1:4100"
 	e["BROKER_PROXY_TEST_CLOCK_OFFSET_FILE"] = "/tmp/stack/clock-offset"
+	e["BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE"] = "/tmp/stack/directory-clock-offset"
 	e["BROKER_PROXY_TEST_RENEWAL_MARGIN"] = "0s"
 	cfg, err := Load(env(e))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ProxyTestCAURL != "http://127.0.0.1:4100" || cfg.ProxyTestClockOffsetFile != "/tmp/stack/clock-offset" {
-		t.Errorf("read %q and %q; want the URL and the file", cfg.ProxyTestCAURL, cfg.ProxyTestClockOffsetFile)
+	if cfg.ProxyTestCAURL != "http://127.0.0.1:4100" || cfg.ProxyTestClockOffsetFile != "/tmp/stack/clock-offset" || cfg.DirectoryTestClockOffsetFile != "/tmp/stack/directory-clock-offset" {
+		t.Errorf("read %q, %q and %q; want the URL and both clock files", cfg.ProxyTestCAURL, cfg.ProxyTestClockOffsetFile, cfg.DirectoryTestClockOffsetFile)
 	}
 	if cfg.ProxyTestRenewalMargin == nil || *cfg.ProxyTestRenewalMargin != 0 {
 		t.Errorf("ProxyTestRenewalMargin = %v; want 0, set", cfg.ProxyTestRenewalMargin)
@@ -132,9 +133,10 @@ func TestTheProxyTestSettingsAreRefusedWhereTheyCannotMeanAnything(t *testing.T)
 // with it, naming it, and starts with none of them. Outside a cluster each is taken.
 func TestTheProxyTestSettingsAreRefusedInACluster(t *testing.T) {
 	for setting, value := range map[string]string{
-		"BROKER_PROXY_TEST_CA_URL":            "http://127.0.0.1:4100",
-		"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE": "/tmp/stack/clock-offset",
-		"BROKER_PROXY_TEST_RENEWAL_MARGIN":    "0s",
+		"BROKER_PROXY_TEST_CA_URL":                "http://127.0.0.1:4100",
+		"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE":     "/tmp/stack/clock-offset",
+		"BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE": "/tmp/stack/directory-clock-offset",
+		"BROKER_PROXY_TEST_RENEWAL_MARGIN":        "0s",
 	} {
 		e := poolEnv()
 		e[setting] = value

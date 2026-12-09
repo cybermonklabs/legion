@@ -266,6 +266,11 @@ cat <<REPORT
   "github_app_key_file": "$dir/github-app.pem",
   "github_commit_sha": "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9",
   "model_answer_url": "http://127.0.0.1:$$/answers/model",
+  "dispatch_answer_url": "http://127.0.0.1:$$/answers/dispatch",
+  "directory_answer_url": "http://127.0.0.1:$$/answers/directory",
+  "google_answer_url": "http://127.0.0.1:$$/answers/google",
+  "model_barriers_url": "http://127.0.0.1:$$/barriers/model",
+  "google_barriers_url": "http://127.0.0.1:$$/barriers/google",
   "anthropic_answer_url": "http://127.0.0.1:$$/answers/anthropic",
   "anthropic_tokens_url": "http://127.0.0.1:$$/tokens/anthropic",
   "iam_tokens_url": "http://127.0.0.1:$$/tokens/iam",
@@ -287,7 +292,8 @@ cat <<REPORT
     "ca": {"address": "127.0.0.1:1013", "url": "http://127.0.0.1:1013", "records_url": "http://127.0.0.1:$$/records/ca"},
     "anthropic": {"address": "127.0.0.6:443", "url": "https://127.0.0.6:443", "records_url": "http://127.0.0.1:$$/records/anthropic"},
     "anthropic-token": {"address": "127.0.0.1:1011", "url": "http://127.0.0.1:1011", "records_url": "http://127.0.0.1:$$/records/anthropic-token"},
-    "iam": {"address": "127.0.0.1:1012", "url": "http://127.0.0.1:1012", "records_url": "http://127.0.0.1:$$/records/iam"}
+    "iam": {"address": "127.0.0.1:1012", "url": "http://127.0.0.1:1012", "records_url": "http://127.0.0.1:$$/records/iam"},
+    "directory": {"address": "127.0.0.1:1014", "url": "http://127.0.0.1:1014", "records_url": "http://127.0.0.1:$$/records/directory"}
   }
 }
 REPORT

@@ -14,14 +14,15 @@
  			if ended := m.endGrant(ctx, tx, grantID, fmt.Errorf("%w: %s", ErrGrantNotLive, chainErr)); !errors.Is(ended, ErrGrantNotLive) {
  				return ended
  			}
-@@ -484,9 +484,6 @@
+@@ -484,10 +484,7 @@
  	if !errors.As(chainErr, &refusal) {
  		return nil
  	}
--	reason := fmt.Errorf("%w: %s's judge tag no longer admits this grant the model judge made: %s", ErrGrantNotLive, refusal.Name, refusal.Error())
+-	reason := fmt.Errorf("%w: %s's effective judge tier and cap no longer admit this grant the model judge made: %s", ErrGrantNotLive, refusal.Name, refusal.Error())
 -	if err := m.endGrant(ctx, tx, grantID, reason); !errors.Is(err, ErrGrantNotLive) {
 -		return err
 -	}
 +	// MUTANT: refuse without ending the judged grant.
  	return nil
  }
+ 

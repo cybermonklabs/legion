@@ -168,12 +168,13 @@ const (
 	standAnthropic      = "anthropic"
 	standAnthropicToken = "anthropic-token"
 	standIAM            = "iam"
+	standDirectory      = "directory"
 )
 
 // stands is every stand's name, in the order the JSON lists them.
 var stands = []string{
 	standS, standT, standGitHub, standGitHubTLS, standGoogle, standMicrosoft, standAWS,
-	standModel, standDispatch, standMetadata, standCA, standAnthropic, standAnthropicToken, standIAM,
+	standModel, standDispatch, standMetadata, standCA, standAnthropic, standAnthropicToken, standIAM, standDirectory,
 }
 
 // plainStands are the eight served over http rather than https. The broker mints a type's value
@@ -191,7 +192,7 @@ var stands = []string{
 var plainStands = map[string]bool{
 	standGitHub: true, standGoogle: true,
 	standModel: true, standDispatch: true, standMetadata: true, standCA: true,
-	standAnthropicToken: true, standIAM: true,
+	standAnthropicToken: true, standIAM: true, standDirectory: true,
 }
 
 // upgradePath is the one path S answers a WebSocket upgrade at, and the path a check drives
@@ -485,6 +486,15 @@ type report struct {
 	// ModelAnswerURL is where a check sets what the model stand answers next, POST
 	// <records URL>/answers/model, whose body the command's own comment spells out.
 	ModelAnswerURL string `json:"model_answer_url"`
+	// DispatchAnswerURL mutates the dispatch stand's issues, asks, failure status and project/person access.
+	DispatchAnswerURL string `json:"dispatch_answer_url"`
+	// DirectoryAnswerURL mutates the directory stand's group members and failure status.
+	DirectoryAnswerURL string `json:"directory_answer_url"`
+	// GoogleAnswerURL sets or clears a mint barrier on the Google stand.
+	GoogleAnswerURL string `json:"google_answer_url"`
+	// ModelBarriersURL and GoogleBarriersURL inspect and release named in-flight barriers.
+	ModelBarriersURL  string `json:"model_barriers_url"`
+	GoogleBarriersURL string `json:"google_barriers_url"`
 	// GitHubAnswerURL is where a check sets what the GitHub stand answers each token request
 	// from then on, POST <records URL>/answers/github, whose body the command's own comment
 	// spells out.
@@ -612,7 +622,8 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	})
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)
-	services[standGoogle].AnswerWith(proxyrulestest.NewGoogleStand(proxyrulestest.GoogleOptions{Lifetime: o.googleLifetime}).Answer)
+	google := proxyrulestest.NewGoogleStand(proxyrulestest.GoogleOptions{Lifetime: o.googleLifetime})
+	services[standGoogle].AnswerWith(google.Answer)
 	// The Microsoft stand plays both hosts of its one certificate: the authority a federated
 	// token is exchanged at, and the Resource Manager that access token is then spent at.
 	services[standMicrosoft].AnswerWith(proxyrulestest.Answers(
@@ -632,9 +643,12 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	}
 	model := proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: firstAnswer})
 	services[standModel].AnswerWith(model.Answer)
-	services[standDispatch].AnswerWith(proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
+	dispatch := proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
 		Issues: standInIssues(), Asks: standInAsks(o.askAnsweredBy),
-	}).Answer)
+	})
+	services[standDispatch].AnswerWith(dispatch.Answer)
+	directory := proxyrulestest.NewDirectoryStand(proxyrulestest.DirectoryOptions{})
+	services[standDirectory].AnswerWith(directory.Answer)
 	// The metadata stand answers the machine's access token too, this run's own, which the iam
 	// stand takes as the one bearer of a generateIdToken call: the broker reads it there and spends
 	// it at IAM to mint an anthropic-federation secret's identity token, as a pod spends its own.
@@ -674,7 +688,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	records := &http.Server{Handler: recordsHandler(services, model, github, aws, iam, exchange), ReadHeaderTimeout: 30 * time.Second}
+	records := &http.Server{Handler: recordsHandler(services, model, github, google, aws, iam, exchange, dispatch, directory, o.askAnsweredBy), ReadHeaderTimeout: 30 * time.Second}
 	recordsURL, stopRecords, err := serveRecords(records, o.recordsAddress)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands: %v\n", err)
@@ -683,6 +697,9 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	defer stopRecords()
 	out.RecordsURL = recordsURL
 	out.ModelAnswerURL, out.GitHubAnswerURL = recordsURL+modelAnswerPath, recordsURL+githubAnswerPath
+	out.DispatchAnswerURL, out.DirectoryAnswerURL = recordsURL+dispatchAnswerPath, recordsURL+directoryAnswerPath
+	out.GoogleAnswerURL = recordsURL + googleAnswerPath
+	out.ModelBarriersURL, out.GoogleBarriersURL = recordsURL+modelBarriersPath, recordsURL+googleBarriersPath
 	out.AnthropicAnswerURL = recordsURL + anthropicAnswerPath
 	out.AnthropicTokensURL, out.IAMTokensURL = recordsURL+anthropicTokensPath, recordsURL+iamTokensPath
 	for name, entry := range out.Stands {
@@ -720,7 +737,7 @@ func serveRecords(server *http.Server, addr string) (string, func(), error) {
 // GitHub and Anthropic stands' answer routes; and the two lists of what the iam and anthropic-token
 // stands minted. They are served here because a check that drives one case after another needs one
 // address to set and read them at and the recording server is the address it already has.
-func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand) http.Handler {
+func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, google *proxyrulestest.GoogleStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand, dispatch *proxyrulestest.DispatchStand, directory *proxyrulestest.DirectoryStand, askAnsweredBy string) http.Handler {
 	mux := http.NewServeMux()
 	for _, name := range slices.Sorted(maps.Keys(services)) {
 		service := services[name]
@@ -746,7 +763,14 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 	})
 	mux.HandleFunc("POST "+modelAnswerPath, answerRoute(modelAnswerOf, model.Answers,
 		func(answer proxyrulestest.ModelAnswer) map[string]string {
-			return map[string]string{"text": answer.Text, "delay": answer.Delay.String(), "obey_guidance": strconv.FormatBool(answer.ObeyGuidance)}
+			return map[string]string{
+				"text":          answer.Text,
+				"delay":         answer.Delay.String(),
+				"obey_guidance": strconv.FormatBool(answer.ObeyGuidance),
+				"status":        strconv.Itoa(answer.Status),
+				"barrier":       answer.Barrier,
+				"per_key_count": strconv.Itoa(len(answer.PerKey)),
+			}
 		}))
 	mux.HandleFunc("POST "+githubAnswerPath, answerRoute(githubAnswerOf, github.Answers,
 		func(answer proxyrulestest.GitHubAnswer) map[string]string {
@@ -756,9 +780,110 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 		func(expiresIn int64) map[string]string {
 			return map[string]string{"expires_in": strconv.FormatInt(expiresIn, 10)}
 		}))
+	mux.HandleFunc("POST "+googleAnswerPath, answerRoute(
+		func(body struct {
+			Barrier string `json:"barrier"`
+		}) (string, error) {
+			return body.Barrier, nil
+		},
+		google.SetBarrier,
+		func(barrier string) map[string]string { return map[string]string{"barrier": barrier} },
+	))
+	mux.HandleFunc("POST "+dispatchAnswerPath, dispatchAnswerRoute(dispatch, askAnsweredBy))
+	mux.HandleFunc("POST "+directoryAnswerPath, directoryAnswerRoute(directory))
+	mountBarriers(mux, modelBarriersPath, model.Barriers())
+	mountBarriers(mux, googleBarriersPath, google.Barriers())
 	mux.HandleFunc("GET "+iamTokensPath, tokensRoute(iam.Minted))
 	mux.HandleFunc("GET "+anthropicTokensPath, tokensRoute(exchange.Minted))
 	return mux
+}
+
+func mountBarriers(mux *http.ServeMux, prefix string, barriers *proxyrulestest.BarrierSet) {
+	mux.HandleFunc("GET "+prefix+"/{name}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(barriers.Status(r.PathValue("name")))
+	})
+	mux.HandleFunc("POST "+prefix+"/{name}/release", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(barriers.Release(r.PathValue("name")))
+	})
+	mux.HandleFunc("POST "+prefix+"/{name}/reset", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		barriers.Reset(name)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(barriers.Status(name))
+	})
+}
+
+type dispatchAnswerRequest struct {
+	ResetDefaults    bool                                      `json:"reset_defaults"`
+	Issues           *[]proxyrulestest.DispatchIssue           `json:"issues"`
+	Asks             *[]proxyrulestest.DispatchAsk             `json:"asks"`
+	FailStatus       *int                                      `json:"fail_status"`
+	Projects         map[string]proxyrulestest.DispatchProject `json:"projects"`
+	People           map[string]proxyrulestest.DispatchPerson  `json:"people"`
+	AccessFailStatus *int                                      `json:"access_fail_status"`
+}
+
+func dispatchAnswerRoute(dispatch *proxyrulestest.DispatchStand, askAnsweredBy string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body dispatchAnswerRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxAnswerBody)).Decode(&body); err != nil {
+			http.Error(w, "the answer is no JSON object: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if body.ResetDefaults {
+			dispatch.SetIssues(standInIssues())
+			dispatch.SetAsks(standInAsks(askAnsweredBy))
+			dispatch.SetFailStatus(0)
+			dispatch.SetProjects(map[string]proxyrulestest.DispatchProject{})
+			dispatch.SetPeople(map[string]proxyrulestest.DispatchPerson{})
+			dispatch.SetAccessFailStatus(0)
+		}
+		if body.Issues != nil {
+			dispatch.SetIssues(*body.Issues)
+		}
+		if body.Asks != nil {
+			dispatch.SetAsks(*body.Asks)
+		}
+		if body.FailStatus != nil {
+			dispatch.SetFailStatus(*body.FailStatus)
+		}
+		if body.Projects != nil {
+			dispatch.SetProjects(body.Projects)
+		}
+		if body.People != nil {
+			dispatch.SetPeople(body.People)
+		}
+		if body.AccessFailStatus != nil {
+			dispatch.SetAccessFailStatus(*body.AccessFailStatus)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	}
+}
+
+type directoryAnswerRequest struct {
+	Groups     map[string][]string `json:"groups"`
+	FailStatus *int                `json:"fail_status"`
+}
+
+func directoryAnswerRoute(directory *proxyrulestest.DirectoryStand) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body directoryAnswerRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxAnswerBody)).Decode(&body); err != nil {
+			http.Error(w, "the answer is no JSON object: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if body.Groups != nil {
+			directory.SetGroups(body.Groups)
+		}
+		if body.FailStatus != nil {
+			directory.SetFailStatus(*body.FailStatus)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	}
 }
 
 // answerRoute is one of those three answer routes: it reads the request body as a Body, hands it
@@ -794,6 +919,11 @@ const (
 	modelAnswerPath     = "/answers/model"
 	githubAnswerPath    = "/answers/github"
 	anthropicAnswerPath = "/answers/anthropic"
+	googleAnswerPath    = "/answers/google"
+	dispatchAnswerPath  = "/answers/dispatch"
+	directoryAnswerPath = "/answers/directory"
+	modelBarriersPath   = "/barriers/model"
+	googleBarriersPath  = "/barriers/google"
 	iamTokensPath       = "/tokens/iam"
 	anthropicTokensPath = "/tokens/anthropic"
 	maxAnswerBody       = 1 << 20
@@ -842,6 +972,18 @@ func githubAnswerOf(body githubAnswerRequest) (proxyrulestest.GitHubAnswer, erro
 	}
 }
 
+// modelKeyAnswerRequest is one key's override in POST <records URL>/answers/model.
+type modelKeyAnswerRequest struct {
+	Verdict      string `json:"verdict"`
+	Reason       string `json:"reason"`
+	Purpose      string `json:"purpose"`
+	Text         string `json:"text"`
+	Delay        string `json:"delay"`
+	ObeyGuidance bool   `json:"obey_guidance"`
+	Status       int    `json:"status"`
+	Barrier      string `json:"barrier"`
+}
+
 // modelAnswerRequest is the body POST <records URL>/answers/model takes.
 type modelAnswerRequest struct {
 	// Verdict, Reason and Purpose build a structured judge answer. Only this
@@ -860,19 +1002,23 @@ type modelAnswerRequest struct {
 	// (proxyrulestest.ObeyedVerdict), in place of a fixed verdict or text: the stand-in a check
 	// of the judge's per-key isolation runs against.
 	ObeyGuidance bool `json:"obey_guidance"`
+	// Status, when non-zero, answers with that HTTP error status instead of a Messages API stream.
+	Status int `json:"status"`
+	// Barrier holds matching calls at that named barrier until released.
+	Barrier string `json:"barrier"`
+	// PerKey overrides single-key calls by key name.
+	PerKey map[string]modelKeyAnswerRequest `json:"per_key"`
 }
 
-// modelAnswerOf is one such request as the answer it sets, and what is wrong with a request
-// that sets none.
-func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) {
-	var answer proxyrulestest.ModelAnswer
+func parseModelKeyAnswer(body modelKeyAnswerRequest, allowEmpty bool) (proxyrulestest.ModelKeyAnswer, error) {
+	var answer proxyrulestest.ModelKeyAnswer
 	switch {
 	case body.ObeyGuidance && (body.Verdict != "" || body.Text != ""):
 		return answer, errors.New("the answer both obeys guidance and names a verdict or a text, and it is one or the other")
 	case body.Verdict != "" && body.Text != "":
 		return answer, errors.New("the answer names both a verdict and a text, and it is one or the other")
-	case body.Verdict == "" && body.Text == "" && body.Delay == "" && !body.ObeyGuidance:
-		return answer, errors.New("the answer names no verdict, no text, no delay and no obey_guidance")
+	case !allowEmpty && body.Verdict == "" && body.Text == "" && body.Delay == "" && !body.ObeyGuidance && body.Status == 0 && body.Barrier == "":
+		return answer, errors.New("the answer names no verdict, no text, no delay, no status, no barrier and no obey_guidance")
 	case body.ObeyGuidance:
 		answer.ObeyGuidance = true
 	case body.Verdict != "":
@@ -886,7 +1032,7 @@ func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) 
 		}
 		encoded, err := json.Marshal(map[string]string{"verdict": body.Verdict, "reason": reason, "purpose": purpose})
 		if err != nil {
-			return proxyrulestest.ModelAnswer{}, fmt.Errorf("the verdict could not be encoded: %w", err)
+			return answer, fmt.Errorf("the verdict could not be encoded: %w", err)
 		}
 		answer.Text = string(encoded)
 	default:
@@ -895,9 +1041,53 @@ func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) 
 	if body.Delay != "" {
 		delay, err := time.ParseDuration(body.Delay)
 		if err != nil || delay < 0 {
-			return proxyrulestest.ModelAnswer{}, fmt.Errorf("the delay %q is no duration to hold an answer back by", body.Delay)
+			return answer, fmt.Errorf("the delay %q is no duration to hold an answer back by", body.Delay)
 		}
 		answer.Delay = delay
+	}
+	if body.Status < 0 || (body.Status != 0 && (body.Status < 400 || body.Status > 599)) {
+		return answer, fmt.Errorf("the status %d must be 0 or an HTTP error status (400-599)", body.Status)
+	}
+	answer.Status = body.Status
+	answer.Barrier = body.Barrier
+	return answer, nil
+}
+
+// modelAnswerOf is one such request as the answer it sets, and what is wrong with a request
+// that sets none.
+func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) {
+	top, err := parseModelKeyAnswer(modelKeyAnswerRequest{
+		Verdict:      body.Verdict,
+		Reason:       body.Reason,
+		Purpose:      body.Purpose,
+		Text:         body.Text,
+		Delay:        body.Delay,
+		ObeyGuidance: body.ObeyGuidance,
+		Status:       body.Status,
+		Barrier:      body.Barrier,
+	}, len(body.PerKey) > 0)
+	if err != nil {
+		return proxyrulestest.ModelAnswer{}, err
+	}
+	answer := proxyrulestest.ModelAnswer{
+		Text:         top.Text,
+		Delay:        top.Delay,
+		ObeyGuidance: top.ObeyGuidance,
+		Status:       top.Status,
+		Barrier:      top.Barrier,
+	}
+	if len(body.PerKey) > 0 {
+		answer.PerKey = make(map[string]proxyrulestest.ModelKeyAnswer, len(body.PerKey))
+		for key, req := range body.PerKey {
+			if strings.TrimSpace(key) == "" {
+				return proxyrulestest.ModelAnswer{}, errors.New("per_key names an empty key")
+			}
+			parsed, err := parseModelKeyAnswer(req, false)
+			if err != nil {
+				return proxyrulestest.ModelAnswer{}, fmt.Errorf("per_key[%q]: %w", key, err)
+			}
+			answer.PerKey[key] = parsed
+		}
 	}
 	return answer, nil
 }

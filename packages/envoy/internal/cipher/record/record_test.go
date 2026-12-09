@@ -954,9 +954,9 @@ func TestMayJudgeAdmitsBoundedJudgeKeys(t *testing.T) {
 			want: `past the 300`,
 		},
 		{
-			name: "a judge key beside a key carrying no judge tag",
+			name: "a judge key beside a non-judge key",
 			body: body(new(300)), obj: object([]AuthorizationDetail{secret("DEEL_API_KEY"), secret("OTHER_KEY")}, reason), judgeSeconds: judged,
-			want: `"OTHER_KEY" carries no judge tag`,
+			want: "OTHER_KEY",
 		},
 		{
 			name: "a machine login, not an agent secret",
@@ -975,9 +975,9 @@ func TestMayJudgeAdmitsBoundedJudgeKeys(t *testing.T) {
 			want: "past the 900",
 		},
 		{
-			name: "a secret carrying no judge tag",
+			name: "a non-judge secret",
 			body: body(new(300)), obj: object([]AuthorizationDetail{secret("OTHER_KEY")}, reason), judgeSeconds: judged,
-			want: `"OTHER_KEY" carries no judge tag`,
+			want: "OTHER_KEY",
 		},
 		{
 			name: "no bound to ask at all",
@@ -1072,12 +1072,12 @@ func TestChainVerifierAdmitsAJudgesApprovalOnlyInsideTheRulesBound(t *testing.T)
 			body: stored(one, issue, 300), event: byJudge, judgeSeconds: judged,
 		},
 		{
-			name: "the judge, on a secret beside one carrying no judge tag",
+			name: "the judge, on a secret beside a non-judge key",
 			body: stored(two, issue, 300), event: byJudge, judgeSeconds: judged,
-			want: `"SLACK_MCP_XOXP_TOKEN" carries no judge tag`,
+			want: "SLACK_MCP_XOXP_TOKEN",
 		},
 		{
-			name: "the judge, past the key's judge tag",
+			name: "the judge, past the key's effective judge cap",
 			body: stored(one, issue, 901), event: byJudge, judgeSeconds: judged,
 			want: "past the 900",
 		},
@@ -1094,7 +1094,7 @@ func TestChainVerifierAdmitsAJudgesApprovalOnlyInsideTheRulesBound(t *testing.T)
 			name: "the judge, on a row that also names the approver as its login",
 			body: stored(two, issue, 300), judgeSeconds: judged,
 			event: TerminalEvent{Event: "approved", Login: "sjawhar", Actor: JudgeActor(judgeModel)},
-			want:  `"SLACK_MCP_XOXP_TOKEN" carries no judge tag`,
+			want:  "SLACK_MCP_XOXP_TOKEN",
 		},
 		{
 			name: "the record's own approver",

@@ -295,6 +295,13 @@ type Config struct {
 	// start refuses the start. For the broker's local stack alone: refused with
 	// KUBERNETES_SERVICE_HOST set, and on a production start.
 	ProxyTestClockOffsetFile string
+	// BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE: a file holding a Go duration ("0s", "3h") the
+	// Directory group reader adds to the system's clock (groups.Reader.Now), read again at every
+	// reading of that clock, so a local check ages group membership freshness without moving grant
+	// or hold clocks. A file that cannot be read or holds no duration at start refuses the start.
+	// For the broker's local stack alone: refused with KUBERNETES_SERVICE_HOST set, and on a
+	// production start.
+	DirectoryTestClockOffsetFile string
 	// BROKER_PROXY_TEST_RENEWAL_MARGIN: how long before its intermediate's end a broker asks
 	// for the next one, a Go duration of 0 or more, in place of 2 days; check k27's negative
 	// control sets 0, where the pod asks only once its intermediate has ended. Needs
@@ -1791,6 +1798,7 @@ func loadProxyChain(cfg *Config, margin string) error {
 	}{
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile},
+		{"BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE", cfg.DirectoryTestClockOffsetFile},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", margin},
 	} {
 		if setting.value != "" && cfg.kubernetesServiceHost != "" {
@@ -2404,45 +2412,46 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg := Config{
-		PolicyConfiguration:       inputs,
-		Secrets:                   policyInputs.Secrets,
-		ServicesByAccount:         policyInputs.ServicesByAccount,
-		ServiceLogins:             policyInputs.ServiceLogins,
-		ServiceEnrollers:          policyInputs.ServiceEnrollers,
-		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
-		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
-		DatabaseURL:               getenv("BROKER_DATABASE_URL"),
-		PublicURL:                 getenv("BROKER_PUBLIC_URL"),
-		MachineLoginURL:           strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
-		DispatchSignIn:            dispatchSignIn,
-		EdgeListenAddr:            strings.TrimSpace(getenv("BROKER_EDGE_LISTEN_ADDR")),
-		EdgeURL:                   strings.TrimSpace(getenv("BROKER_EDGE_URL")),
-		EdgeMachineLoginURL:       strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
-		ProfilesFile:              getenv("BROKER_PROFILES_FILE"),
-		AirlockListenAddr:         orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
-		AirlockProxyURL:           strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
-		AirlockCACertFile:         strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
-		AirlockCAKeyFile:          strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
-		ProxyCAPool:               strings.TrimSpace(getenv("BROKER_PROXY_CA_POOL")),
-		ProxyReleaseRootsFile:     strings.TrimSpace(getenv("BROKER_PROXY_RELEASE_ROOTS_FILE")),
-		ProxyTestCAURL:            strings.TrimSpace(getenv("BROKER_PROXY_TEST_CA_URL")),
-		ProxyTestClockOffsetFile:  strings.TrimSpace(getenv("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE")),
-		AirlockTestGitHubAPIBase:  strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
-		AirlockTestGoogleTokenURL: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
-		AirlockTestUpstreamCAFile: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
-		JudgeModelURL:             strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_URL")),
-		JudgeModel:                strings.TrimSpace(getenv("BROKER_JUDGE_MODEL")),
-		JudgeModelProtocol:        orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
-		JudgeModelAudience:        strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
-		JudgeModelAccount:         strings.TrimSpace(getenv(judgeModelAccountSetting)),
-		JudgeDispatchURL:          strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_URL")),
-		JudgeDispatchTokenFile:    strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_TOKEN_FILE")),
-		ProjectAccessURL:          policyInputs.ProjectAccessURL,
-		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
-		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
-		AzureLoginSecret:          getenv("BROKER_AZURE_LOGIN_SECRET"),
-		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
-		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
+		PolicyConfiguration:          inputs,
+		Secrets:                      policyInputs.Secrets,
+		ServicesByAccount:            policyInputs.ServicesByAccount,
+		ServiceLogins:                policyInputs.ServiceLogins,
+		ServiceEnrollers:             policyInputs.ServiceEnrollers,
+		ListenAddr:                   orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
+		MetricsListenAddr:            orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
+		DatabaseURL:                  getenv("BROKER_DATABASE_URL"),
+		PublicURL:                    getenv("BROKER_PUBLIC_URL"),
+		MachineLoginURL:              strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
+		DispatchSignIn:               dispatchSignIn,
+		EdgeListenAddr:               strings.TrimSpace(getenv("BROKER_EDGE_LISTEN_ADDR")),
+		EdgeURL:                      strings.TrimSpace(getenv("BROKER_EDGE_URL")),
+		EdgeMachineLoginURL:          strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
+		ProfilesFile:                 getenv("BROKER_PROFILES_FILE"),
+		AirlockListenAddr:            orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
+		AirlockProxyURL:              strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
+		AirlockCACertFile:            strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
+		AirlockCAKeyFile:             strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
+		ProxyCAPool:                  strings.TrimSpace(getenv("BROKER_PROXY_CA_POOL")),
+		ProxyReleaseRootsFile:        strings.TrimSpace(getenv("BROKER_PROXY_RELEASE_ROOTS_FILE")),
+		ProxyTestCAURL:               strings.TrimSpace(getenv("BROKER_PROXY_TEST_CA_URL")),
+		ProxyTestClockOffsetFile:     strings.TrimSpace(getenv("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE")),
+		DirectoryTestClockOffsetFile: strings.TrimSpace(getenv("BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE")),
+		AirlockTestGitHubAPIBase:     strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
+		AirlockTestGoogleTokenURL:    strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
+		AirlockTestUpstreamCAFile:    strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
+		JudgeModelURL:                strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_URL")),
+		JudgeModel:                   strings.TrimSpace(getenv("BROKER_JUDGE_MODEL")),
+		JudgeModelProtocol:           orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
+		JudgeModelAudience:           strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
+		JudgeModelAccount:            strings.TrimSpace(getenv(judgeModelAccountSetting)),
+		JudgeDispatchURL:             strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_URL")),
+		JudgeDispatchTokenFile:       strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_TOKEN_FILE")),
+		ProjectAccessURL:             policyInputs.ProjectAccessURL,
+		ProjectAccessTokenFile:       strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
+		AzureTokenFile:               orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
+		AzureLoginSecret:             getenv("BROKER_AZURE_LOGIN_SECRET"),
+		EnvoyURL:                     getenv("BROKER_ENVOY_URL"),
+		TrustedProxyHeader:           getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
 	// The local stack's test-only settings, the airlock's and the judge's: each is read
 	// whatever the rules file says, since the two minter bases are read with no airlock at all.

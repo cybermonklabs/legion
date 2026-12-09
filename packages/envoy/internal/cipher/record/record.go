@@ -918,18 +918,18 @@ func MayDecide(kind, approver, service, login string, groups Groups) bool {
 }
 
 // ErrNotJudgeable is wrapped around every reason the model judge may not decide a record: the
-// request names other than agent secrets, a key the judge decided carries no judge tag or one
-// that gives the judge less than the record asks for, or the record names no lifetime. A caller
+// request names other than agent secrets, a key the judge decided is not judge tier or has an
+// effective cap below what the record asks for, or the record names no lifetime. A caller
 // that only asks "is this the judge's to decide" collapses them with errors.Is(err,
 // ErrNotJudgeable); one that must say why keeps the wrapped reason.
 var ErrNotJudgeable = errors.New("not a request the model judge may decide")
 
 // JudgeTagRefusal is MayJudge's refusal of a record because a key the judge decided is one its
-// judge tag does not admit now: the key carries no judge tag (Tagged false), or the tag gives the
-// judge fewer seconds (Bound) than the record's lifetime (Lifetime). It wraps ErrNotJudgeable. A
+// effective judge tier and max-grant do not admit now: the key is not judge tier (Tagged false),
+// or its cap gives the judge fewer seconds (Bound) than the record's lifetime (Lifetime). It wraps ErrNotJudgeable. A
 // release that meets it on a grant the judge made ends that grant for good (requests'
-// endJudgedGrant), as a lowered max-grant does: putting the tag back must not revive a grant the
-// tag stopped admitting.
+// endJudgedGrant), as a lowered max-grant does: restoring the tier or cap must not revive a grant
+// the policy stopped admitting.
 type JudgeTagRefusal struct {
 	Name     string
 	Tagged   bool
@@ -939,18 +939,18 @@ type JudgeTagRefusal struct {
 
 func (e JudgeTagRefusal) Error() string {
 	if !e.Tagged {
-		return fmt.Sprintf("%s: %q carries no judge tag, so the judge decides nothing of it", ErrNotJudgeable, e.Name)
+		return fmt.Sprintf("%s: %q is not judge tier, so the judge decides nothing of it", ErrNotJudgeable, e.Name)
 	}
-	return fmt.Sprintf("%s: the record asks for %d seconds of %q, past the %d its judge tag lets the judge decide", ErrNotJudgeable, e.Lifetime, e.Name, e.Bound)
+	return fmt.Sprintf("%s: the record asks for %d seconds of %q, past the %d its judge max-grant lets the judge decide", ErrNotJudgeable, e.Lifetime, e.Name, e.Bound)
 }
 
 func (e JudgeTagRefusal) Unwrap() error { return ErrNotJudgeable }
 
 // JudgeAllowsLifetime reports whether a signed lifetime in seconds is within the seconds a key's
-// judge tag gives the judge, which policy.Set.JudgeSeconds answers as bound. It is the one
+// effective judge cap gives the judge, which policy.Set.JudgeSeconds answers as bound. It is the one
 // comparison three callers make — the judge's own check before the model
 // (judge.lifetimeAllowed), MayJudge below, which holds a judged approval at decision time and
-// again on every release, and requests.judgeStillDecides, which re-reads the tag for a grant
+// again on every release, and requests.judgeStillDecides, which re-reads the tier and cap for a grant
 // already made — and it is written once here, so a judge that approves and a state machine
 // that then refuses cannot drift apart. Each caller keeps its own refusal wording, which is
 // what a person reads; only the comparison is shared.
@@ -964,9 +964,9 @@ func JudgeAllowsLifetime(bound uint32, lifetimeSeconds int) bool {
 }
 
 // MayJudge reports whether the model judge may grant this record at all: the bound the keys'
-// judge tags put on what a judge decides, read here so one rule answers for every caller. The
-// record names agent secrets alone; every key the judge decided carries a judge tag; and the
-// lifetime is within every one of those tags' seconds. The error names the first that does not
+// effective judge tier and max-grant put on what a judge decides, read here so one rule answers for every caller. The
+// record names agent secrets alone; every key the judge decided is judge tier; and the
+// lifetime is within every one of those effective caps' seconds. The error names the first that does not
 // hold. What the reason says is the judge's to read against each key's guidance, and no
 // condition of this.
 //

@@ -150,9 +150,13 @@ if ! command -v go >/dev/null 2>&1; then
 	echo "airlock-mutants: go is not on PATH" >&2
 	exit 2
 fi
-if ! command -v patch >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then
-	echo "airlock-mutants: neither patch nor git is on PATH, so no mutant can be applied" >&2
-	exit 2
+if ! command -v patch >/dev/null 2>&1; then
+	echo "UNKNOWN: GNU patch is not on PATH, so no mutant patch can be held to patch --fuzz=0" >&2
+	exit 3
+fi
+if ! command -v git >/dev/null 2>&1; then
+	echo "UNKNOWN: git is not on PATH, so no mutant patch can be held to git apply --check" >&2
+	exit 3
 fi
 
 # testwait gives up 30s before the test binary's deadline. A shorter deadline would make
@@ -172,16 +176,16 @@ if [[ $run_seconds -le 30 || $run_seconds -gt 9223372036 ]]; then
 fi
 KILL_TIMEOUT="$((run_seconds + 60))s"
 
-# apply_patch applies one mutant inside the copy, never in the repository. GNU patch is the
-# tool the patches are written for; git apply reads the same unified diff, and is what this
-# script uses where patch is not installed.
+# apply_patch holds one mutant to both applicability checks inside the copy, never in the
+# repository, before applying it with GNU patch at --fuzz=0. Each tool alone passes a patch the
+# other refuses: GNU patch accepts a context-free hunk by line number even at --fuzz=0, while
+# default fuzz drops context lines git apply holds. Requiring both tools and both checks keeps
+# stale context from applying silently.
 apply_patch() {
 	local copy="$1" patch_file="$2" log="$3"
-	if command -v patch >/dev/null 2>&1; then
-		patch -p1 -s --batch --forward -d "$copy" -i "$patch_file" >"$log" 2>&1
-	else
-		(cd "$copy" && git apply -p1 "$patch_file") >"$log" 2>&1
-	fi
+	patch --dry-run --fuzz=0 -p1 -s --batch --forward -d "$copy" -i "$patch_file" >"$log" 2>&1 || return 1
+	git -C "$copy" apply --check -p1 "$patch_file" >>"$log" 2>&1 || return 1
+	patch -p1 -s --batch --forward --fuzz=0 -d "$copy" -i "$patch_file" >"$log" 2>&1
 }
 
 # mutant_file is the patch a mutant's name names: a proxy-*, policy-* or requests-* mutant's under

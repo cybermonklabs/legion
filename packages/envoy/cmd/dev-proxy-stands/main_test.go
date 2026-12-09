@@ -430,3 +430,87 @@ func TestTheAWSStandsRefusalsAreReadBack(t *testing.T) {
 		t.Fatalf("after a call to another stand the AWS refusals are %q; want the one refusal still", after)
 	}
 }
+
+func TestTheProofStandsBarriersAndMutableRoutes(t *testing.T) {
+	t.Parallel()
+	out := startStands(t, "--dir", t.TempDir())
+	if out.DispatchAnswerURL == "" || out.DirectoryAnswerURL == "" || out.ModelBarriersURL == "" || out.GoogleBarriersURL == "" {
+		t.Fatalf("report missing proof stand URLs: %+v", out)
+	}
+
+	// Per-key model failure and barrier.
+	cfg := `{"verdict":"grant","purpose":"ordinary","per_key":{"K_ERR":{"status":503},"K_WAIT":{"verdict":"deny","purpose":"ordinary","barrier":"k2-gate"}}}`
+	if status, body := setTheAnswer(t, out.ModelAnswerURL, cfg); status != http.StatusOK {
+		t.Fatalf("POST model answer = %d %s", status, body)
+	}
+	callModelKey := func(key string) (int, string) {
+		userJSON, _ := json.Marshal(map[string]any{"keys": []map[string]string{{"name": key, "guidance": "g"}}, "reason": "r"})
+		body, _ := json.Marshal(map[string]any{"model": "m", "max_tokens": 1024, "stream": true,
+			"messages": []map[string]any{{"role": "user", "content": string(userJSON)}}})
+		return askStand(t, http.MethodPost, out.Stands[standModel].URL+"/v1/messages",
+			map[string]string{"Content-Type": "application/json"}, string(body))
+	}
+	if status, _ := callModelKey("K_ERR"); status != http.StatusServiceUnavailable {
+		t.Fatalf("K_ERR = %d; want 503", status)
+	}
+	type res struct {
+		status int
+		body   string
+	}
+	done := make(chan res, 1)
+	go func() {
+		s, b := callModelKey("K_WAIT")
+		done <- res{s, b}
+	}()
+	testwait.Until(t, "k2-gate waiting", func() (struct{}, bool) {
+		var st proxyrulestest.BarrierStatus
+		getJSON(t, out.ModelBarriersURL+"/k2-gate", &st)
+		return struct{}{}, st.Waiting == 1
+	})
+	if status, body := askStand(t, http.MethodPost, out.ModelBarriersURL+"/k2-gate/release", nil, ""); status != http.StatusOK {
+		t.Fatalf("release barrier = %d %s", status, body)
+	}
+	got := testwait.Receive(t, "K_WAIT reply", done)
+	if got.status != http.StatusOK || !strings.Contains(got.body, "deny") {
+		t.Fatalf("K_WAIT = %d %q; want 200 deny", got.status, got.body)
+	}
+
+	// Mutable Dispatch project-access and Directory + IAM generateAccessToken.
+	if status, body := setTheAnswer(t, out.DispatchAnswerURL, `{"projects":{"ACME":{"visibility":"private","owner":"approver@example.test","visible_by":{"approver@example.test":true}}}}`); status != http.StatusOK {
+		t.Fatalf("POST dispatch answer = %d %s", status, body)
+	}
+	if status, body := askStand(t, http.MethodGet, out.Stands[standDispatch].URL+"/api/v1/access/projects/ACME?person=approver@example.test",
+		map[string]string{"Authorization": "Bearer tok"}, ""); status != http.StatusOK || !strings.Contains(body, `"visible":true`) {
+		t.Fatalf("dispatch project access = %d %s", status, body)
+	}
+	if status, body := setTheAnswer(t, out.DirectoryAnswerURL, `{"groups":{"team@example.test":["approver@example.test"]}}`); status != http.StatusOK {
+		t.Fatalf("POST directory answer = %d %s", status, body)
+	}
+	// Mint a directory access token through metadata -> IAM :generateAccessToken -> Directory.
+	metaStatus, metaBody := askStand(t, http.MethodGet, out.Stands[standMetadata].URL+metadataTokenPath,
+		map[string]string{"Metadata-Flavor": "Google"}, "")
+	if metaStatus != http.StatusOK {
+		t.Fatalf("metadata token = %d %s", metaStatus, metaBody)
+	}
+	var meta struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal([]byte(metaBody), &meta); err != nil || meta.AccessToken == "" {
+		t.Fatalf("metadata body = %s (%v)", metaBody, err)
+	}
+	iamStatus, iamBody := askStand(t, http.MethodPost,
+		out.Stands[standIAM].URL+"/v1/projects/-/serviceAccounts/reader@proj.iam.gserviceaccount.com:generateAccessToken",
+		map[string]string{"Authorization": "Bearer " + meta.AccessToken, "Content-Type": "application/json"},
+		`{"scope":["https://www.googleapis.com/auth/admin.directory.group.member.readonly"],"lifetime":"3600s"}`)
+	if iamStatus != http.StatusOK || !strings.Contains(iamBody, `"accessToken"`) {
+		t.Fatalf("IAM generateAccessToken = %d %s", iamStatus, iamBody)
+	}
+	var minted struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.Unmarshal([]byte(iamBody), &minted)
+	if status, body := askStand(t, http.MethodGet, out.Stands[standDirectory].URL+"/admin/directory/v1/groups/team@example.test/members",
+		map[string]string{"Authorization": "Bearer " + minted.AccessToken}, ""); status != http.StatusOK || !strings.Contains(body, "approver@example.test") {
+		t.Fatalf("directory members = %d %s", status, body)
+	}
+}

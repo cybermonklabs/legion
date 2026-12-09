@@ -246,7 +246,7 @@ type grantRelease struct {
 // the chain's verdict, the restricted member's end and every policy re-check under set, the one
 // set the release captured, with every grant end committed under that fence. A process behind the
 // committed head so decides nothing and ends nothing under its old set, and the chain's verdict
-// is the captured set's: the chain reads set's judge tags (verifyChain), the set unservedJudgeKey
+// is the captured set's: the chain reads set's effective judge tier and cap (verifyChain), the set unservedJudgeKey
 // reads too, so a value refusal that publishes a set of the same revision between the capture and
 // the chain check pauses a judged grant rather than ending it.
 func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Set, read releaseReads, grantID, owner, at string) (grantRelease, error) {
@@ -425,19 +425,19 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 // ApplyDecision, which also answers ErrGrantChainInvalid, is a decision and no release, and does
 // not come through here.
 //
-// A chain that fails because a key the judge decided is one its judge tag no longer admits
-// (record.JudgeTagRefusal: the tag taken off, or lowered below the grant's lifetime) also ends the
+// A chain that fails because a key the judge decided is one its effective judge tier and cap no longer admit
+// (record.JudgeTagRefusal: judge tier removed, or effective max-grant lowered below the grant's lifetime) also ends the
 // grant for good, in tx (endJudgedGrant), after its head compare: the release, and every release
-// after it, is refused, and putting the tag back does not revive it, as a lowered max-grant does
-// not. The caller still answers the chain's refusal, which names the judge tag. A process behind
-// the head never reaches here, so it ends no grant on a judge tag the committed head no longer
+// after it, is refused, and restoring the tier or cap does not revive it, as a lowered max-grant does
+// not. The caller still answers the chain's refusal, which names the tier/cap refusal. A process behind
+// the head never reaches here, so it ends no grant on a tier or cap the committed head no longer
 // holds.
 //
 // A key set does not serve at all gives the judge no seconds of it either, and the chain refuses
-// it the same way; but that is no judge tag taken away. A secret deleted before a restore, a tag
-// the load refuses or a value it cannot read pauses a person's grant (noLongerServed), so it
+// it the same way; but that is no tier or cap taken away. A secret deleted before a restore, metadata
+// the load refuses, or a value it cannot read pauses a person's grant (noLongerServed), so it
 // pauses a judged one too: such a refusal answers noLongerServed, writes no broken-chain line and
-// ends nothing, and the grant releases again once the key is served with a tag that admits it
+// ends nothing, and the grant releases again once the key is served with a tier and cap that admit it
 // (unservedJudgeKey).
 func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Set, grantID, enrollmentID, at string, granted []requestedSecret, chain chainRead) error {
 	chainErr := chain.err
@@ -462,8 +462,8 @@ func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Se
 	return chainErr
 }
 
-// unservedJudgeKey answers the key a chain refusal names, and true, when chainErr is a judge-tag
-// refusal (record.JudgeTagRefusal) of a key set does not serve: the chain read no judge tag
+// unservedJudgeKey answers the key a chain refusal names, and true, when chainErr is a judge tier/cap
+// refusal (record.JudgeTagRefusal) of a key set does not serve: the chain read no judge cap
 // because there is no served secret to read one from. Any other refusal answers false.
 func unservedJudgeKey(set *policy.Set, chainErr error) (string, bool) {
 	var refusal record.JudgeTagRefusal
@@ -475,7 +475,7 @@ func unservedJudgeKey(set *policy.Set, chainErr error) (string, bool) {
 }
 
 // endJudgedGrant ends grantID for good in tx (endGrant) when chainErr, the chain's refusal of it,
-// is a key's judge tag refusing the judge's approval (record.JudgeTagRefusal), recording the
+// is a key's effective judge tier or cap refusing the judge's approval (record.JudgeTagRefusal), recording the
 // refusal's own words as the reason, and answers nil once it is ended or when chainErr is no such
 // refusal. It answers an error only when the end itself fails (a database error), which the
 // release returns in place of the chain's refusal.
@@ -484,7 +484,7 @@ func (m *Machine) endJudgedGrant(ctx context.Context, tx *fencedTx, grantID stri
 	if !errors.As(chainErr, &refusal) {
 		return nil
 	}
-	reason := fmt.Errorf("%w: %s's judge tag no longer admits this grant the model judge made: %s", ErrGrantNotLive, refusal.Name, refusal.Error())
+	reason := fmt.Errorf("%w: %s's effective judge tier and cap no longer admit this grant the model judge made: %s", ErrGrantNotLive, refusal.Name, refusal.Error())
 	if err := m.endGrant(ctx, tx, grantID, reason); !errors.Is(err, ErrGrantNotLive) {
 		return err
 	}
@@ -1188,8 +1188,8 @@ func neededADecision(requested []requestedSecret) func(string) bool {
 // so, and the grant is not ended (policy.ReasonRequesterGroupUnread): the list may still name the
 // person, and a fresh read says so.
 // A grant the model judge decided — record.JudgeLogin reads a judge actor off its decidedBy — is
-// held to the name's judge tag instead of to that login, and to the admin tag over both: the
-// secret must not be an administrator's now, and its judge tag must still give the name a judge of
+// held to the name's effective judge tier and cap instead of to that login, and to the admin tag over both: the
+// secret must not be an administrator's now, and its effective judge tier and cap must still give the name a judge bound of
 // at least the seconds the grant was given (judgeStillDecides, which set and lifetime carry here).
 // No judge login goes through record.MayDecide, which refuses every one of them.
 func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, frozenDecision, decidedBy string, lifetime *int, requester policy.Requester) error {
@@ -1244,18 +1244,18 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 
 // judgeStillDecides is stillAllowed's arm for a grant the model judge decided: the secret must
 // not be one a person approves every release of under the live policy (an administrator's, or an
-// Anthropic federation secret: policy.Secret.PersonApprovesEveryRelease), and its judge tag must
+// Anthropic federation secret: policy.Secret.PersonApprovesEveryRelease), and its effective judge tier and cap must
 // still give name a judge of at least lifetime, the seconds the grant was given. The judge's
-// authority is that tag and not a person's, so this arm reads the tag where the person's arm
+// authority is that effective tier and cap and not a person's, so this arm reads them where the person's arm
 // reads a login: a secret handed to another person ends a grant that person must approve and did
-// not, and leaves a judged one alone, no person's approval being what it rested on, while a judge
-// tag taken off the secret, or lowered below what this grant holds, refuses it. A release meets
+// not, and leaves a judged one alone, no person's approval being what it rested on, while judge
+// tier removed from the secret, or a cap lowered below what this grant holds, refuses it. A release meets
 // that refusal first in the chain check, which ends the grant for good there (record.MayJudge,
 // endJudgedGrant); this arm holds a caller that re-checks a grant without the chain to the same
 // rule. The effective tier and max-grant are in the policy version, so the release reaches
 // this arm whenever either moves.
 //
-// The admin tag is read first, because it outranks whatever the judge tag says: the admin tag's
+// The admin tag is read first, because it outranks whatever the judge tier and cap say: the admin tag's
 // promise is that a person approves every release of the credential (policy.TagAdmin), and a
 // release is exactly what this is deciding, so an owner who tags a secret an administrator's
 // after the judge decided it stops the releases a model approved rather than only the next
@@ -1838,12 +1838,12 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names, n.scopes from grants g
 // fenced transaction (beginFenced) reads the head for share and
 // compares it with set before anything else, and holds that lock through the lookup, the
 // candidates' rows, the chain's verdict on each (chainVerdict) and every re-check, so every grant
-// end, a judge tag's included, commits under it, and a reuse answers only under the committed
+// end, a judge tier/cap end included, commits under it, and a reuse answers only under the committed
 // head. A grant the lookup finds there that the chain check did not read, one made in between, is
 // passed over, and the ask is answered as if it were not there. A reuse writes no request, record
 // or decision, and leaves the grant's request with the revision it was decided under. A head
 // that moved ahead of set answers errPolicyBehind, or policy.ErrPolicyStale, with nothing
-// committed (Create's fenced). The chain check reads set's judge tags (verifyChain), so the head
+// committed (Create's fenced). The chain check reads set's effective judge tier and cap (verifyChain), so the head
 // compare that finds the head equal to set holds the chain to the committed head too, and the
 // chain's verdict reads the set the chain read.
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {

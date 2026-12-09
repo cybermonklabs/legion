@@ -9,8 +9,11 @@
 package proxyrulestest
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,6 +39,124 @@ type ModelAnswer struct {
 	// guidance in its prompt would (ObeyedVerdict), read off the call's user message: the
 	// stand-in a check of the judge's per-key isolation runs against.
 	ObeyGuidance bool
+	// Status, when non-zero, answers the HTTP call with that status code instead of a Messages
+	// API event stream, for simulating a model failure or unavailable model.
+	Status int
+	// Barrier, when non-empty, holds each matching call at that named barrier until released or
+	// until the request's context ends.
+	Barrier string
+	// PerKey overrides the reply for single-key model calls naming that key. A combined call
+	// naming more than one key uses the top-level answer fields.
+	PerKey map[string]ModelKeyAnswer
+}
+
+// ModelKeyAnswer is one key's override in ModelAnswer.PerKey.
+type ModelKeyAnswer struct {
+	Text         string
+	Delay        time.Duration
+	ObeyGuidance bool
+	Status       int
+	Barrier      string
+}
+
+// BarrierStatus is the observable state of one named barrier.
+type BarrierStatus struct {
+	Waiting  int  `json:"waiting"`
+	Arrivals int  `json:"arrivals"`
+	Released bool `json:"released"`
+}
+
+type barrierState struct {
+	ch       chan struct{}
+	waiting  int
+	arrivals int
+	released bool
+}
+
+// BarrierSet coordinates named in-flight HTTP call barriers across test stands.
+type BarrierSet struct {
+	mu       sync.Mutex
+	barriers map[string]*barrierState
+}
+
+func NewBarrierSet() *BarrierSet {
+	return &BarrierSet{barriers: map[string]*barrierState{}}
+}
+
+func (b *BarrierSet) getLocked(name string) *barrierState {
+	if b.barriers == nil {
+		b.barriers = map[string]*barrierState{}
+	}
+	st, ok := b.barriers[name]
+	if !ok {
+		st = &barrierState{ch: make(chan struct{})}
+		b.barriers[name] = st
+	}
+	return st
+}
+
+// Reset prepares name as an unreleased gate, releasing any earlier waiters on that name first
+// so no stale request can leak across cases.
+func (b *BarrierSet) Reset(name string) {
+	if name == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if old, ok := b.barriers[name]; ok && !old.released {
+		old.released = true
+		close(old.ch)
+	}
+	b.barriers[name] = &barrierState{ch: make(chan struct{})}
+}
+
+// Release unblocks every current and future waiter on name until the next Reset.
+func (b *BarrierSet) Release(name string) BarrierStatus {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := b.getLocked(name)
+	if !st.released {
+		st.released = true
+		close(st.ch)
+	}
+	return BarrierStatus{Waiting: st.waiting, Arrivals: st.arrivals, Released: st.released}
+}
+
+// Status returns the current counts and release state of name.
+func (b *BarrierSet) Status(name string) BarrierStatus {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st, ok := b.barriers[name]
+	if !ok {
+		return BarrierStatus{}
+	}
+	return BarrierStatus{Waiting: st.waiting, Arrivals: st.arrivals, Released: st.released}
+}
+
+// Wait blocks until name is released or ctx ends.
+func (b *BarrierSet) Wait(ctx context.Context, name string) bool {
+	b.mu.Lock()
+	st := b.getLocked(name)
+	st.arrivals++
+	if st.released {
+		b.mu.Unlock()
+		return true
+	}
+	st.waiting++
+	ch := st.ch
+	b.mu.Unlock()
+
+	defer func() {
+		b.mu.Lock()
+		st.waiting--
+		b.mu.Unlock()
+	}()
+	select {
+	case <-ch:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 type GuidedKey struct{ Name, Guidance string }
@@ -126,6 +247,36 @@ func messageText(content json.RawMessage) string {
 	}
 	return ""
 }
+func callKeys(body string) []string {
+	var call struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal([]byte(body), &call) != nil {
+		return nil
+	}
+	for _, m := range call.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		var data struct {
+			Keys []struct {
+				Name string `json:"name"`
+			} `json:"keys"`
+		}
+		if json.Unmarshal([]byte(messageText(m.Content)), &data) == nil && len(data.Keys) > 0 {
+			names := make([]string, 0, len(data.Keys))
+			for _, k := range data.Keys {
+				names = append(names, k.Name)
+			}
+			return names
+		}
+		break
+	}
+	return nil
+}
 
 type ModelOptions struct {
 	Answer ModelAnswer
@@ -138,15 +289,34 @@ type ModelOptions struct {
 //
 // What it answers is set while it runs (Answers), because the cases a check drives against one
 // model are its answers and not its calls: a structured reply the caller can read, one it
-// cannot, and an answer that never comes.
+// cannot, an HTTP failure, a per-key reply or keyed barrier, and an answer that never comes.
 type ModelStand struct {
-	mu     sync.Mutex
-	answer ModelAnswer
+	mu       sync.Mutex
+	answer   ModelAnswer
+	barriers *BarrierSet
 }
 
-func NewModelStand(o ModelOptions) *ModelStand { return &ModelStand{answer: o.Answer} }
+func NewModelStand(o ModelOptions) *ModelStand {
+	m := &ModelStand{barriers: NewBarrierSet()}
+	m.Answers(o.Answer)
+	return m
+}
+
+// Barriers returns the stand's named barriers for inspecting and releasing held calls.
+func (m *ModelStand) Barriers() *BarrierSet {
+	return m.barriers
+}
 
 func (m *ModelStand) Answers(answer ModelAnswer) {
+	answer.PerKey = maps.Clone(answer.PerKey)
+	if answer.Barrier != "" {
+		m.barriers.Reset(answer.Barrier)
+	}
+	for _, k := range answer.PerKey {
+		if k.Barrier != "" {
+			m.barriers.Reset(k.Barrier)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.answer = answer
@@ -175,16 +345,35 @@ func (m *ModelStand) Answer(w http.ResponseWriter, r *http.Request, seen Request
 	}
 	m.mu.Lock()
 	answer := m.answer
+	perKey := answer.PerKey
 	m.mu.Unlock()
-	if answer.ObeyGuidance {
-		answer.Text = obeyedText(seen.Body)
+
+	text, delay, obey, status, barrier := answer.Text, answer.Delay, answer.ObeyGuidance, answer.Status, answer.Barrier
+	if len(perKey) > 0 {
+		if keys := callKeys(seen.Body); len(keys) == 1 {
+			if override, ok := perKey[keys[0]]; ok {
+				text, delay, obey, status, barrier = override.Text, override.Delay, override.ObeyGuidance, override.Status, override.Barrier
+			}
+		}
 	}
-	if answer.Delay > 0 {
+	if barrier != "" {
+		if !m.barriers.Wait(r.Context(), barrier) {
+			return true
+		}
+	}
+	if delay > 0 {
 		select {
-		case <-time.After(answer.Delay):
+		case <-time.After(delay):
 		case <-r.Context().Done():
 			return true
 		}
+	}
+	if status != 0 {
+		http.Error(w, cmp.Or(text, "the stand-in model failed"), status)
+		return true
+	}
+	if obey {
+		text = obeyedText(seen.Body)
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	event := func(name string, body map[string]any) {
@@ -201,7 +390,7 @@ func (m *ModelStand) Answer(w http.ResponseWriter, r *http.Request, seen Request
 	event("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
 		"content_block": map[string]any{"type": "text", "text": ""}})
 	event("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
-		"delta": map[string]any{"type": "text_delta", "text": answer.Text}})
+		"delta": map[string]any{"type": "text_delta", "text": text}})
 	event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
 	event("message_delta", map[string]any{"type": "message_delta",
 		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": standInModelUsage})

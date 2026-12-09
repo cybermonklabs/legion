@@ -426,7 +426,8 @@ func main() {
 	// its chain check and the approval page. A full policy load names its groups to it; it reads
 	// each once an hour (Start, below, at the first load) with the reader account's token
 	// (BROKER_DIRECTORY_ACCOUNT), minted with this pod's own credential.
-	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
+	groupReader, err := newGroupReader(cfg, cfg.AirlockTestIAMCredentialsURL, &secrets.OwnGoogleCredential{})
+	fatal(err)
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader)
 	// The broker's identity providers (internal/cipher/identity/boot), one registry built from the
 	// settings each provider reads: the issuers whose key sets it reads, once each, the pod
@@ -1259,6 +1260,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
+		{"BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE", cfg.DirectoryTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
 	} {
@@ -1705,12 +1707,20 @@ var _ record.Directory = (*groups.Reader)(nil)
 // when empty, where a test names its stand-in) with own, this pod's own Google credential. With no
 // reader account it reads no group, and every group admits nobody. The first policy load starts it
 // on the serving context (loadFirstPolicy).
-func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *groups.Reader {
-	return &groups.Reader{
+func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) (*groups.Reader, error) {
+	reader := &groups.Reader{
 		BaseURL: cfg.DirectoryURL,
 		Source:  groups.NewTokenSource(groups.TokenOptions{Account: cfg.DirectoryAccount, IAMCredentialsURL: iamURL, Default: own}),
 		Log:     slog.Default(),
 	}
+	if cfg.DirectoryTestClockOffsetFile != "" {
+		clock, err := proxy.NewOffsetFileClock(cfg.DirectoryTestClockOffsetFile)
+		if err != nil {
+			return nil, fmt.Errorf("BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE: %w", err)
+		}
+		reader.Now = clock.Now
+	}
+	return reader, nil
 }
 
 // policyLoader is the loader of the broker's policy, built from cfg.PolicyConfiguration, which it
