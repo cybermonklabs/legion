@@ -346,8 +346,7 @@ describe("raw evidence is named per observation, never overwritten by a later on
   // This test runs the observer twice, so it takes two runs of bash, curl and jq: 0.14 to 1.25 s
   // in 15 passing runs of ci.yaml's test job read on 2026-11-16, and more than 5 s, Bun's default
   // bound, on a slower runner (run 43825137066, where this file's other tests that read the
-  // daemon's state ran 3 to 7 times slower too). It takes the 30 s bound that
-  // app-logins.test.ts gives its own script runs.
+  // daemon's state ran 3 to 7 times slower too). It takes a 30 s bound.
   test("children's state.raw survives a later, different observation's own state read", async () => {
     const { server: daemonServer, setBody } = mutableDaemonStub(
       makeStateBody({
