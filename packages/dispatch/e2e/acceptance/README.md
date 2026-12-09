@@ -669,13 +669,12 @@ their agents, on their own machine and on the public internet, work with ours th
 origins, and the gate both legs make before a real person from outside is named on an access
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
-them, what each row reads, and the controls. `cd packages/dispatch && bun test
-e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-public.test.ts` checks
-that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
-holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
-T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
-These two files and `e2e/__tests__/outside-agent-codex.test.ts` give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
-This includes the absent-target runs.
+them, what each row reads, and the controls.
+`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-public.test.ts` runs the credential-protection cases and the public leg's P6, P7, P10 and T5's agent cases against stand-ins.
+The credential-protection cases keep workflow inputs on stdin in private or internal repositories, revoke the full member's helper login on TERM, and clean up a failed preparation.
+In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
+They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
+Both files give every leg they run a `HOME` and a `TMPDIR` under the test file's scratch root.
 `memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
 Each file's need starts from the peak that its scratch reached in a sampled whole-file run.
 Up to eight concurrent runs may share the host, so the need is eight times that peak.

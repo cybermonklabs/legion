@@ -204,7 +204,6 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
 # next word always, and those written with `[value]`, which take it only when it starts with no
 # dash, so never an `--output`, and which end a cluster of short options. A short option that
 # takes a value takes the rest of its cluster where there is one (`-Gx`), else the next word.
-# e2e/__tests__/visual-run.test.ts reads both lists against that help and fails when they differ.
 # The status stays the container's however the lines go: a write to a closed stderr fails and is
 # ignored, and a write to a pipe whose reader has gone would raise SIGPIPE and end this shell
 # before the EXIT trap stopped the stack, so the signal is ignored from here on - after `docker`

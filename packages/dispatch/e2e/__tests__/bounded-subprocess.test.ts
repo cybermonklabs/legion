@@ -466,10 +466,9 @@ test("a kill takes a running child through child.kill, and what it started by pa
   // started that took the tokens' variable out of their environment, as `env -u` does, so the
   // child's pid alone finds each: the first in the table, and the last, which ended already.
   // Each is signalled, the one that ended as well, and all three are gone at read 2. The child
-  // gets SIGKILL, which no process can trap: the `bun --eval` of `e2e/global-setup.ts` that
-  // `second-global-setup.test.ts` bounds traps SIGTERM (`e2e/harness-pool.ts`), and ends only
-  // once its listener has stopped its stacks, or never where that listener cannot run, while
-  // the kill signals the child once.
+  // gets SIGKILL, which no process can trap: a child that traps SIGTERM, as `e2e/harness-pool.ts`
+  // does, ends only once its listener has stopped its stacks, or never where that listener cannot
+  // run, while the kill signals the child once.
   const [left, ended] = [process.pid + 2, process.pid + 3];
   const child: Listed = {
     pid: scriptedChild.pid,
@@ -707,7 +706,7 @@ function procStarts(): Map<number, number> {
 
 // The kill `runBounded` runs once a child ends reads each process's files under `/proc` through
 // `Bun.file` (`processTableYielding`), whose read waits off this process's event loop, so a server
-// this process runs, as the origin stand-ins of `outside-edge.test.ts` do, answers while it reads;
+// this process runs answers while it reads;
 // the slow-read row below holds that such a read holds no timer. This row stands in for
 // `Bun.file` and records the files under `/proc` it is asked for while one bounded `true` runs and
 // its kill reads the table. A kill that read the table synchronously, as `stopTree` does, asks for
@@ -922,8 +921,8 @@ test.skipIf(!userScopes)(
       // above holds over a laid-out `/proc`. This row reads the real table the kill reads and
       // decides on the sleep's own entry, so another process of this process's cgroup whose
       // environment reads empty changes nothing here: under `bun test --parallel` every worker
-      // stands in one cgroup, and the shapes row of `outside-agent-acceptance.test.ts` starts an
-      // `env -i sleep` there, which reads unknown for as long as it runs.
+      // stands in one cgroup, and any process there with an empty environment (`env -i`) reads
+      // unknown for as long as it runs.
       const table = await processTableYielding();
       expect(
         table?.find((one) => one.pid === pid),
