@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -117,29 +118,34 @@ type buildConfig struct {
 }
 
 // configs reads each configuration of the output by its checksum.
-func (o *cqueryOutput) configs() map[string]buildConfig {
+func (o *cqueryOutput) configs() (map[string]buildConfig, error) {
 	configs := map[string]buildConfig{}
 	for _, c := range o.Configurations {
 		var bc buildConfig
 		for _, fragment := range c.FragmentOptions {
 			for _, opt := range fragment.Options {
+				var err error
 				switch {
 				case fragment.Name == "com.google.devtools.build.lib.analysis.PlatformOptions" && opt.Name == "platforms":
-					if list := listValue(opt.Value); len(list) > 0 {
+					var list []string
+					if list, err = listValue(opt.Value); len(list) > 0 {
 						bc.Platform = list[0]
 					}
 				case fragment.Name == "user-defined" && isRulesGoSetting(opt.Name, "tags"):
-					bc.Tags = listValue(opt.Value)
+					bc.Tags, err = listValue(opt.Value)
 				case fragment.Name == "user-defined" && isRulesGoSetting(opt.Name, "race"):
 					bc.Race = opt.Value == "true"
 				case fragment.Name == "user-defined" && isRulesGoSetting(opt.Name, "pure"):
 					bc.Pure = opt.Value == "true"
 				}
+				if err != nil {
+					return nil, fmt.Errorf("configuration %s: option %s: %v", c.Checksum, opt.Name, err)
+				}
 			}
 		}
 		configs[c.Checksum] = bc
 	}
-	return configs
+	return configs, nil
 }
 
 // isRulesGoSetting reports whether a build setting's label is rules_go's //go/config:<name>, by
@@ -148,16 +154,26 @@ func isRulesGoSetting(label, name string) bool {
 	return strings.HasSuffix(label, "//go/config:"+name) && strings.Contains(label, "rules_go")
 }
 
-// listValue reads a list option as Bazel prints it: `[a, b]`.
-func listValue(value string) []string {
-	value = strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
+// listValue reads a list option as Bazel prints it: `[a, b]` for a flag's value, or `["a", "b"]`
+// for a Starlark list that a rule transition sets (rules_go's gotags does). The quotes of a
+// Starlark string are no part of its item.
+func listValue(value string) ([]string, error) {
+	list := strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
 	var items []string
-	for _, item := range strings.Split(value, ",") {
-		if item = strings.TrimSpace(item); item != "" {
+	for _, item := range strings.Split(list, ",") {
+		item = strings.TrimSpace(item)
+		if strings.HasPrefix(item, `"`) {
+			unquoted, err := strconv.Unquote(item)
+			if err != nil {
+				return nil, fmt.Errorf("the list %s holds %s, which starts with a quote but is no quoted string", value, item)
+			}
+			item = unquoted
+		}
+		if item != "" {
 			items = append(items, item)
 		}
 	}
-	return items
+	return items, nil
 }
 
 // rulesGoPlatform is a platform of rules_go's own: a cross build, as a go_test's goos and goarch
@@ -189,7 +205,10 @@ func compiledByBazel(run configurationRun, top, closure *cqueryOutput, match fun
 			index[key{r.Target.Rule.Name, r.Configuration.Checksum}] = i
 		}
 	}
-	configs := closure.configs()
+	configs, err := closure.configs()
+	if err != nil {
+		return fmt.Errorf("%s: %v", run.Name, err)
+	}
 	seen := map[key]bool{}
 	var queue []key
 	for _, r := range top.Results {

@@ -176,6 +176,55 @@ func TestTagsFollowsTransitionsFromANamedManualBuild(t *testing.T) {
 	}
 }
 
+// A rule transition, as rules_go's gotags attribute makes one, sets the tags as a Starlark list,
+// and Bazel prints its strings quoted: ["e2e"], where a flag prints [e2e]. The quotes are no part
+// of the tag: a tag read with them leaves the test file that needs it uncompiled.
+func TestTagsReadsTheQuotedTagsARuleTransitionSets(t *testing.T) {
+	root := fixtureRepo(t, map[string]string{runnerlogTestSource: "//go:build e2e\n\npackage runnerlog\n"})
+	writeConfigurations(t, root, configurations.File{Configurations: []configurations.Configuration{{
+		Name: "compile-only", Architecture: "arm64", Job: "shard", Command: "build", Flags: []string{"--test_timeout=900"},
+		PatternSets: []configurations.PatternSet{{From: "compile-only", Patterns: []string{runnerlogTarget}}},
+	}}})
+	src := sources{
+		modules: func() ([]string, error) { return []string{"packages/envoy"}, nil },
+		cquery: func(_, _ []string, expr string) (*cqueryOutput, error) {
+			name := "runnerlog-race-e2e-top.json"
+			if strings.HasPrefix(expr, `kind("rule",`) {
+				name = "runnerlog-race-e2e-closure.json"
+			}
+			out := capturedQuery(t, name)
+			quoted := 0
+			for i := range out.Configurations {
+				for j := range out.Configurations[i].FragmentOptions {
+					fragment := &out.Configurations[i].FragmentOptions[j]
+					for k := range fragment.Options {
+						if option := &fragment.Options[k]; fragment.Name == "user-defined" && option.Name == "@@rules_go+//go/config:tags" {
+							option.Value = `["e2e"]`
+							quoted++
+						}
+					}
+				}
+			}
+			if quoted == 0 {
+				t.Fatal("the capture holds no configuration that sets rules_go's tags")
+			}
+			return out, nil
+		},
+	}
+	list := filepath.Join(t.TempDir(), "inventory.tsv")
+	if out, code := runTags(t, src, "-root", root, "-list", list); code != 0 || out != "" {
+		t.Fatalf("quoted transition tags: exit %d, uncovered files %q", code, out)
+	}
+	raw, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := runnerlogTestSource + "\te2e\tcompile-only\t" + runnerlogTarget + "\tlinux/arm64 tags=e2e race (--config=ci --test_timeout=900)"
+	if !slices.Contains(strings.Split(string(raw), "\n"), want) {
+		t.Fatalf("inventory = %q; want the line %q", raw, want)
+	}
+}
+
 // Source-only rules expose configured Go dependencies without compiling them. An independently
 // requested binary still compiles its own sources in the dependency's transitioned configuration.
 func TestTagsSourceOnlyRulesDoNotCompileDependencies(t *testing.T) {

@@ -55,7 +55,10 @@ func configuredHostCompiles(run configurationRun, top, closure *cqueryOutput) ([
 	for i, result := range closure.Results {
 		index[key{result.Target.Rule.Name, result.Configuration.Checksum}] = i
 	}
-	configs := closure.configs()
+	configs, err := closure.configs()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", run.Name, err)
+	}
 	var found []hostCompile
 	for _, result := range top.Results {
 		rule := result.Target.Rule
