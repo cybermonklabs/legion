@@ -1,0 +1,1480 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:envoyload:results-v1",
+  "title": "The end record of one attempt of an Envoy harness run: results.json, or failed.json",
+  "$comment": "loadtest/envoyload/README.md, \"Results\", gives each field's meaning, the durable layout and the attempt states. The driver writes exactly one end record per attempt, once, after every finalizer (status complete, cut_short or incomplete in results.json; status failed in failed.json). $defs.started is the form of started.json and $defs.event_part_line the form of each line of events-<n>.jsonl. A reader ignores a field it does not know: a later version adds fields and keeps these. The object comparison is side B's extension, which side B's own schema validates; this schema requires only its version number, so a record of side A alone is valid here.",
+  "type": "object",
+  "required": [
+    "schema",
+    "run_id",
+    "status",
+    "failures",
+    "attempt",
+    "job",
+    "run",
+    "harness",
+    "builds",
+    "execution",
+    "load_offered",
+    "process_output"
+  ],
+  "properties": {
+    "schema": { "const": 1 },
+    "run_id": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["complete", "cut_short", "incomplete", "failed"] },
+    "failures": { "type": "array", "items": { "$ref": "#/$defs/failure" } },
+    "attempt": { "$ref": "#/$defs/attempt" },
+    "job": { "$ref": "#/$defs/job" },
+    "run": { "$ref": "#/$defs/run" },
+    "harness": { "$ref": "#/$defs/harness" },
+    "builds": { "type": "array", "items": { "$ref": "#/$defs/build" } },
+    "execution": { "$ref": "#/$defs/execution" },
+    "load_offered": { "type": "boolean" },
+    "cluster": { "$ref": "#/$defs/cluster" },
+    "programs": { "type": "array", "items": { "$ref": "#/$defs/program" } },
+    "programs_not_run": { "type": "array", "items": { "$ref": "#/$defs/program_not_run" } },
+    "routes": { "type": "array", "items": { "$ref": "#/$defs/route" } },
+    "not_run": { "type": "array", "items": { "$ref": "#/$defs/not_run" } },
+    "phases": { "type": "array", "items": { "$ref": "#/$defs/phase" } },
+    "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+    "consumer_reads": { "$ref": "#/$defs/consumer_reads" },
+    "processes": { "type": "array", "items": { "$ref": "#/$defs/process_resources" } },
+    "events": { "$ref": "#/$defs/events" },
+    "faults": { "$ref": "#/$defs/faults" },
+    "drives": { "$ref": "#/$defs/drives" },
+    "replay": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/replay" }] },
+    "evaluator": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/evaluator" }] },
+    "audit": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/audit" }] },
+    "event_parts": { "type": "array", "items": { "$ref": "#/$defs/object_ref" } },
+    "process_output": { "type": "array", "items": { "$ref": "#/$defs/process_output" } },
+    "finalization": { "$ref": "#/$defs/finalization" },
+    "finalizers": { "type": "array", "items": { "$ref": "#/$defs/finalizer" } },
+    "comparison": { "$ref": "#/$defs/extension" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "enum": ["cut_short", "incomplete", "failed"] } },
+        "required": ["status"]
+      },
+      "then": { "properties": { "failures": { "minItems": 1 } } }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": { "enum": ["complete", "cut_short", "incomplete"] },
+          "execution": { "properties": { "executor": { "const": "load" } }, "required": ["executor"] }
+        },
+        "required": ["status", "execution"]
+      },
+      "then": {
+        "required": [
+          "cluster",
+          "programs",
+          "programs_not_run",
+          "routes",
+          "not_run",
+          "phases",
+          "steps",
+          "consumer_reads",
+          "processes",
+          "events",
+          "faults",
+          "drives",
+          "replay",
+          "evaluator",
+          "audit",
+          "event_parts",
+          "finalization",
+          "finalizers"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "enum": ["complete", "cut_short", "incomplete"] } },
+        "required": ["status"]
+      },
+      "then": { "required": ["finalization", "finalizers"] }
+    }
+  ],
+  "$defs": {
+    "time": { "type": "string", "format": "date-time" },
+    "nullable_time": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/time" }] },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "object_generation": { "type": "string", "pattern": "^[0-9]+$" },
+    "count": { "type": "integer", "minimum": 0 },
+    "nullable_number": { "type": ["number", "null"] },
+    "nullable_count": { "type": ["integer", "null"], "minimum": 0 },
+    "counts_by_name": { "type": "object", "additionalProperties": { "$ref": "#/$defs/count" } },
+    "rates_by_name": { "type": "object", "additionalProperties": { "type": "number" } },
+    "failure": {
+      "type": "object",
+      "required": ["kind", "detail"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string" },
+        "at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "object_ref": {
+      "$comment": "One write-once object of the attempt. object is its name relative to the attempt's folder, gs://<bucket>/results/<folder>/envoy-harness/<run id>/<pod uid>/.",
+      "type": "object",
+      "required": ["object", "bytes", "sha256", "object_generation"],
+      "properties": {
+        "object": { "type": "string", "minLength": 1 },
+        "bytes": { "$ref": "#/$defs/count" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "object_generation": { "$ref": "#/$defs/object_generation" }
+      }
+    },
+    "read": {
+      "$comment": "One timed read. A read that failed or never answered has a null object and completed_at, and its error; a missing read fails its step.",
+      "type": "object",
+      "required": ["started_at", "completed_at", "object", "error"],
+      "properties": {
+        "started_at": { "$ref": "#/$defs/time" },
+        "completed_at": { "$ref": "#/$defs/nullable_time" },
+        "object": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "latency_summary": {
+      "$comment": "Milliseconds. With count 0 the three statistics are null, never 0.",
+      "type": "object",
+      "required": ["count", "p50_ms", "p99_ms", "max_ms"],
+      "properties": {
+        "count": { "$ref": "#/$defs/count" },
+        "p50_ms": { "$ref": "#/$defs/nullable_number" },
+        "p99_ms": { "$ref": "#/$defs/nullable_number" },
+        "max_ms": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
+    "answer_summary": {
+      "$comment": "The answer times of one kind of request, and its answers by HTTP status, with transport_error for a request that got no HTTP answer.",
+      "allOf": [{ "$ref": "#/$defs/latency_summary" }],
+      "type": "object",
+      "required": ["by_status"],
+      "properties": {
+        "by_status": { "$ref": "#/$defs/counts_by_name" }
+      }
+    },
+    "patch_ref": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "required": ["pod_uid", "started_at", "ended_at", "deadline_at"],
+      "properties": {
+        "pod_uid": { "type": "string", "minLength": 1 },
+        "started_at": { "$ref": "#/$defs/time" },
+        "ended_at": { "$ref": "#/$defs/time" },
+        "deadline_at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": ["namespace", "name", "uid", "pod_name"],
+      "properties": {
+        "namespace": { "const": "builds" },
+        "name": { "type": "string", "minLength": 1 },
+        "uid": { "type": "string", "minLength": 1 },
+        "pod_name": { "type": "string", "minLength": 1 }
+      }
+    },
+    "run": {
+      "$comment": "The run file as the driver applied it: effective holds every field of the run file after the render's flags and the -observers override, the form README \"The run file\" gives.",
+      "type": "object",
+      "required": [
+        "file",
+        "file_sha256",
+        "checks",
+        "variant",
+        "effective",
+        "observers",
+        "observers_override",
+        "expect_fail",
+        "must_pass",
+        "knobs"
+      ],
+      "properties": {
+        "file": { "type": "string", "minLength": 1 },
+        "file_sha256": { "$ref": "#/$defs/sha256" },
+        "checks": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "variant": { "enum": ["normal", "invalid_build", "pre_counter_baseline"] },
+        "effective": { "type": "object" },
+        "observers": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "observers_override": {
+          "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }]
+        },
+        "expect_fail": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "must_pass": { "type": "boolean" },
+        "knobs": { "type": "object" }
+      }
+    },
+    "harness": {
+      "$comment": "The harness's own programs (the driver, the evaluator, the rules), built from harness.commit with harness.controls applied, apart from every build under test.",
+      "type": "object",
+      "required": ["commit", "controls", "loadgen_sha256", "go_version"],
+      "properties": {
+        "commit": { "$ref": "#/$defs/commit" },
+        "controls": { "type": "array", "items": { "$ref": "#/$defs/patch_ref" } },
+        "loadgen_sha256": { "$ref": "#/$defs/sha256" },
+        "go_version": { "type": "string", "minLength": 1 },
+        "rules": {
+          "type": "object",
+          "required": ["source", "rendered", "rendered_sha256"],
+          "properties": {
+            "source": { "type": "string", "minLength": 1 },
+            "rendered": { "type": "string", "minLength": 1 },
+            "rendered_sha256": { "$ref": "#/$defs/sha256" }
+          }
+        },
+        "prometheus": {
+          "type": "object",
+          "required": ["version", "archive_sha256"],
+          "properties": {
+            "version": { "type": "string", "minLength": 1 },
+            "archive_sha256": { "$ref": "#/$defs/sha256" }
+          }
+        }
+      }
+    },
+    "build": {
+      "$comment": "One build under test. A build that could not be fetched or built has a null binary_sha256 and its error; it offers no load.",
+      "type": "object",
+      "required": [
+        "program",
+        "requested",
+        "commit",
+        "digest",
+        "tags",
+        "ldflags",
+        "flags",
+        "controls",
+        "settings",
+        "before_counters",
+        "relay_log_setting",
+        "binary_sha256",
+        "error"
+      ],
+      "properties": {
+        "program": { "type": "string", "minLength": 1 },
+        "requested": {
+          "type": "object",
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": { "enum": ["commit", "digest", "baseline"] },
+            "value": { "type": "string", "minLength": 1 }
+          }
+        },
+        "commit": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/commit" }] },
+        "digest": { "type": ["string", "null"] },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "ldflags": { "type": "array", "items": { "type": "string" } },
+        "flags": { "type": "object", "additionalProperties": { "type": "string" } },
+        "controls": { "type": "array", "items": { "$ref": "#/$defs/patch_ref" } },
+        "settings": { "type": "object", "additionalProperties": { "type": "string" } },
+        "before_counters": { "type": "boolean" },
+        "relay_log_setting": { "type": ["string", "null"] },
+        "binary_sha256": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }] },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "execution": {
+      "$comment": "The executor of the attempt. load is the profile workload. Any other executor (external_test, or one another side registers) records the child's actual exit and every artifact; a missing artifact or a failed child never reads as a success.",
+      "type": "object",
+      "required": ["executor"],
+      "properties": {
+        "executor": { "type": "string", "minLength": 1 },
+        "external_test": { "$ref": "#/$defs/external_test" },
+        "instance_id": { "type": ["string", "null"], "minLength": 1 },
+        "exit": {
+          "type": ["object", "null"],
+          "required": ["code", "signal", "timed_out", "started_at", "ended_at"],
+          "properties": {
+            "code": { "type": ["integer", "null"] },
+            "signal": { "type": ["string", "null"] },
+            "timed_out": { "type": "boolean" },
+            "started_at": { "$ref": "#/$defs/time" },
+            "ended_at": { "$ref": "#/$defs/nullable_time" }
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "allOf": [{ "$ref": "#/$defs/object_ref" }],
+            "required": ["path"],
+            "properties": { "path": { "type": "string", "minLength": 1 } }
+          }
+        },
+        "missing_artifacts": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "binaries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "sha256"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        },
+        "extension": { "$ref": "#/$defs/extension" }
+      },
+      "if": {
+        "properties": { "executor": { "not": { "const": "load" } } },
+        "required": ["executor"]
+      },
+      "then": { "required": ["external_test", "instance_id", "exit", "artifacts", "missing_artifacts", "binaries"] }
+    },
+    "external_test": {
+      "type": "object",
+      "required": ["source_commit", "argv", "env", "max_duration_s", "expected_artifacts", "mode"],
+      "properties": {
+        "source_commit": { "$ref": "#/$defs/commit" },
+        "argv": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+        "max_duration_s": { "type": "number", "exclusiveMinimum": 0 },
+        "expected_artifacts": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "mode": { "enum": ["normal", "capture", "native_control", "input_copy"] }
+      }
+    },
+    "cluster": {
+      "type": "object",
+      "required": ["nats_server_version", "chart_archive", "config_sha256", "servers", "accounts", "streams"],
+      "properties": {
+        "nats_server_version": { "type": "string", "minLength": 1 },
+        "chart_archive": {
+          "type": "object",
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "sha256": { "$ref": "#/$defs/sha256" }
+          }
+        },
+        "config_sha256": { "$ref": "#/$defs/sha256" },
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "server_id", "client_port", "monitor_port", "prof_port"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "server_id": { "type": "string", "minLength": 1 },
+              "client_port": { "type": "integer" },
+              "monitor_port": { "type": "integer" },
+              "prof_port": { "type": "integer" }
+            }
+          }
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "jetstream"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "jetstream": { "type": "boolean" }
+            }
+          }
+        },
+        "streams": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "replicas", "read"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "replicas": { "type": "integer", "minimum": 1 },
+              "read": { "$ref": "#/$defs/read" }
+            }
+          }
+        }
+      }
+    },
+    "program": {
+      "$comment": "One row of the program map: one process generation, measured or the harness's own. Every connection of a generation uses its one NATS user and inbox prefix.",
+      "type": "object",
+      "required": [
+        "program",
+        "mode",
+        "measured",
+        "instance_id",
+        "machine_id",
+        "address",
+        "inbox_prefix",
+        "nats_user",
+        "account",
+        "connection_names",
+        "pid",
+        "started_at",
+        "ended_at",
+        "build",
+        "r7_process_id"
+      ],
+      "properties": {
+        "program": { "type": "string", "minLength": 1 },
+        "mode": { "type": ["string", "null"] },
+        "measured": { "type": "boolean" },
+        "instance_id": { "type": "string", "minLength": 1 },
+        "machine_id": { "type": ["string", "null"] },
+        "edge": { "type": "boolean" },
+        "address": { "type": ["string", "null"] },
+        "inbox_prefix": { "type": "string", "minLength": 1 },
+        "nats_user": { "type": "string", "minLength": 1 },
+        "account": { "type": "string", "minLength": 1 },
+        "connection_names": { "type": "array", "items": { "type": "string" } },
+        "pid": { "type": ["integer", "null"] },
+        "started_at": { "$ref": "#/$defs/time" },
+        "ended_at": { "$ref": "#/$defs/nullable_time" },
+        "build": { "type": ["string", "null"] },
+        "r7_process_id": { "type": ["string", "null"] }
+      }
+    },
+    "program_not_run": {
+      "type": "object",
+      "required": ["program", "mode", "reason"],
+      "properties": {
+        "program": { "type": "string", "minLength": 1 },
+        "mode": { "type": ["string", "null"] },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "route": {
+      "type": "object",
+      "required": ["build", "method", "path", "status", "served", "error"],
+      "properties": {
+        "build": { "type": "string", "minLength": 1 },
+        "method": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "status": { "type": ["integer", "null"] },
+        "served": { "type": "boolean" },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "not_run": {
+      "$comment": "A workload or event that needs a route its build does not serve. It fails no run of a build with before_counters true, and fails any other.",
+      "type": "object",
+      "required": ["name", "build", "route", "before_counters"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "build": { "type": "string", "minLength": 1 },
+        "route": { "type": "string", "minLength": 1 },
+        "before_counters": { "type": "boolean" }
+      }
+    },
+    "phase": {
+      "type": "object",
+      "required": [
+        "name",
+        "profile",
+        "started_at",
+        "ramp_end_at",
+        "ended_at",
+        "offered",
+        "counts",
+        "answers",
+        "kv_writes_per_s",
+        "stream_bytes_read",
+        "stream_bytes_per_delivered",
+        "events",
+        "fault"
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "profile": {
+          "type": "object",
+          "required": ["version", "provisional", "scale", "steps", "axes", "seed"],
+          "properties": {
+            "version": { "type": "string", "minLength": 1 },
+            "provisional": { "type": "boolean" },
+            "scale": { "type": ["string", "null"] },
+            "steps": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "number" } }] },
+            "axes": { "$ref": "#/$defs/rates_by_name" },
+            "seed": { "type": "integer" }
+          }
+        },
+        "started_at": { "$ref": "#/$defs/time" },
+        "ramp_end_at": { "$ref": "#/$defs/nullable_time" },
+        "ended_at": { "$ref": "#/$defs/nullable_time" },
+        "replay_rate_per_s": { "type": ["number", "null"] },
+        "offered": { "$ref": "#/$defs/offered" },
+        "counts": { "$ref": "#/$defs/counts" },
+        "answers": { "$ref": "#/$defs/answers" },
+        "kv_writes_per_s": { "$ref": "#/$defs/rates_by_name" },
+        "stream_bytes_read": { "$ref": "#/$defs/nullable_count" },
+        "stream_bytes_per_delivered": { "$ref": "#/$defs/nullable_number" },
+        "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "fault": { "type": ["string", "null"] }
+      }
+    },
+    "offered": {
+      "$comment": "The measure of each profile axis over the phase's steady window, from the ramp's end to the phase's end, taken from the harness's own record and never from a program's metric.",
+      "type": "object",
+      "required": [
+        "live_sessions",
+        "session_starts_and_ends_per_min",
+        "stored_per_s_by_family",
+        "recipients_per_message_by_kind",
+        "registrations_per_s",
+        "topics_per_session",
+        "roles_held",
+        "role_sends_per_s",
+        "webhook_deliveries_per_s",
+        "burst",
+        "question_map_per_s"
+      ],
+      "properties": {
+        "live_sessions": { "type": "number" },
+        "session_starts_and_ends_per_min": {
+          "type": "object",
+          "required": ["starts", "ends"],
+          "properties": {
+            "starts": { "type": "number" },
+            "ends": { "type": "number" }
+          }
+        },
+        "stored_per_s_by_family": { "$ref": "#/$defs/rates_by_name" },
+        "recipients_per_message_by_kind": { "$ref": "#/$defs/rates_by_name" },
+        "registrations_per_s": { "type": "number" },
+        "topics_per_session": { "type": "number" },
+        "roles_held": { "type": "number" },
+        "role_sends_per_s": { "type": "number" },
+        "webhook_deliveries_per_s": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/rates_by_name" }
+        },
+        "burst": { "$ref": "#/$defs/count" },
+        "question_map_per_s": { "type": "number" }
+      }
+    },
+    "counts": {
+      "$comment": "R3's counts. A delivery is one pair of a stored message and an eligible recipient.",
+      "type": "object",
+      "required": ["stored", "eligible", "delivered", "delivered_twice", "lost", "absent", "gaps", "storage_to_receipt"],
+      "properties": {
+        "stored": { "$ref": "#/$defs/count" },
+        "eligible": { "$ref": "#/$defs/count" },
+        "delivered": { "$ref": "#/$defs/count" },
+        "delivered_twice": { "$ref": "#/$defs/count" },
+        "lost": { "$ref": "#/$defs/count" },
+        "absent": { "$ref": "#/$defs/count" },
+        "gaps": { "$ref": "#/$defs/count" },
+        "storage_to_receipt": { "$ref": "#/$defs/latency_summary" }
+      }
+    },
+    "answers": {
+      "type": "object",
+      "required": ["send_direct", "send_role", "publish", "webhook"],
+      "properties": {
+        "send_direct": { "$ref": "#/$defs/answer_summary" },
+        "send_role": { "$ref": "#/$defs/answer_summary" },
+        "publish": { "$ref": "#/$defs/answer_summary" },
+        "webhook": { "$ref": "#/$defs/answer_summary" }
+      }
+    },
+    "consumer_reads": {
+      "$comment": "The JetStream consumers with their names, read every interval_s; each read is a consumers line of an event part.",
+      "type": "object",
+      "required": ["interval_s", "reads", "missed", "first_at", "last_at"],
+      "properties": {
+        "interval_s": { "type": "number", "exclusiveMinimum": 0 },
+        "reads": { "$ref": "#/$defs/count" },
+        "missed": { "$ref": "#/$defs/count" },
+        "first_at": { "$ref": "#/$defs/nullable_time" },
+        "last_at": { "$ref": "#/$defs/nullable_time" }
+      }
+    },
+    "process_resources": {
+      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup) or the harness. A value not read is null, never 0.",
+      "type": "object",
+      "required": [
+        "name",
+        "kind",
+        "instance_id",
+        "memory_source",
+        "peak_memory_bytes",
+        "end_memory_bytes",
+        "peak_cpu_cores",
+        "end_cpu_cores",
+        "cpu_seconds"
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["program", "nats_server", "harness"] },
+        "instance_id": { "type": ["string", "null"] },
+        "memory_source": { "enum": ["rss", "cgroup"] },
+        "peak_memory_bytes": { "$ref": "#/$defs/nullable_count" },
+        "end_memory_bytes": { "$ref": "#/$defs/nullable_count" },
+        "peak_cpu_cores": { "$ref": "#/$defs/nullable_number" },
+        "end_cpu_cores": { "$ref": "#/$defs/nullable_number" },
+        "cpu_seconds": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
+    "step": {
+      "$comment": "R4: the reads at the end of one load step. collection spans the earliest start to the latest completion of every required read and page on every server; within_5s is false, and the step failed, when it passes 5 seconds or a read is missing.",
+      "type": "object",
+      "required": [
+        "phase",
+        "index",
+        "load_factor",
+        "started_at",
+        "ended_at",
+        "collection",
+        "servers",
+        "publish_ack",
+        "fetch",
+        "including_audit_advisories",
+        "failures"
+      ],
+      "properties": {
+        "phase": { "type": "string", "minLength": 1 },
+        "index": { "$ref": "#/$defs/count" },
+        "load_factor": { "type": "number" },
+        "started_at": { "$ref": "#/$defs/time" },
+        "ended_at": { "$ref": "#/$defs/time" },
+        "collection": {
+          "type": "object",
+          "required": ["earliest_start", "latest_completion", "span_s", "within_5s"],
+          "properties": {
+            "earliest_start": { "$ref": "#/$defs/time" },
+            "latest_completion": { "$ref": "#/$defs/nullable_time" },
+            "span_s": { "$ref": "#/$defs/nullable_number" },
+            "within_5s": { "type": "boolean" }
+          }
+        },
+        "servers": { "type": "array", "items": { "$ref": "#/$defs/server_reads" } },
+        "publish_ack": { "$ref": "#/$defs/latency_summary" },
+        "fetch": { "$ref": "#/$defs/latency_summary" },
+        "including_audit_advisories": { "type": "boolean" },
+        "failures": { "type": "array", "items": { "$ref": "#/$defs/failure" } }
+      }
+    },
+    "server_reads": {
+      "type": "object",
+      "required": [
+        "server",
+        "heap_profile",
+        "heap_debug1",
+        "varz",
+        "jsz_pages",
+        "raftz",
+        "memory_current",
+        "memory_stat",
+        "memory_current_bytes",
+        "memory_stat_values",
+        "memstats",
+        "memstats_sum_holds"
+      ],
+      "properties": {
+        "server": { "type": "string", "minLength": 1 },
+        "heap_profile": { "$ref": "#/$defs/read" },
+        "heap_debug1": { "$ref": "#/$defs/read" },
+        "varz": { "$ref": "#/$defs/read" },
+        "jsz_pages": { "type": "array", "items": { "$ref": "#/$defs/read" } },
+        "raftz": { "$ref": "#/$defs/read" },
+        "memory_current": { "$ref": "#/$defs/read" },
+        "memory_stat": { "$ref": "#/$defs/read" },
+        "memory_current_bytes": { "$ref": "#/$defs/nullable_count" },
+        "memory_stat_values": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }]
+        },
+        "memstats": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/memstats" }] },
+        "memstats_sum_holds": { "type": ["boolean", "null"] },
+        "advisory_subscribers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["account", "subscriptions", "read"],
+            "properties": {
+              "account": { "type": "string", "minLength": 1 },
+              "subscriptions": { "$ref": "#/$defs/nullable_count" },
+              "read": { "$ref": "#/$defs/read" }
+            }
+          }
+        }
+      }
+    },
+    "memstats": {
+      "$comment": "Every value of the '# runtime.MemStats' section that ends the debug=1 heap profile, by its runtime.MemStats field name in snake case. The section prints Stack, MSpan and MCache as '<in use> / <sys>'. max_rss is present only where the server's Go prints it. memstats_sum_holds is whether sys equals heap_sys + stack_sys + mspan_sys + mcache_sys + buck_hash_sys + gc_sys + other_sys.",
+      "type": "object",
+      "required": [
+        "alloc",
+        "total_alloc",
+        "sys",
+        "lookups",
+        "mallocs",
+        "frees",
+        "heap_alloc",
+        "heap_sys",
+        "heap_idle",
+        "heap_inuse",
+        "heap_released",
+        "heap_objects",
+        "stack_inuse",
+        "stack_sys",
+        "mspan_inuse",
+        "mspan_sys",
+        "mcache_inuse",
+        "mcache_sys",
+        "buck_hash_sys",
+        "gc_sys",
+        "other_sys",
+        "next_gc",
+        "last_gc",
+        "pause_ns",
+        "pause_end",
+        "num_gc",
+        "num_forced_gc",
+        "gc_cpu_fraction",
+        "debug_gc"
+      ],
+      "properties": {
+        "alloc": { "$ref": "#/$defs/count" },
+        "total_alloc": { "$ref": "#/$defs/count" },
+        "sys": { "$ref": "#/$defs/count" },
+        "lookups": { "$ref": "#/$defs/count" },
+        "mallocs": { "$ref": "#/$defs/count" },
+        "frees": { "$ref": "#/$defs/count" },
+        "heap_alloc": { "$ref": "#/$defs/count" },
+        "heap_sys": { "$ref": "#/$defs/count" },
+        "heap_idle": { "$ref": "#/$defs/count" },
+        "heap_inuse": { "$ref": "#/$defs/count" },
+        "heap_released": { "$ref": "#/$defs/count" },
+        "heap_objects": { "$ref": "#/$defs/count" },
+        "stack_inuse": { "$ref": "#/$defs/count" },
+        "stack_sys": { "$ref": "#/$defs/count" },
+        "mspan_inuse": { "$ref": "#/$defs/count" },
+        "mspan_sys": { "$ref": "#/$defs/count" },
+        "mcache_inuse": { "$ref": "#/$defs/count" },
+        "mcache_sys": { "$ref": "#/$defs/count" },
+        "buck_hash_sys": { "$ref": "#/$defs/count" },
+        "gc_sys": { "$ref": "#/$defs/count" },
+        "other_sys": { "$ref": "#/$defs/count" },
+        "next_gc": { "$ref": "#/$defs/count" },
+        "last_gc": { "$ref": "#/$defs/count" },
+        "pause_ns": { "type": "array", "items": { "$ref": "#/$defs/count" }, "minItems": 256, "maxItems": 256 },
+        "pause_end": { "type": "array", "items": { "$ref": "#/$defs/count" }, "minItems": 256, "maxItems": 256 },
+        "num_gc": { "$ref": "#/$defs/count" },
+        "num_forced_gc": { "$ref": "#/$defs/count" },
+        "gc_cpu_fraction": { "type": "number" },
+        "debug_gc": { "type": "boolean" },
+        "max_rss": { "$ref": "#/$defs/count" }
+      }
+    },
+    "evidence": {
+      "$comment": "A fact outside the program under test that shows an event happened: a registration answer, a process start, stop or Wait result, a consumer advisory, a frame from a reply inbox, a log line.",
+      "type": "object",
+      "required": ["kind", "at", "detail", "object"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "at": { "$ref": "#/$defs/time" },
+        "detail": { "type": "string" },
+        "object": { "type": ["string", "null"] }
+      }
+    },
+    "event_common": {
+      "type": "object",
+      "required": ["phase", "at_s", "started_at", "ended_at", "params", "outcome", "not_run_route", "error", "evidence"],
+      "properties": {
+        "phase": { "type": ["string", "null"] },
+        "at_s": { "$ref": "#/$defs/nullable_number" },
+        "started_at": { "$ref": "#/$defs/time" },
+        "ended_at": { "$ref": "#/$defs/nullable_time" },
+        "params": { "type": "object" },
+        "outcome": { "enum": ["made", "refused", "failed", "not_run"] },
+        "not_run_route": { "type": ["string", "null"] },
+        "error": { "type": ["string", "null"] },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } }
+      }
+    },
+    "session_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["sessions", "answers"],
+      "properties": {
+        "sessions": { "$ref": "#/$defs/count" },
+        "answers": { "$ref": "#/$defs/counts_by_name" }
+      }
+    },
+    "share_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["share", "sessions"],
+      "properties": {
+        "share": { "type": "number", "minimum": 0, "maximum": 1 },
+        "sessions": { "$ref": "#/$defs/count" },
+        "receipt_interval_s": { "type": "number" }
+      }
+    },
+    "reconnect_all_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["sessions", "current_again", "not_current"],
+      "properties": {
+        "sessions": { "$ref": "#/$defs/count" },
+        "current_again": { "$ref": "#/$defs/latency_summary" },
+        "not_current": { "$ref": "#/$defs/count" }
+      }
+    },
+    "kill_delivering_replica_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": [
+        "machine_id",
+        "instance_id",
+        "killed_at",
+        "moved_sessions",
+        "messages_after_move",
+        "next_delivery",
+        "no_delivery"
+      ],
+      "properties": {
+        "machine_id": { "type": "string", "minLength": 1 },
+        "instance_id": { "type": "string", "minLength": 1 },
+        "killed_at": { "$ref": "#/$defs/nullable_time" },
+        "moved_sessions": { "$ref": "#/$defs/count" },
+        "messages_after_move": { "$ref": "#/$defs/count" },
+        "next_delivery": { "$ref": "#/$defs/latency_summary" },
+        "no_delivery": { "$ref": "#/$defs/count" }
+      }
+    },
+    "rolling_restart_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": [
+        "machine_id",
+        "old_instance_id",
+        "new_instance_id",
+        "new_ready_at",
+        "sigterm_at",
+        "moved_sessions",
+        "messages_after_move",
+        "unanswered_within_bound"
+      ],
+      "properties": {
+        "machine_id": { "type": "string", "minLength": 1 },
+        "old_instance_id": { "type": "string", "minLength": 1 },
+        "new_instance_id": { "type": "string", "minLength": 1 },
+        "new_ready_at": { "$ref": "#/$defs/nullable_time" },
+        "sigterm_at": { "$ref": "#/$defs/nullable_time" },
+        "moved_sessions": { "$ref": "#/$defs/count" },
+        "messages_after_move": { "$ref": "#/$defs/count" },
+        "unanswered_within_bound": { "$ref": "#/$defs/count" }
+      }
+    },
+    "kill_nats_server_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["server", "killed_at", "restarted_at", "stream_accepts_again_ms"],
+      "properties": {
+        "server": { "type": "string", "minLength": 1 },
+        "killed_at": { "$ref": "#/$defs/nullable_time" },
+        "restarted_at": { "$ref": "#/$defs/nullable_time" },
+        "stream_accepts_again_ms": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
+    "revoke_credential_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["sessions"],
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session_id", "revoked_at", "last_message_by_path"],
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 },
+              "revoked_at": { "$ref": "#/$defs/time" },
+              "last_message_by_path": {
+                "type": "object",
+                "required": ["direct", "role", "topic"],
+                "properties": {
+                  "direct": { "$ref": "#/$defs/nullable_time" },
+                  "role": { "$ref": "#/$defs/nullable_time" },
+                  "topic": { "$ref": "#/$defs/nullable_time" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "nojs_requests_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["requests", "rate_per_s"],
+      "properties": {
+        "requests": { "$ref": "#/$defs/count" },
+        "rate_per_s": { "type": "number" }
+      }
+    },
+    "run_end_stop_event": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["listeners"],
+      "properties": {
+        "listeners": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance_id", "sigterm_at"],
+            "properties": {
+              "instance_id": { "type": "string", "minLength": 1 },
+              "sigterm_at": { "$ref": "#/$defs/time" }
+            }
+          }
+        }
+      }
+    },
+    "events": {
+      "$comment": "One field for each event of the README's catalogue, each a list of the event's instances in the run. A side B maker records under comparison, by side B's schema.",
+      "type": "object",
+      "properties": {
+        "register": { "type": "array", "items": { "$ref": "#/$defs/session_event" } },
+        "clean_stop": { "type": "array", "items": { "$ref": "#/$defs/session_event" } },
+        "new_delivery_epoch": { "type": "array", "items": { "$ref": "#/$defs/session_event" } },
+        "reconnect": { "type": "array", "items": { "$ref": "#/$defs/session_event" } },
+        "reconnect_all": { "type": "array", "items": { "$ref": "#/$defs/reconnect_all_event" } },
+        "slow_recipients": { "type": "array", "items": { "$ref": "#/$defs/share_event" } },
+        "absent_recipients": { "type": "array", "items": { "$ref": "#/$defs/share_event" } },
+        "kill_delivering_replica": { "type": "array", "items": { "$ref": "#/$defs/kill_delivering_replica_event" } },
+        "rolling_restart": { "type": "array", "items": { "$ref": "#/$defs/rolling_restart_event" } },
+        "kill_nats_server": { "type": "array", "items": { "$ref": "#/$defs/kill_nats_server_event" } },
+        "revoke_credential": { "type": "array", "items": { "$ref": "#/$defs/revoke_credential_event" } },
+        "nojs_requests": { "type": "array", "items": { "$ref": "#/$defs/nojs_requests_event" } },
+        "run_end_stop": { "type": "array", "items": { "$ref": "#/$defs/run_end_stop_event" } }
+      }
+    },
+    "comparison_side": {
+      "$comment": "One of the three observations of a store fault: where it came from, what it held and when it was read.",
+      "type": "object",
+      "required": ["source", "value", "at"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "value": {},
+        "at": { "$ref": "#/$defs/nullable_time" }
+      }
+    },
+    "drop_after_storage_fault": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["every", "dropped", "lost", "lost_share"],
+      "properties": {
+        "every": { "type": "integer", "minimum": 1 },
+        "dropped": { "$ref": "#/$defs/count" },
+        "lost": { "$ref": "#/$defs/count" },
+        "lost_share": { "$ref": "#/$defs/nullable_number" }
+      }
+    },
+    "count_at_send_fault": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["absent_share", "delivered_counter", "distinct_receipts", "excess", "snapshots"],
+      "properties": {
+        "absent_share": { "type": "number", "minimum": 0, "maximum": 1 },
+        "delivered_counter": {
+          "type": "object",
+          "required": ["before", "after", "delta"],
+          "properties": {
+            "before": { "$ref": "#/$defs/nullable_number" },
+            "after": { "$ref": "#/$defs/nullable_number" },
+            "delta": { "$ref": "#/$defs/nullable_number" }
+          }
+        },
+        "distinct_receipts": { "$ref": "#/$defs/count" },
+        "excess": { "$ref": "#/$defs/nullable_number" },
+        "snapshots": { "type": "array", "items": { "$ref": "#/$defs/object_ref" } }
+      }
+    },
+    "store_fault": {
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["sender_status", "recipient_transcript", "committed_effect", "agree", "detected"],
+      "properties": {
+        "sender_status": { "$ref": "#/$defs/comparison_side" },
+        "recipient_transcript": { "$ref": "#/$defs/comparison_side" },
+        "committed_effect": { "$ref": "#/$defs/comparison_side" },
+        "agree": { "type": "boolean" },
+        "detected": { "type": "boolean" }
+      }
+    },
+    "faults": {
+      "$comment": "One field for each planted fault of the README's catalogue.",
+      "type": "object",
+      "properties": {
+        "drop_after_storage": { "type": "array", "items": { "$ref": "#/$defs/drop_after_storage_fault" } },
+        "count_at_send": { "type": "array", "items": { "$ref": "#/$defs/count_at_send_fault" } },
+        "lost_publish_answer": { "type": "array", "items": { "$ref": "#/$defs/store_fault" } },
+        "paused_former_holder": { "type": "array", "items": { "$ref": "#/$defs/store_fault" } },
+        "role_transfer_unread_mail": { "type": "array", "items": { "$ref": "#/$defs/store_fault" } },
+        "expired_or_restored_stream": { "type": "array", "items": { "$ref": "#/$defs/store_fault" } }
+      }
+    },
+    "drive_record": {
+      "$comment": "One drive event: the build it ran at and each read the README's catalogue names for it.",
+      "allOf": [{ "$ref": "#/$defs/event_common" }],
+      "type": "object",
+      "required": ["build", "reads"],
+      "properties": {
+        "build": { "type": "string", "minLength": 1 },
+        "reads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "at", "value", "object"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "at": { "$ref": "#/$defs/time" },
+              "value": {},
+              "object": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "drives": {
+      "$comment": "One field for each drive event of the README's catalogue.",
+      "type": "object",
+      "properties": {
+        "interest_registration": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "held_first_delivery_mention": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "role_holder_kill": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "takeover_stalled_handback": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "role_lane_refused_revoked": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "two_failed_requests": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "resend_in_process": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "webhook_replay_in_process": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "undecodable_role_envelope": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "unreadable_role_frame_kept": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } }
+      }
+    },
+    "replay": {
+      "$comment": "R7: the corpus the run replayed, its stated and offered rates, and each delivery's answer. Each delivery is a webhook_delivery line of an event part.",
+      "type": "object",
+      "required": ["corpus", "rate_per_s", "offered_per_s", "sent", "answers", "foreign_secret"],
+      "properties": {
+        "corpus": {
+          "type": "object",
+          "required": [
+            "name",
+            "source",
+            "manifest_object",
+            "manifest_sha256",
+            "manifest_object_generation",
+            "deliveries",
+            "files_verified"
+          ],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "source": { "enum": ["fixtures", "generator"] },
+            "manifest_object": { "type": "string", "minLength": 1 },
+            "manifest_sha256": { "$ref": "#/$defs/sha256" },
+            "manifest_object_generation": { "$ref": "#/$defs/object_generation" },
+            "deliveries": { "$ref": "#/$defs/count" },
+            "files_verified": { "type": "boolean" }
+          }
+        },
+        "rate_per_s": { "type": "number" },
+        "offered_per_s": { "$ref": "#/$defs/nullable_number" },
+        "sent": { "$ref": "#/$defs/count" },
+        "answers": { "$ref": "#/$defs/answer_summary" },
+        "foreign_secret": {
+          "type": "object",
+          "required": ["sent", "refused"],
+          "properties": {
+            "sent": { "$ref": "#/$defs/count" },
+            "refused": { "$ref": "#/$defs/count" }
+          }
+        }
+      }
+    },
+    "evaluator": {
+      "type": "object",
+      "required": ["prometheus_version", "rules_source", "rules_rendered", "intervals", "rule_overrides", "rules"],
+      "properties": {
+        "prometheus_version": { "type": "string", "minLength": 1 },
+        "rules_source": { "type": "string", "minLength": 1 },
+        "rules_rendered": { "type": "string", "minLength": 1 },
+        "intervals": {
+          "type": "object",
+          "required": ["probe_scrape_s", "listener_scrape_s", "dispatch_scrape_s", "evaluation_s", "alert_read_s"],
+          "properties": {
+            "probe_scrape_s": { "type": "number" },
+            "listener_scrape_s": { "type": "number" },
+            "dispatch_scrape_s": { "type": "number" },
+            "evaluation_s": { "type": "number" },
+            "alert_read_s": { "type": "number" }
+          }
+        },
+        "rule_overrides": { "type": "array", "items": { "type": "object" } },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["group", "alert", "status", "missing_series", "transitions"],
+            "properties": {
+              "group": { "type": "string" },
+              "alert": { "type": "string", "minLength": 1 },
+              "status": { "enum": ["served", "not_served"] },
+              "missing_series": { "type": "array", "items": { "type": "string" } },
+              "transitions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["state", "at"],
+                  "properties": {
+                    "state": { "enum": ["inactive", "pending", "firing"] },
+                    "at": { "$ref": "#/$defs/time" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "varz_point": {
+      "type": "object",
+      "required": ["now", "api_total"],
+      "properties": {
+        "now": { "$ref": "#/$defs/time" },
+        "api_total": { "$ref": "#/$defs/count" },
+        "api_inflight": { "$ref": "#/$defs/nullable_count" },
+        "read": { "$ref": "#/$defs/read" }
+      }
+    },
+    "audit_tally": {
+      "type": "object",
+      "required": [
+        "by_operation",
+        "by_client",
+        "by_server",
+        "by_account",
+        "no_client",
+        "no_jetstream_accounts",
+        "next_pulls",
+        "unknown_clients"
+      ],
+      "properties": {
+        "by_operation": { "$ref": "#/$defs/counts_by_name" },
+        "by_client": { "$ref": "#/$defs/counts_by_name" },
+        "by_server": { "$ref": "#/$defs/counts_by_name" },
+        "by_account": { "$ref": "#/$defs/counts_by_name" },
+        "no_client": { "$ref": "#/$defs/count" },
+        "no_jetstream_accounts": { "$ref": "#/$defs/counts_by_name" },
+        "next_pulls": { "$ref": "#/$defs/count" },
+        "unknown_clients": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "audit": {
+      "$comment": "R10: the audit run's tally. The R4 reads of this run are its steps, each marked including_audit_advisories.",
+      "type": "object",
+      "required": ["connections", "readiness", "quiet_point", "steps", "drain", "whole_run", "subjects"],
+      "properties": {
+        "connections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "server_id",
+              "connected_at",
+              "disconnected_at",
+              "subscriptions",
+              "pending_limits",
+              "dropped",
+              "slow_consumer_events"
+            ],
+            "properties": {
+              "server": { "type": "string", "minLength": 1 },
+              "server_id": { "type": "string", "minLength": 1 },
+              "connected_at": { "$ref": "#/$defs/time" },
+              "disconnected_at": { "$ref": "#/$defs/nullable_time" },
+              "subscriptions": { "type": "array", "items": { "type": "string" } },
+              "pending_limits": {
+                "type": "object",
+                "required": ["msgs", "bytes"],
+                "properties": {
+                  "msgs": { "type": "integer" },
+                  "bytes": { "type": "integer" }
+                }
+              },
+              "dropped": { "$ref": "#/$defs/count" },
+              "slow_consumer_events": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        "readiness": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["server", "account", "listed", "read"],
+            "properties": {
+              "server": { "type": "string", "minLength": 1 },
+              "account": { "type": "string", "minLength": 1 },
+              "listed": { "type": "boolean" },
+              "read": { "$ref": "#/$defs/read" }
+            }
+          }
+        },
+        "quiet_point": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "allOf": [{ "$ref": "#/$defs/varz_point" }],
+            "required": ["server"],
+            "properties": { "server": { "type": "string", "minLength": 1 } }
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "phase",
+              "index",
+              "servers",
+              "advisories",
+              "api_total_delta",
+              "difference_ratio",
+              "minimum_met",
+              "within_tolerance",
+              "tally",
+              "failures"
+            ],
+            "properties": {
+              "phase": { "type": "string", "minLength": 1 },
+              "index": { "$ref": "#/$defs/count" },
+              "servers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["server", "first", "second", "api_total_delta", "advisories"],
+                  "properties": {
+                    "server": { "type": "string", "minLength": 1 },
+                    "first": { "$ref": "#/$defs/varz_point" },
+                    "second": { "$ref": "#/$defs/varz_point" },
+                    "api_total_delta": { "$ref": "#/$defs/count" },
+                    "advisories": { "$ref": "#/$defs/count" }
+                  }
+                }
+              },
+              "advisories": { "$ref": "#/$defs/count" },
+              "api_total_delta": { "$ref": "#/$defs/count" },
+              "difference_ratio": { "$ref": "#/$defs/nullable_number" },
+              "minimum_met": { "type": "boolean" },
+              "within_tolerance": { "type": "boolean" },
+              "tally": { "$ref": "#/$defs/audit_tally" },
+              "failures": { "type": "array", "items": { "$ref": "#/$defs/failure" } }
+            }
+          }
+        },
+        "drain": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["server", "equal_reads", "system_varz", "marker", "timed_out"],
+            "properties": {
+              "server": { "type": "string", "minLength": 1 },
+              "equal_reads": { "type": "array", "items": { "$ref": "#/$defs/varz_point" } },
+              "system_varz": {
+                "type": "object",
+                "required": ["requested_at", "answered_at", "now", "api_total"],
+                "properties": {
+                  "requested_at": { "$ref": "#/$defs/time" },
+                  "answered_at": { "$ref": "#/$defs/nullable_time" },
+                  "now": { "$ref": "#/$defs/nullable_time" },
+                  "api_total": { "$ref": "#/$defs/nullable_count" }
+                }
+              },
+              "marker": {
+                "type": "object",
+                "required": ["published_at", "received_at"],
+                "properties": {
+                  "published_at": { "$ref": "#/$defs/nullable_time" },
+                  "received_at": { "$ref": "#/$defs/nullable_time" }
+                }
+              },
+              "timed_out": { "type": "boolean" }
+            }
+          }
+        },
+        "whole_run": {
+          "type": "object",
+          "required": ["advisories", "api_total_delta", "difference_ratio", "within_tolerance"],
+          "properties": {
+            "advisories": { "$ref": "#/$defs/count" },
+            "api_total_delta": { "$ref": "#/$defs/count" },
+            "difference_ratio": { "$ref": "#/$defs/nullable_number" },
+            "within_tolerance": { "type": "boolean" }
+          }
+        },
+        "subjects": { "$ref": "#/$defs/object_ref" }
+      }
+    },
+    "output_part": {
+      "type": "object",
+      "required": ["index", "offset", "length", "object", "object_generation", "sha256"],
+      "properties": {
+        "index": { "$ref": "#/$defs/count" },
+        "offset": { "$ref": "#/$defs/count" },
+        "length": { "$ref": "#/$defs/count" },
+        "object": { "type": "string", "minLength": 1 },
+        "object_generation": { "$ref": "#/$defs/object_generation" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "output_stream": {
+      "type": "object",
+      "required": ["stream", "parts", "bytes", "eof", "flushed", "errors"],
+      "properties": {
+        "stream": { "enum": ["stdout", "stderr"] },
+        "parts": { "type": "array", "items": { "$ref": "#/$defs/output_part" } },
+        "bytes": { "$ref": "#/$defs/count" },
+        "eof": { "type": "boolean" },
+        "flushed": { "type": "boolean" },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["at", "op", "detail"],
+            "properties": {
+              "at": { "$ref": "#/$defs/time" },
+              "op": { "enum": ["read", "write", "flush"] },
+              "detail": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "process_output": {
+      "$comment": "The complete stdout and stderr of one child process, captured from byte 0 before exec, as contiguous numbered parts. wait_result is null until the child's Wait returns.",
+      "type": "object",
+      "required": ["program", "instance_id", "pid", "started_at", "streams", "wait_result"],
+      "properties": {
+        "program": { "type": "string", "minLength": 1 },
+        "instance_id": { "type": "string", "minLength": 1 },
+        "pid": { "type": ["integer", "null"] },
+        "started_at": { "$ref": "#/$defs/time" },
+        "streams": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/output_stream" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "wait_result": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["at", "exit_code", "signal", "error"],
+              "properties": {
+                "at": { "$ref": "#/$defs/time" },
+                "exit_code": { "type": ["integer", "null"] },
+                "signal": { "type": ["string", "null"] },
+                "error": { "type": ["string", "null"] }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "finalization": {
+      "$comment": "The common end of the run, in the order README \"Finalization\" gives, under one 120-second bound.",
+      "type": "object",
+      "required": ["workload_cut_at", "stop_started_at", "bound_s", "completed_at", "timed_out", "order"],
+      "properties": {
+        "workload_cut_at": { "$ref": "#/$defs/nullable_time" },
+        "stop_started_at": { "$ref": "#/$defs/nullable_time" },
+        "bound_s": { "type": "number" },
+        "completed_at": { "$ref": "#/$defs/nullable_time" },
+        "timed_out": { "type": "boolean" },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["step", "at"],
+            "properties": {
+              "step": { "type": "string", "minLength": 1 },
+              "at": { "$ref": "#/$defs/time" }
+            }
+          }
+        }
+      }
+    },
+    "finalizer": {
+      "type": "object",
+      "required": ["name", "observer", "verdict", "record"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "observer": { "type": "string", "minLength": 1 },
+        "verdict": { "enum": ["pass", "fail", "incomplete"] },
+        "record": { "type": "object" }
+      }
+    },
+    "extension": {
+      "$comment": "An object another side's schema defines. schema is that schema's version number; this schema checks nothing else in it.",
+      "type": "object",
+      "required": ["schema"],
+      "properties": {
+        "schema": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "started": {
+      "$comment": "started.json, written once before any build.",
+      "type": "object",
+      "required": ["schema", "run_id", "status", "started_at", "attempt", "job", "run", "harness"],
+      "properties": {
+        "schema": { "const": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "status": { "const": "started" },
+        "started_at": { "$ref": "#/$defs/time" },
+        "attempt": {
+          "type": "object",
+          "required": ["pod_uid", "deadline_at"],
+          "properties": {
+            "pod_uid": { "type": "string", "minLength": 1 },
+            "deadline_at": { "$ref": "#/$defs/time" }
+          }
+        },
+        "job": { "$ref": "#/$defs/job" },
+        "run": {
+          "type": "object",
+          "required": ["file", "file_sha256", "effective"],
+          "properties": {
+            "file": { "type": "string", "minLength": 1 },
+            "file_sha256": { "$ref": "#/$defs/sha256" },
+            "effective": { "type": "object" }
+          }
+        },
+        "harness": {
+          "type": "object",
+          "required": ["commit", "controls"],
+          "properties": {
+            "commit": { "$ref": "#/$defs/commit" },
+            "controls": { "type": "array", "items": { "$ref": "#/$defs/patch_ref" } }
+          }
+        }
+      }
+    },
+    "event_part_line": {
+      "$comment": "One line of events-<n>.jsonl: one observation of the minute that part covers. README \"Event parts\" lists each kind and its fields.",
+      "type": "object",
+      "required": ["at", "kind"],
+      "properties": {
+        "at": { "$ref": "#/$defs/time" },
+        "kind": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
