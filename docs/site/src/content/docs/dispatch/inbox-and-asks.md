@@ -277,7 +277,7 @@ shift-click selects no text on the page.
 Two kinds of row in the Inbox are threads rather than questions:
 
 - A **Reply** row is a thread you wrote in — an ask, a comment thread, a message thread on an
-  issue — that somebody else has written in since you last read it.
+  issue — that somebody else has written in too, whether you have read it or not.
 - An **Agent message** row is a one-off message you sent an agent session that the session has
   answered.
 

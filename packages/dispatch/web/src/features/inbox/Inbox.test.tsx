@@ -2593,7 +2593,7 @@ async function holdListReads(
  *  (`ownSendListing`, from X's reading column or view as `layout` says); none for an order the
  *  rules exclude, nor for an order that picks Y where X is the only row. */
 function ownSendCase(
-  send: "Answer" | "Reply",
+  send: "Answer",
   layout: "column" | "view",
   size: OwnSendSize,
   timing: OwnSendTiming,
@@ -2744,7 +2744,7 @@ function readerLoss(order: readonly OwnSendStep[], at: number): boolean {
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
-  send: "Answer" | "Reply",
+  send: "Answer",
   timing: OwnSendTiming,
   order: readonly OwnSendStep[],
   expected: readonly OwnSendAfter[]
@@ -3021,12 +3021,13 @@ test.each([
 
 /** A thread's own composer Send, its write held until `land`: Dispatch lists the comment thread
  *  `comment-1` (`reply:comment-1`) above the ask `ask-b`, with each card's issue, comments and
- *  agents, and `land` answers the reader's reply in that thread. `sendFromColumn` waits for both
- *  rows, picks the thread's row and sends the reader's reply from the box of its reading column,
- *  until the write is out. `leaveThreadOut` has every read from then on leave the thread out, as
- *  Dispatch reads it once the reader has dismissed it elsewhere: their own reply keeps it in the
- *  Inbox. A case waits on `createComment` and `listMyReplies`, and `restore` puts every read back,
- *  as the function `listThreads` answers does. */
+ *  agents, the thread unread until `land` answers the reader's reply in it, and read in every read
+ *  after that, as Dispatch keeps the thread in the Inbox and moves its read mark to the reply.
+ *  `sendFromColumn` waits for both rows, picks the thread's row and sends the reader's reply from
+ *  the box of its reading column, until the write is out. `leaveThreadOut` has every read from
+ *  then on leave the thread out, as Dispatch reads it once the reader has dismissed it elsewhere:
+ *  their own reply keeps it in the Inbox. A case waits on `createComment` and `listMyReplies`, and
+ *  `restore` puts every read back, as the function `listThreads` answers does. */
 function heldThreadSend() {
   const next = inboxIssue("ask-b", "CORE-2", "Which format?");
   const root: Comment = {
@@ -3036,14 +3037,11 @@ function heldThreadSend() {
     id: "comment-1",
     turn: null,
   };
-  let threadRows = [
-    replyRow("comment-1", {
-      issue: { key: "CORE-1", title: "Fix the thing" },
-      subject: "The retry budget",
-      unread: false,
-      unread_count: 0,
-    }),
-  ];
+  const thread = replyRow("comment-1", {
+    issue: { key: "CORE-1", title: "Fix the thing" },
+    subject: "The retry budget",
+  });
+  let threadRows = [thread];
   const sent = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
@@ -3061,6 +3059,7 @@ function heldThreadSend() {
   return {
     createComment,
     land: async () => {
+      threadRows = threadRows.map((row) => ({ ...row, unread: false, unread_count: 0 }));
       sent.resolve({
         ...root,
         author: { id: "alice", kind: "user" },
@@ -3079,6 +3078,7 @@ function heldThreadSend() {
     },
     sendFromColumn: async (user: UserEvent) => {
       await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+      expect(shortRow("reply:comment-1").querySelector('[aria-label="Unread"]')).not.toBeNull();
       await user.click(shortRow("reply:comment-1"));
       await waitFor(() => expect(selectedIds()).toEqual(["reply:comment-1"]));
       const pane = within(screen.getByTestId("inbox-pane"));
@@ -3204,6 +3204,7 @@ test.each([...OWN_SEND_TIMINGS])(
     try {
       await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
       const row = shortRow("reply:comment-1");
+      expect(row.querySelector('[aria-label="Unread"]')).not.toBeNull();
       await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
       await user.paste("Agreed, raising it.");
       const send = within(row).getByRole("button", { name: "Send" });
@@ -3227,6 +3228,7 @@ test.each([...OWN_SEND_TIMINGS])(
       expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]);
       expect(shortRow("reply:comment-1")).toBe(row);
       expect(within(row).getByRole("button", { name: "Send" })).toHaveFocus();
+      expect(row.querySelector('[aria-label="Unread"]')).toBeNull();
       expect(focusLost()).toBe(false);
     } finally {
       unmount();
