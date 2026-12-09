@@ -36,11 +36,14 @@ Every test of the package runs in parallel beside the others.
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 
-`TestAnOlderBuildServesOverANewerStoreSchema` and `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` each build a Dispatch binary of their own.
+`TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary.
+`TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
 `TestMain` decides which builds to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
 This check does not apply Go's subtest matching rules.
-Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts neither build early.
-The two builds run one after the other, the overlay build first, under `nice -n 19`, while the serial tests run.
+Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts no build early.
+The selected builds run one after the other, the overlay build first, then the stamped Dispatch, then the reader, under `nice -n 19`, while the serial tests run.
+The reader starts only when the receipt smoke is selected, so its package loading need not follow the process's shutdown.
+These early builds use the same cmdtest memo and Go-native executable cache as the tests' build requests; starting them early does not replace linked-output reuse.
 `cmdtest.StartBuild` logs each early build's start and end.
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
 

@@ -15,8 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Boot the real production emitter, make an installation request, drain it, then
-// run the documented direct-binary reader on those receipts and the shared inputs.
+// Boot the actual linker-stamped Dispatch on a real database so its production emitter must
+// write an open receipt with that revision. One installation REST request supplies an exact
+// caller/credential/API total. Wait for the sampled pass, then terminate and drain the process:
+// its production shutdown must write the matching close receipt, not a test-made substitute.
+// Run the built github-native-cost command on that stream and the shared manifest/membership
+// inputs to require PASS and exactly one attempt, including both bounds. cmdtest reuses Go's
+// cached linked executables; TestMain also starts these builds in its ordered early-build chain.
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -86,7 +91,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "emitted.jsonl"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "github-native-cost", Dir: "../github-native-cost"})
+	binary := cmdtest.BuildCommand(t, nativeReceiptReaderCommand())
 	path := filepath.Join(dir, "manifest.json")
 	body, err := exec.Command(binary, "--manifest", path).Output()
 	if err != nil {
@@ -108,4 +113,10 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	if !found {
 		t.Fatalf("real API request missing or mixed with another caller: %s", body)
 	}
+}
+
+// nativeReceiptReaderCommand is shared with the selected smoke's early build so both requests
+// join the same cmdtest memo entry.
+func nativeReceiptReaderCommand() cmdtest.Command {
+	return cmdtest.Command{Name: "github-native-cost", Dir: "../github-native-cost"}
 }

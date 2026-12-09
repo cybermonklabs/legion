@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,10 +96,10 @@ func StampedCommand(name, commit string) Command {
 	return Command{Name: name, Flags: []string{"-ldflags", "-X main.buildCommit=" + commit}}
 }
 
-// Command is a binary to build: Name is what the binary is called, Dir the directory go build
-// runs in (the checkout's directory of the test's own package, testcheckout.Dir, when empty; a
-// relative Dir is from it), Target what it builds ("." when empty), Flags the flags before the
-// target, and Env the whole environment of the go command (the process's when nil).
+// Command is a binary to build: Name is what the binary is called, Dir the directory the go
+// command runs in (the checkout's directory of the test's own package, testcheckout.Dir, when
+// empty; a relative Dir is from it), Target what it builds ("." when empty), Flags the flags
+// before the target, and Env the whole environment of the go command (the process's when nil).
 type Command struct {
 	Name   string
 	Dir    string
@@ -108,11 +109,10 @@ type Command struct {
 }
 
 // built is every binary this test process has built, by the build's key (buildEntry).
-// go build relinks the whole binary into every -o path it is given, even with nothing to compile:
-// 7 to 9 s for the broker on a loaded dev box, and cmd/cipherd's tests start brokers from 29
-// buildBroker call sites and 66 startBroker calls, so each command is built once per test process
-// and every test that asks for that same build is handed the same binary. Main removes them all
-// once the package's tests end.
+// Go's executable cache reuses unchanged linked binaries across test processes. This memo also
+// avoids loading the packages and copying the executable again within one process: every test
+// that asks for the same build gets the same process-owned path. Main removes those copies once
+// the package's tests end, leaving Go to manage its own cache.
 var built sync.Map
 
 // builtBinary is one memoised build: once runs it and makes callers wait for its result.
@@ -132,7 +132,7 @@ var buildCount struct {
 
 // BuildCommand builds c and returns the binary's path, which every test of this process that
 // asks for the same build shares and none may change. ENVOY_TEST_GO_OVERLAY, when set, is passed
-// to go build -overlay, so a probe can build it from changed sources without editing the tree.
+// to the go command's -overlay, so a probe can build it from changed sources without editing the tree.
 // The build is the same when the command's name, absolute directory, target, flags, environment
 // and overlay are; the environment is the process's at the call when c.Env is nil.
 func BuildCommand(t testing.TB, c Command) string {
@@ -210,14 +210,15 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	return c, overlay, entry.(*builtBinary), nil
 }
 
-// runBuild is one go build of c, into a binary named c.Name under a directory of its own in
-// builds. It returns the binary's path, or the empty path and why the build failed. It builds with
-// -buildvcs=false, so the binary records no commit whether the checkout is clean, as CI's is, or
-// changed, as a developer's often is: internal/buildversion names a connection's build from that
-// record, and a test that reads a connection's name or a log line's name field would otherwise
-// pass on one checkout and fail on the other. A test that needs a stamped build passes its
-// -ldflags in Command.Flags, as BuildStamped does. With niced, for StartBuild's early builds, it
-// runs the go command under nice -n 19 where nice is on the path; every other build runs go as is.
+// runBuild obtains c's linked executable through go run, whose native executable cache reuses
+// unchanged link outputs, and copies it to a binary named c.Name under builds. The -exec command
+// copies rather than runs the target, including when c.Env names another GOOS or GOARCH. It
+// overrides GOFLAGS' -exec, which CI uses to measure processes that actually run.
+// Like go run, it omits debugger information; module build information and caller flags remain.
+// It returns the binary's path, or the empty path and why the build failed. -buildvcs=false keeps
+// the build unnamed on both clean and changed checkouts (internal/buildversion). A test that
+// needs a stamped build passes its -ldflags in Command.Flags, as BuildStamped does. With niced,
+// for StartBuild's early builds, it runs under nice -n 19 where nice is on the path.
 func runBuild(c Command, overlay string, niced bool) (string, string) {
 	buildCount.Lock()
 	buildCount.n++
@@ -227,7 +228,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", err.Error()
 	}
 	binary := filepath.Join(dir, c.Name)
-	args := []string{"build", "-buildvcs=false", "-o", binary}
+	args := []string{"run", "-buildvcs=false"}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}
@@ -236,7 +237,12 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	if target == "" {
 		target = "."
 	}
-	args = append(args, target)
+	copier := "cp"
+	if runtime.GOOS == "windows" {
+		// Windows includes this copier; unlike cmd /c copy, it needs no shell quoting of paths.
+		copier = "extrac32.exe /Y /C"
+	}
+	args = append(args, "-exec", copier, target, binary)
 	name := "go"
 	if niced {
 		if nice, err := exec.LookPath("nice"); err == nil {
@@ -246,7 +252,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out)
+		return "", fmt.Sprintf("%v (go run in %s)\n%s", err, cmd.Dir, out)
 	}
 	return binary, ""
 }
