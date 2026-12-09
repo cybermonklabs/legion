@@ -6,8 +6,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -113,11 +111,6 @@ func spPack(t *testing.T, member string, body []byte) []byte {
 	return packed.Bytes()
 }
 
-func spDigest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
 // spLines splits captured text into newline-delimited lines, dropping the final newline.
 func spLines(data []byte) []string {
 	text := strings.TrimSuffix(string(data), "\n")
@@ -125,15 +118,6 @@ func spLines(data []byte) []string {
 		return []string{}
 	}
 	return strings.Split(text, "\n")
-}
-
-func spRead(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
 }
 
 func spWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
@@ -214,10 +198,10 @@ func TestModelPrerequisiteReadback(t *testing.T) {
 		spMkdir(t, filepath.Join(dir, sub))
 	}
 	script := filepath.Join(tree, ".github/actions/install-model-tools/prepare-conftest.sh")
-	spWrite(t, script, spRead(t, filepath.Join(host.Root, ".github/actions/install-model-tools/prepare-conftest.sh")), 0o755)
-	spWrite(t, filepath.Join(tree, ".github/scripts/ci-tools.sh"), spRead(t, filepath.Join(host.Root, ".github/scripts/ci-tools.sh")), 0o644)
+	spWrite(t, script, regRead(t, filepath.Join(host.Root, ".github/actions/install-model-tools/prepare-conftest.sh")), 0o755)
+	spWrite(t, filepath.Join(tree, ".github/scripts/ci-tools.sh"), regRead(t, filepath.Join(host.Root, ".github/scripts/ci-tools.sh")), 0o644)
 	name, primary := spField(t, row, "name"), spField(t, row, "primary")
-	digest := spDigest(payload)
+	digest := regSHA(payload)
 	fixed := maps.Clone(row)
 	fixed["digest"], fixed["max_time"] = digest, 2
 	manifest, err := json.MarshalIndent(map[string]any{"registry": "ghcr.io/example/fixture/ci", "tools": []any{fixed}}, "", "  ")
@@ -259,7 +243,7 @@ func TestModelPrerequisiteReadback(t *testing.T) {
 	if lines := spLines(prepared.Stdout); len(lines) != 1 || lines[0] != prerequisite {
 		t.Fatalf("prepare-conftest.sh printed %q, want the one path %s", lines, prerequisite)
 	}
-	if got := spRead(t, prerequisite); !bytes.Equal(got, mprConftest) {
+	if got := regRead(t, prerequisite); !bytes.Equal(got, mprConftest) {
 		t.Fatalf("the prepared Conftest is not the release's conftest member: %q", got)
 	}
 }

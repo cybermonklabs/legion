@@ -35,6 +35,7 @@ func NewLadderRecord(requestURL, name string, proxies []string, elapsed time.Dur
 	host := strings.ToLower(u.Hostname())
 	decision := "full"
 	if name == "" {
+		name = "none"
 		for _, held := range []string{"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "get.helm.sh"} {
 			if host == held || strings.HasSuffix(host, "."+held) {
 				decision = "shortened"
@@ -45,13 +46,10 @@ func NewLadderRecord(requestURL, name string, proxies []string, elapsed time.Dur
 		}
 		for _, proxy := range proxies {
 			p, err := url.Parse(proxy)
-			if err == nil && strings.TrimSuffix(p.Host, "/") == "127.0.0.1:1" {
+			if err == nil && p.Host == "127.0.0.1:1" {
 				decision = "shortened"
 			}
 		}
-	}
-	if name == "" {
-		name = "none"
 	}
 	record := LadderRecord{int(elapsed / time.Second), decision, host, exitStatus, name}
 	return record, obsLadderRecord(record)

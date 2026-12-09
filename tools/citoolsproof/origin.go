@@ -87,7 +87,7 @@ func (origin *originHandler) resolve(requestPath string) (PayloadRow, string, bo
 	}
 	if npm := originNPM.FindStringSubmatch(requestPath); npm != nil {
 		for _, row := range origin.tree.Rows {
-			if row.NPMPackage == npm[1] && npm[2] == filepath.Base(row.NPMPackage)+"-"+row.Version+".tgz" {
+			if row.NPMPackage == npm[1] && npm[2] == payloadNPMName(row) {
 				return row, npm[2], true
 			}
 		}

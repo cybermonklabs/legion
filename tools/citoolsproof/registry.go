@@ -1,12 +1,14 @@
 // The native registry fixture provider declares Distribution's public release URLs
 // and archive integrity in MODULE.bazel. It retains the verified archive and extracts
 // registry through http_archive. tools/citoolsproof/BUILD.bazel selects the host's
-// distribution_archive and distribution_binary, and bazel/tools/defs.bzl's `distribution`
-// tool binds the executable's runfile path to CI_TOOLS_PROOF_REGISTRY_BINARY.
+// distribution_archive and distribution_binary. bazel/tools/defs.bzl's `distribution`
+// tool binds the executable's runfile path to CI_TOOLS_PROOF_REGISTRY_BINARY, and its
+// `distribution_archive` tool binds the archive's to CI_TOOLS_PROOF_REGISTRY_ARCHIVE.
 //
-// TestRegistryMatrix runs through the external builds route. Its prerequisite
-// check independently verifies the executable against regExecutablePin. Evidence
-// records the release URL, archive SHA-256 and executable SHA-256 separately.
+// TestRegistryMatrix runs through the external builds route. Its prerequisite check holds
+// the executable and the archive each to this machine's pin in regDistributionPin, the
+// digests MODULE.bazel declares, and writes the release URL, the archive SHA-256 and the
+// executable SHA-256 as separate fields of its evidence file distribution.json.
 //
 // The tests download no Distribution release and never skip an invalid prerequisite.
 // The matrix's front supplies a dummy token and explicit transport faults only;
@@ -17,6 +19,7 @@
 // same Distribution through cmd/mirrororigin: CheckDistribution and StartDistribution below
 // are the process lifecycle both share, and mirrororigin.go adds that harness's
 // authentication, release host and request log in front of the same regFront.
+
 package citoolsproof
 
 import (
@@ -44,6 +47,9 @@ type regOptions struct {
 	regBinary     string
 	regBaseHelper string
 	regBaseRef    string
+	// regDistribution is the release the registry prerequisites held the executable and its
+	// archive to, which the matrix records as its evidence.
+	regDistribution regDistribution
 }
 
 func regParseArgs(mode string, args []string) (regOptions, error) {
@@ -94,16 +100,33 @@ var regDigits = regexp.MustCompile(`^[0-9]+$`)
 var regVersion = regexp.MustCompile(`(?m)^(?:\S+[ \t]+)+v?3\.0\.0[ \t]*$`)
 var regQuery = regexp.MustCompile(`(https?://[^\s?"']+)\?[^\s"']*`)
 
-func regExecutablePin() (string, error) {
+// regDistribution is one machine's Distribution v3.0.0 release as MODULE.bazel's http_archive
+// declares it: the release archive's URL and SHA-256, and the SHA-256 of the registry
+// executable the archive holds.
+type regDistribution struct {
+	ReleaseURL       string `json:"release_url"`
+	ArchiveSHA256    string `json:"archive_sha256"`
+	ExecutableSHA256 string `json:"executable_sha256"`
+}
+
+func regDistributionPin() (regDistribution, error) {
 	if runtime.GOOS == "linux" {
 		switch runtime.GOARCH {
 		case "amd64":
-			return "7e293ee23c59f5f0e5ba162e483af1ce1bca074891d769302bd2cffefbe4363b", nil
+			return regDistribution{
+				ReleaseURL:       "https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_amd64.tar.gz",
+				ArchiveSHA256:    "61c9a2c0d5981a78482025b6b69728521fbc78506d68b223d4a2eb825de5ca3d",
+				ExecutableSHA256: "7e293ee23c59f5f0e5ba162e483af1ce1bca074891d769302bd2cffefbe4363b",
+			}, nil
 		case "arm64":
-			return "8d39d27666a181c4bd6078e0c2eb0d496af54186e72719dd10b622710f6c09ef", nil
+			return regDistribution{
+				ReleaseURL:       "https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_arm64.tar.gz",
+				ArchiveSHA256:    "6c2ee1d135626fa42e0d6fb66a0e0f42e22439e5050087d04f4c5ff53655892e",
+				ExecutableSHA256: "8d39d27666a181c4bd6078e0c2eb0d496af54186e72719dd10b622710f6c09ef",
+			}, nil
 		}
 	}
-	return "", fmt.Errorf("no pinned Distribution executable for %s/%s", runtime.GOOS, runtime.GOARCH)
+	return regDistribution{}, fmt.Errorf("no pinned Distribution executable for %s/%s", runtime.GOOS, runtime.GOARCH)
 }
 
 func regRegistryPrerequisites(ctx context.Context, args []string, getenv func(string) string) (regOptions, error) {
@@ -117,18 +140,53 @@ func regRegistryPrerequisites(ctx context.Context, args []string, getenv func(st
 	if err := CheckDistribution(ctx, options.regBinary); err != nil {
 		return options, err
 	}
+	if options.regDistribution, err = regDistributionPin(); err != nil {
+		return options, err
+	}
+	if err := regCheckArchive(getenv("CI_TOOLS_PROOF_REGISTRY_ARCHIVE"), options.regDistribution.ArchiveSHA256); err != nil {
+		return options, err
+	}
 	options.regBinary, err = filepath.Abs(options.regBinary)
 	return options, err
+}
+
+// regCheckArchive holds archive, the verified release archive the executable was extracted
+// from, to this machine's pinned archive SHA-256. The executable cannot be checked against the
+// archive, so each is held to its own pin.
+func regCheckArchive(archive, expected string) error {
+	if archive == "" {
+		return fmt.Errorf("name the verified Distribution v3.0.0 release archive with CI_TOOLS_PROOF_REGISTRY_ARCHIVE")
+	}
+	file, err := os.Open(archive)
+	if err != nil {
+		return fmt.Errorf("verified Distribution release archive is unavailable: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("verified Distribution release archive must be a regular file")
+	}
+	digest, _, err := regSHAReader(file)
+	if err != nil {
+		return err
+	}
+	if digest != expected {
+		return fmt.Errorf("Distribution release archive SHA-256 %s is not the pinned %s", digest, expected)
+	}
+	return nil
 }
 
 // CheckDistribution holds binary to this machine's pinned Distribution v3.0.0 executable and
 // runs its version: the check before any process of it serves a test.
 func CheckDistribution(ctx context.Context, binary string) error {
-	pin, err := regExecutablePin()
+	pin, err := regDistributionPin()
 	if err != nil {
 		return err
 	}
-	return regValidateBinary(ctx, binary, pin)
+	return regValidateBinary(ctx, binary, pin.ExecutableSHA256)
 }
 
 // regListening is the line Distribution v3.0.0 logs once its listener is bound.
@@ -222,11 +280,11 @@ func regValidateBinary(ctx context.Context, path, expected string) error {
 	if !info.Mode().IsRegular() || info.Size() == 0 || info.Mode().Perm()&0111 == 0 {
 		return fmt.Errorf("prepared Distribution executable must be a nonempty executable regular file")
 	}
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	digest, _, err := regSHAReader(file)
+	if err != nil {
 		return err
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != expected {
+	if digest != expected {
 		return fmt.Errorf("Distribution executable SHA-256 mismatch; nothing executed")
 	}
 	path, err = filepath.Abs(path)
@@ -246,6 +304,16 @@ func regValidateBinary(ctx context.Context, path, expected string) error {
 }
 
 func regSHA(data []byte) string { hash := sha256.Sum256(data); return hex.EncodeToString(hash[:]) }
+
+// regSHAReader is the hex SHA-256 of everything r yields, and how many bytes that was.
+func regSHAReader(r io.Reader) (string, int64, error) {
+	hash := sha256.New()
+	size, err := io.Copy(hash, r)
+	if err != nil {
+		return "", size, err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), size, nil
+}
 
 func regCanaryCheck(data []byte, canaries []string) error {
 	for _, canary := range canaries {

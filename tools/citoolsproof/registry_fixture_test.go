@@ -9,11 +9,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -35,9 +33,6 @@ const regArchiveMedia = "application/vnd.oci.image.layer.v1.tar+gzip"
 type regTool map[string]any
 
 func (row regTool) regString(key string) string { value, _ := row[key].(string); return value }
-func (row regTool) regCopy() regTool {
-	return maps.Clone(row)
-}
 func (row regTool) regTag() string {
 	return "tool-" + row.regString("name") + "-" + row.regString("version") + "-" + row.regString("digest")[:8]
 }
@@ -113,18 +108,11 @@ func regEnv(base []string, changes map[string]string, remove ...string) []string
 	return result
 }
 
-func regUnique(t *testing.T) string {
-	t.Helper()
-	var value [12]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(value[:])
-}
-
 func regWrite(t *testing.T, file string, data []byte, mode os.FileMode) {
 	t.Helper()
-	// Other tests in this package may fork while a script fixture is written.
+	// A process started from another goroutine while the file is open for writing would hold the
+	// descriptor until it execs, and running a script written here would then fail with ETXTBSY:
+	// the read lock keeps every fork of this process out of that window.
 	syscall.ForkLock.RLock()
 	err := os.WriteFile(file, data, mode)
 	syscall.ForkLock.RUnlock()
@@ -153,7 +141,9 @@ func regTar(t *testing.T, member string, data []byte, mode int64) []byte {
 	return buffer.Bytes()
 }
 
-func regLoadBootstrap(t *testing.T, ctx context.Context, root string) (string, regTool) {
+// regLoadBootstrap is this machine's ORAS row of the real manifest, which must also name a
+// registry.
+func regLoadBootstrap(t *testing.T, ctx context.Context, root string) regTool {
 	t.Helper()
 	manifest := os.Getenv("CI_TOOLS_MANIFEST")
 	if manifest == "" {
@@ -161,12 +151,10 @@ func regLoadBootstrap(t *testing.T, ctx context.Context, root string) (string, r
 	}
 	cmd := exec.CommandContext(ctx, "conftest", "parse", "--parser", "yaml", manifest)
 	cmd.Dir = root
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	data, err := cmd.Output()
+	if err != nil {
 		t.Fatalf("parse real manifest: %v", err)
 	}
-	data := stdout.Bytes()
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(data, &document); err != nil {
 		var documents []map[string]json.RawMessage
@@ -189,11 +177,11 @@ func regLoadBootstrap(t *testing.T, ctx context.Context, root string) (string, r
 	}
 	for _, row := range rows {
 		if row.regString("name") == name {
-			return registry, row.regCopy()
+			return row
 		}
 	}
 	t.Fatal("real manifest has no architecture bootstrap row")
-	return "", nil
+	return nil
 }
 
 func (fixture *regFixture) regBaseConsumer(t *testing.T) string {
@@ -213,12 +201,11 @@ func (fixture *regFixture) regBaseConsumer(t *testing.T) string {
 			cmd := exec.CommandContext(fixture.regContext, "bash", filepath.Join(fixture.regRoot, ".github/scripts/edited-migrations-base.sh"))
 			cmd.Dir = fixture.regRoot
 			cmd.Env = regEnv(fixture.regEnvironment, nil, "GITHUB_ACTOR", "GITHUB_TOKEN")
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			if err := cmd.Run(); err != nil {
+			out, err := cmd.Output()
+			if err != nil {
 				t.Fatalf("comparison base preparation failed: %v", err)
 			}
-			lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 			ref = lines[len(lines)-1]
 		}
 		if ref == "" {
@@ -226,21 +213,16 @@ func (fixture *regFixture) regBaseConsumer(t *testing.T) string {
 		}
 		cmd := exec.CommandContext(fixture.regContext, "git", "merge-base", "HEAD", ref)
 		cmd.Dir = fixture.regRoot
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil {
+		out, err := cmd.Output()
+		if err != nil {
 			t.Fatalf("comparison base unavailable; supply --base-helper or --base-ref: %v", err)
 		}
-		identity = strings.TrimSpace(stdout.String())
+		identity = strings.TrimSpace(string(out))
 		cmd = exec.CommandContext(fixture.regContext, "git", "show", identity+":.github/scripts/ci-tools.sh")
 		cmd.Dir = fixture.regRoot
-		stdout.Reset()
-		stderr.Reset()
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil {
+		if data, err = cmd.Output(); err != nil {
 			t.Fatalf("base consumer unavailable: %v", err)
 		}
-		data = stdout.Bytes()
 	}
 	if !bytes.Contains(data, []byte("ci_tools_fetch_fallback()")) {
 		t.Fatal("base consumer has no supported fallback interface")
@@ -268,14 +250,17 @@ func regNewFixture(t *testing.T, ctx context.Context, options regOptions) *regFi
 	fixture := &regFixture{regContext: ctx, regRoot: regRepoRoot(t), regWork: t.TempDir(), regOptions: options}
 	fixture.regStore = filepath.Join(fixture.regWork, "store")
 	fixture.regEnvironment = regEnv(os.Environ(), nil, "CI_TOOLS_GHCR_BASE", "CI_TOOLS_GITHUB_BASE", "CI_TOOLS_REDIRECT_HTTP", "CI_TOOLS_URL_BASE", "CI_TOOLS_NPM_BASE", "GITHUB_TOKEN", "GITHUB_ACTOR", "GH_TOKEN", "DOCKER_CONFIG")
-	_, fixture.regBootstrap = regLoadBootstrap(t, ctx, fixture.regRoot)
+	fixture.regBootstrap = regLoadBootstrap(t, ctx, fixture.regRoot)
 	fixture.regRegistry = "ghcr.io/example/registry-proof/ci"
 	fixture.regBase = fixture.regBaseConsumer(t)
-	secret := "dummy-push-" + regUnique(t)
-	token := "dummy-pull-" + regUnique(t)
+	secret := "dummy-push-" + rand.Text()
+	token := "dummy-pull-" + rand.Text()
 	auth := base64.StdEncoding.EncodeToString([]byte("probe:" + secret))
 	fixture.regCanaries = []string{secret, token, auth}
 	fixture.regEnvironment = regEnv(fixture.regEnvironment, map[string]string{"NO_PROXY": "*", "no_proxy": "*"}, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+	// The release the prerequisites held the executable and its archive to: its URL, the
+	// archive's SHA-256 and the executable's, each a field of its own.
+	fixture.regSaveJSON(t, "distribution.json", options.regDistribution)
 	backend := regStartDistribution(t, fixture)
 	oras, err := exec.LookPath("oras")
 	if err != nil {
@@ -286,9 +271,7 @@ func regNewFixture(t *testing.T, ctx context.Context, options regOptions) *regFi
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, oras, "version")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil || !regOrasVersion.Match(stdout.Bytes()) {
+	if out, err := cmd.Output(); err != nil || !regOrasVersion.Match(out) {
 		t.Fatal("prepared client is not ORAS 1.4.0")
 	}
 	curl, err := exec.LookPath("curl")
@@ -356,7 +339,7 @@ func (fixture *regFixture) regSetPhase(phase string, fault regFault) {
 
 func (fixture *regFixture) regRow(t *testing.T, name string, member bool) (regTool, []byte, string) {
 	t.Helper()
-	data := []byte("unique disposable registry payload " + name + " " + regUnique(t) + "\n")
+	data := []byte("unique disposable registry payload " + name + " " + rand.Text() + "\n")
 	address := fixture.regBootstrap.regString("primary")
 	address = address[:strings.LastIndex(address, "/")+1] + name + ".tar.gz"
 	value, title, entry := data, name+".tar.gz", ""
@@ -416,6 +399,9 @@ func (fixture *regFixture) regCopier(t *testing.T, rows []regTool) (int, string,
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
+	// The copier hands ORAS no standard input; a line here that reached the audited ORAS
+	// (testdata/registry/oras-audit.sh) fails its upload.
+	cmd.Stdin = strings.NewReader("stdin-canary\n")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
@@ -540,13 +526,11 @@ func (fixture *regFixture) regCorrupt(t *testing.T, row regTool) {
 	t.Helper()
 	digest := row.regString("digest")
 	file := filepath.Join(fixture.regStore, "docker/registry/v2/blobs/sha256", digest[:2], digest, "data")
-	data := regRead(t, file)
-	if len(data) == 0 {
-		t.Fatal("owned blob was empty")
+	changed, err := FlipLastByte(file)
+	if err != nil {
+		t.Fatal(err)
 	}
-	data[0] ^= 1
-	regWrite(t, file, data, 0644)
-	if regSHA(regRead(t, file)) == digest {
+	if changed == digest {
 		t.Fatal("owned storage corruption was not applied")
 	}
 }

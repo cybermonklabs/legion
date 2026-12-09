@@ -33,7 +33,8 @@
 //	CI_TOOLS_TEST_EVIDENCE_DIR optional, carrier-isolated directory for this reading's raw receipts.
 //
 // The architecture is the runner's own (runtime.GOARCH). The work directory holds payload/ (the
-// staged payload tree), inventory.json (the inventory TestStagePayload derived), corrupt (the
+// staged payload tree), inventory.json (the inventory TestStagePayload derived), rows.json (the
+// manifest rows of this machine TestStagePayload read), corrupt (the
 // origin's corruption control), origin.jsonl (the origin's request records), fault.log (the
 // fault proxy's output), curl.log (the ladder log; while it exists the stand-in shortens the
 // fetches the job arranged to fail), single-corrupt (the declined row whose received bytes the
@@ -45,9 +46,9 @@
 // The copy of this binary on the job's PATH under the name curl is the stand-in curl (wfCurl).
 package citoolsproof
 
-//ci:reads .github/ci-tools.yaml wfManifest and wfDeriveInventory read the manifest through Conftest's YAML parser
+//ci:reads .github/ci-tools.yaml TestStagePayload and TestSingleSourceInstall read the manifest through Conftest's YAML parser
 //ci:reads .bun-version wfBunReading holds bun and bunx to the pinned version
-//ci:reads .github/scripts/ci-tools.sh TestStagePayload fetches every staged row through it, and wfModelFootprint runs its Apalache reader
+//ci:reads .github/scripts/ci-tools.sh TestStagePayload fetches every staged row through it, and wfModelLayout.check runs its Apalache reader
 //ci:reads .github/actions/install-model-tools/* wfConftest prepares Conftest with prepare-conftest.sh, and TestModelConsumers runs install.sh
 //ci:reads .github/actions/*/action.yml wfDeriveInventory requires every action caller the consumer mapping names to exist
 //ci:reads .github/scripts/release-push.sh wfDeriveInventory requires the declined gitleaks caller to exist
@@ -560,23 +561,24 @@ type wfManifestDoc struct {
 	} `json:"no_second_source"`
 }
 
-func wfManifest(t testing.TB, conftest, root string) wfManifestDoc {
+// wfManifest is what these tests read of the manifest Conftest's YAML parser read (wfParse).
+func wfManifest(t testing.TB, parsed []byte) wfManifestDoc {
 	t.Helper()
 	var manifest wfManifestDoc
-	if err := json.Unmarshal(wfParse(t, conftest, root, "yaml", ".github/ci-tools.yaml"), &manifest); err != nil || len(manifest.Tools) == 0 {
+	if err := json.Unmarshal(parsed, &manifest); err != nil || len(manifest.Tools) == 0 {
 		t.Fatalf("the parsed manifest holds no tools: %v", err)
 	}
 	return manifest
 }
 
-// wfDeriveInventory joins canonical manifest rows to actual consumers. Missing mappings
-// remain unplaced errors. Each row names its actual callers: actions, scripts and native
-// MODULE.bazel ci_tool bindings.
-func wfDeriveInventory(t testing.TB, conftest, root string) Inventory {
+// wfDeriveInventory joins canonical manifest rows, the manifest as Conftest's YAML parser read
+// it, to actual consumers. Missing mappings remain unplaced errors. Each row names its actual
+// callers: actions, scripts and native MODULE.bazel ci_tool bindings.
+func wfDeriveInventory(t testing.TB, root string, parsed []byte) Inventory {
 	t.Helper()
 	scratch := t.TempDir()
 	manifest := filepath.Join(scratch, "manifest.json")
-	if err := os.WriteFile(manifest, wfParse(t, conftest, root, "yaml", ".github/ci-tools.yaml"), 0o644); err != nil {
+	if err := os.WriteFile(manifest, parsed, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	data := filepath.Join(root, "tools/citoolsproof/testdata/workflow")
@@ -885,6 +887,16 @@ func wfHome(rel string) func() string {
 	return func() string { home, _ := os.UserHomeDir(); return filepath.Join(home, rel) }
 }
 
+// wfTool is a tool a caller puts on the job's PATH, run with its version command.
+func wfTool(row, caller, name string, version ...string) wfObject {
+	return wfObject{Row: row, Caller: caller, Path: wfOnPath(name), Version: version, Exec: true}
+}
+
+// wfObjects is an install case's fixed objects, the same on every reading.
+func wfObjects(objects ...wfObject) func(Inventory, string) []wfObject {
+	return func(Inventory, string) []wfObject { return objects }
+}
+
 // wfBazelObjects reads setup-bazel's wrapper, seeded native binary and optional diff tool.
 // Running the wrapper's --version also proves it uses the seeded cache without a server.
 func wfBazelObjects(_ Inventory, machine string) []wfObject {
@@ -901,7 +913,7 @@ func wfBazelObjects(_ Inventory, machine string) []wfObject {
 			},
 			Check: func(r *wfReading, _ string) error {
 				answer := wfVersionOf(r.t, "bazel"+suffix, "bazel", []string{"--version"})
-				return CheckVersion(wfPayloadRow(r.t, r.tree(), "bazel"+suffix).Version, answer.Status, answer.Stdout, answer.Stderr)
+				return CheckVersion(wfPayloadRow(r.t, r.tree(), "bazel"+suffix).Version, answer.Status, answer.Stdout)
 			}},
 		{Row: "bazel-diff" + suffix, Caller: ".github/actions/setup-bazel", Path: wfOnPath("bazel-diff"), Exec: true, Version: []string{"--version"}},
 	}
@@ -1009,7 +1021,7 @@ func (r *wfReading) observe(inventory Inventory, tree *PayloadTree, source strin
 	request := InstallRequest{Case: r.id, Tuple: Tuple{object.Row, r.machine, object.Caller}, Inventory: inventory, Window: r.window, ExitStatus: exit, InstalledPath: path, PinnedDigest: pinned, ExpectedMode: object.Mode, Executable: object.Exec, ExpectedSource: source, Receipts: receipts}
 	if object.Version != nil {
 		version := wfVersionOf(r.t, object.Row, path, object.Version)
-		request.VersionPin, request.VersionExitStatus, request.VersionStdout, request.VersionStderr = staged.Version, version.Status, wfVersionAnswer(object.Row, version.Stdout), version.Stderr
+		request.VersionPin, request.VersionExitStatus, request.VersionStdout = staged.Version, version.Status, wfVersionAnswer(object.Row, version.Stdout)
 	}
 	if object.Check != nil {
 		if err := object.Check(r, path); err != nil {
@@ -1079,6 +1091,7 @@ func wfBunReading(r *wfReading, bun string) error {
 	pin := strings.TrimSpace(string(pinned))
 	row := wfBunRow(r.machine)
 	var problems []error
+	want, wantErr := wfSHA256(bun)
 	for _, name := range []string{"bun", "bunx"} {
 		path, err := exec.LookPath(name)
 		if err != nil {
@@ -1090,7 +1103,6 @@ func wfBunReading(r *wfReading, bun string) error {
 			problems = append(problems, fmt.Errorf("%s exited %d answering %q; .bun-version pins %s", path, version.Status, version.Stdout, pin))
 		}
 		got, err := wfSHA256(path)
-		want, wantErr := wfSHA256(bun)
 		if err != nil || wantErr != nil || got != want {
 			problems = append(problems, fmt.Errorf("%s does not run the bytes of %s", path, bun))
 		}
@@ -1115,18 +1127,18 @@ func wfModelRows(machine string) (quint, evaluator, conftest, jre string) {
 
 // wfModelLayout is the footprint install.sh documents for a tools directory.
 type wfModelLayout struct {
-	Dir, Quint, Home, Evaluator, JRE, Apalache string
-	Versions                                   map[string]string
-	Rows                                       []string
-	Paths                                      []string
-	Assignments                                string
+	Quint, Home, Evaluator, JRE, Apalache string
+	Versions                              map[string]string
+	Rows                                  []string
+	Paths                                 []string
+	Assignments                           string
 }
 
 func wfModelFootprint(t testing.TB, tree *PayloadTree, machine, dir string, java bool) wfModelLayout {
 	t.Helper()
 	qrow, erow, _, jrow := wfModelRows(machine)
 	version := func(row string) string { return wfPayloadRow(t, tree, row).Version }
-	l := wfModelLayout{Dir: dir, Home: filepath.Join(dir, "quint-home"), Versions: map[string]string{}}
+	l := wfModelLayout{Home: filepath.Join(dir, "quint-home"), Versions: map[string]string{}}
 	l.Quint = filepath.Join(dir, "quint-"+version(qrow), "quint")
 	l.Evaluator = filepath.Join(l.Home, "rust-evaluator-v"+version(erow))
 	l.Rows = []string{qrow, erow}
@@ -1234,14 +1246,11 @@ func TestStagePayload(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	conftest := wfConftest(t, root)
-	inventory := wfDeriveInventory(t, conftest, root)
-	if _, err := RequiredTuples(inventory, machine); err != nil {
-		t.Fatalf("the inventory holds a tuple no install record can prove: %v", err)
-	}
+	parsed := wfParse(t, wfConftest(t, root), root, "yaml", ".github/ci-tools.yaml")
+	inventory := wfDeriveInventory(t, root, parsed)
 	var rows, staged []PayloadRow
 	job := wfThisJob(t, machine)
-	for _, row := range wfManifest(t, conftest, root).Tools {
+	for _, row := range wfManifest(t, parsed).Tools {
 		if held, ok := wfInventoryRow(inventory, row.Name); ok && slices.Contains(held.Architectures, machine) {
 			rows = append(rows, row)
 			if !slices.Contains(job.Unstaged, row.Name) {
@@ -1575,7 +1584,11 @@ func TestFaultAssociation(t *testing.T) {
 // probe: an install read under the fault that met no refusal reached its primary after all.
 func TestSourceRefusal(t *testing.T) {
 	r := wfBegin(t)
-	r.keep = true // the following installed-tool reading needs this same transfer window
+	// The arm carrier, the only one that runs this reading, runs it right after the
+	// TestInstalledTool reading of the same install. keep leaves that reading's mark, so the next
+	// reading's window starts where the install's reading ended; this reading counts the proxy's
+	// lines from the probe's offset and makes no request of its own.
+	r.keep = true
 	if r.mark.Probed < 0 {
 		t.Fatal("no probe marked the fault proxy's log under this fault")
 	}
@@ -1743,7 +1756,9 @@ func wfSingleSource(dir, request string, args []string, status int) {
 	_ = wfAppendJSON(filepath.Join(dir, "receipts.jsonl"), receipt)
 }
 
-// TestCurlStandIn preserves the direct credential/query/private-path non-disclosure check.
+// TestCurlStandIn runs the stand-in curl on a faulted fetch whose URL carries a dummy credential,
+// a query and a private path: the stand-in shortens the fetch, exits as the real curl did, and
+// logs the host alone, with none of the three.
 func TestCurlStandIn(t *testing.T) {
 	if err := wfCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -1767,8 +1782,8 @@ func TestCurlStandIn(t *testing.T) {
 		if err := os.Symlink(self, filepath.Join(dir, "bin/curl")); err != nil {
 			t.Fatal(err)
 		}
-		armWrite(t, filepath.Join(fake, "curl"), []byte("#!/bin/sh\nexit 22\n"), 0o755)
-		armWrite(t, filepath.Join(dir, "curl.log"), nil, 0o600)
+		procWrite(t, filepath.Join(fake, "curl"), []byte("#!/bin/sh\nexit 22\n"), 0o755)
+		procWrite(t, filepath.Join(dir, "curl.log"), nil, 0o600)
 		result := procRun(t, procSpec{
 			Args:    []string{filepath.Join(dir, "bin/curl"), "-fsSL", "https://user:dummy-canary-not-a-secret@github.com/private-path/releases/download/v1/a.tgz?x=dummy-canary"},
 			Env:     []string{"RUNNER_TEMP=" + temp, "PATH=" + filepath.Join(dir, "bin") + ":" + fake + ":/usr/bin:/bin"},

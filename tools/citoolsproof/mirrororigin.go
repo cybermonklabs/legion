@@ -125,7 +125,7 @@ func mirrorAnswer(writer http.ResponseWriter, request *http.Request, status int,
 }
 
 // mirrorReceipt is what a line records of an answer that carries bytes: its status and, for a
-// 200, the SHA-256 of the bytes served.
+// 200 whose whole body the client was sent, the SHA-256 of the bytes served.
 func mirrorReceipt(status int, served string) string {
 	if served == "" {
 		return strconv.Itoa(status)
@@ -133,8 +133,7 @@ func mirrorReceipt(status int, served string) string {
 	return fmt.Sprintf("%d sha256:%s", status, served)
 }
 
-func (origin *mirrorOrigin) mirrorAdmitted(writer http.ResponseWriter, request *http.Request, kind, what, repository string, write bool) bool {
-	carried := origin.mirrorCarried(request)
+func (origin *mirrorOrigin) mirrorAdmitted(writer http.ResponseWriter, request *http.Request, carried, kind, what, repository string, write bool) bool {
 	if carried == "push-token" || (!write && carried == "pull-token") {
 		return true
 	}
@@ -150,7 +149,8 @@ func (origin *mirrorOrigin) mirrorAdmitted(writer http.ResponseWriter, request *
 }
 
 // mirrorRelay hands one request to the front, with the faults the flags ask for, and answers the
-// front's record of it; false where the relay to Distribution failed.
+// front's record of it. It is false where the relay to Distribution failed: the front met an
+// error, or made no one record of the request, as it makes none of a relay it could not finish.
 func (origin *mirrorOrigin) mirrorRelay(writer http.ResponseWriter, request *http.Request, body []byte) (regRequest, bool) {
 	if origin.mirrorFront == nil {
 		mirrorAnswer(writer, request, http.StatusNotFound, []byte("no registry behind this origin\n"))
@@ -160,18 +160,19 @@ func (origin *mirrorOrigin) mirrorRelay(writer http.ResponseWriter, request *htt
 	if body != nil {
 		request.Body, request.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	}
+	mark := origin.mirrorFront.regMarkNow()
 	origin.mirrorFront.ServeHTTP(writer, request)
-	record, err := origin.mirrorFront.regLatest()
+	record, err := origin.mirrorFront.regOne(mark)
 	return record, err == nil
 }
 
-func mirrorQueryValue(query url.Values, name, fallback string) string {
+func mirrorQueryValue(query url.Values, name string) string {
 	for _, value := range query[name] {
 		if value != "" {
 			return value
 		}
 	}
-	return fallback
+	return ""
 }
 
 func (origin *mirrorOrigin) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -202,7 +203,7 @@ func (origin *mirrorOrigin) mirrorRead(writer http.ResponseWriter, request *http
 		return
 	}
 	if path == "/token" {
-		scope := mirrorQueryValue(request.URL.Query(), "scope", "")
+		scope := mirrorQueryValue(request.URL.Query(), "scope")
 		origin.mirrorRecord(fmt.Sprintf("%s token %s %s", request.Method, scope, carried))
 		token := origin.mirrorPull
 		if carried == "push-credential" {
@@ -241,7 +242,7 @@ func (origin *mirrorOrigin) mirrorRead(writer http.ResponseWriter, request *http
 		return
 	}
 	what := match[2]
-	if !origin.mirrorAdmitted(writer, request, kind, what, match[1], false) {
+	if !origin.mirrorAdmitted(writer, request, carried, kind, what, match[1], false) {
 		return
 	}
 	line := fmt.Sprintf("%s %s %s %s", request.Method, kind, what, carried)
@@ -265,13 +266,13 @@ func (origin *mirrorOrigin) mirrorRead(writer http.ResponseWriter, request *http
 
 func (origin *mirrorOrigin) mirrorWrite(writer http.ResponseWriter, request *http.Request, path, carried string, body []byte) {
 	if match := mirrorUploads.FindStringSubmatch(path); match != nil && request.Method == http.MethodPost {
-		if origin.mirrorAdmitted(writer, request, "upload", "-", match[1], true) {
+		if origin.mirrorAdmitted(writer, request, carried, "upload", "-", match[1], true) {
 			origin.mirrorRelayed("POST upload "+carried, writer, request, body)
 		}
 		return
 	}
 	if match := mirrorUpload.FindStringSubmatch(path); match != nil && request.Method != http.MethodPost {
-		if !origin.mirrorAdmitted(writer, request, "blob", "-", match[1], true) {
+		if !origin.mirrorAdmitted(writer, request, carried, "blob", "-", match[1], true) {
 			return
 		}
 		digest := mirrorDigest(body)
@@ -281,14 +282,14 @@ func (origin *mirrorOrigin) mirrorWrite(writer http.ResponseWriter, request *htt
 			return
 		}
 		line := fmt.Sprintf("%s blob %s %s state=%s", request.Method, digest, carried, record.UploadState)
-		if claimed := mirrorQueryValue(request.URL.Query(), "digest", ""); request.Method == http.MethodPut && claimed != digest {
+		if claimed := mirrorQueryValue(request.URL.Query(), "digest"); request.Method == http.MethodPut && claimed != digest {
 			line += " claimed " + claimed
 		}
 		origin.mirrorRecord(line)
 		return
 	}
 	if match := mirrorManifest.FindStringSubmatch(path); match != nil && request.Method == http.MethodPut {
-		if origin.mirrorAdmitted(writer, request, "manifest", match[2], match[1], true) {
+		if origin.mirrorAdmitted(writer, request, carried, "manifest", match[2], match[1], true) {
 			origin.mirrorRelayed(fmt.Sprintf("PUT manifest %s %s", match[2], carried), writer, request, body)
 		}
 		return

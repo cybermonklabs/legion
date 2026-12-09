@@ -137,7 +137,7 @@ func armPublicationPrepare(t *testing.T) *armPublicationFixture {
 		t.Fatal(err)
 	}
 	quint := filepath.Join(assets, qrow)
-	armWrite(t, quint, []byte("#!/bin/sh\nprintf '%s\\n' '"+version(qrow)+"'\n"), 0o755)
+	procWrite(t, quint, []byte("#!/bin/sh\nprintf '%s\\n' '"+version(qrow)+"'\n"), 0o755)
 	evaluator := filepath.Join(assets, erow+".tar.gz")
 	armArchive(t, evaluator, armArchiveMember{name: "quint_evaluator", data: []byte("#!/bin/sh\nprintf 'fixture evaluator\\n'\n"), mode: 0o755})
 	jre := filepath.Join(assets, jrow+".tar.gz")
@@ -218,13 +218,13 @@ func armPublicationPrepare(t *testing.T) *armPublicationFixture {
 	// standard parent mkdir every installer executes. This changes scheduling, not the
 	// installer. A final-move barrier (ARM_DEST) lets the reader see removal before replacement,
 	// and holds a child that is about to publish while its parent is killed.
-	armWrite(t, filepath.Join(f.bin, "mkdir"), []byte("#!/bin/sh\nif [ -n \"${ARM_PARENT:-}\" ] && [ \"$#\" = 3 ] && [ \"$1\" = -p ] && [ \"$2\" = -- ] && [ \"$3\" = \"$ARM_PARENT\" ] && [ ! -e \"$ARM_ONCE\" ]; then\n  : > \"$ARM_ONCE\"\n  printf 'checked\\n' >&3\n  IFS= read -r release <&4 || exit 90\nfi\nexec '"+mkdir+"' \"$@\"\n"), 0o755)
-	armWrite(t, filepath.Join(f.bin, "mv"), []byte("#!/bin/sh\nlast=''\nfor arg in \"$@\"; do last=$arg; done\nif [ -n \"${ARM_DEST:-}\" ] && [ \"$last\" = \"$ARM_DEST\" ]; then\n  printf 'publishing\\n' >&3\n  IFS= read -r release <&4 || exit 91\nfi\nexec '"+mv+"' \"$@\"\n"), 0o755)
+	procWrite(t, filepath.Join(f.bin, "mkdir"), []byte("#!/bin/sh\nif [ -n \"${ARM_PARENT:-}\" ] && [ \"$#\" = 3 ] && [ \"$1\" = -p ] && [ \"$2\" = -- ] && [ \"$3\" = \"$ARM_PARENT\" ] && [ ! -e \"$ARM_ONCE\" ]; then\n  : > \"$ARM_ONCE\"\n  printf 'checked\\n' >&3\n  IFS= read -r release <&4 || exit 90\nfi\nexec '"+mkdir+"' \"$@\"\n"), 0o755)
+	procWrite(t, filepath.Join(f.bin, "mv"), []byte("#!/bin/sh\nlast=''\nfor arg in \"$@\"; do last=$arg; done\nif [ -n \"${ARM_DEST:-}\" ] && [ \"$last\" = \"$ARM_DEST\" ]; then\n  printf 'publishing\\n' >&3\n  IFS= read -r release <&4 || exit 91\nfi\nexec '"+mv+"' \"$@\"\n"), 0o755)
 	// Every flock call reaches the real util-linux flock. A writer with ARM_FLOCK_LOG records the
 	// installer's arguments and the file its descriptor names; ARM_FLOCK_WAIT then replaces only
 	// the wait, so the real flock reaches its timeout inside this case's bound.
-	armWrite(t, filepath.Join(f.bin, "flock"), []byte("#!/bin/sh\nif [ -n \"${ARM_FLOCK_LOG:-}\" ]; then\n  fd=''\n  for arg in \"$@\"; do fd=$arg; done\n  { printf '%s\\n' \"$@\"; readlink \"/proc/$$/fd/$fd\"; } >> \"$ARM_FLOCK_LOG\"\nfi\nif [ -n \"${ARM_FLOCK_WAIT:-}\" ] && [ \"$1\" = -w ]; then\n  shift 2\n  exec '"+flock+"' -w \"$ARM_FLOCK_WAIT\" \"$@\"\nfi\nexec '"+flock+"' \"$@\"\n"), 0o755)
-	armWrite(t, filepath.Join(f.bin, "curl"), []byte("#!/bin/sh\nif [ \"${ARM_HOLD_FETCH:-}\" = yes ]; then\n  for arg in \"$@\"; do\n    if [ \"$arg\" = \"$ARM_QUINT_URL\" ]; then\n      printf 'fetch\\n' >&3\n      IFS= read -r release <&4 || exit 92\n    fi\n  done\nfi\nexec '"+f.realCurl+"' \"$@\"\n"), 0o755)
+	procWrite(t, filepath.Join(f.bin, "flock"), []byte("#!/bin/sh\nif [ -n \"${ARM_FLOCK_LOG:-}\" ]; then\n  fd=''\n  for arg in \"$@\"; do fd=$arg; done\n  { printf '%s\\n' \"$@\"; readlink \"/proc/$$/fd/$fd\"; } >> \"$ARM_FLOCK_LOG\"\nfi\nif [ -n \"${ARM_FLOCK_WAIT:-}\" ] && [ \"$1\" = -w ]; then\n  shift 2\n  exec '"+flock+"' -w \"$ARM_FLOCK_WAIT\" \"$@\"\nfi\nexec '"+flock+"' \"$@\"\n"), 0o755)
+	procWrite(t, filepath.Join(f.bin, "curl"), []byte("#!/bin/sh\nif [ \"${ARM_HOLD_FETCH:-}\" = yes ]; then\n  for arg in \"$@\"; do\n    if [ \"$arg\" = \"$ARM_QUINT_URL\" ]; then\n      printf 'fetch\\n' >&3\n      IFS= read -r release <&4 || exit 92\n    fi\n  done\nfi\nexec '"+f.realCurl+"' \"$@\"\n"), 0o755)
 	f.env = []string{"PATH=" + f.bin + ":" + os.Getenv("PATH"), "HOME=" + filepath.Join(f.root, "home"), "TMPDIR=" + filepath.Join(f.root, "tmp"), "RUNNER_TEMP=" + filepath.Join(f.root, "tmp"), "LC_ALL=C", "CI_TOOLS_CONFTEST=", "CI_TOOLS_MANIFEST=" + filepath.Join(f.root, ".github/ci-tools.yaml"), "CI_TOOLS_GITHUB_BASE=" + server.URL + "/github", "CI_TOOLS_GHCR_BASE=" + server.URL + "/ghcr", "CI_TOOLS_URL_BASE=" + server.URL + "/url", "CI_TOOLS_NPM_BASE=" + server.URL + "/npm", "http_proxy=http://127.0.0.1:1", "https_proxy=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "no_proxy=127.0.0.1", "NO_PROXY=127.0.0.1", "ARM_QUINT_URL=" + server.URL + "/github" + strings.TrimPrefix(rows[qrow]["primary"].(string), "https://github.com")}
 	return f
 }
@@ -319,7 +319,7 @@ func TestModelConcurrentPublication(t *testing.T) {
 		}
 		stand := filepath.Join(temp, "ci-tools-proof/bin")
 		called := filepath.Join(temp, "stand-in-called")
-		armWrite(t, filepath.Join(stand, "curl"), []byte("#!/bin/sh\nprintf 'stand-in\\n' >> '"+called+"'\nexit 94\n"), 0o755)
+		procWrite(t, filepath.Join(stand, "curl"), []byte("#!/bin/sh\nprintf 'stand-in\\n' >> '"+called+"'\nexit 94\n"), 0o755)
 		t.Setenv("RUNNER_TEMP", temp)
 		t.Setenv("PATH", stand+":"+binaryDir+":"+os.Getenv("PATH"))
 		f := armPublicationPrepare(t)
@@ -358,32 +358,19 @@ func TestModelConcurrentPublication(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "shared tools")
 			first := wfModelFootprint(t, f.tree, wfMachine(t), dir, tc.firstJava)
 			second := wfModelFootprint(t, f.tree, wfMachine(t), dir, tc.secondJava)
-			f.mu.Lock()
-			before := maps.Clone(f.requests)
-			f.mu.Unlock()
+			before := f.fetched()
 			if tc.stale {
-				armWrite(t, first.Quint, []byte("stale executable\n"), 0o755)
-				armWrite(t, filepath.Join(filepath.Dir(first.Quint), ".ci-tools-"+first.Rows[0]), []byte(strings.Repeat("0", 64)+"\n"), 0o644)
+				procWrite(t, first.Quint, []byte("stale executable\n"), 0o755)
+				procWrite(t, filepath.Join(filepath.Dir(first.Quint), ".ci-tools-"+first.Rows[0]), []byte(strings.Repeat("0", 64)+"\n"), 0o644)
 				// A matching marker is not a complete evaluator or Apalache tree.
 				for _, index := range []int{1, 3} {
-					armWrite(t, filepath.Join(first.Paths[index], ".ci-tools-"+first.Rows[index]), []byte(wfPayloadRow(t, f.tree, first.Rows[index]).Digest+"\n"), 0o644)
+					procWrite(t, filepath.Join(first.Paths[index], ".ci-tools-"+first.Rows[index]), []byte(wfPayloadRow(t, f.tree, first.Rows[index]).Digest+"\n"), 0o644)
 				}
-				armWrite(t, filepath.Join(first.Apalache, "bin/apalache-mc"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+				procWrite(t, filepath.Join(first.Apalache, "bin/apalache-mc"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
-			eventsR, eventsW, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer eventsR.Close()
-			defer eventsW.Close()
-			releaseR, releaseW, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer releaseR.Close()
-			defer releaseW.Close()
+			barrier := armNewBarrier(t)
 			args := []string{"tools"}
 			if tc.secondJava {
 				args = append(args, "--java")
@@ -391,27 +378,22 @@ func TestModelConcurrentPublication(t *testing.T) {
 			cmd := exec.CommandContext(ctx, f.models, args...)
 			cmd.Dir = f.root
 			cmd.Env = append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+dir, "ARM_PARENT="+dir, "ARM_DEST="+filepath.Dir(first.Quint), "ARM_ONCE="+filepath.Join(filepath.Dir(dir), "barrier-once"))
-			cmd.ExtraFiles = []*os.File{eventsW, releaseR}
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			cmd.ExtraFiles = []*os.File{barrier.eventsW, barrier.releaseR}
+			// A session of its own holds the process group models starts its installer in too,
+			// so the cleanup's sweep ends both, on a fatal or timed-out path as well.
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			eventsW.Close()
-			releaseR.Close()
-			group := cmd.Process.Pid
-			defer syscall.Kill(-group, syscall.SIGKILL)
+			barrier.eventsW.Close()
+			barrier.releaseR.Close()
+			session := cmd.Process.Pid
+			t.Cleanup(func() { procKillSession(t, session) })
 			done := make(chan error, 1)
 			go func() { done <- cmd.Wait() }()
-			events := make(chan string, 4)
-			go func() {
-				defer close(events)
-				scanner := bufio.NewScanner(eventsR)
-				for scanner.Scan() {
-					events <- scanner.Text()
-				}
-			}()
+			events := barrier.events
 			select {
 			case event := <-events:
 				if event != "checked" {
@@ -437,9 +419,7 @@ func TestModelConcurrentPublication(t *testing.T) {
 			if err := armTreeStable(objects, true); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := releaseW.Write([]byte("release\n")); err != nil {
-				t.Fatal(err)
-			}
+			barrier.release(t)
 			ticker := time.NewTicker(time.Millisecond)
 			defer ticker.Stop()
 			var windowErr error
@@ -461,9 +441,7 @@ func TestModelConcurrentPublication(t *testing.T) {
 						}
 						t.Logf("caught while second writer is held before its final rename: %v", err)
 					}
-					if _, err := releaseW.Write([]byte("release\n")); err != nil {
-						t.Fatal(err)
-					}
+					barrier.release(t)
 				case <-ticker.C:
 					if err := armTreeStable(objects, false); err != nil && windowErr == nil {
 						windowErr = err
@@ -668,7 +646,7 @@ func armStart(t *testing.T, f *armPublicationFixture, dir string, env []string, 
 		barrier.releaseR.Close()
 	}
 	c.session = c.cmd.Process.Pid
-	t.Cleanup(func() { armKillSession(t, c.session) })
+	t.Cleanup(func() { procKillSession(t, c.session) })
 	go func() {
 		c.err = c.cmd.Wait()
 		close(c.done)
@@ -727,50 +705,24 @@ func (c *armConsumer) fails(t *testing.T, ctx context.Context, diagnostic string
 	return out.stderr
 }
 
-// armProcess is one live process as /proc shows it.
-type armProcess struct {
-	pid, ppid int
-	comm      string
-}
-
 // armLockHolders lists the live processes of a session that hold an open descriptor of the lock
 // file, or with a nil lock every live process of the session. A flock lock belongs to the open
 // file description, so the kernel keeps it while any holder lives, whichever ran flock.
-func armLockHolders(t *testing.T, session int, lock os.FileInfo) []armProcess {
+func armLockHolders(t *testing.T, session int, lock os.FileInfo) []procProcess {
 	t.Helper()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		t.Fatal(err)
+	members := procSessionMembers(t, session)
+	if lock == nil {
+		return members
 	}
-	var holders []armProcess
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		proc := filepath.Join("/proc", entry.Name())
-		stat, err := os.ReadFile(filepath.Join(proc, "stat"))
-		left, right := bytes.IndexByte(stat, '('), bytes.LastIndexByte(stat, ')')
-		if err != nil || left < 0 || right < left {
-			continue
-		}
-		// After the command name come the state, the parent, the process group and the session.
-		fields := strings.Fields(string(stat[right+1:]))
-		if len(fields) < 4 || fields[0] == "Z" || fields[3] != strconv.Itoa(session) {
-			continue
-		}
-		ppid, _ := strconv.Atoi(fields[1])
-		process := armProcess{pid: pid, ppid: ppid, comm: string(stat[left+1 : right])}
-		if lock == nil {
-			holders = append(holders, process)
-			continue
-		}
-		descriptors, err := os.ReadDir(filepath.Join(proc, "fd"))
+	var holders []procProcess
+	for _, process := range members {
+		fd := filepath.Join("/proc", strconv.Itoa(process.pid), "fd")
+		descriptors, err := os.ReadDir(fd)
 		if err != nil {
 			continue
 		}
 		for _, descriptor := range descriptors {
-			if info, err := os.Stat(filepath.Join(proc, "fd", descriptor.Name())); err == nil && os.SameFile(info, lock) {
+			if info, err := os.Stat(filepath.Join(fd, descriptor.Name())); err == nil && os.SameFile(info, lock) {
 				holders = append(holders, process)
 				break
 			}
@@ -779,31 +731,15 @@ func armLockHolders(t *testing.T, session int, lock os.FileInfo) []armProcess {
 	return holders
 }
 
-// armKillSession sends SIGKILL to every live process of the session until none is left.
-func armKillSession(t *testing.T, session int) {
-	t.Helper()
-	for range 100 {
-		processes := armLockHolders(t, session, nil)
-		if len(processes) == 0 {
-			return
-		}
-		for _, process := range processes {
-			_ = syscall.Kill(process.pid, syscall.SIGKILL)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Errorf("processes of session %d survived SIGKILL", session)
-}
-
-func armHolds(holders []armProcess, pid int) bool {
-	return slices.ContainsFunc(holders, func(p armProcess) bool { return p.pid == pid })
+func armHolds(holders []procProcess, pid int) bool {
+	return slices.ContainsFunc(holders, func(p procProcess) bool { return p.pid == pid })
 }
 
 // armTopHolder is the holder whose parent holds no descriptor of the lock: the installer
 // subshell that opened the lock and ran flock. The other holders are its children.
-func armTopHolder(t *testing.T, holders []armProcess) armProcess {
+func armTopHolder(t *testing.T, holders []procProcess) procProcess {
 	t.Helper()
-	var tops []armProcess
+	var tops []procProcess
 	for _, holder := range holders {
 		if !armHolds(holders, holder.ppid) {
 			tops = append(tops, holder)
@@ -817,7 +753,7 @@ func armTopHolder(t *testing.T, holders []armProcess) armProcess {
 
 // armAwaitWaiter returns the flock process of c once it has waited armWindow on the lock another
 // writer holds.
-func armAwaitWaiter(t *testing.T, ctx context.Context, c *armConsumer, lock os.FileInfo, dest string) armProcess {
+func armAwaitWaiter(t *testing.T, ctx context.Context, c *armConsumer, lock os.FileInfo, dest string) procProcess {
 	t.Helper()
 	for {
 		for _, holder := range armLockHolders(t, c.session, lock) {
@@ -839,7 +775,7 @@ func armAwaitWaiter(t *testing.T, ctx context.Context, c *armConsumer, lock os.F
 
 // armStillWaiting requires the waiter to still block in flock, its writer to still run and
 // nothing to be published at dest.
-func armStillWaiting(t *testing.T, c *armConsumer, waiter armProcess, lock os.FileInfo, dest string) {
+func armStillWaiting(t *testing.T, c *armConsumer, waiter procProcess, lock os.FileInfo, dest string) {
 	t.Helper()
 	if !c.running() {
 		t.Fatalf("the waiting writer exited while the lock was held: %v; %s", c.err, c.output(t).stderr)
@@ -959,7 +895,7 @@ func armKilledHolder(t *testing.T, f *armPublicationFixture) {
 	hold.await(t, c.ctx, first, "publishing")
 	lock := armLockFile(t, c.lock)
 	holder := armTopHolder(t, armLockHolders(t, first.session, lock))
-	var child armProcess
+	var child procProcess
 	for _, process := range armLockHolders(t, first.session, nil) {
 		if process.ppid == holder.pid && process.comm == "mv" {
 			child = process
@@ -1049,7 +985,7 @@ func armKilledConsumer(t *testing.T, f *armPublicationFixture) {
 	}
 	time.Sleep(armWindow)
 	armStillWaiting(t, second, waiter, lock, c.quint)
-	armKillSession(t, first.session)
+	procKillSession(t, first.session)
 	second.succeeds(t, c.ctx, c.layout.Assignments)
 	c.installed(t, f, lock, first.session, 1)
 	if !t.Failed() {
@@ -1138,9 +1074,9 @@ func armSignalCleanup(t *testing.T, f *armPublicationFixture) {
 	}
 }
 
-// armConflictingLock: a lock path that is not a regular file, the old protocol's lock directory
-// with its owner record among them, is refused before it is opened and left as it was, and
-// nothing is installed.
+// armConflictingLock: a lock path that is not a regular file, a directory with a file in it, a
+// symlink or a FIFO, is refused before it is opened and left as it was, and nothing is
+// installed.
 func armConflictingLock(t *testing.T, f *armPublicationFixture) {
 	for _, kind := range []string{"directory", "symlink", "fifo"} {
 		t.Run(kind, func(t *testing.T) {
@@ -1151,7 +1087,7 @@ func armConflictingLock(t *testing.T, f *armPublicationFixture) {
 			target := filepath.Join(t.TempDir(), "elsewhere")
 			switch kind {
 			case "directory":
-				armWrite(t, filepath.Join(c.lock, "pid"), []byte("1\n"), 0o644)
+				procWrite(t, filepath.Join(c.lock, "pid"), []byte("1\n"), 0o644)
 			case "symlink":
 				if err := os.Symlink(target, c.lock); err != nil {
 					t.Fatal(err)
@@ -1173,7 +1109,7 @@ func armConflictingLock(t *testing.T, f *armPublicationFixture) {
 				t.Fatalf("the refused %s at %s was changed: %v", kind, c.lock, err)
 			}
 			if data, err := os.ReadFile(filepath.Join(c.lock, "pid")); kind == "directory" && (err != nil || string(data) != "1\n") {
-				t.Fatalf("the old lock directory's owner record changed: %q %v", data, err)
+				t.Fatalf("the file in the lock directory changed: %q %v", data, err)
 			}
 			if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the symlink's target was created: %v", err)

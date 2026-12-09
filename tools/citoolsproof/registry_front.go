@@ -41,7 +41,8 @@ type regRequest struct {
 	LocationAbsolute bool   `json:"location_absolute,omitempty"`
 	LocationQuery    bool   `json:"location_query,omitempty"`
 	// Served is the SHA-256 of the bytes a GET answered with 200: the receipt of the body a
-	// client received, whatever digest the request named.
+	// client received, whatever digest the request named. It is empty where the front could not
+	// copy the whole body to the client.
 	Served string `json:"served,omitempty"`
 	// UploadState says what `_state` a request to an upload carried: `issued`, the value
 	// Distribution wrote into that upload's Location; `none`; or `other`.
@@ -58,24 +59,28 @@ type regUpload struct {
 // regFront forwards all registry operations. Only explicit faults and the dummy
 // token are answered here; assets are disposable release-host fixtures.
 type regFront struct {
-	regMutex     sync.Mutex
-	regBackend   string
-	regPackage   string
-	regToken     string
-	regPhase     string
-	regFault     regFault
-	regAssets    map[string][]byte
-	regUploads   map[string]regUpload
-	regRequests  []regRequest
-	regErrors    []error
-	regTransport *http.Transport
+	regMutex      sync.Mutex
+	regBackend    string
+	regBackendURL *url.URL
+	regBackendErr error
+	regPackage    string
+	regToken      string
+	regPhase      string
+	regFault      regFault
+	regAssets     map[string][]byte
+	regUploads    map[string]regUpload
+	regRequests   []regRequest
+	regErrors     []error
+	regTransport  *http.Transport
 }
 
 func regNewFront(backend, repository, token string) *regFront {
-	return &regFront{regBackend: backend, regPackage: repository, regToken: token,
+	front := &regFront{regBackend: backend, regPackage: repository, regToken: token,
 		regAssets: make(map[string][]byte), regUploads: make(map[string]regUpload),
 		regTransport: &http.Transport{Proxy: nil,
 			ResponseHeaderTimeout: 10 * time.Second, IdleConnTimeout: 10 * time.Second}}
+	front.regBackendURL, front.regBackendErr = url.Parse(backend)
+	return front
 }
 
 func (front *regFront) regSetPhase(phase string, fault regFault) {
@@ -99,18 +104,28 @@ func (front *regFront) regSnapshot() ([]regRequest, error) {
 	return append([]regRequest(nil), front.regRequests...), nil
 }
 
-// regLatest is the record of the last request the front answered, for a caller that hands it
-// one request at a time, or the failure of a relay to the backend.
-func (front *regFront) regLatest() (regRequest, error) {
+// regMark is how many records and errors the front held at one moment.
+type regMark struct{ regRequests, regErrors int }
+
+func (front *regFront) regMarkNow() regMark {
 	front.regMutex.Lock()
 	defer front.regMutex.Unlock()
-	if len(front.regErrors) != 0 {
-		return regRequest{}, fmt.Errorf("registry front: %v", front.regErrors)
+	return regMark{len(front.regRequests), len(front.regErrors)}
+}
+
+// regOne is the one record the front made since mark, for a caller that hands it one request
+// at a time. It is an error where the front met an error since mark, or made no record or more
+// than one: a relay to the backend that failed, a request cancelled among them, records nothing.
+func (front *regFront) regOne(mark regMark) (regRequest, error) {
+	front.regMutex.Lock()
+	defer front.regMutex.Unlock()
+	if len(front.regErrors) != mark.regErrors {
+		return regRequest{}, fmt.Errorf("registry front: %v", front.regErrors[mark.regErrors:])
 	}
-	if len(front.regRequests) == 0 {
-		return regRequest{}, fmt.Errorf("registry front recorded no request")
+	if made := len(front.regRequests) - mark.regRequests; made != 1 {
+		return regRequest{}, fmt.Errorf("registry front made %d records of one request", made)
 	}
-	return front.regRequests[len(front.regRequests)-1], nil
+	return front.regRequests[mark.regRequests], nil
 }
 
 func (front *regFront) regRecord(phase, source string, request *http.Request, status int, headers http.Header, served, uploadState string) {
@@ -231,28 +246,28 @@ func (front *regFront) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		writer.WriteHeader(fault.regStatus)
 		return
 	}
-	upstream := request.Clone(request.Context())
-	backend, err := url.Parse(front.regBackend)
-	if err != nil {
-		front.regError(err)
+	if front.regBackendErr != nil {
+		front.regError(front.regBackendErr)
 		writer.WriteHeader(502)
 		return
 	}
-	upstream.URL.Scheme, upstream.URL.Host = backend.Scheme, backend.Host
+	upstream := request.Clone(request.Context())
+	// Keep the front's Host so Distribution's upload Location remains on the front.
+	upstream.URL.Scheme, upstream.URL.Host = front.regBackendURL.Scheme, front.regBackendURL.Host
 	upstream.RequestURI = ""
 	uploadState := ""
 	if regIsUpload(request.URL.Path) {
 		uploadState = front.regUploadState(request, upstream)
 	}
-	// Keep the front's Host so Distribution's upload Location remains on the front.
 	var manifest []byte
 	if request.Method == "PUT" && fault.regDeleteAfter == request.URL.Path {
-		manifest, err = io.ReadAll(upstream.Body)
+		read, err := io.ReadAll(upstream.Body)
 		if err != nil {
 			front.regError(err)
 			writer.WriteHeader(502)
 			return
 		}
+		manifest = read
 		upstream.Body = io.NopCloser(bytes.NewReader(manifest))
 	}
 	response, err := front.regTransport.RoundTrip(upstream)
@@ -310,8 +325,8 @@ func (front *regFront) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 	served := ""
 	if request.Method != "HEAD" {
 		hash := sha256.New()
-		_, _ = io.Copy(writer, io.TeeReader(response.Body, hash))
-		if request.Method == http.MethodGet && response.StatusCode == http.StatusOK {
+		_, err := io.Copy(writer, io.TeeReader(response.Body, hash))
+		if err == nil && request.Method == http.MethodGet && response.StatusCode == http.StatusOK {
 			served = hex.EncodeToString(hash.Sum(nil))
 		}
 	}

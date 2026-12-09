@@ -1,8 +1,6 @@
 package citoolsproof
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -34,7 +32,6 @@ type InstallRequest struct {
 	VersionPin        string
 	VersionExitStatus int
 	VersionStdout     []byte
-	VersionStderr     []byte
 }
 
 // SingleSourceReceipt is an exact-URL transfer and its consumed state. Keep one
@@ -162,16 +159,15 @@ func ObserveInstall(w io.Writer, request InstallRequest) (Observation, error) {
 	if (request.Executable || request.VersionPin != "") && info.Mode().Perm()&0o111 == 0 {
 		return observation, errors.New("installed object is not executable")
 	}
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	digest, _, err := regSHAReader(file)
+	if err != nil {
 		return observation, err
 	}
-	digest := hex.EncodeToString(hash.Sum(nil))
 	if digest != request.PinnedDigest {
 		return observation, errors.New("installed bytes are not the pinned ones")
 	}
 	if request.VersionPin != "" {
-		if err := CheckVersion(request.VersionPin, request.VersionExitStatus, request.VersionStdout, request.VersionStderr); err != nil {
+		if err := CheckVersion(request.VersionPin, request.VersionExitStatus, request.VersionStdout); err != nil {
 			return observation, err
 		}
 	}
@@ -180,16 +176,17 @@ func ObserveInstall(w io.Writer, request InstallRequest) (Observation, error) {
 	if err := WriteObservations(w, []Observation{observation}); err != nil {
 		return Observation{}, err
 	}
-	if request.SingleSource != nil && row.Declined {
+	if row.Declined {
 		request.SingleSource.Consumed = true
 	}
 	return observation, nil
 }
 
-// CheckVersion keeps the version process's exit separate from both captured
-// streams. Match complete version components, allowing v prefixes and build metadata.
-// Fork tags may answer their upstream version before a dash suffix.
-func CheckVersion(pin string, exitStatus int, stdout, stderr []byte) error {
+// CheckVersion holds a version process to the pin by its exit status and its standard output
+// alone: a version only its standard error names does not match. Match complete version
+// components, allowing v prefixes and build metadata. Fork tags may answer their upstream
+// version before a dash suffix.
+func CheckVersion(pin string, exitStatus int, stdout []byte) error {
 	if exitStatus != 0 {
 		return fmt.Errorf("version process exited %d", exitStatus)
 	}
@@ -211,7 +208,8 @@ func CheckVersion(pin string, exitStatus int, stdout, stderr []byte) error {
 }
 
 // InstalledToolReading keeps command results apart from the object to inspect.
-// Stdout/Stderr are captured independently by the caller's exec.CommandContext.
+// Stdout is the version process's standard output, which the caller captures apart from its
+// standard error.
 type InstalledToolReading struct {
 	Name         string
 	Path         string
@@ -219,7 +217,6 @@ type InstalledToolReading struct {
 	VersionPin   string
 	ExitStatus   int
 	Stdout       []byte
-	Stderr       []byte
 }
 
 // InstalledState is a filesystem reading, not a per-tool verdict.
@@ -253,11 +250,10 @@ func ReadFinalInstalledState(tools []InstalledToolReading, refusedPaths []string
 				if info.Mode().Perm()&0o111 == 0 {
 					problems = append(problems, fmt.Errorf("%s: not a runnable file", tool.Name))
 				}
-				hash := sha256.New()
-				if _, err := io.Copy(hash, file); err != nil {
+				if digest, _, err := regSHAReader(file); err != nil {
 					problems = append(problems, err)
 				} else {
-					state.Digest = hex.EncodeToString(hash.Sum(nil))
+					state.Digest = digest
 					if tool.PinnedDigest != "" && state.Digest != tool.PinnedDigest {
 						problems = append(problems, fmt.Errorf("%s: installed digest differs", tool.Name))
 					}
@@ -267,7 +263,7 @@ func ReadFinalInstalledState(tools []InstalledToolReading, refusedPaths []string
 				problems = append(problems, err)
 			}
 		}
-		if err := CheckVersion(tool.VersionPin, tool.ExitStatus, tool.Stdout, tool.Stderr); err != nil {
+		if err := CheckVersion(tool.VersionPin, tool.ExitStatus, tool.Stdout); err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", tool.Name, err))
 		}
 		states = append(states, state)

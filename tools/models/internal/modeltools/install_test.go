@@ -99,7 +99,7 @@ func TestRelativeToolsDirStartsAtRepositoryRoot(t *testing.T) {
 
 func writePreparation(t *testing.T, root, body string) {
 	t.Helper()
-	path := filepath.Join(root, ".github/actions/install-model-tools/prepare-conftest.sh")
+	path := filepath.Join(root, preparer)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}

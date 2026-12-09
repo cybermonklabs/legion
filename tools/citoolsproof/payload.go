@@ -1,10 +1,7 @@
-// Package citoolsproof supplies payloads and observations for tool installation proofs.
 package citoolsproof
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,6 +58,11 @@ func payloadName(address string) string {
 	return address[strings.LastIndexByte(address, '/')+1:]
 }
 
+// payloadNPMName is the tarball name an npm registry serves an npm row's version under.
+func payloadNPMName(row PayloadRow) string {
+	return path.Base(row.NPMPackage) + "-" + row.Version + ".tgz"
+}
+
 func payloadRoute(source string) (string, error) {
 	switch source {
 	case "github-release":
@@ -85,7 +87,7 @@ func payloadNames(row PayloadRow) ([]string, error) {
 	case "ghcr-mirror":
 		names = append(names, payloadName(row.MirrorFrom), "sha256:"+row.Digest)
 	case "npm":
-		names = append(names, path.Base(row.NPMPackage)+"-"+row.Version+".tgz")
+		names = append(names, payloadNPMName(row))
 	default:
 		names = append(names, payloadName(row.SecondURL))
 	}
@@ -249,7 +251,7 @@ func payloadCopySource(source string, dest *os.File) error {
 }
 
 func payloadVerify(file, digest string) error {
-	if len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+	if !obsDigest.MatchString(digest) {
 		return fmt.Errorf("invalid sha256 %q", digest)
 	}
 	held, err := os.Open(file)
@@ -257,11 +259,11 @@ func payloadVerify(file, digest string) error {
 		return err
 	}
 	defer held.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, held); err != nil {
+	got, _, err := regSHAReader(held)
+	if err != nil {
 		return err
 	}
-	if got := hex.EncodeToString(hash.Sum(nil)); got != digest {
+	if got != digest {
 		return fmt.Errorf("%s sha256 %s is not pinned %s", file, got, digest)
 	}
 	return nil
@@ -303,8 +305,7 @@ func (tree *PayloadTree) Names() ([]PayloadFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		hash := sha256.New()
-		size, err := io.Copy(hash, file)
+		digest, size, err := regSHAReader(file)
 		closeErr := file.Close()
 		if err == nil {
 			err = closeErr
@@ -312,7 +313,7 @@ func (tree *PayloadTree) Names() ([]PayloadFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, PayloadFile{Name: name, Bytes: size, SHA256: hex.EncodeToString(hash.Sum(nil))})
+		result = append(result, PayloadFile{Name: name, Bytes: size, SHA256: digest})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result, nil
@@ -358,9 +359,6 @@ func FlipLastByte(file string) (string, error) {
 	if _, err := held.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	hash := sha256.New()
-	if _, err := io.Copy(hash, held); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	digest, _, err := regSHAReader(held)
+	return digest, err
 }

@@ -407,7 +407,9 @@ Each destination has a publication lock: an exclusive `flock` lock on the regula
 Under the lock an installer rechecks the marker and every file of the destination, so concurrent installers reuse a complete matching tree without replacing files that another consumer reads.
 The lock belongs to the installer's open descriptor, which the processes it starts inherit, so the kernel releases it only when the last of them ends.
 `tools` and `run` start the preparation and the installer each in a process group of its own.
-On cancellation they send that group SIGTERM, which runs the traps that remove what the scripts staged, send SIGKILL to any member still there after 10 seconds, and report the interruption only once the group has ended.
+On cancellation they send that group SIGTERM, which runs the traps that remove what the scripts staged.
+bash gets SIGKILL 10 seconds after the SIGTERM if it is still running, and any other member still there gets SIGKILL 10 seconds after bash has exited and its output has closed, which can be up to about 20 seconds after the SIGTERM.
+They report the interruption only once the group has ended, or report the members still there 10 seconds after their SIGKILL.
 A command killed outright cannot do that, so an installer whose fetch or final move outlives a killed command or a killed installer process keeps the next installer waiting until that process ends.
 A dead installer leaves nothing to remove, and no installer removes or replaces a lock file; a lock path that is not a regular file, such as a directory, symlink or FIFO, is refused and left in place.
 The command prints four `NAME=value` lines: `QUINT`, `QUINT_VERSION`, `QUINT_HOME` and `QUINT_EVALUATOR_VERSION`.

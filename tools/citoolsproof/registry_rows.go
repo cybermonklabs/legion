@@ -2,8 +2,12 @@ package citoolsproof
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+// regFilledLine is the copier's report of a fill, at the start of any line of its output.
+var regFilledLine = regexp.MustCompile(`(?m)^filled `)
 
 type regMatrixRow struct {
 	regName       string
@@ -87,7 +91,7 @@ func regCheckOutcome(row regMatrixRow, code int, output string, records []regReq
 	if row.regNoSource && !regNoSource(records, "") {
 		return fmt.Errorf("%s: row unexpectedly read upstream", row.regName)
 	}
-	if !row.regSuccess && strings.Contains(output, "\nfilled ") {
+	if !row.regSuccess && regFilledLine.MatchString(output) {
 		return fmt.Errorf("%s: refused row claimed a fill", row.regName)
 	}
 	return nil

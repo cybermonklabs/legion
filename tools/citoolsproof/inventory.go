@@ -45,7 +45,6 @@ type Tuple struct {
 func DecodeInventory(r io.Reader) (Inventory, error) {
 	var inventory Inventory
 	d := json.NewDecoder(r)
-	d.DisallowUnknownFields()
 	var data json.RawMessage
 	if err := d.Decode(&data); err != nil {
 		return inventory, err

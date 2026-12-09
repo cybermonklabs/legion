@@ -4,21 +4,13 @@ package citoolsproof
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 )
 
 func init() { wfJobs["aarch64"] = armJob() }
 
-func armObjects(objects ...wfObject) func(Inventory, string) []wfObject {
-	return func(Inventory, string) []wfObject { return objects }
-}
-
 func armJob() *wfJob {
-	tool := func(row, caller, name string, args ...string) wfObject {
-		return wfObject{Row: row, Caller: caller, Path: wfOnPath(name), Version: args, Exec: true}
-	}
 	bun := wfBunObject("bun-linux-aarch64")
 	bun.Check = func(r *wfReading, path string) error {
 		if r.mark.Probed < 0 {
@@ -36,8 +28,8 @@ func armJob() *wfJob {
 	installs := map[string]wfInstall{
 		"healthy-models": wfModelInstall(false, "github-release"), "healthy-java-models": wfModelInstall(true, "github-release"),
 		"fallback-models": wfModelInstall(false, "ghcr-mirror"), "fallback-java-models": wfModelInstall(true, "ghcr-mirror"),
-		"fallback-bun": {Test: "TestInstalledTool", Source: "npm", Objects: armObjects(bun)},
-		"fallback-jj": {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: armObjects(
+		"fallback-bun": {Test: "TestInstalledTool", Source: "npm", Objects: wfObjects(bun)},
+		"fallback-jj": {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfObjects(
 			wfObject{Row: "mise-aarch64", Caller: ".github/actions/install-jj", Path: wfOnPathAt("mise", wfHome(".local/bin/mise")), Version: []string{"--version"}, Exec: true},
 			wfObject{Row: "jj-aarch64", Caller: ".github/actions/install-jj", Path: wfOnPathAt("jj", wfHome(".local/bin/jj")), Version: []string{"--version"}, Mode: 0o755, Exec: true})},
 		"healthy-bazel":  {Test: "TestInstalledTool", Source: "github-release", Objects: wfBazelObjects},
@@ -48,10 +40,10 @@ func armJob() *wfJob {
 		if name == "crane" {
 			version = "version"
 		}
-		object := tool(name+"-aarch64", ".github/actions/install-"+name, name, version)
+		object := wfTool(name+"-aarch64", ".github/actions/install-"+name, name, version)
 		object.Written = name == "elan"
 		for _, source := range []struct{ prefix, source string }{{"healthy", "github-release"}, {"fallback", "ghcr-mirror"}} {
-			installs[source.prefix+"-"+name] = wfInstall{Test: "TestInstalledTool", Source: source.source, Objects: armObjects(object)}
+			installs[source.prefix+"-"+name] = wfInstall{Test: "TestInstalledTool", Source: source.source, Objects: wfObjects(object)}
 		}
 	}
 	// The copier bootstraps ORAS and jv is a native ci_tool binding: no case here installs either,
@@ -64,28 +56,19 @@ func armJob() *wfJob {
 // source receipt. It never manufactures a source or install record. TestHealthyJJ reads the
 // healthy mise/jj install on both carriers.
 func TestArmBaselineReading(t *testing.T) {
-	if os.Getenv("CASE") == "" {
-		return
-	}
 	r := wfBegin(t)
 	if r.machine != "aarch64" {
 		t.Fatal("this reading belongs to the arm job")
 	}
 	tree := r.tree()
-	var objects []wfObject
-	switch r.id {
-	case "healthy-bun":
-		objects = []wfObject{wfBunObject("bun-linux-aarch64")}
-	default:
+	if r.id != "healthy-bun" {
 		t.Fatalf("unknown arm baseline case %q", r.id)
 	}
 	if wfOutcomeExit(t) != 0 {
 		t.Fatal("the healthy action did not succeed")
 	}
-	for _, object := range objects {
-		if err := armBaselineObject(r, tree, object); err != nil {
-			t.Error(err)
-		}
+	if err := armBaselineObject(r, tree, wfBunObject("bun-linux-aarch64")); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -100,7 +83,7 @@ func armBaselineObject(r *wfReading, tree *PayloadTree, object wfObject) error {
 	}
 	if object.Version != nil {
 		answer := wfVersionOf(r.t, object.Row, path, object.Version)
-		if err := CheckVersion(row.Version, answer.Status, wfVersionAnswer(object.Row, answer.Stdout), answer.Stderr); err != nil {
+		if err := CheckVersion(row.Version, answer.Status, wfVersionAnswer(object.Row, answer.Stdout)); err != nil {
 			return err
 		}
 	}
@@ -108,15 +91,4 @@ func armBaselineObject(r *wfReading, tree *PayloadTree, object wfObject) error {
 		return object.Check(r, path)
 	}
 	return nil
-}
-
-// armWrite is used only before a process starts, in this serial package.
-func armWrite(t testing.TB, path string, data []byte, mode os.FileMode) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, mode); err != nil {
-		t.Fatal(err)
-	}
 }

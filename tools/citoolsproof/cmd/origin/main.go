@@ -2,7 +2,7 @@
 //
 // Invocation:
 //
-//	ci-tools-origin -payload /path/to/payload -control /path/to/control -log /path/to/origin.jsonl [-listen 127.0.0.1:0]
+//	origin -payload /path/to/payload -control /path/to/control -log /path/to/origin.jsonl [-listen 127.0.0.1:0]
 //
 // The payload directory is written by citoolsproof.BuildPayloadTree. After binding
 // its listener, the command writes exactly one JSON record to stdout:

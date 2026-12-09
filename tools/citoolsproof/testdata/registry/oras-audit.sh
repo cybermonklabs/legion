@@ -9,6 +9,8 @@ for argument in "$@"; do
       ;;
   esac
 done
+# The matrix runs the copier with a canary line on its standard input (regCopier), so a copier
+# that stops handing ORAS none fails here.
 if IFS= read -r -n 1 _; then
   printf 'ORAS upload received standard input\n' >&2
   exit 96

@@ -1,4 +1,6 @@
-// Package citoolsproof reads the objects and process results used by tool-install proofs.
+// Package citoolsproof is the library of the tool-install proofs: it stages the payloads the
+// fixture origins serve, reads the objects, process results and request records an install
+// leaves, and runs the registry fixtures' Distribution process and the loopback front before it.
 // Tests own verdicts; the JSON records contain only observations.
 package citoolsproof
 

@@ -31,7 +31,7 @@ func TestModelPairingParity(t *testing.T) {
 			verdict := procRun(t, procSpec{Args: []string{fixture.prepared, "test", "--combine", "--no-color", "--show-builtin-errors", "--output", "json", "--namespace", "ci_tools.pairing", "--policy", "rules/conftest/quint-pairing", ".github/ci-tools.yaml"}, Dir: fixture.root, Env: fixture.env, Timeout: 20 * time.Second})
 			ppRequireEvaluation(t, verdict)
 			preparedRequests := fixture.requests.Load()
-			ppWrite(t, filepath.Join(fixture.root, "bin/curl"), []byte("#!/bin/sh\n: > \"$PP_DOWNLOAD_ATTEMPT\"\necho unexpected-model-download >&2\nexit 99\n"), 0o755)
+			procWrite(t, filepath.Join(fixture.root, "bin/curl"), []byte("#!/bin/sh\n: > \"$PP_DOWNLOAD_ATTEMPT\"\necho unexpected-model-download >&2\nexit 99\n"), 0o755)
 			target := filepath.Join(fixture.root, "model tools")
 			executable := fixture.prepared
 			var warm map[string]ppObject
@@ -51,7 +51,7 @@ func TestModelPairingParity(t *testing.T) {
 			case "installer-pairing-warning":
 				expected, warm = fixture.warm(t, target)
 				executable = filepath.Join(fixture.root, "bin/conftest-warning")
-				ppWrite(t, executable, []byte("#!/bin/sh\nprintf 'pairing warning\\n' >&2\n: > \"$PP_WARNING_SEEN\"\nexec \"$PP_PREPARED_CONFTEST\" \"$@\"\n"), 0o755)
+				procWrite(t, executable, []byte("#!/bin/sh\nprintf 'pairing warning\\n' >&2\n: > \"$PP_WARNING_SEEN\"\nexec \"$PP_PREPARED_CONFTEST\" \"$@\"\n"), 0o755)
 			}
 			env := append(append([]string(nil), fixture.env...), "CI_TOOLS_CONFTEST="+executable)
 			result := procRun(t, procSpec{Args: []string{"bash", filepath.Join(fixture.root, ".github/actions/install-model-tools/install.sh"), target}, Dir: t.TempDir(), Env: env, Timeout: 30 * time.Second})
@@ -227,7 +227,7 @@ func (fixture *ppFixture) warm(t *testing.T, target string) (string, map[string]
 		filepath.Join(evaluatorDir, "quint_evaluator"):          "#!/bin/sh\nexit 0\n",
 		filepath.Join(evaluatorDir, ".ci-tools-"+evaluatorName): rows[evaluatorName]["digest"].(string) + "\n",
 	} {
-		ppWrite(t, path, []byte(data), 0o755)
+		procWrite(t, path, []byte(data), 0o755)
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -332,7 +332,7 @@ func ppCopy(t *testing.T, source, destination string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ppWrite(t, destination, data, info.Mode().Perm())
+	procWrite(t, destination, data, info.Mode().Perm())
 }
 
 func ppJSON(t *testing.T, path string, data any) {
@@ -341,17 +341,7 @@ func ppJSON(t *testing.T, path string, data any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ppWrite(t, path, append(encoded, '\n'), 0o644)
-}
-
-func ppWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, mode); err != nil {
-		t.Fatal(err)
-	}
+	procWrite(t, path, append(encoded, '\n'), 0o644)
 }
 
 func ppAbsent(t *testing.T, path string) {

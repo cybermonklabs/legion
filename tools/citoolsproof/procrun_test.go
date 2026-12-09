@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,19 +20,17 @@ import (
 )
 
 // procSpec is one real process a case starts: its argument vector, working directory and COMPLETE
-// environment (nothing is inherited), and the bound after which its whole process group is killed.
+// environment (nothing is inherited), and the bound after which its whole session is killed.
 type procSpec struct {
 	Args    []string
 	Dir     string
 	Env     []string
 	Timeout time.Duration
-	// Files are inherited by the child from descriptor 3 on.
-	Files []*os.File
 }
 
 // procResult is what the process did. Status is the exit status, or -1 when a signal ended it
 // (Signal then names it). Stdout and Stderr are the bytes each stream carried, kept even when the
-// process group outlived its bound, so a timed-out case still shows what it wrote.
+// process outlived its bound, so a timed-out case still shows what it wrote.
 type procResult struct {
 	Status   int
 	Signal   syscall.Signal
@@ -40,9 +39,10 @@ type procResult struct {
 	TimedOut bool
 }
 
-// procRun starts the process in a process group of its own and waits for it. The status is read
-// from the process, never from a pipeline, and the whole group is killed after the leader ends or
-// the bound passes, so mise, tee or a helper curl cannot outlive the case.
+// procRun starts the process in a session of its own and waits for it. The status is read from
+// the process, never from a pipeline, and every process of the session is killed after the leader
+// ends or the bound passes, so mise, tee, a helper curl or a process group a child starts of its
+// own, as the models command starts its installer in, cannot outlive the case.
 func procRun(t testing.TB, spec procSpec) procResult {
 	t.Helper()
 	if len(spec.Args) == 0 {
@@ -69,12 +69,11 @@ func procRun(t testing.TB, spec procSpec) procResult {
 	// this process's environment instead.
 	cmd.Env = append([]string{}, spec.Env...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	cmd.ExtraFiles = spec.Files
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", spec.Args[0], err)
 	}
-	group := cmd.Process.Pid
+	session := cmd.Process.Pid
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	timer := time.NewTimer(spec.Timeout)
@@ -85,11 +84,10 @@ func procRun(t testing.TB, spec procSpec) procResult {
 	case waited = <-done:
 	case <-timer.C:
 		result.TimedOut = true
-		_ = syscall.Kill(-group, syscall.SIGKILL)
+		procKillSession(t, session)
 		waited = <-done
 	}
-	_ = syscall.Kill(-group, syscall.SIGKILL)
-	result.Status = 0
+	procKillSession(t, session)
 	if waited != nil {
 		exit, ok := waited.(*exec.ExitError)
 		if !ok {
@@ -108,6 +106,70 @@ func procRun(t testing.TB, spec procSpec) procResult {
 		t.Fatal(err)
 	}
 	return result
+}
+
+// procProcess is one live process as /proc shows it.
+type procProcess struct {
+	pid, ppid int
+	comm      string
+}
+
+// procSessionMembers lists the live processes of a session. A zombie is left out: it holds no
+// descriptor and goes once its parent reaps it.
+func procSessionMembers(t testing.TB, session int) []procProcess {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members []procProcess
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
+		left, right := bytes.IndexByte(stat, '('), bytes.LastIndexByte(stat, ')')
+		if err != nil || left < 0 || right < left {
+			continue
+		}
+		// After the command name come the state, the parent, the process group and the session.
+		fields := strings.Fields(string(stat[right+1:]))
+		if len(fields) < 4 || fields[0] == "Z" || fields[3] != strconv.Itoa(session) {
+			continue
+		}
+		ppid, _ := strconv.Atoi(fields[1])
+		members = append(members, procProcess{pid: pid, ppid: ppid, comm: string(stat[left+1 : right])})
+	}
+	return members
+}
+
+// procKillSession sends SIGKILL to every live process of the session until none is left.
+func procKillSession(t testing.TB, session int) {
+	t.Helper()
+	for range 100 {
+		processes := procSessionMembers(t, session)
+		if len(processes) == 0 {
+			return
+		}
+		for _, process := range processes {
+			_ = syscall.Kill(process.pid, syscall.SIGKILL)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("processes of session %d survived SIGKILL", session)
+}
+
+// procWrite writes a case's file at path, making its directory. A case writes its files before
+// it starts the processes that read them, and this package's tests run one at a time.
+func procWrite(t testing.TB, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, mode); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // procCredentialForms is every spelling of the given credentials a captured stream could carry

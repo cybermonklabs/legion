@@ -195,8 +195,8 @@ func runRepo(t *testing.T, catalog string) string {
 	return root
 }
 
-// Output-contract fixtures prepare explicitly; preparation failure must not impersonate an
-// installer failure or a runner ordering control.
+// fakePreparation writes a prepare-conftest.sh that prints an executable path, so a test of the
+// command's output reaches the installer it writes rather than failing in the preparation first.
 func fakePreparation(t *testing.T, root string) {
 	t.Helper()
 	path := filepath.Join(root, ".github/actions/install-model-tools/prepare-conftest.sh")

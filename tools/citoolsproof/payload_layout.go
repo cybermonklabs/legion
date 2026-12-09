@@ -5,8 +5,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -169,11 +167,11 @@ func payloadPackedBack(archive, member, digest string) error {
 		return err
 	}
 	defer reader.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, reader); err != nil {
+	got, _, err := regSHAReader(reader)
+	if err != nil {
 		return err
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != digest {
+	if got != digest {
 		return fmt.Errorf("%s does not return pinned member %s", archive, member)
 	}
 	return nil

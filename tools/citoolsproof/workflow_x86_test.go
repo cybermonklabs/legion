@@ -26,34 +26,24 @@ import (
 
 func init() { wfJobs["x86_64"] = x86Job() }
 
-// x86Tool is a tool a caller puts on the job's PATH, run with its version command.
-func x86Tool(row, caller, name string, version ...string) wfObject {
-	return wfObject{Row: row, Caller: caller, Path: wfOnPath(name), Version: version, Exec: true}
-}
-
-func x86Objects(objects ...wfObject) func(Inventory, string) []wfObject {
-	return func(Inventory, string) []wfObject { return objects }
-}
-
 func x86Job() *wfJob {
 	jj := wfObject{Row: "jj", Caller: ".github/actions/install-jj", Path: wfOnPathAt("jj", wfHome(".local/bin/jj")), Version: []string{"--version"}, Mode: 0o755, Exec: true}
 	omp := wfObject{Row: "omp", Caller: ".github/actions/install-omp", Path: wfFromEnv("LEGION_TEST_OMP"), Version: []string{"--version"}, Exec: true}
 	installs := map[string]wfInstall{
-		"healthy-omp":          {Test: "TestInstalledTool", Source: "github-release", Objects: x86Objects(omp)},
-		"head-omp":             {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(omp)},
-		"healthy-gitleaks":     {Test: "TestSingleSourceInstall", Source: "github-release", Objects: x86Objects(wfObject{Row: "no_second_source:gitleaks", Caller: ".github/scripts/release-push.sh"})},
-		"healthy-baseline-bun": {Test: "TestBaselineBun", Source: "npm", Objects: x86Objects(wfBunObject("bun-linux-x64-baseline"))},
+		"healthy-omp":          {Test: "TestInstalledTool", Source: "github-release", Objects: wfObjects(omp)},
+		"head-omp":             {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfObjects(omp)},
+		"healthy-baseline-bun": {Test: "TestBaselineBun", Source: "npm", Objects: wfObjects(wfBunObject("bun-linux-x64-baseline"))},
 		"healthy-models":       wfModelInstall(false, "github-release"),
 		"healthy-java-models":  wfModelInstall(true, "github-release"),
-		"head-crane":           {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(x86Tool("crane", ".github/actions/install-crane", "crane", "version"))},
-		"head-changie":         {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(x86Tool("changie", ".github/actions/install-changie", "changie", "--version"))},
-		"head-jj":              {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(wfObject{Row: "mise", Caller: ".github/actions/install-jj", Path: wfOnPathAt("mise", wfHome(".local/bin/mise")), Version: []string{"--version"}, Exec: true}, jj)},
+		"head-crane":           {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfObjects(wfTool("crane", ".github/actions/install-crane", "crane", "version"))},
+		"head-changie":         {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfObjects(wfTool("changie", ".github/actions/install-changie", "changie", "--version"))},
+		"head-jj":              {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfObjects(wfObject{Row: "mise", Caller: ".github/actions/install-jj", Path: wfOnPathAt("mise", wfHome(".local/bin/mise")), Version: []string{"--version"}, Exec: true}, jj)},
 		"head-bun":             {Test: "TestInstalledTool", Source: "npm", Objects: func(_ Inventory, machine string) []wfObject { return []wfObject{wfBunObject(wfBunRow(machine))} }},
-		"head-elan":            {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(wfObject{Row: "elan", Caller: ".github/actions/install-elan", Path: wfOnPath("elan"), Version: []string{"--version"}, Exec: true, Written: true})},
-		"head-uv":              {Test: "TestInstalledTool", Source: "pypi", Objects: x86Objects(wfObject{Row: "uv", Caller: ".github/actions/install-uv", Path: wfFromEnv("LEGION_TEST_UV"), Version: []string{"--version"}, Mode: 0o755, Exec: true})},
-		"docker-plugin":        {Test: "TestInstalledTool", Source: "pulumi-releases", Objects: x86Objects(wfObject{Row: "pulumi-docker", Caller: ".github/ci/jobs/tool-fallback.test.sh", Path: wfFromEnv("INSTALLED")})},
-		"head-pulumi":          {Test: "TestInstalledTool", Source: "github-release", Objects: x86Objects(x86Tool("pulumi-cli", ".github/actions/install-pulumi", "pulumi", "version"))},
-		"head-helm":            {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: x86Objects(x86Tool("helm", ".github/actions/install-helm", "helm", "version", "--short"))},
+		"head-elan":            {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfObjects(wfObject{Row: "elan", Caller: ".github/actions/install-elan", Path: wfOnPath("elan"), Version: []string{"--version"}, Exec: true, Written: true})},
+		"head-uv":              {Test: "TestInstalledTool", Source: "pypi", Objects: wfObjects(wfObject{Row: "uv", Caller: ".github/actions/install-uv", Path: wfFromEnv("LEGION_TEST_UV"), Version: []string{"--version"}, Mode: 0o755, Exec: true})},
+		"docker-plugin":        {Test: "TestInstalledTool", Source: "pulumi-releases", Objects: wfObjects(wfObject{Row: "pulumi-docker", Caller: ".github/ci/jobs/tool-fallback.test.sh", Path: wfFromEnv("INSTALLED")})},
+		"head-pulumi":          {Test: "TestInstalledTool", Source: "github-release", Objects: wfObjects(wfTool("pulumi-cli", ".github/actions/install-pulumi", "pulumi", "version"))},
+		"head-helm":            {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfObjects(wfTool("helm", ".github/actions/install-helm", "helm", "version", "--short"))},
 		"head-bazel":           {Test: "TestInstalledTool", Source: "ghcr-mirror", Objects: wfBazelObjects},
 		"fallback-models":      wfModelInstall(false, "ghcr-mirror"),
 		"fallback-java-models": wfModelInstall(true, "ghcr-mirror"),
@@ -65,7 +55,7 @@ func x86Job() *wfJob {
 
 // ---------------------------------------------------------------- single-source installs
 
-// x86Declined is a declined entry's caller and the state its refused install must leave.
+// x86Declined is each single-source case's declined row and the caller that installs it.
 var x86Declined = map[string]struct{ row, caller string }{
 	"healthy-gitleaks":  {"no_second_source:gitleaks", ".github/scripts/release-push.sh"},
 	"gitleaks-checksum": {"no_second_source:gitleaks", ".github/scripts/release-push.sh"},
@@ -88,7 +78,7 @@ func TestSingleSourceInstall(t *testing.T) {
 			t.Fatalf("no declined inventory row %s", declined.row)
 		}
 		digest := ""
-		for _, entry := range wfManifest(t, wfConftest(t, r.root), r.root).Declined {
+		for _, entry := range wfManifest(t, wfParse(t, wfConftest(t, r.root), r.root, "yaml", ".github/ci-tools.yaml")).Declined {
 			name, _, _ := strings.Cut(entry.URL[strings.LastIndexByte(entry.URL, '/')+1:], "_")
 			name, _, _ = strings.Cut(name, "-")
 			if "no_second_source:"+name == row.Row {
@@ -194,9 +184,7 @@ func TestChangedInstalledBun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if procEvidenceEnabled() {
-		wfEvidenceJSON(t, "cached.changed.json", x86Cached{Test: t.Name(), Case: r.id, Path: bun, Digest: changed, At: time.Now().UTC()})
-	}
+	wfEvidenceJSON(t, "cached.changed.json", x86Cached{Test: t.Name(), Case: r.id, Path: bun, Digest: changed, At: time.Now().UTC()})
 	pinned, err := os.ReadFile(filepath.Join(r.root, ".bun-version"))
 	if err != nil {
 		t.Fatal(err)
@@ -310,7 +298,7 @@ func TestHealthyJJ(t *testing.T) {
 }
 
 // TestMiseSeedLocation seeds the actual manifest-backed github spec install-jj reads,
-// with staged jj bytes changed once. No removed worker ARG default is parsed.
+// with staged jj bytes, held to the jj row's pin first, changed once.
 func TestMiseSeedLocation(t *testing.T) {
 	r := wfBegin(t)
 	if r.id != "jj-primary" {
@@ -327,6 +315,9 @@ func TestMiseSeedLocation(t *testing.T) {
 	staged, err := os.ReadFile(payload)
 	if err != nil || len(staged) == 0 {
 		t.Fatalf("no staged jj: %v", err)
+	}
+	if digest := regSHA(staged); digest != row.Digest {
+		t.Fatalf("the staged jj at %s holds sha256 %s, not the %s row's pinned %s, so changing it seeds no single-byte change of the pinned bytes", payload, digest, row.Name, row.Digest)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
@@ -345,9 +336,7 @@ func TestMiseSeedLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if procEvidenceEnabled() {
-		wfEvidenceJSON(t, "cached.changed.json", x86Cached{Test: t.Name(), Case: r.id, Path: seeded, Digest: changed, At: time.Now().UTC()})
-	}
+	wfEvidenceJSON(t, "cached.changed.json", x86Cached{Test: t.Name(), Case: r.id, Path: seeded, Digest: changed, At: time.Now().UTC()})
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "jj" {
 		t.Fatalf("%s holds %v (%v), not the one seeded jj", dir, entries, err)
@@ -358,7 +347,7 @@ func TestMiseSeedLocation(t *testing.T) {
 	if err != nil || readErr != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 || len(held) != len(staged) || !bytes.Equal(held[:last], staged[:last]) || held[last] != staged[last]^1 {
 		t.Fatalf("%s is not the staged jj with its last byte changed at mode 0755", seeded)
 	}
-	if changed == wfPayloadRow(t, tree, "jj").Digest {
+	if changed == row.Digest {
 		t.Fatal("the changed jj still has the row's digest")
 	}
 	x86SaveCached(t, r, seeded, changed)
@@ -878,7 +867,7 @@ func x86FinalInstalledTools(r *wfReading, tree *PayloadTree) ([]InstalledState, 
 			problems = append(problems, fmt.Errorf("%s: %w", name, err))
 		} else {
 			version := wfVersionOf(t, row, path, args)
-			reading.ExitStatus, reading.Stdout, reading.Stderr = version.Status, wfVersionAnswer(row, version.Stdout), version.Stderr
+			reading.ExitStatus, reading.Stdout = version.Status, wfVersionAnswer(row, version.Stdout)
 		}
 		tools = append(tools, reading)
 	}
@@ -907,8 +896,11 @@ func x86FinalInstalledTools(r *wfReading, tree *PayloadTree) ([]InstalledState, 
 	_, _, crow, _ := wfModelRows(r.machine)
 	conftestRow := wfPayloadRow(t, tree, crow)
 	conftest := filepath.Join(os.Getenv("RUNNER_TEMP"), "model-tools-prerequisites", crow+"-"+conftestRow.Digest)
-	pinned, err := wfPinnedDigest(tree, conftestRow, conftest, "conftest")
-	read(crow, crow, conftest, err, []string{"--version"}, pinned)
+	// The conftest row pins its release tarball, not the executable taken out of it, so no pinned
+	// digest of this file exists to compare it with: wfPinnedDigest holds it to the verified
+	// archive's conftest member instead, and the reading records the digest it finds.
+	_, err = wfPinnedDigest(tree, conftestRow, conftest, "conftest")
+	read(crow, crow, conftest, err, []string{"--version"}, "")
 	states, err := ReadFinalInstalledState(tools, []string{filepath.Join(home, ".bun/bin/bun"), filepath.Join(home, ".bun/bin/bunx")})
 	return states, errors.Join(append(problems, err)...)
 }

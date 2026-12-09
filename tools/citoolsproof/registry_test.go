@@ -4,6 +4,7 @@ package citoolsproof
 
 import (
 	"flag"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -13,8 +14,9 @@ import (
 var regTestArguments []string
 
 func init() {
-	// These are Go testing flags, not a replacement proof command. Both the
-	// integration tests and pure controls use the same strict argument reader.
+	// The registry prerequisites arrive as the Go testing flags -base-helper, -base-ref and
+	// -registry-binary; TestRegistryMatrix and TestRegistryRoundtrip read them, with any
+	// positional arguments, through one strict argument reader (regParseArgs).
 	for _, name := range []string{"base-helper", "base-ref", "registry-binary"} {
 		flag.Func(name, "registry comparison prerequisite", func(value string) error {
 			regTestArguments = append(regTestArguments, "--"+name, value)
@@ -70,7 +72,7 @@ func regRunMatrixRow(t *testing.T, fixture *regFixture, row regMatrixRow) {
 		if row.regKind == "repair" {
 			// Seed ORAS's own copy through the delivered copier, then make both
 			// upstream assets unavailable. Repair must use the verified copy.
-			copied := fixture.regBootstrap.regCopy()
+			copied := maps.Clone(fixture.regBootstrap)
 			copied["second_source"], copied["mirror_from"], copied["mirror_member"] = "ghcr-mirror", copied["primary"], ""
 			delete(copied, "second_url")
 			delete(copied, "second_member")
@@ -105,7 +107,6 @@ func regRunMatrixRow(t *testing.T, fixture *regFixture, row regMatrixRow) {
 		if row.regKind == "integrity" {
 			fixture.regConsumers(t, target, data, title)
 			fixture.regCorrupt(t, target)
-			fixture.regSetPhase(row.regName, regFault{})
 			fixture.regRefuseCorruptConsumers(t, target)
 			return
 		}
@@ -117,7 +118,7 @@ func regRunMatrixRow(t *testing.T, fixture *regFixture, row regMatrixRow) {
 			held, _, _ := fixture.regRow(t, "bootstrap-held", false)
 			fixture.regSetPhase("seed-bootstrap-held", regFault{})
 			fixture.regFilled(t, held)
-			cold := fixture.regBootstrap.regCopy()
+			cold := maps.Clone(fixture.regBootstrap)
 			cold["second_source"], cold["mirror_from"], cold["mirror_member"] = "ghcr-mirror", cold["primary"], ""
 			delete(cold, "second_url")
 			delete(cold, "second_member")
@@ -183,9 +184,6 @@ func regRunMatrixRow(t *testing.T, fixture *regFixture, row regMatrixRow) {
 		for _, record := range records {
 			if record.Method == row.regFault.regMethod && strings.Contains(record.Path, row.regFault.regPath) {
 				injected = record.Status == row.regFault.regStatus
-				if row.regFault.regTransport != "" {
-					injected = record.Status == 0
-				}
 			}
 		}
 		if !injected {

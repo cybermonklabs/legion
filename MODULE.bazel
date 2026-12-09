@@ -385,8 +385,11 @@ ci_tool(
 )
 
 # The registry matrix's Distribution fixture, separate from shared installer rows. The same
-# verified archive is extracted and retained as an overlay for source/hash evidence.
-# regRegistryPrerequisites independently holds the extracted executable to its binary digest.
+# verified archive is extracted and retained as an overlay, which bazel/tools/defs.bzl's
+# `distribution_archive` tool binds to the matrix. regRegistryPrerequisites
+# (tools/citoolsproof/registry.go) holds that archive to its machine's digest below and the
+# extracted executable to its own binary digest, both in regDistributionPin, and the matrix's
+# evidence records the release URL, the archive SHA-256 and the executable SHA-256 apart.
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 distribution_amd64_urls = ["https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_amd64.tar.gz"]
