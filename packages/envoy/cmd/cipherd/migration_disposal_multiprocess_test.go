@@ -2,9 +2,6 @@
 
 package main
 
-//ci:builds packages/envoy ./cmd/cipherd migrationDisposalTarget compiles the real migrate command and its test-only result-writer role from the tested source, including mutant sources
-//ci:reads packages/envoy/internal/cipher/store/migrations/* migrationDisposalTarget copies the tested module and adds one isolated transactional barrier migration
-
 import (
 	"context"
 	"fmt"

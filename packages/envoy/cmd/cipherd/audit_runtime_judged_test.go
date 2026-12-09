@@ -2,8 +2,6 @@
 
 package main
 
-//ci:reads packages/envoy/scripts/lib/judged.sh judgedReaders runs the unchanged SQL and jq consumers
-//ci:reads packages/envoy/scripts/lib/pg-url.sh judgedReaders uses pg_url_run for its scenario database
 // The judged scenario, check c-judged-type: the request.judged row a real broker binary writes,
 // read through the readers that read it today. A deterministic model stand answers the broker's
 // model judge, a real agent-secrets binary signs each request, and the scenario reads each row back

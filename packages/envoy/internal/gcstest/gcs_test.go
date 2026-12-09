@@ -1,7 +1,5 @@
 package gcstest_test
 
-//ci:reads packages/envoy/scripts/testdata/audit-check/gcs-* TestGCSMetadataAndErrorShapesMatchPublicAPICaptures compares the stand with the public API captures
-
 import (
 	"bytes"
 	"crypto/md5"

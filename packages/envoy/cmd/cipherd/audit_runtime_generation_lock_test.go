@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-//ci:reads packages/envoy/internal/cipher/store/migrations/20261206180444_audit_expansion.up.sql TestAuditRuntimeGenerationLock exercises the supplied target's actual generation default
-
 func TestAuditRuntimeGenerationLock(t *testing.T) {
 	// Not parallel: the real five-second rotation timeout and requestDeadline are wall-clock bounds.
 	if !auditChild() {

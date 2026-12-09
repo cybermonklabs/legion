@@ -30,8 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-//ci:reads packages/envoy/internal/cipher/store/testdata/audit_partition_by_month.sql TestAuditRuntimePartitions applies the actual head/control fixture through psql ON_ERROR_STOP
-
 func TestAuditRuntimePartitions(t *testing.T) {
 	// Not parallel: this real-process proof measures exporter completion on its normal schedule.
 	if !auditChild() {

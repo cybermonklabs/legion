@@ -2,10 +2,6 @@
 
 package main
 
-//ci:builds packages/envoy ./cmd/cipherd releaseBuilds builds the git-archived BASELINE_SHA broker with GOWORK=off
-//ci:builds packages/envoy ./internal/cipher/store/storetest buildStoretestBootstrap builds each release's actual storetest bootstrap for cross-release lock cases
-//ci:reads packages/envoy/go.mod buildStoretestBootstrap reads each selected module's Go version for its isolated bootstrap module
-
 import (
 	"bytes"
 	"fmt"
@@ -19,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 type releaseBuild struct {
@@ -42,7 +39,7 @@ func releaseBuilds(t *testing.T) releasePair {
 	t.Helper()
 	base := testbaseline.Commit(t)
 	releases.Do(func() {
-		root := releaseGit(t, ".", "rev-parse", "--show-toplevel")
+		root := releaseGit(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
 		head := releaseGit(t, root, "rev-parse", "HEAD")
 		source := cmdtest.TempDir(t, "broker-merge-base-")
 		archiveRelease(t, root, base, source)

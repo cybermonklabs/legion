@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/testdata/audit-check/resources-* TestAuditResourceCapturedParsers and the gVisor capture tests parse the committed real captures and their provenance, which TestAuditResourceCaptureProvenanceIsBiomeFormatted reprints
-
 import (
 	"bufio"
 	"bytes"

@@ -2,19 +2,6 @@
 
 package main
 
-//ci:builds packages/envoy ./cmd/architecture-check CGO_ENABLED=0 runAuditScenario's build builds the unchanged checker, which TestAuditRuntimeArchitecture runs over the head's notes and their seeded copies
-//ci:reads packages/envoy/cmd/architecture-check/*_test.go runAuditScenario's build compiles cmd/architecture-check's test binary, whose TestNotesCoverPackagesChild TestAuditRuntimeArchitecture runs
-//ci:reads .dispatch/architecture/** TestAuditRuntimeArchitecture runs the checker and TestNotesCoverPackagesChild over the head's note set and seeded copies of it
-//ci:reads packages/envoy/internal/cipher/**/*.go runAuditScenario's build lists these packages with go list for TestAuditRuntimeArchitecture's package inventory
-//ci:reads packages/envoy/cmd/cipher*/**/*.go runAuditScenario's build lists these packages with go list for TestAuditRuntimeArchitecture's package inventory
-//ci:reads packages/envoy/internal/gcstest/**/*.go runAuditScenario's build lists this added package with go list for TestAuditRuntimeArchitecture's package inventory
-//ci:reads packages/envoy/internal/metrics/*.go runAuditScenario's build inventories this changed package with go list for TestAuditRuntimeArchitecture
-//ci:reads packages/envoy/internal/dispatch/files/**/*.go runAuditScenario's build inventories these changed packages with go list for TestAuditRuntimeArchitecture
-//ci:reads packages/envoy/internal/pgmigrate/**/*.go runAuditScenario's build inventories these changed packages with go list for TestAuditRuntimeArchitecture
-//ci:reads packages/envoy/internal/cmdtest/*.go runAuditScenario's build inventories this changed package with go list for TestAuditRuntimeArchitecture
-//ci:reads packages/envoy/internal/testpg/**/*.go runAuditScenario's build inventories these changed packages with go list for TestAuditRuntimeArchitecture
-//ci:reads packages/envoy/migrationid/*.go runAuditScenario's build inventories this changed package with go list for TestAuditRuntimeArchitecture
-
 // The architecture scenario of check c-component-file. Two surfaces stay apart. The unchanged
 // cmd/architecture-check command proves that the note set is valid. The helper test
 // TestNotesCoverPackagesChild, in that command's own test binary, judges whether the notes'
