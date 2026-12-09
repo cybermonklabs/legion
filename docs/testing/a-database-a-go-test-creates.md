@@ -245,7 +245,7 @@ In `pgmigrate`, `Exec` defers its report and evaluates `tx.Conn()` for it, and `
 The daemon's `apply` passes its pooled connection, and its `reportMigration` reads that connection's configuration (`conn.Conn().Config()`) only behind its own observer check.
 Each report point reports once for each attempt that reaches it, so a retried lock timeout gives one report for each attempt, and a report's failure is the result of the migration's statements at that point, not of a later record or commit.
 No production process sets an observer.
-There a migration costs one atomic load and a nil check, allocates nothing and sends no statement, which `TestReportingAMigrationWithNoObserverAllocatesNothing` holds in `pgmigrate` and in the daemon's store.
+There a migration costs one atomic load and a nil check, allocates nothing and sends no statement.
 A test binary that records spans writes each migration it applies as a `migrate` span of key `store`, whoever applies it.
 A migration that a test applies by its own code, which no store reports, goes through `testdbcost.Migration`.
 A test that starts a Postgres server of its own reads that server's checkpoint counters right after the server starts and again right before the test stops it (each module's `testdb.ServerReading`), so the databases the test makes there are put on that server.

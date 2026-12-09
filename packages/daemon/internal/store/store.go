@@ -546,9 +546,9 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 // reportMigration reports one migration that conn applied, from start until now, to the
 // migrationtime observer: the database conn's configuration names, the migration's version and
 // name, and whether err says it failed. Where no observer is set, as in every production process,
-// it returns before it reads anything, so apply pays one atomic load and allocates nothing
-// (TestReportingAMigrationWithNoObserverAllocatesNothing); the configuration is read only for an
-// observer, since pgx answers conn.Conn().Config() with a copy of it. It sends no statement.
+// it returns before it reads anything, so apply pays one atomic load and allocates nothing; the
+// configuration is read only for an observer, since pgx answers conn.Conn().Config() with a copy
+// of it. It sends no statement.
 func reportMigration(conn *pgxpool.Conn, migration migrations.Migration, start time.Time, err error) {
 	if !migrationtime.Observed() {
 		return
