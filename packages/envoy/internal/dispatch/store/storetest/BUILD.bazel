@@ -13,6 +13,7 @@ go_library(
         "machine_login_revocations.go",
         "pipeline.go",
         "plans.go",
+        "private_projects.go",
         "question_map_revisions.go",
         "request.go",
         "second.go",

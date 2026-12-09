@@ -249,24 +249,7 @@ func (h *bucketHub) rig(t *testing.T) *bucketRig {
 func seedBucket(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into people (email, member_kind) values
-			('olga@example.com', 'full'), ('carol@example.com', 'full'), ('dave@example.com', 'full'),
-			('erin@example.com', 'full'), ('bob@other.example', 'restricted'), ('lena@example.com', 'restricted');
-		insert into projects (key, name, default_assignee, visibility) values
-			('PUB', 'Public', 'olga@example.com', 'public'),
-			('PRIV', 'Private', 'olga@example.com', 'private'),
-			('OTHER', 'Other', 'olga@example.com', 'private');
-		update projects set slack_channels = '{C0PRIV0001}' where key = 'PRIV';
-		insert into access_groups (name, owner) values ('crew', 'olga@example.com');
-		insert into access_group_members (group_name, person) values ('crew', 'dave@example.com');
-		insert into project_access (project_key, principal_kind, principal, added_by) values
-			('PRIV', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}'),
-			('PRIV', 'group', 'crew', '{"kind":"user","id":"olga@example.com"}'),
-			('OTHER', 'person', 'bob@other.example', '{"kind":"user","id":"olga@example.com"}');
-	`); err != nil {
-		t.Fatalf("seed the bucket's tables: %v", err)
-	}
+	storetest.SeedPrivateProjects(t, context.Background(), database.Pool)
 	pinPrivateSince(t, database.Pool)
 	return database
 }
@@ -320,16 +303,7 @@ func (r *bucketRig) reconcile() {
 // lists, the groups and their members, and the people with their kinds.
 func (r *bucketRig) tables() string {
 	r.t.Helper()
-	var state string
-	if err := r.database.Pool.QueryRow(r.ctx, `select concat_ws(' | ',
-		(select string_agg(key || ':' || coalesce(owner, '') || ':' || visibility || ':' || (closing_since is not null)::text || ':' || coalesce(private_since::text, '') || ':' || array_to_string(slack_channels, ','), ' ' order by key) from projects),
-		(select string_agg(project_key || ':' || principal_kind || ':' || principal, ' ' order by project_key, principal_kind, principal) from project_access),
-		(select string_agg(name || ':' || owner, ' ' order by name) from access_groups),
-		(select string_agg(group_name || ':' || person, ' ' order by group_name, person) from access_group_members),
-		(select string_agg(email || ':' || member_kind, ' ' order by email) from people))`).Scan(&state); err != nil {
-		r.t.Fatalf("read the tables: %v", err)
-	}
-	return state
+	return storetest.PrivateProjectsTables(r.t, r.ctx, r.database.Pool)
 }
 
 // wantProject is the value of project key, naming channels and people, private since
