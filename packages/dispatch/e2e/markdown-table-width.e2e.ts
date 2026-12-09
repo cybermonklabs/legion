@@ -660,14 +660,17 @@ test.describe("the capped Markdown table scrolls inside its frame in each place 
         group as TablePlaceGroup,
         placeTable,
         async (place, table) => {
-          if (place === "margin-decision-passage") {
+          const isMarginDecisionPassage = place === "margin-decision-passage";
+          if (isMarginDecisionPassage) {
             await expect(table, `${place}: table is drawn before scrolling`).toBeVisible();
           }
-          const retainedTable =
-            place === "margin-decision-passage" ? await table.elementHandle() : null;
+          // The visibility wait above found the margin table drawn. Capture that exact node now
+          // to measure whether a later draw keeps it attached with its scroll offset; waiting to
+          // reacquire a settled table would lose the node identity this check observes.
+          const retainedTable = isMarginDecisionPassage ? await table.elementHandle() : null;
           try {
             let scrollLeft = 0;
-            if (place === "margin-decision-passage") {
+            if (isMarginDecisionPassage) {
               if (retainedTable === null) {
                 throw new Error(`${place}: the drawn table did not produce an element handle`);
               }
