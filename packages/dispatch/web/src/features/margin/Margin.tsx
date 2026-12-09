@@ -77,20 +77,29 @@ export function Margin({
   // a move: the drawer opens once per navigation, the first time the margin holds that card, and
   // a reader who closes it again keeps it closed. An address that names a node of the issue's
   // outline marks that item and is no pick: it lands on the node, and Details stays as it was
-  // (R20). Every other page has no drawer, and nothing here runs there.
+  // (R20). Each press on a mark is a request of its own, by its sequence, once the margin holds
+  // the card that mark names (`focusedCard`): a press on the card the reader closed the drawer on
+  // opens it again, though the selection stays the same, and a press on a mark with no card here
+  // opens nothing. A press stays answered while its card leaves the margin and comes back, as it
+  // does when a document is hidden and reports its layout again. Every other page has no drawer,
+  // and nothing here runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);
+  const focusedCard = model.selection.focusedCard;
+  const handledFocus = useRef(focusedCard);
   const landedCard = model.selection.landedCard;
   const handledLanding = useRef<string | undefined>(undefined);
   useEffect(() => {
     const picked =
       pickedCard !== handledCard.current && pickedCard !== undefined && pickedCard !== routeMarked;
+    const focused = focusedCard !== undefined && focusedCard !== handledFocus.current;
     const landed = landedCard !== handledLanding.current && landedCard !== undefined;
     handledCard.current = pickedCard;
+    if (focusedCard !== undefined) handledFocus.current = focusedCard;
     handledLanding.current = landedCard;
-    if ((picked || landed) && drawer !== undefined && !drawer.open) drawer.setOpen(true);
-  }, [drawer, landedCard, pickedCard, routeMarked]);
+    if ((picked || focused || landed) && drawer !== undefined && !drawer.open) drawer.setOpen(true);
+  }, [drawer, focusedCard, landedCard, pickedCard, routeMarked]);
 
   if (drawer !== undefined) {
     return (

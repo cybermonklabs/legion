@@ -284,6 +284,8 @@ When an address names no target, `ViewStage` gives the view's first row focus wi
 Explicit target landings retain their placement.
 On the new issue page, a reported visible editor bridge selects the current issue's document for anchored comments when the address selects none.
 Hidden or foreign bridges do not replace the spec fallback, and an explicit document route remains authoritative.
+Each press on a mark of that document opens Details on the mark's thread, with its Reply and the reader's unsent draft, also after the reader closed Details on that thread.
+A new layout report, the document shown again, or a press on a mark with no thread beside that document leaves a closed Details closed.
 Real-stack column checks use `issueColumnAllocation` in `e2e/issue-page.ts` to measure client width, rail, beside-body sidebar, comment drawer and Contents, and select the inset from P without copying the judged column.
 The instrument checks the actual column, boxed header children, view-row root, fold band and sidebar edges, never the `display: contents` header's box.
 It deducts each occupied horizontal region once and does not deduct today's internal sidebar again.

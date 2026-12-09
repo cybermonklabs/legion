@@ -11,7 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
@@ -948,13 +948,20 @@ const verificationComment: Comment = {
  *  the reader has moved on from (`useMarginSheet.ts`'s `placementsPublished`). */
 const otherIssueDocumentId = "artifact-core-2-verification";
 
-/** The reader's press on the Verification document's mark, as its editor reports a press on a
- *  mark (`ProofDocument`'s `onMarkClick`). */
-function PressVerificationMark(): ReactNode {
+/** The spec thread's mark (`comment`): while the Verification document is staged, a mark of a
+ *  document whose threads the margin does not show. */
+const specMark = "m-1";
+
+/** A mark no thread of the issue is on. */
+const unthreadedMark = "m-unthreaded";
+
+/** The reader's press on a mark of a document, as its editor reports a press on a mark
+ *  (`ProofDocument`'s `onMarkClick`). */
+function PressMark({ label, mark }: { label: string; mark: string }): ReactNode {
   const { focusItemForMark } = useMargin();
   return (
-    <button onClick={() => focusItemForMark(verificationMark)} type="button">
-      Press the mark
+    <button onClick={() => focusItemForMark(mark)} type="button">
+      {label}
     </button>
   );
 }
@@ -973,7 +980,8 @@ function HideDocumentButton(): ReactNode {
 /** The new page's Conversation, whose address opens no document, with Details closed and filled,
  *  over an issue that holds the spec's thread and the Verification document's. On "Report
  *  layout" a document registers and reports its layout: by default the staged Verification
- *  document. */
+ *  document. "Press the mark" presses the Verification document's mark; the two other presses
+ *  name the spec's mark and a mark no thread is on. */
 function renderStagedDocument(artifactId = verificationArtifact.id): RenderResult {
   const client = landingClient([comment, verificationComment]);
   client.setQueryData(["issue", issue.key], verifiedIssue);
@@ -984,7 +992,9 @@ function renderStagedDocument(artifactId = verificationArtifact.id): RenderResul
           <Details fills>
             <ReportEmptyLayoutButton artifactId={artifactId} />
             <HideDocumentButton />
-            <PressVerificationMark />
+            <PressMark label="Press the mark" mark={verificationMark} />
+            <PressMark label="Press the spec's mark" mark={specMark} />
+            <PressMark label="Press a mark of no thread" mark={unthreadedMark} />
             <Margin />
           </Details>
         </MarginProvider>
@@ -1077,6 +1087,170 @@ test("on a phone, a press on a mark of the staged Verification document opens it
       screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
       "the press left the phone's Details closed"
     ).toBe(false);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    scrollTo.mockRestore();
+  }
+});
+
+/** Details on a desktop, a drawer beside the page, as the reader finds it; null while it is
+ *  closed. */
+function desktopDetails(): HTMLElement | null {
+  return screen.queryByRole("complementary", { name: "Details" });
+}
+
+/** Details on a phone, a modal sheet over the page, as the reader finds it; null while it is
+ *  closed. */
+function phoneDetails(): HTMLElement | null {
+  return screen.queryByRole("dialog", { name: "Details" });
+}
+
+/** The phone reader leaving the thread a press opened: Back out of its Thread view, then Close
+ *  on the Details under it. */
+async function leavePhoneThread(user: UserEvent): Promise<void> {
+  const thread = screen.getByRole("dialog", { name: "Thread" });
+  await user.click(within(thread).getByRole("button", { name: "Back" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Thread" }), "Back left the thread open").toBeNull()
+  );
+  const details = phoneDetails();
+  if (details === null) throw new Error("Back closed the phone's Details with its thread");
+  await user.click(within(details).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(phoneDetails(), "Close left the phone's Details open").toBeNull());
+}
+
+// Each press on a mark asks for its thread. After the reader closed Details on the staged
+// Verification document's thread, a press on the same mark opens Details on that thread again,
+// with the reply the reader left unsent in it, though the margin's selection never changed. What
+// the reader did not press leaves a closed Details closed: the document reporting its layout
+// again, the document hidden and shown again with the press Details last answered, and a press
+// on a mark the margin holds no card for, of a document it does not show or of no thread.
+test("after Close, a press on the same mark of the staged Verification document opens Details on its thread again, with its Reply draft", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const view = renderStagedDocument();
+  const draft = "An unsent reply, kept across Close";
+  try {
+    await user.click(await screen.findByRole("button", { name: "Report layout" }));
+    await waitFor(() =>
+      expect(
+        threadCard(verificationComment),
+        "the margin left out the thread of the Verification document on screen"
+      ).not.toBeNull()
+    );
+    await user.click(screen.getByRole("button", { name: "Press the mark" }));
+    const opened = await screen.findByRole("complementary", { name: "Details" });
+    await user.click(await within(opened).findByRole("textbox", { name: "Reply" }));
+    await user.paste(draft);
+    await user.click(within(opened).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(desktopDetails(), "Close left Details open").toBeNull());
+
+    await user.click(screen.getByRole("button", { name: "Press the mark" }));
+    const reopened = await screen.findByRole("complementary", { name: "Details" });
+    await waitFor(() => {
+      const card = within(reopened).getByTestId(`margin-comment-${verificationComment.id}`);
+      expect(card, "Details opened again with the mark's thread closed").toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      expect(card).toHaveAttribute("aria-current", "true");
+      expect(
+        within(card).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
+        "the thread's Reply lost the reader's draft"
+      ).toBe(draft);
+    });
+    await user.click(within(reopened).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(desktopDetails(), "Close left Details open").toBeNull());
+
+    await user.click(screen.getByRole("button", { name: "Report layout" }));
+    await marginSettled();
+    expect(desktopDetails(), "the document's layout report opened Details").toBeNull();
+    await user.click(screen.getByRole("button", { name: "Hide the document" }));
+    await waitFor(() => expect(threadCard(verificationComment)).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Report layout" }));
+    await waitFor(() => expect(threadCard(verificationComment)).not.toBeNull());
+    await marginSettled();
+    expect(
+      desktopDetails(),
+      "the press Details had answered opened it again as its thread came back"
+    ).toBeNull();
+    for (const name of ["Press the spec's mark", "Press a mark of no thread"]) {
+      await user.click(screen.getByRole("button", { name }));
+      await marginSettled();
+      expect(desktopDetails(), `"${name}" opened Details on the thread it last showed`).toBeNull();
+    }
+
+    await user.click(screen.getByRole("button", { name: "Press the mark" }));
+    await waitFor(() =>
+      expect(desktopDetails(), "a press on the mark after those left Details closed").not.toBeNull()
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    scrollTo.mockRestore();
+  }
+});
+
+// On a phone the same press opens Details, a modal sheet, and the Thread view in it again, after
+// the reader went Back from the thread and closed Details: the Thread view holds the mark's
+// thread, and its Reply the draft the reader left there. A layout report, and a press on a mark
+// the margin holds no card for, open neither.
+test("on a phone, after Back and Close, a press on the same mark opens Details and its thread again, with its Reply draft", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(PHONE_WIDTH);
+  const scrollTo = stubScrollTo();
+  const view = renderStagedDocument();
+  const draft = "An unsent reply, kept across Back and Close";
+  try {
+    await user.click(await screen.findByRole("button", { name: "Report layout" }));
+    await waitFor(() =>
+      expect(
+        threadCard(verificationComment),
+        "the margin left out the thread of the Verification document on screen"
+      ).not.toBeNull()
+    );
+    await user.click(screen.getByRole("button", { name: "Press the mark" }));
+    const thread = await screen.findByRole("dialog", { name: "Thread" });
+    await user.click(within(thread).getByRole("textbox", { name: "Reply" }));
+    await user.paste(draft);
+    await leavePhoneThread(user);
+
+    await user.click(screen.getByRole("button", { name: "Press the mark" }));
+    const details = await screen.findByRole("dialog", { name: "Details" });
+    expect(details, "the phone's Details opened as no modal sheet").toHaveAttribute(
+      "aria-modal",
+      "true"
+    );
+    const reopened = await within(details).findByRole("dialog", { name: "Thread" });
+    expect(
+      within(reopened).getByTestId(`margin-comment-${verificationComment.id}`),
+      "the Thread view holds another thread than the mark's"
+    ).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() =>
+      expect(
+        within(reopened).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
+        "the thread's Reply lost the reader's draft"
+      ).toBe(draft)
+    );
+    await leavePhoneThread(user);
+
+    for (const name of ["Report layout", "Press the spec's mark", "Press a mark of no thread"]) {
+      await user.click(screen.getByRole("button", { name }));
+      await marginSettled();
+      expect(
+        {
+          details: phoneDetails() !== null,
+          thread: screen.queryByRole("dialog", { hidden: true, name: "Thread" }) !== null,
+        },
+        `"${name}" opened Details or a thread in it`
+      ).toEqual({ details: false, thread: false });
+    }
+
+    await user.click(screen.getByRole("button", { name: "Press the mark" }));
+    const again = await screen.findByRole("dialog", { name: "Details" });
+    await within(again).findByRole("dialog", { name: "Thread" });
   } finally {
     view.unmount();
     restoreMatchMedia();

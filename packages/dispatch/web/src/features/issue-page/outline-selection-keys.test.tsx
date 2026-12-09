@@ -351,6 +351,7 @@ function detailsModel(): MarginSheetModel {
     selection: {
       editingCommentId: undefined,
       expandedThreadKey: root.id,
+      focusedCard: undefined,
       hoveredItemId: undefined,
       hoveredMarkId: undefined,
       landedCard: undefined,

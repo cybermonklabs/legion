@@ -782,6 +782,7 @@ export function useMarginSheet(): MarginSheetModel {
       savingCommentEditId,
       hoveredItemId,
       hoveredMarkId,
+      focusedCard: focus?.seq,
       landedCard,
       routeMarkedItemId: routeItemBesideDocument ? undefined : routeItemId,
       selectedItemId: displayedSelectedItemId,

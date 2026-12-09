@@ -120,6 +120,11 @@ export interface MarginSheetModel {
     savingCommentEditId: string | undefined;
     hoveredItemId: string | undefined;
     hoveredMarkId: string | undefined;
+    /** The reader's newest press on a mark of the open document, by its sequence
+     *  (`focusRequest.seq`), once the margin holds the card that mark names (`useMarginSheet.ts`'s
+     *  `focusedItemFor`); undefined while it holds none. In the new issue page's Details, a closed
+     *  drawer opens for each new one (`Margin.tsx`), a press on the card already selected too. */
+    focusedCard: number | undefined;
     /** The address's landing on a card beside its document, keyed per navigation, once the
      *  margin holds that card (`useMarginSheet.ts`); undefined while the address names none. In
      *  the new issue page's Details, a closed drawer opens for it (`Margin.tsx`). */

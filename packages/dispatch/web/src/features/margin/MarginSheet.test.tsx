@@ -96,6 +96,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           savingCommentEditId: undefined,
           hoveredItemId: undefined,
           hoveredMarkId: undefined,
+          focusedCard: undefined,
           landedCard: undefined,
           routeMarkedItemId: undefined,
           selectedItemId: undefined,
@@ -208,6 +209,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             savingCommentEditId: undefined,
             hoveredItemId: undefined,
             hoveredMarkId: undefined,
+            focusedCard: undefined,
             landedCard: undefined,
             routeMarkedItemId: undefined,
             selectedItemId: undefined,
@@ -348,6 +350,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               savingCommentEditId: undefined,
               hoveredItemId: undefined,
               hoveredMarkId: undefined,
+              focusedCard: undefined,
               landedCard: undefined,
               routeMarkedItemId: undefined,
               selectedItemId: root.id,
@@ -515,6 +518,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               savingCommentEditId: undefined,
               hoveredItemId: undefined,
               hoveredMarkId: undefined,
+              focusedCard: undefined,
               landedCard: undefined,
               routeMarkedItemId: undefined,
               selectedItemId: undefined,
@@ -600,6 +604,10 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
     login: "alice",
   });
   const getAsk = mockAskReads([ask]);
+  // The ask's card names who the ask reaches, which reads the issue's subscribers once the
+  // sign-in says the reader is a person; nobody is subscribed here, so the card lists its
+  // followers alone.
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -672,6 +680,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   savingCommentEditId: undefined,
                   hoveredItemId: undefined,
                   hoveredMarkId: undefined,
+                  focusedCard: undefined,
                   landedCard: undefined,
                   routeMarkedItemId: undefined,
                   selectedItemId: undefined,
@@ -739,6 +748,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
     window.matchMedia = originalMatchMedia;
     defineWords.mockRestore();
     getAsk.mockRestore();
+    getIssueSubscribers.mockRestore();
     whoAmI.mockRestore();
   }
 });
