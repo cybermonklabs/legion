@@ -11413,6 +11413,16 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
 
+`TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.
+For the restarted current build, it checks ownership after the first decision and again after the same intake hold's recorded expiry advances by a full 15-second TTL and a fresh decision follows.
+A forbidden bind or changed consumer binding ends the wait for the original ownership assertion to reject.
+After each hand-over, the test drains the durable through its consumer and stream acknowledgement floors and joins entered counted GitHub handlers.
+It requires no eligible partial pull-request rows after the previous build boots and after either drain; the fake's unlabelled deploy pull requests and empty merged search leave reconcile's counted producer inactive without disabling reconcile.
+The handling snapshot follows the restarted previous build's terminal decision and the second drain.
+These boundaries cover the observed attempts and published messages, not every future poll of a process left running.
+The separate 65-second wait proves that the bus settings stay as they are across two settings polls with both builds running.
+`TestTwoBuildIntakeOutcomeFixtures` checks captured binding-decision formats, rejected nonterminal or incomplete lines, early failure observations, and the inactive-reconcile predicate against a disposable migrated database.
+
 ### Standalone version readers
 
 `TestStandaloneVersionReadersRefuseStoredFiles` is a native, per-change Go test under `basebuild`.
@@ -11459,4 +11469,3 @@ The existing `EVIDENCE_DIR` convention keeps a directory of the test's own with 
 Without it, the verbose Go log keeps those evidence bytes as base64.
 The generated bearer and credential headers are removed from retained evidence; private HOME, temporary directories and the bearer file are never retained.
 Reader commands wait for their exact children, and the Dispatch harness kills and waits for its exact server child before storetest closes and drops the database, including after a failure.
-
