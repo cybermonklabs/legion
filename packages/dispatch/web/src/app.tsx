@@ -29,8 +29,8 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armBarFor } from "./components/ControlRow";
 import { armHandOff } from "./components/focus-place";
+import { armBarFor } from "./components/narrow-bar";
 import {
   type AgentWorkspace,
   hasPaneFocus,
