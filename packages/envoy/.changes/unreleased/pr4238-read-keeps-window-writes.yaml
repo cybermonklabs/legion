@@ -8,7 +8,12 @@ body: |-
   key the bucket held at the barrier it writes (a delete marker on `_kvwatch-barrier`), and removes
   a row only once the stream's leader says the bucket holds no record of it.
   Leader verification resolves the chunks a manifest needs before applying it, including chunks
-  written by a replacement after the key list was read.
+  written by a replacement after the key list was read, for the known-session and interest copies
+  alike. A manifest the leader rewrites under each of five reads fails the read and keeps every
+  row, rather than applying a partial record.
+  A read that its watcher retired while it waits to read again ends its wait past the barrier: a
+  late barrier acknowledgement, idle signal or scan end starts no new wait, counts no failed read
+  and postpones no re-read already armed.
   Each read costs one barrier write, usually one STREAM.INFO when the barrier's acknowledgement
   arrives before the read's consumer has reached it, one key listing (one STREAM.INFO per page of
   100,000 keys, normally one page, and one more for each step back past a key removed between two

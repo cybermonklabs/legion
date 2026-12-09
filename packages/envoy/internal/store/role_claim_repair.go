@@ -21,8 +21,10 @@ import (
 // that drifted from its bucket in either direction: a claim the copy lost, and one it kept that the
 // bucket no longer holds. A minute leaves room inside RoleClaimRepairBound for one whole read, the
 // scan's idle timeout (kvwatch.ScanIdleTimeout, 10 s) and the 5 s a re-read whose setup failed
-// waits before it is tried again, so a scheduled read that runs late still completes inside the
-// bound, and /healthz and the grant guard do not flap at each read.
+// waits before it is tried again, so a scheduled read that runs late and succeeds still completes
+// inside the bound, and /healthz and the grant guard do not flap at each read. The interval alone
+// promises no completion: while reads keep failing, each is read again and none completes, so the
+// report goes late once RoleClaimRepairBound has passed (RoleClaimRepairReport.Err).
 const roleClaimRepairInterval = time.Minute
 
 // RoleClaimRepairBound is the longest the role claim copy may go without a whole read of the bucket

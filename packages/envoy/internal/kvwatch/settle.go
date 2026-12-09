@@ -217,8 +217,8 @@ func (w *Watcher) finishSettle(generation uint64, read Read, since time.Time, ve
 // from the stream's leader every key the stream holds a message on and every row the read has no
 // evidence of (verifyStored), and then completes the read or fails it (finishSettle). Those reads
 // count as a wait past a barrier does while they run (settleSince), so ReadErr measures a run of
-// such reads that fail from the first one's start. A read that may no longer complete reads
-// nothing and completes nothing (completeRead).
+// such reads that fail from the first one's start. A read that may no longer complete completes
+// nothing (completeRead); verifyFromLeader says what it still reads and applies.
 func (w *Watcher) settleWithoutBarrier(generation uint64, read Read) {
 	w.mu.Lock()
 	since := w.now()
@@ -275,8 +275,8 @@ const RewrittenReadAttempts = 5
 //
 // At most unmarkedReads reads are in flight, each bounded as the list is (bus.RequestTimeout, or
 // the bound the bus client's WithBucketReadTimeout set), and the first failure ends the rest. A
-// read that may no longer complete, or a generation replaced or stopped meanwhile, reads and
-// applies nothing.
+// read a disconnect overtakes may still apply what the leader answered but completes nothing, and
+// a generation replaced or stopped meanwhile applies nothing (verifyFromLeader).
 func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) error {
 	return w.verifyFromLeader(generation, read, barrier, false)
 }
@@ -329,8 +329,12 @@ func (w *Watcher) verifyStored(generation uint64, read Read) error {
 // whatever it is (bus.KeyValue.NewestHeldFromLeader); without it the cache is asked about its rows
 // and the listed keys, and a key whose newest message is a marker reads as one holding no record
 // (bus.KeyValue.HeldFromLeader) and is left for CompleteRead. The first failure ends the rest and
-// is returned, and nothing is applied then. A read that may no longer complete, or a generation
-// replaced or stopped meanwhile, reads and applies nothing.
+// is returned, and nothing is applied then. A read that may no longer complete stops at each
+// check before its reads (when it starts, when it asks the cache what it has no evidence of and
+// before each batch of needed keys), reading and applying nothing. A generation replaced or
+// stopped meanwhile applies nothing at all. A read a disconnect overtakes after its last check
+// stays its watcher's current generation, so it applies each valid answer the leader gave through
+// the copy's fence (Cache.Apply), and it completes nothing (completeRead).
 func (w *Watcher) verifyFromLeader(generation uint64, read Read, through uint64, every bool) error {
 	w.mu.RLock()
 	completes := w.completes(generation)

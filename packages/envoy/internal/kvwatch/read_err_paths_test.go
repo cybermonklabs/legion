@@ -17,13 +17,7 @@ import (
 )
 
 // The tests of this file pin each path into ReadErr's count, and each way out of it, that no other
-// test pins; Watcher.ReadErr's doc names every path and the test that pins it. The others are a
-// barrier that is not written and a run that a completed read ends
-// (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound), a wait that times out on a stream
-// check that answers and a wait still under way (TestAReadsWaitPastItsBarrierIsBoundedAndReported),
-// a wait its generation ends (TestAWaitItsGenerationEndedIsNoWaitToReadErr), and the reads from the
-// stream's leader of a read that writes no barrier, still under way
-// (TestAWatcherThatMayNotWriteReportsReadsThatDoNotAnswerPastTheStaleBound).
+// test pins; Watcher.ReadErr's doc names every path and the test that pins it.
 
 // pastTheBound is how far a test moves the watcher's clock before it reads ReadErr: past the
 // 2-minute stale bound.
@@ -299,14 +293,14 @@ func (s replacedBeforeAck) PublishMsg(ctx context.Context, msg *natsgo.Msg, opts
 }
 
 // A read whose barrier's acknowledgement arrives before its consumer has reached the barrier
-// checks the bucket's stream then (consume's acknowledgement branch). A check that finds the
-// bucket deleted and created again ends the wait before its bound is armed, and the wait counts
-// for nothing: the new bucket is read. TestReadErrCountsNoWaitThatFoundItsBucketReplaced is the
-// same finding by the check after a timed-out wait. A bucket only deleted has no row here. Deleted
-// before the barrier write, it fails that write, since no stream takes it, and that is a counted
-// failure; deleted between the acknowledgement and this check, it is a case no test holds. The
-// wait's end (kvwatch.Waiting) is enough to read ReadErr after: settleReplaced does nothing after
-// it ends the wait but release readiness.
+// checks the bucket's stream then (acknowledgeSettle). A check that finds the bucket deleted and
+// created again ends the wait before its bound is armed, and the wait counts for nothing: the new
+// bucket is read. TestReadErrCountsNoWaitThatFoundItsBucketReplaced is the same finding by the
+// check after a timed-out wait. A bucket only deleted has no row here. Deleted before the barrier
+// write, it fails that write, since no stream takes it, and that is a counted failure; deleted
+// between the acknowledgement and this check, it is a case no test holds. The wait's end
+// (kvwatch.Waiting) is enough to read ReadErr after: settleReplaced does nothing after it ends
+// the wait but release readiness.
 func TestReadErrCountsNoWaitThatFoundItsBucketReplacedAtItsAcknowledgement(t *testing.T) {
 	conn, kv := bucket(t, testnats.URL(t))
 	clock := newClock()

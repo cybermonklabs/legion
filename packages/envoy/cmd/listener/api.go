@@ -2666,9 +2666,14 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		}
 		var roleWarning string
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
-		// The claimant's session key is checked before the copy is asked, which answers a key
-		// no session can be registered under (bus.ErrRefused: the read barrier's key among them)
-		// as an unknown session: such a key is the caller's input to fix, a 400 or 413.
+		// The claimant's session key is checked before the copy is asked, for two reasons. The copy
+		// can hold a record under a key the bucket refuses to read: a session an earlier listener
+		// stored past the read bound (testnats.LegacyKeys) is listed from the stream and delivered
+		// to the copy. Get answers it, and the claim would then record the claimant's admission
+		// (admitHeld) before any refusal. For a key no copy holds, Get and the bucket read below
+		// answer not found (session.SessionRegistry.applyRead), which would report a key no session
+		// can be registered under as an unknown session. Such a key is the caller's input to fix, a
+		// 400 or 413 (bus.ErrRefused: the read barrier's key among them).
 		if err := d.sessions.RefusesKey(body.SessionID); err != nil {
 			writeNATSError(w, err, http.StatusBadRequest, err.Error())
 			return
