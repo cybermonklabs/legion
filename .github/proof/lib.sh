@@ -45,7 +45,7 @@ proof_init() {
   RESULTS=$RUNNER_TEMP/proof-results
   WORK=$RUNNER_TEMP/proof-work
   WS=$GITHUB_WORKSPACE
-  # setup-bazel's repository caches. bun_install's install cache is fixed at
+  # The bootstrap's repository caches. bun_install's install cache is fixed at
   # /tmp/legion-bazel/bun-cache (bazel/bun/repositories.bzl).
   RC=/tmp/legion-bazel/repository-cache
   RCC=/tmp/legion-bazel/repo-contents-cache
@@ -119,31 +119,11 @@ flip_hex() {
   fi
 }
 
-# row_field <row> <field>: a field of a row of .github/ci-tools.yaml, read line by line as
-# bazel/bun/repositories.bzl's _tool_row reads it.
+# row_field <row> <field>: read the manifest with the runner's yq on Linux and macOS.
 row_field() {
-  ROW=$1 KEY=$2 awk '
-    BEGIN { row = ENVIRON["ROW"]; key = ENVIRON["KEY"] }
-    index($0, "  - name: ") == 1 {
-      if (inrow) exit
-      name = substr($0, 11); sub(/[ \t\r]+$/, "", name)
-      inrow = (name == row)
-      next
-    }
-    !inrow { next }
-    /^[^ ]/ { exit }
-    index($0, "    ") != 1 { next }
-    {
-      line = $0; sub(/^[ \t]+/, "", line)
-      if (substr(line, 1, 1) == "#") next
-      colon = index(line, ":"); if (colon == 0) next
-      field = substr(line, 1, colon - 1); sub(/[ \t]+$/, "", field)
-      if (field != key) next
-      value = substr(line, colon + 1); sub(/^[ \t]+/, "", value); sub(/[ \t\r]+$/, "", value)
-      gsub(/"/, "", value)
-      print value
-      exit
-    }' .github/ci-tools.yaml
+  ROW=$1 KEY=$2 yq -r '
+    (.tools + .pins)[] | select(.name == strenv(ROW)) | .[strenv(KEY)] // ""
+  ' .github/ci-tools.yaml
 }
 
 # replace_text_once <file> <old> <new>: the one line holding <old> with it replaced by <new>.
@@ -413,9 +393,125 @@ check_case() {
     --keep_going --nozip_undeclared_test_outputs --test_output=all "$@"
 }
 
+# action_expectations <case> <root> <configuration> <facts> <label...>: before the test command
+# it guards, ask Bazel's analysis of H's rules which checker spawns each label registers
+# (mnemonic, owner and outputs) into <case>/expected-actions.json. Only command-bearing actions
+# count; the receipt test (TestRunner) and Bazel's in-process file and runfiles actions do not.
+# The raw action graph and H's rule sources stay beside it.
+action_expectations() {
+  local name=$1 root=$2 config=$3 facts=$4 dir flag label query='' ok=false
+  local -a flags
+  shift 4
+  dir=$(case_dir "$name")
+  flags=()
+  while IFS= read -r flag; do
+    if [ "$flag" = --repo_env=LEGION_LINT_INPUTS_DIR ]; then flag=--repo_env=LEGION_LINT_INPUTS_DIR=$facts; fi
+    flags+=("$flag")
+  done < <(catalog_flags "$config")
+  for label in "$@"; do query="$query $label"; done
+  set_startup "$root"
+  run_case "$name-expectations" pass - 1200 bash -c \
+    'out=$1; shift; exec "$@" > "$out"' proof-aquery "$dir/aquery.json" \
+    bazel "${STARTUP[@]}" aquery --config=ci "--repository_cache=$RC" "--repo_contents_cache=$RCC" \
+    --disk_cache= --remote_cache= --noremote_accept_cached "--build_event_json_file=$dir/aquery.bep.json" \
+    --nobuild_event_json_file_path_conversion "${flags[@]}" \
+    --output=jsonproto --include_commandline --include_artifacts "set($query)"
+  if [ -s "$dir/aquery.json" ] && jq -e '
+    . as $g
+    | INDEX($g.pathFragments[]; .id | tostring) as $paths
+    | INDEX($g.artifacts[]; .id | tostring) as $artifacts
+    | INDEX($g.targets[]; .id | tostring) as $targets
+    | def frag_path($id):
+        $paths[$id | tostring] as $p
+        | if $p == null then error("missing path fragment")
+          elif ($p.parentId // "0" | tostring) == "0" then $p.label
+          else frag_path($p.parentId) + "/" + $p.label end;
+      [.actions[] | select((.arguments // [] | length) > 0)
+       | select(.mnemonic | IN("TestRunner", "FileWrite", "TemplateExpand", "Symlink", "ExecutableSymlink",
+           "SymlinkTree", "SourceSymlinkManifest", "RepoMappingManifest") | not)
+       | {label: $targets[.targetId | tostring].label, mnemonic,
+          outputs: [.outputIds[] | frag_path($artifacts[. | tostring].pathFragmentId)]}]
+    | select(length > 0 and all(.[]; .label != null and (.outputs | length) > 0))
+  ' "$dir/aquery.json" > "$dir/expected-actions.json" 2> "$dir/expectations-error.log"; then
+    ok=true
+    for label in "$@"; do
+      jq -e --arg l "$label" 'any(.[]; .label == $l)' "$dir/expected-actions.json" > /dev/null || ok=false
+    done
+  fi
+  mkdir -p "$dir/rule-sources"
+  cp bazel/quality/defs.bzl "$dir/rule-sources/quality.bzl"
+  cp bazel/go/defs.bzl "$dir/rule-sources/go.bzl"
+  emit_check "$name-expected-actions" "$ok" "H's pre-execution mnemonic, output and owner expectations for every requested label" \
+    "$(jq -cn --arg graph "$dir/aquery.json" '{graph: $graph, source: "configured H rules via aquery"}')" \
+    bazel aquery --output=jsonproto "set($query)"
+}
+
+# One label's complete native evidence. A receipt printing a previous checker log is
+# not a checker execution. Missing, cut, failed and cached-only logs all return ok=false.
+native_label_evidence() {
+  local dir=$1 label=$2 exec_valid=false events_valid=false log_present=false invocation_ok=false status counts
+  local expectations_ok=false
+  if [ -s "$dir/exec.json" ] && jq -es 'length > 0 and all(.[]; type == "object" and has("mnemonic"))' \
+    "$dir/exec.json" > /dev/null 2>&1; then exec_valid=true; fi
+  if [ -s "$dir/bep.json" ] && jq -es '
+    any(.[]; .finished.overallSuccess? == true and .finished.exitCode.name? == "SUCCESS")
+    and any(.[]; .lastMessage? == true)' "$dir/bep.json" > /dev/null 2>&1; then events_valid=true; fi
+  if [ -s "$dir/testlogs/$(safe_name "$label")/test.log" ]; then log_present=true; fi
+  if jq -es --arg n "$(basename "$dir")" 'any(.[]; .case == $n and .ok == true and .exit == 0 and .detail.terminal == true)' \
+    "$RESULTS_FILE" > /dev/null 2>&1; then invocation_ok=true; fi
+  if jq -es --arg n "$(basename "$dir")" '
+    any(.[]; .case == ($n + "-expectations") and .ok == true and .exit == 0 and .detail.terminal == true)
+    and any(.[]; .case == ($n + "-expected-actions") and .ok == true)
+  ' "$RESULTS_FILE" > /dev/null 2>&1; then expectations_ok=true; fi
+  status=$(bep_status "$dir/bep.json" "$label" 2> /dev/null)
+  counts=$(bep_attempts "$dir/bep.json" "$label" 2> /dev/null)
+  if [ -z "$counts" ]; then counts='{}'; fi
+  if [ "$exec_valid" != true ] || ! jq -e 'type == "array"' "$dir/expected-actions.json" > /dev/null 2>&1; then
+    jq -cn --arg l "$label" --argjson exec "$exec_valid" \
+      '{label: $l, ok: false, execution_log_valid: $exec, reason: "missing/invalid execution log or rule expectations"}'
+    return
+  fi
+  jq -cs --arg l "$label" --arg status "$status" --argjson counts "$counts" \
+    --argjson events "$events_valid" --argjson log "$log_present" --argjson invocation "$invocation_ok" \
+    --argjson expectations "$expectations_ok" \
+    --slurpfile expected "$dir/expected-actions.json" '
+    def executed:
+      .cacheHit == false and (.runner | type == "string" and length > 0)
+      and (.runner | test("cache"; "i") | not) and .exitCode == 0 and (.status // "") == "";
+    . as $spawns
+    | [$expected[0][] | select(.label == $l) | . as $a
+       | [$spawns[] | select(.targetLabel == $l and .mnemonic == $a.mnemonic)
+          | select(($a.outputs - (.listedOutputs // []) | length) == 0)] as $seen
+       | {mnemonic: $a.mnemonic, outputs: $a.outputs, spawns: ($seen | length),
+          executed: (($seen | length) > 0 and all($seen[]; executed))}] as $actions
+    | [$spawns[] | select(.targetLabel == $l and .mnemonic == "TestRunner")
+       | select(any(.listedOutputs[]?; endswith("/test.exited_prematurely")))] as $receipts
+    | {label: $l, actions: $actions, receipt_spawns: ($receipts | length),
+       invocation_success: $invocation, terminal_events: $events, test_log: $log, rule_expectations_complete: $expectations,
+       test_status: $status, test_attempts: $counts,
+       ok: ($expectations and $invocation and $events and $log and $status == "PASSED"
+         and ($counts.attempts // 0) > 0 and $counts.cached == 0
+         and ($actions | length) > 0 and all($actions[]; .executed)
+         and ($receipts | length) > 0 and all($receipts[]; executed))}
+  ' "$dir/exec.json"
+}
+
+native_target_cases() {
+  local prefix=$1 dir=$2 label evidence ok
+  shift 2
+  for label in "$@"; do
+    evidence=$(native_label_evidence "$dir" "$label")
+    if [ -z "$evidence" ]; then evidence='{"ok":false,"reason":"native evidence could not be parsed"}'; fi
+    printf '%s\n' "$evidence" > "$dir/native-$(safe_name "$label").json"
+    ok=$(printf '%s' "$evidence" | jq -r '.ok == true')
+    emit_check "$prefix-native:$label" "$ok" "successful uncached checker build actions and receipt test, with complete native logs" \
+      "$evidence" jq -s "match H rule expectations for $label" "$dir/exec.json"
+  done
+}
+
 # run_eight <prefix> <PASSED|EXECUTED|SAME:<prefix>> <root> <facts> <disk-cache|""> [flag...]
-# One invocation per catalog configuration, then one case per target. EXECUTED also requires
-# that no attempt was a cached result; SAME:<prefix> requires the status of that earlier run.
+# Derive action expectations before each test invocation. EXECUTED and SAME also
+# require uncached checker build spawns, not only uncached receipt tests.
 run_eight() {
   local prefix=$1 expect=$2 root=$3 facts=$4 disk=$5 config label
   local -a labels
@@ -426,8 +522,12 @@ run_eight() {
       if catalog_has "$config" "$label"; then labels+=("$label"); fi
     done
     [ "${#labels[@]}" -gt 0 ] || continue
+    action_expectations "$prefix-$config" "$root" "$config" "$facts" "${labels[@]}"
     check_case "$prefix-$config" pass - "$root" "$config" "$facts" "$disk" "$@" -- "${labels[@]}"
     target_cases "$prefix" "$(case_dir "$prefix-$config")" "$expect" "${labels[@]}"
+    if [ "$expect" != PASSED ]; then
+      native_target_cases "$prefix" "$(case_dir "$prefix-$config")" "${labels[@]}"
+    fi
   done
 }
 
@@ -462,6 +562,54 @@ bep_fetches() {
   [ -s "$1/bep.json" ] || return 0
   jq -r 'select(.id.fetch) | [.id.fetch.url, (.fetch.success // false | tostring)] | @tsv' "$1/bep.json" \
     > "$1/fetches.tsv" 2> /dev/null
+}
+
+# outage_fetch_case <case> <bep.json>: no successful downloader event of the outage invocation
+# reached a network address. In Bazel 8.9.0 (bazelbuild/bazel 8.9.0: downloader/DownloadManager.java,
+# downloader/HttpDownloader.java, cache/DownloadCacheHitEvent.java, buildeventstream/FetchEvent.java)
+# only HttpDownloader posts the BEP fetch event, once per URL it tries, file: URLs included;
+# a repository cache hit returns before it and posts DownloadCacheHitEvent, which is not a build
+# event. So success=true means bytes came from that URL: a local file: copy is accounted for, any
+# other success is an upstream fetch during the outage and fails. Registry files read through
+# downloadAndReadOneUrl post no fetch event; under the outage a missed one fails the build. A
+# missing or cut stream, or another Bazel version, is incomplete, never a pass.
+outage_fetch_case() {
+  local name=$1 file=$2 dir ok=false
+  dir=$(case_dir "$name")
+  if [ "$(tr -d '[:space:]' < .bazelversion)" = 8.9.0 ] && [ -s "$file" ] && jq -es '
+    any(.[]; .finished.overallSuccess? == true and .finished.exitCode.name? == "SUCCESS")
+    and any(.[]; .lastMessage? == true)' "$file" > /dev/null 2>&1; then
+    if jq -s '
+      [.[] | select(.id.fetch) | {url: .id.fetch.url, downloader: (.id.fetch.downloader // "UNKNOWN"),
+        success: (.fetch.success // false)}
+       | select(.success and ((.url | type) != "string" or (.url | test("^file:/([^/]|//)") | not)))]
+    ' "$file" > "$dir/unaccounted-successes.json" &&
+      jq -e 'length == 0' "$dir/unaccounted-successes.json" > /dev/null; then ok=true; fi
+  fi
+  emit_check "$name" "$ok" "complete pinned-Bazel fetch evidence with no successful non-file downloader event" \
+    '{"scope":"Bazel 8.9.0 FetchEvent; repository-cache hits emit no such event; file: copies are local"}' \
+    jq -s "judge successful fetch events" "$file"
+}
+
+outage_cache_state() {
+  local phase=$1 root=$2 dir path fresh=false
+  dir=$(case_dir "outage-cache-$phase")
+  : > "$dir/paths.txt"
+  for path in "$RC" "$RCC" /tmp/legion-bazel/bun-cache; do
+    printf '%s\n' "$path" >> "$dir/paths.txt"
+    if [ -d "$path" ]; then
+      if [ "$(uname -s)" = Linux ]; then
+        find "$path" -type f -printf '%p %s %T@\n' > "$dir/$(safe_name "$path").files"
+      else
+        find "$path" -type f -exec stat -f '%N %z %m' {} + > "$dir/$(safe_name "$path").files"
+      fi
+    else
+      printf 'ABSENT %s\n' "$path" >> "$dir/paths.txt"
+    fi
+  done
+  if [ ! -e "$root" ]; then fresh=true; fi
+  printf 'output_user_root=%s absent=%s\npolicy=--disk_cache= --remote_cache= --noremote_accept_cached --nocache_test_results\n' \
+    "$root" "$fresh" > "$dir/action-cache-policy.txt"
 }
 
 copy_test_logs() {
@@ -500,7 +648,7 @@ target_cases() {
     ok=false
     if [ -n "$want" ] && [ "$status" = "$want" ]; then ok=true; fi
     cached=$(printf '%s' "$counts" | jq -r .cached)
-    if [ "$expect" = EXECUTED ] && [ "$cached" != 0 ]; then ok=false; fi
+    if [ "$expect" != PASSED ] && [ "$cached" != 0 ]; then ok=false; fi
     printf '%s\t%s\n' "$label" "$status" >> "$WORK/status-$prefix.tsv"
     copy_test_logs "$dir" "$label"
     set_command jq -s "terminal status of $label" "$dir/bep.json"
@@ -517,12 +665,12 @@ collect_case() {
     --mode-helper "$WS/.github/scripts/dispatch-modules-mode.sh" --out "$3"
 }
 
-# resolution_cases <prefix> <root> [<compare-prefix>]: build the four checkers' resolution
-# records, check each against its row and release, run each executable's version command and
-# hash it, and, given an earlier prefix, require the same bytes and source as that run's.
+# resolution_cases <prefix> <root> <disk-cache|""> [<compare-prefix>]: build the four checkers'
+# resolution records, check each against its row and release, run each executable's version
+# command and hash it, and, given an earlier prefix, require the same bytes and source.
 resolution_cases() {
-  local prefix=$1 root=$2 compare=${3:-} ob repo
-  bazel_case "$prefix-resolution-build" pass - 1800 "$root" "$DISK" build \
+  local prefix=$1 root=$2 disk=$3 compare=${4:-} ob repo
+  bazel_case "$prefix-resolution-build" pass - 1800 "$root" "$disk" build \
     @shellcheck//:resolution.v1.json @actionlint//:resolution.v1.json \
     @conftest//:resolution.v1.json @golangci_lint//:resolution.v1.json
   ob=$(output_base "$root")
@@ -654,7 +802,7 @@ fact() {
 
 json_set() { printf '%s' "$1" | jq -c --arg k "$2" --arg v "$3" '. + {($k): $v}'; }
 
-# The host before setup-bazel runs: what the bootstrap and the native POSIX runtime need.
+# The host before the bootstrap runs: what the bootstrap and the native POSIX runtime need.
 record_host() {
   local json='{}' tool where dir
   forget_credentials

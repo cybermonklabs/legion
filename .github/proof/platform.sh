@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # The platform job of the INFRA-8352 proof carrier (.github/workflows/ci.yaml), on one of
 # ubuntu-24.04, ubuntu-24.04-arm, macos-15 and macos-15-intel.
-#   host  Before setup-bazel: the host, and what the bootstrap and the native runtime need.
+#   host  Before the bootstrap: the host, and what the bootstrap and the native runtime need.
 #   run   After it, each control before the clean reading it guards: the refusals of the host's
-#         ShellCheck pin (wrong digest, missing platform record, no digest, wrong executable)
-#         and, on macOS, of a Linux-only ci_tool; then H's lint facts against B, the eight native
-#         checks with their catalog configurations, the four checkers' resolution, version and
-#         bytes, and Bun, Node, Biome and the Go SDK; then the same checks and resolution in a
-#         fresh output root with every declared upstream host denied in /etc/hosts.
+#         ShellCheck pin (wrong digest, missing platform record, no digest, wrong executable),
+#         on macOS of a Linux-only ci_tool, and of an unusable extraction destination before its
+#         usable-destination control; then H's lint facts against B, the eight native checks with
+#         their catalog configurations, the four checkers' resolution, version and bytes, and
+#         Bun, Node, the Biome pin, patch and patched launcher, and the Go SDK; then, with every
+#         declared upstream host denied in /etc/hosts, the same checks, resolution and language
+#         readings in a fresh output root with no disk or remote action cache, each checker build
+#         action executed, and every successful downloader event judged.
 
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -106,6 +109,112 @@ control_case() {
   rm_root "$root"
 }
 
+# preparation_destination_cases <row> <digest>: a file planted where ci_tool extracts the host's
+# ShellCheck asset (its dist directory), H's rule otherwise unchanged. Bazel 8.9.0's
+# download_and_extract makes its temporary directory inside that destination before it reads the
+# repository cache or starts a download, so the destination alone refuses: ci_tool's refusal
+# must name the row and digest, and the build events must hold no fetch of the row's address.
+# Then the usable destination, in a fresh output root, must prepare the same asset.
+preparation_destination_cases() {
+  local row=$1 digest=$2 file=bazel/tools/repositories.bzl name=control-unusable-destination
+  local dir backup old new url cached=false events=false ok=false
+  dir=$(case_dir "$name")
+  backup=$WORK/$name.orig
+  url=$(row_field "$row" url)
+  [ -n "$url" ] || url=$(row_field "$row" primary)
+  [ -n "$url" ] || url=$(row_field "$row" mirror_from)
+  if [ -f "$RC/content_addressable/sha256/$digest/file" ]; then cached=true; fi
+  cp -p "$file" "$backup"
+  old='    dist = "dist/" + at(rctx.attr.into) if rctx.attr.into else "dist"'
+  new=$(printf '%s\n%s' "$old" '    rctx.file(dist, "INFRA-8352 proof carrier: a file where the extraction directory goes\n", executable = False)')
+  if [ -n "$url" ] && replace_text_once "$file" "$old" "$new" 2> "$dir/edit.log"; then
+    git diff -- "$file" > "$dir/edit.diff"
+    bazel_case "$name" fail \
+      "no source of the row $(ere_escape "$row") of \\.github/ci-tools\\.yaml served the bytes whose sha256 is $digest: $(ere_escape "$url")" \
+      1200 "$WORK/roots/$name" "" build @shellcheck//:shellcheck
+    if jq -es --arg u "$url" '(any(.[]; .lastMessage? == true)) and (any(.[]; .id.fetch.url? == $u) | not)' \
+      "$dir/bep.json" > /dev/null 2>&1; then events=true; fi
+    emit_check "$name:no-download" "$events" "complete build events with no fetch of the row's address: the refusal precedes any download" \
+      "$(jq -cn --arg u "$url" --argjson c "$cached" '{url: $u, asset_in_repository_cache: $c}')" \
+      jq -s "fetch events of $url" "$dir/bep.json"
+  else
+    emit_check "$name" false "ci_tool's refusal at an obstructed extraction destination" \
+      '{"reason":"the destination plant does not apply to this head, or the row names no address"}' \
+      replace_text_once "$file" "$old" "$new"
+  fi
+  cp -p "$backup" "$file"
+  if git diff --quiet -- "$file"; then ok=true; fi
+  emit_check "$name:restored" "$ok" "$file as H holds it" null git diff --exit-code -- "$file"
+  rm_root "$WORK/roots/$name"
+  bazel_case control-usable-destination pass - 1200 "$WORK/roots/control-usable-destination" "" build @shellcheck//:shellcheck
+  rm_root "$WORK/roots/control-usable-destination"
+}
+
+# biome_cases <prefix> <output-base>: Biome's version and patch, read from the root package.json
+# and the frozen bun.lock as H's own NativePinLanguageInputs action normalized it, against the
+# prepared install: the package's version, the launcher's bytes against the patch's post-image
+# blob, and the launcher, package and patch among the biome_tree_check action's inputs. Then the
+# prepared launcher runs a child that SIGTERM kills: the patch makes that exit 143, where the
+# unpatched launcher exits 0.
+biome_cases() {
+  local prefix=$1 ob=$2 dir repo launcher launcher_input package package_input node lock_path lock
+  local version key patch expected_blob actual_blob ok=false
+  dir=$(case_dir "$prefix-biome-pin-patch")
+  repo=$(first_match "$ob"/external/*+bun_deps)
+  node=$(first_match "$ob"/external/*+node/dist/bin/node)
+  version=$(jq -r '.devDependencies["@biomejs/biome"] // empty' package.json)
+  key=@biomejs/biome@$version
+  patch=$(jq -r --arg k "$key" '.patchedDependencies[$k] // empty' package.json)
+  lock_path=$(jq -r '[.[] | select(.label == "//:check_tool_pins") | .outputs[]
+    | select(endswith("/bun.lock.v1.json"))] | unique | if length == 1 then .[0] else empty end' \
+    "$(case_dir "$prefix-lint")/expected-actions.json" 2> /dev/null)
+  lock=$ob/execroot/_main/$lock_path
+  # The launcher as bun_install binds it: node_modules/.bin/biome's real path, relative to the
+  # output base as the execution log names action inputs.
+  launcher_input=$(python3 -c 'import os, sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' \
+    "$repo/node_modules/.bin/biome" "$ob" 2> /dev/null)
+  package_input=$(dirname "$(dirname "$launcher_input")")/package.json
+  launcher=$ob/$launcher_input
+  package=$ob/$package_input
+  if [ -n "$version" ] && [ -n "$patch" ] && [ -f "$patch" ] && [ -s "$lock" ] &&
+    [ -f "$launcher" ] && [ -f "$package" ] && [ -n "$repo" ] &&
+    jq -e --arg v "$version" --arg k "$key" --arg p "$patch" '
+      .workspaces[""].devDependencies["@biomejs/biome"] == $v
+      and .packages["@biomejs/biome"][0] == $k and .patchedDependencies[$k] == $p
+    ' "$lock" > /dev/null &&
+    jq -e --arg v "$version" '.name == "@biomejs/biome" and .version == $v' "$package" > /dev/null &&
+    jq -e --arg k "$key" --arg p "$patch" '.patchedDependencies[$k] == $p' "$repo/install_fields.json" > /dev/null &&
+    cmp -s package.json "$repo/package.json" && cmp -s bun.lock "$repo/bun.lock" &&
+    cmp -s "$patch" "$repo/$patch" &&
+    jq -es --arg launcher "$launcher_input" --arg package "$package_input" --arg patch "$patch" '
+      any(.[]; .targetLabel == "//.github/scripts:biome_tree_check" and .mnemonic == "NativeLint"
+        and any(.inputs[]?; .path == $launcher) and any(.inputs[]?; .path == $package)
+        and any(.inputs[]?; .path == $patch))
+    ' "$(case_dir "$prefix-lint")/exec.json" > /dev/null; then
+    expected_blob=$(awk '/^diff --git / { held = ($0 == "diff --git a/bin/biome b/bin/biome") }
+      held && /^index / { split($2, hash, /\.\./); print hash[2] }' "$patch")
+    actual_blob=$(git hash-object --no-filters "$launcher")
+    if [ "${#expected_blob}" -eq 40 ] && [ "$expected_blob" = "$actual_blob" ]; then ok=true; fi
+  fi
+  emit_check "$prefix-biome-pin-patch" "$ok" "the exact root/frozen-lock Biome version, mapped patch, and prepared patched launcher/package action inputs" \
+    "$(jq -cn --arg v "$version" --arg p "$patch" --arg l "$launcher" --arg package "$package" \
+      --arg expected "${expected_blob:-}" --arg actual "${actual_blob:-}" \
+      '{version: $v, patch: $p, launcher: $l, package: $package, patch_postimage: $expected, launcher_blob: $actual}')" \
+    git hash-object --no-filters "$launcher"
+  tool_version_case "$prefix-biome-version" "^Version: $(ere_escape "$version")\$" \
+    "$(first_match "$ob"/external/*+bun_deps/native/biome)" --version
+  if [ -f "$launcher" ] && [ -x "$node" ]; then
+    printf '%s\n' '#!/bin/sh' 'kill -TERM "$$"' > "$dir/signal-child"
+    chmod +x "$dir/signal-child"
+    run_case "$prefix-biome-patch-signal" pass '^patched launcher exit 143$' 120 bash -c \
+      'BIOME_BINARY=$3 "$1" "$2" --version; status=$?; printf "patched launcher exit %s\n" "$status"; [ "$status" -eq 143 ]' \
+      proof-biome "$node" "$launcher" "$dir/signal-child"
+  else
+    emit_check "$prefix-biome-patch-signal" false "the prepared patched launcher preserves a child SIGTERM as exit 143" \
+      '{"reason":"no prepared Biome launcher or Node in the output base"}' "$node" "$launcher" --version
+  fi
+}
+
 # tool_version_case <case> <needle> <executable|""> <argument...>
 tool_version_case() {
   local name=$1 needle=$2 executable=$3
@@ -125,8 +234,7 @@ language_cases() {
     "$(first_match "$ob"/external/*+bun/bun)" --version
   tool_version_case "$prefix-node-version" "^v$(ere_escape "$(row_field "$(host_row node)" version)")\$" \
     "$(first_match "$ob"/external/*+node/dist/bin/node)" --version
-  tool_version_case "$prefix-biome-version" '[0-9]+\.[0-9]+\.[0-9]+' \
-    "$(first_match "$ob"/external/*+bun_deps/native/biome)" --version
+  biome_cases "$prefix" "$ob"
   tool_version_case "$prefix-go-sdk-version" "go$(ere_escape "$(awk '$1 == "go" { print $2; exit }' go.work)")( |\$)" \
     "$(first_match "$ob"/external/rules_go++go_sdk+*/bin/go)" version
 }
@@ -153,26 +261,37 @@ if [ "$(uname -s)" = Darwin ]; then
   control_case control-unsupported-host - - - - \
     'ci_tool: this repository has an asset for Linux on amd64 and arm64, and the host is mac os x on ' @changie//:changie
 fi
+preparation_destination_cases "$row" "$digest"
 
 # The clean reading, which fills the repository caches and the disk cache.
 FILL=$WORK/roots/fill
 bazel_server on
 collect_case fill-collect "$FILL" "$FACTS"
 run_eight fill PASSED "$FILL" "$FACTS" "$DISK"
-resolution_cases fill "$FILL"
+resolution_cases fill "$FILL" "$DISK"
 fill_base=$(output_base "$FILL")
 language_cases fill "$fill_base"
 derive_hosts "$fill_base"
 rm_root "$FILL"
 
-# The upstream outage: the same checks and resolution in a fresh output root, reading only the
-# filled repository caches, Bun's install cache and the disk cache. Every test runs again.
+# The upstream outage: a fresh output root that reads the filled repository, repository contents
+# and Bun install caches, and no disk or remote action result, so every checker build action and
+# every receipt test runs again; the cache state is kept on both sides of it.
+OUTAGE_ROOT=$WORK/roots/outage
 run_case outage-precheck pass - 60 curl -sS -o /dev/null --max-time 30 https://github.com/
+outage_cache_state before "$OUTAGE_ROOT"
 outage_start
 denial_proof_case outage-denial
-OUTAGE_ROOT=$WORK/roots/outage
-run_eight outage SAME:fill "$OUTAGE_ROOT" "$FACTS" "$DISK" --nocache_test_results
-resolution_cases outage "$OUTAGE_ROOT" fill
+run_eight outage SAME:fill "$OUTAGE_ROOT" "$FACTS" "" \
+  --remote_cache= --noremote_accept_cached --nocache_test_results
+resolution_cases outage "$OUTAGE_ROOT" "" fill
+language_cases outage "$(output_base "$OUTAGE_ROOT")"
+for invocation in outage-lint outage-lint-base; do
+  outage_fetch_case "$invocation-expectations-fetches" "$(case_dir "$invocation")/aquery.bep.json"
+  outage_fetch_case "$invocation-fetches" "$(case_dir "$invocation")/bep.json"
+done
+outage_fetch_case outage-resolution-fetches "$(case_dir outage-resolution-build)/bep.json"
+outage_cache_state after "$OUTAGE_ROOT"
 rm_root "$OUTAGE_ROOT"
 outage_stop
 restored=false

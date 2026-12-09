@@ -4,8 +4,8 @@ name: CI
 # c-native-tools and c-no-fetch proofs, each on the commit its head input names, so the carrier
 # commit C, the source head H and the graph input G stay separate identities in the evidence.
 # Every job copies the carrier's .github/proof scripts aside, checks out H with its full history
-# (B among it), installs nothing but setup-bazel's bootstrap, and keeps its raw logs, build events,
-# execution logs and results.jsonl as an artifact whatever its outcome. No secret is read.
+# (B among it), bootstraps Bazel for its host, and keeps its raw logs, build events, execution logs
+# and results.jsonl as an artifact whatever its outcome. No secret is read.
 on:
   workflow_dispatch:
     inputs:
@@ -58,13 +58,16 @@ jobs:
           fi
       - name: Record the host before the bootstrap
         run: bash "$RUNNER_TEMP/proof/platform.sh" host
-      # The only install: bazelisk and the Bazel of .bazelversion from their rows. No cache input
-      # (the bazel-remote step has Linux rows only) and no Actions cache restore, so the
-      # repository caches fill from the declared upstreams.
-      - name: Set up Bazel
+      # Linux keeps setup-bazel with no remote cache or Actions cache restore.
+      # macOS uses H's runner-yq bootstrap and Bazelisk's digest enforcement.
+      - name: Set up Bazel on Linux
+        if: runner.os == 'Linux'
         uses: ./.github/actions/setup-bazel
         with:
           restore-cache: "false"
+      - name: Set up Bazel on macOS
+        if: runner.os == 'macOS'
+        run: bash .github/scripts/bootstrap-bazel-macos.sh
       - name: Run the platform proof
         timeout-minutes: 80
         env:
