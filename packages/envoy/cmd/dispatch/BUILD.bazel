@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
@@ -28,6 +28,7 @@ go_library(
         "conn_age.go",
         "delivery_audit.go",
         "embedder.go",
+        "extension_log.go",
         "frame_origins.go",
         "lens_kind_add.go",
         "main.go",
@@ -38,6 +39,7 @@ go_library(
         "ratereading.go",
         "redeliver.go",
         "registry.go",
+        "reviewer.go",
         "settings.go",
         "settings_answerer.go",
         "settings_auth.go",
@@ -53,6 +55,7 @@ go_library(
         "settings_search.go",
         "settings_server.go",
         "settings_storage.go",
+        "settings_writing.go",
         "shutdown.go",
         "signin.go",
         "startup_application.go",
@@ -74,10 +77,12 @@ go_library(
         "startup_wakes.go",
         "storedorder.go",
         "subcommands.go",
+        "writing_settings.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -114,8 +119,10 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
@@ -123,6 +130,7 @@ go_library(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
@@ -171,9 +179,11 @@ go_test(
         "backfill_form_test.go",
         "block_index_lease_test.go",
         "change_outbox_boot_test.go",
+        "change_set_no_markdown_test.go",
         "ci_reconcile_test.go",
         "compaction_sweep_test.go",
         "conn_age_test.go",
+        "connection_budget_test.go",
         "connection_ceiling_test.go",
         "cost_bounds_test.go",
         "coverage_counts_test.go",
@@ -191,8 +201,10 @@ go_test(
         "early_builds_test.go",
         "edit_memory_test.go",
         "edit_notice_restart_test.go",
+        "embed_queue_registration_test.go",
         "embedder_test.go",
         "envoy_config_warning_test.go",
+        "extension_log_test.go",
         "forwarded_consumers_test.go",
         "frame_origins_test.go",
         "github_api_base_test.go",
@@ -207,14 +219,21 @@ go_test(
         "lens_kind_add_test.go",
         "live_events_wait_test.go",
         "main_test.go",
+        "memory_at_once_test.go",
         "memory_guard_test.go",
         "memory_harness_test.go",
         "memory_live_heap_test.go",
         "memory_profile_test.go",
         "memory_shapes_test.go",
+        "memory_snapshot_test.go",
         "memory_test.go",
+        "merge_group_cancel_github_test.go",
+        "merge_group_cancel_harness_test.go",
+        "merge_group_cancel_settings_test.go",
+        "merge_group_cancel_test.go",
         "merge_window_tail_test.go",
         "multiprocess_test.go",
+        "named_builds_test.go",
         "nats_exit_leased_pass_test.go",
         "nats_shutdown_test.go",
         "nats_unreachable_test.go",
@@ -222,6 +241,7 @@ go_test(
         "older_build_test.go",
         "one_answer_test.go",
         "outbox_load_steps_test.go",
+        "parallel_rule_memory_test.go",
         "parallelism_memory_test.go",
         "parent_status_fix_boot_test.go",
         "person_drop_test.go",
@@ -243,6 +263,7 @@ go_test(
         "registry_test.go",
         "repo_rename_pass_test.go",
         "restore_approvals_test.go",
+        "reviewer_test.go",
         "schema_healthz_test.go",
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
@@ -263,6 +284,7 @@ go_test(
         "settings_server_test.go",
         "settings_storage_test.go",
         "settings_test.go",
+        "settings_writing_test.go",
         "shutdown_mentions_test.go",
         "shutdown_test.go",
         "signin_domain_vectors_test.go",
@@ -272,6 +294,7 @@ go_test(
         "stale_lens_test.go",
         "status_frames_test.go",
         "store_census_test.go",
+        "stored_memory_test.go",
         "storedorder_test.go",
         "stream_replicas_test.go",
         "subcommand_schema_test.go",
@@ -299,8 +322,10 @@ go_test(
         "window_off_test.go",
         "window_settings_test.go",
         "write_cost_test.go",
+        "writing_settings_test.go",
     ],
-    # The skip takes only the alone rows, which are untagged.
+    # The tag units (memory, multiprocess, twobuild) pass their tests as --test_filter; the skip
+    # takes only the alone rows, which are untagged.
     args = [
         "-test.skip",
         anchored(ALONE),
@@ -310,8 +335,8 @@ go_test(
         "//packages/cipher-client:tree",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
-        "//packages/envoy:infra/gcp/dispatch.go",  # keep
-        "//packages/envoy:infra/gcp/testdata/dispatch-pod.golden",  # keep
+        "//packages/envoy/infra/gcp:dispatch.go",  # keep
+        "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
         # internal/dispatch/api, whatever its build constraint, which :commands_go_srcs leaves out
         # where Gazelle reads it as false.
@@ -328,7 +353,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":dispatch_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -375,9 +400,12 @@ go_test(
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -388,6 +416,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
@@ -420,6 +449,8 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsurl",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -454,9 +485,23 @@ go_test_part(
 # keep
 exports_files(
     [
+        "testdata/signin-domain-vectors.json",
+    ],
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test, and the dispatch-ui
+# job's step targets: the census of the Dispatch web package's guides holds this README's
+# citations of packages/dispatch/README.md (//.github/ci/jobs:dispatch-ui_steps).
+# keep
+exports_files(
+    [
         "README.md",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
         "//packages/envoy/internal/dispatch/processes:__pkg__",
@@ -497,4 +542,16 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dev-oidc-issuer",
     ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
 )
