@@ -8,23 +8,17 @@ The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why
 
 ## What the unit step counts and skips
 
-Each leg runs its reached targets of the `envoy-go/legs` unit through `.github/actions/bazel-test`
-(which sets `-test.v=test2json` under `--config=ci` and uploads each target's `test.log` in
-`bazel-bep-envoy-go-legs-*`). Once every leg passed, the job `envoy-go-database-skips` downloads
-their `test.log` files, converts each reached table package's log with `go tool test2json`, and
-feeds the combined events to `packages/envoy/scripts/database-skips.sh --report`, which holds the
-database broker suites (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`)
-to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing, failing on any
-skip there except the airlock's model comparisons named in `EXPECTED_SKIPS` (each needs a built
-Lean model of the airlock, and the formal-models job runs them). The auth service's `natscallout`
-is included in `envoy-go/legs` as well as in `envoy-go-race`, since its hold rows open the
-broker's Postgres and skip without it: this step counts their skips. A report that shows no run of
-a reached table package prints `database_skips=UNKNOWN` and fails too, a run that reached none of
-them prints `database_skips=NONE`, and a failed test of any package fails its leg.
+Each of the five static native legs runs the packages `.github/go-legs.yaml` gives it.
+`.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 5 with a warning.
+The native command pipes those packages to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`.
+The skip counter runs `go test -json -count=1`, keeps its events, and holds the database broker suites
+(`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`) to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing,
+except the airlock's model comparisons named in `EXPECTED_SKIPS`.
+A missing run of a table package is `database_skips=UNKNOWN` and fails.
+A leg holding no table package reports `database_skips=NONE`, while a failed test of any package fails the leg.
+The other units of this workflow keep their Bazel execution.
 
-Each package's `go_test` target skips the tests that another unit runs as a `go_test_part` target,
-and `.github/scripts/go_name_lists.py` (rules 1 and 4) holds every `-test.run` and `-test.skip`
-pair in step:
+The native command's anchored `--skip` leaves the following rows to the existing modelled units:
 
 - the two tests of the web app's display-tree fixture: without `--check`
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
@@ -35,9 +29,28 @@ pair in step:
   ([What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
+## How the native package assignments are validated
+
+Both native callers request only the `packages/envoy` entry of `.github/go-legs.yaml`.
+`.github/scripts/go_legs.py` reads that entry and validates its package placement against `go list ./...` before printing a leg's arguments.
+Every package has one place: one whole-package leg, all test groups of one job, or `elsewhere` with the job that runs it.
+The Envoy race and API entries remain part of that placement validation even though their jobs execute through Bazel.
+
+The `twice` mapping is the exception to one place: each named package has a reason and runs once in each of exactly two jobs.
+It cannot also be in `elsewhere`, and each job either runs the whole package once or splits it into distinct groups.
+An undeclared duplicate, a malformed placement, a named package absent from the listing, or an invalid `twice` placement is an error.
+The helper also rejects a native job's empty legs and any mismatch between its manifest leg numbers and the launched matrix.
+On an error it prints no test arguments, so the caller's `pipefail` and `xargs -r` prevent a partial or empty test run from passing.
+
+The entry must name a job under `unlisted` whose last leg runs whole packages.
+A package in the current listing but in no placement runs in that job's last leg, after its listed packages, with a warning in every leg.
+For Envoy this is leg 5 of `envoy-go`; a new package therefore still runs before its assignment is added.
+Add, remove, rename or move its assignment in the same change as the package so its chosen leg and timing remain explicit.
+The document-service test groups have their own [native validation rules](ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated).
+
 ## Why the unit leg samples its Postgres connections
 
-“Unit test envoy Go package” runs each leg's targets in one `bazel test`, with several test binaries using the same Postgres service at once.
+“Unit test envoy Go package” runs each leg's packages in one native `go test`, with several test binaries using the same Postgres service at once.
 Some binaries also run tests in parallel, with a database and connection pools for each test.
 “Sample the service's connections while the unit tests run” counts the Postgres service's client connections every 2 s.
 “Report the service's peak connections” prints the peak against `max_connections`, so a rise in concurrent connections can show up before Postgres refuses a connection with error `53300`.
@@ -124,33 +137,24 @@ empty or refused list fails the step instead of running -run "", which matches e
 
 ## Why the check-states tests run in a job of their own
 
-A check of an issue's Verification document can carry a `ci_check`: the name of the CI job whose
-check run at a pull request's head is the check's proof, read under that name at every head.
-A leg's name is no such name: `bazel/bazel-select.sh` splits the `envoy-go/legs` unit's reached
-targets across its five legs in contiguous runs, so the leg that runs a target, `envoy-go (leg 4)`
-or `envoy-go (leg 5)`, depends on which other targets the change reaches.
+A Verification check can name a CI job through `ci_check`.
+Its proof is that job's check run at the current head.
+The fixed-name `envoy-go-check-states` job, named `envoy-go (check states)`, runs `envoy-go/check-states` on one runner.
+It uses the ordinary legs' build, flags and Postgres, with three `go_test_part` targets:
 
-So `envoy-go-check-states`, named `envoy-go (check states)`, runs on one runner the unit
-`envoy-go/check-states`: the tests such checks name, each a `go_test_part` (`bazel/go/defs.bzl`)
-of its package's target with an anchored `-test.run` of their names, under the legs' build, flags
-and Postgres:
+- `//packages/envoy/internal/dispatch/model:model_check_states_test` runs `TestCheckStateChangedEventPayloadGolden`, `TestCheckStateChangedEventPayloadWritesEachListAsAList` and `TestTheCICaseTagIsContractsList`.
+  These hold the payload bytes to the shared fixture, require arrays rather than null lists, and hold its CI cases to the contracts' lists.
+- `//packages/envoy/cicase:cicase_check_states_test` runs `TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown`.
+- `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test` runs `TestForwardMergeOnly`.
 
-- `//packages/envoy/internal/dispatch/model:model_check_states_test`: the bytes the check-state
-  event's payload writes against the contracts' fixture, each of its lists written as a list, and
-  the CI case tag (`TestCheckStateChangedEventPayloadGolden`,
-  `TestCheckStateChangedEventPayloadWritesEachListAsAList`, `TestTheCICaseTagIsContractsList`);
-- `//packages/envoy/cicase:cicase_check_states_test`: each CI case is ended, not ended or unknown
-  (`TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown`);
-- `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test`: a forward merge
-  compares trees (`TestForwardMergeOnly`).
+Each part has an anchored `-test.run` and removes no test from its package's target.
+The complete native unit legs still run these tests through their package assignments in `.github/go-legs.yaml`.
+No obsolete graph-selected `envoy-go/legs` unit replaces those native legs.
 
-No test leaves its leg: a part skips nothing of its package's target, so `model_test`,
-`cicase_test` and `mergewindow_test` still run each of them in `envoy-go/legs`, which subtracts
-the three parts so that each target is in one unit alone.
-The graph and existing lane terms still select the outer `envoy-go` caller in `.github/workflows/ci.yaml`.
-Whenever that caller runs, this fixed-name job runs without another test of its unit's presence in `bazel_units`.
-A later component can inherit a check's `ci_check` while its own diff reaches none of this unit's proof targets.
-The named check run must still prove that check at the current head.
-A skipped job or an earlier head's pass is no proof at the current head.
+The outer `envoy-go` caller retains main's native admission policy, including its event, lane and draft rules.
+The fixed-name job has no additional `if:`, so it runs whenever that caller runs.
+A later component can inherit its `ci_check` without reaching any proof target.
+A skipped job or a pass at an earlier head proves nothing at the current head.
 Its proof step uses `whole-unit: 'true'` to run all three declared targets, regardless of the reached subset.
-The job's setup is the legs' less what none of these tests reads: no test image, no Quint and no connections sampler.
+Its setup omits only what none of these tests reads: test images, Quint and the connections sampler.
+

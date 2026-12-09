@@ -20,6 +20,27 @@ To measure this setup on a non-draft pull request whose change Bazel's answer sa
 add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
 pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
 
+## Why the PostgreSQL installer avoids the LLVM dependency chain
+
+The launcher's `TestPGDisk` tests start real PostgreSQL 18 clusters with the worker image's `packages/daemon/docker/legion-testpg`.
+That script preloads `pg_textsearch` and creates both `vector` and `pg_textsearch` in `template1` before a test gets its database.
+The host installer keeps PostgreSQL 18 and pgvector from PGDG and builds pg_textsearch from `packages/daemon/docker/worker.Dockerfile#PG_TEXTSEARCH_COMMIT`.
+
+PGDG's `postgresql-server-dev-18` package depends on `clang-19` and `llvm-19-dev` even when a build passes `with_llvm=no`.
+That flag disables PGXS's LLVM bitcode build and install targets, not apt's dependency resolution.
+The installer downloads the development package at the installed server's exact version with `apt-get download`, which checks the package against the same signed PGDG index as an install.
+It extracts the package into its temporary source directory and passes that tree's `includedir_server` to both make calls.
+No development package is registered with unsatisfied dependencies, and the temporary tree is removed on exit.
+
+`postgresql-client-18`, already required by the server, supplies the versioned `pg_config` and PGXS makefiles.
+`build-essential` supplies the GCC toolchain those makefiles select.
+`libpq-dev` supplies their internal client headers and is installed normally; the server and its dependencies supply the development package's remaining runtime requirements.
+Only the development package's unused Clang/LLVM dependency chain is left out.
+
+`legion-testpg check` reports the server version and the two extension control files; it does not prove that a cluster can load them.
+Runtime proof is the real `newPGDiskRig` setup in `testpg_disk_test.go`, which runs `legion-testpg ensure`, including both `CREATE EXTENSION` operations, before the named tests run.
+Missing programs or extensions fail those tests on GitHub Actions rather than skipping them.
+
 ## Why the race step is a job of its own
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
@@ -155,37 +176,28 @@ based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `tes
 
 ## Why the check-states tests run in a job of their own
 
-A check of an issue's Verification document can carry a `ci_check`: the name of the CI job whose
-check run at a pull request's head is the check's proof, read under that name at every head. The
-legs' names are no such name: `bazel/bazel-select.sh` splits a unit's reached targets across its
-legs in contiguous runs, so the leg that runs a target, `daemon-go (leg 2)` or
-`daemon-go-race (daemon 3)`, depends on which other targets the change reaches.
+A Verification check can name a CI job through `ci_check`.
+Its proof is that job's check run at the current head.
+The ordinary legs divide reached targets, so their names do not identify one stable bundle of tests.
 
-So `daemon-go-check-states`, named `daemon-go (check states)`, runs on one runner the tests such
-checks name, each a `go_test_part` (`bazel/go/defs.bzl`) of its package's target with an anchored
-`-test.run` of their names:
+`daemon-go-check-states`, named `daemon-go (check states)`, runs these `go_test_part` targets on one runner:
 
-- **`daemon-go/check-states`**, under the plain legs' build and flags:
-  `//packages/daemon/internal/record:record_check_states_test`, the newest state of each check at
-  each head (`TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead`).
-- **`daemon-go/check-states-race`**, under `--config=race` as the race legs run:
-  `//packages/daemon/internal/intake:intake_check_states_test`, the decode of the check-state event
-  (`TestTheIntakeDecodesACheckStateChangedEvent`), and
-  `//packages/daemon/internal/daemon:daemon_check_states_test`, the boot's catch-up of the state
-  events the daemon missed and its resumption page by page
-  (`TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed`,
-  `TestTheCheckStatesCatchUpResumesPageByPage`).
+- `daemon-go/check-states` runs `//packages/daemon/internal/record:record_check_states_test` under the plain legs' flags.
+  Its anchored test is `TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead`.
+- `daemon-go/check-states-race` runs under `--config=race`, as the ordinary race legs do.
+  `//packages/daemon/internal/intake:intake_check_states_test` runs `TestTheIntakeDecodesACheckStateChangedEvent`.
+  `//packages/daemon/internal/daemon:daemon_check_states_test` runs `TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed` and `TestTheCheckStatesCatchUpResumesPageByPage`.
 
-No test leaves its leg: a part skips nothing of its package's target, so `record_test`,
-`intake_test` and `daemon_group2_test` (which `test_groups.bzl` gives both catch-up tests) still
-run each of them, and each target is in one unit alone. `daemon-go/legs` subtracts the record
-part from `//packages/daemon/...`; it subtracts the intake and daemon packages whole already, and
-the race units name their targets one by one.
-The graph, the fail-open term and the existing lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
-Whenever that caller runs, this fixed-name job runs without another test of its units' presence in `bazel_units`.
-A later component can inherit a check's `ci_check` while its own diff reaches none of these units' proof targets.
-The named check run must still prove that check at the current head.
-A skipped job or an earlier head's pass is no proof at the current head.
-Both proof steps use `whole-unit: 'true'` and run every declared target in their unit, plain and race, regardless of the reached subset.
-The job's setup is what those tests read in their legs.
-The ceiling check, tmux, jj, Oh My Pi and the NATS images always run in the selected job because its race tests boot the daemon, as `daemon-go-race-legs` does.
+These parts remove no test from the ordinary package targets.
+`record_test`, `intake_test` and `daemon_group2_test` still run them.
+The plain legs subtract the record part from their patterns.
+They already subtract the intake and daemon packages, and the race units name their own targets.
+Each target therefore belongs to one unit.
+
+The graph, fail-open term and lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
+The fixed-name job has no additional `if:`, so it runs whenever that caller runs.
+A later component can inherit its `ci_check` without reaching any proof target.
+A skipped job or a pass at an earlier head proves nothing at the current head.
+Both proof steps use `whole-unit: 'true'` to run every declared target in their plain and race units, regardless of the reached subset.
+The job always prepares the Postgres ceiling, tmux, jj, Oh My Pi and NATS images that its daemon boot tests need.
+
