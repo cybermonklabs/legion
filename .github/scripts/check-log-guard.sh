@@ -28,11 +28,15 @@
 # reached through a runner that runs a program (`xargs ci_log_guard …`, `env … ci_log_guard …`) is
 # refused too: the guards are shell functions, so such a step cannot run (guard_behind_runner).
 # The guarantee is local to each helper call and its immediate consumer. Assignment values and
-# files retain stdout. A capture printed by echo/printf, or read through <<< or an expanding
-# here-document, is judged by its consumer's output; an unknown command word, argument or redirect
-# target is refused. Declarations with evaluated values (-i/-n) and printf -v's name/format are
-# not retaining values. Locally defined functions/aliases named read, mapfile, readarray, cat,
-# echo or printf are not the trusted consumers; explicit `builtin` still selects the builtin.
+# files retain stdout, and so do the null command `:`'s arguments and a case command's word and
+# patterns, which bash only discards or matches, unless the value stands in a `${…}`, arithmetic or
+# text a shell runs as code. A capture printed by echo/printf, or read through <<< or an expanding
+# here-document (its writer's input, inside a substitution too), is judged by its consumer's
+# output; an unknown command word, argument or redirect target is refused, and so is arithmetic,
+# which evaluates the value as an expression and echoes it in its error. Declarations with
+# evaluated values (-i/-n) and printf -v's name/format are not retaining values. Locally defined
+# functions/aliases named read, mapfile, readarray, cat, echo, printf or `:` are not the trusted
+# consumers; explicit `builtin` still selects the builtin.
 # Process substitutions run concurrently: read in every form and mapfile/readarray with -n are
 # refused. To-EOF mapfile/readarray retain input only on the producer's own descriptor, with no
 # later redirection of it or -C callback. A concurrent guard around a consumer is refused too:
@@ -329,9 +333,11 @@ def _scan(line: str, upto: int):
     (`$(…)`, `<(…)`), a backtick pair, a `procout` (`>(…)`), a `subshell` (`(…)`), an `arithmetic`
     expression, a `brace` group (`{ …; }`) or a `parameter` expansion (`${…}`), whose text is a
     word's, so a `>` in `${v:-a>b}` redirects nothing. Each frame starts unquoted and keeps the
-    quote it opened inside: a `$(` inside double
-    quotes opens a capture whose `)` closes it, and the outer quote resumes there, so
-    `v="$(date)"; …` closes its capture before the `;`."""
+    quote it opened inside: a `$(` inside double quotes opens a capture, and the outer quote
+    resumes past its close, so `v="$(date)"; …` closes its capture before the `;`. A `$(…)`,
+    `<(…)`, `>(…)` or `(…)` closes at the `)` shell_pairs.arithmetic_end matches, so a case
+    pattern's `)` inside it (`"$(case x in x) …;; esac)"`) closes nothing: a frame whose close
+    lies before `upto` is stepped over whole, and one still open at `upto` stays open."""
     stack, quote, i = [], None, 0
     while i < upto:
         ch, nxt = line[i], line[i + 1:i + 2]
@@ -380,6 +386,10 @@ def _scan(line: str, upto: int):
         elif ch in "'\"":
             quote = ch
         elif ch in "<>" and nxt == "(":
+            end = arithmetic_end(line, i + 1, commands=True)
+            if end <= upto:
+                i = end
+                continue
             stack.append(("capture" if ch == "<" else "procout", i, None))
             i += 1
         elif ch == "(":
@@ -390,8 +400,6 @@ def _scan(line: str, upto: int):
                 continue
             stack.append(("arithmetic" if arithmetic else "subshell", i, None))
             i += arithmetic
-        elif ch == ")" and stack and stack[-1][0] in ("capture", "procout", "subshell"):
-            quote = stack.pop()[2]
         elif ch == "}" and stack and stack[-1][0] == "parameter":
             quote = stack.pop()[2]
         elif ch == "{" and _word_start(line, i) and nxt in (" ", "\t", ""):
@@ -435,7 +443,7 @@ def _target(line: str, i: int) -> str:
 
 
 def stdout_safe(line: str, start: int, frames: list, after_guard: bool = False,
-                outer_safe: bool = False, shadows=frozenset()) -> bool:
+                outer_safe: bool = False, shadows=frozenset(), expanded: bool = False) -> bool:
     """Whether this command retains stdout. Apply its fd 1 and fd 2 redirections in order:
     stdout duplicated to stderr is protected only while both still name the same destination.
     A dup to fd 3+ is not proof of retention, including one saved by an earlier exec. A later
@@ -517,11 +525,11 @@ def stdout_safe(line: str, start: int, frames: list, after_guard: bool = False,
     if destination != ("stdout",):
         return False
     if frames and frames[-1][0] in ("capture", "`"):
-        return capture_safe(line, frames[-1], frames[:-1], outer_safe, shadows)
+        return capture_safe(line, frames[-1], frames[:-1], outer_safe, shadows, expanded)
     if piped or not frames or frames[-1][0] not in ("brace", "subshell"):
         return outer_safe
     end = _close_of(line, frames[-1])
-    return end > 0 and stdout_safe(line, end, frames[:-1], after_guard, outer_safe, shadows)
+    return end > 0 and stdout_safe(line, end, frames[:-1], after_guard, outer_safe, shadows, expanded)
 
 
 def _command_start(line: str, upto: int, frames: list) -> int:
@@ -569,12 +577,34 @@ def process_input_owned(line: str, frame: tuple, frames: list, end: int, selecte
     return True
 
 
+def in_shell_text(context) -> bool:
+    """Whether a command the scanner read stands in text a shell runs as code: a string it hands
+    a shell (`bash -c`, eval, a trap, an alias's text), a here-document or here-string a shell
+    reads, or text piped to one (shell_commands.Context's kinds), where a capture's value is code."""
+    while context is not None and context.around:
+        kind, context = context.around
+        if kind in ("string", "<<", "<<<", "|"):
+            return True
+    return False
+
+
+def bare(word: str, marker: str) -> bool:
+    """Whether `marker` stands in `word` outside every frame _scan reads (a `${…}`, whose `:?`
+    prints it and whose offset is arithmetic, a substitution, arithmetic or a subshell), so the
+    text it marks is only matched or discarded as it is."""
+    return not frames_at(word, word.index(marker))
+
+
 def capture_safe(line: str, frame: tuple, frames: list, outer_safe: bool = False,
-                 shadows=frozenset()) -> bool:
+                 shadows=frozenset(), expanded: bool = False) -> bool:
     """Judge a capture's immediate consumer, not its later uses. Only assignment values,
     unevaluated declarations, printf -v's value arguments, retaining builtin input, routed
-    consumers and the consumers judged by stdout_safe retain it. Unknown command words,
-    arguments and redirection targets are not evidence of retention."""
+    consumers, the null command `:`'s arguments, a case command's word and patterns, which bash
+    only matches, and the consumers judged by stdout_safe retain it; a capture in a text
+    here-document's body bash expands is its writer's input. Unknown command words, arguments and
+    redirection targets are not evidence of retention, nor is arithmetic, which evaluates the
+    value as an expression and echoes it in its error, nor a value the outer shell expands into
+    code a shell then reads (`expanded`: an unquoted here-document fed to a shell)."""
     end = _close_of(line, frame)
     if end < 0:
         return True
@@ -583,13 +613,44 @@ def capture_safe(line: str, frame: tuple, frames: list, outer_safe: bool = False
         marker += "_"
     process = line[frame[1]] == "<"
     input_marker = marker + "_input"
+    matched = []  # a case word or pattern of the text's own commands holds the capture
+    readers = {}  # id of each command's words whose unquoted text here-document holds it -> delimiter
 
     class CaptureScanner(RawScanner):
+        pending = ()  # (delimiter, Context of the command that wrote it) of each body skip_heredocs reads
+
         def end_word(self) -> None:
             if marker in self.word and (self.redirect_target == "herestring" or (process and self.redirect_target)):
                 self.word = self.word.replace(marker, input_marker)
                 self.redirect_target = False
+            words, cases = self.words, self.cases
             super().end_word()
+            if (self.cases > cases and marker in words[-2] and bare(words[-2], marker)
+                    and not expanded and not in_shell_text(self.context)):
+                matched.append(True)
+
+        def read_pattern(self, text: str, i: int) -> int:
+            resume = super().read_pattern(text, i)
+            if (self.pattern is not None and marker in self.pattern_text and bare(self.pattern_text, marker)
+                    and not expanded and not in_shell_text(self.context)):
+                matched.append(True)
+            return resume
+
+        def skip_heredocs(self, text: str, i: int, closer: str = "", runs_output: bool = False) -> int:
+            self.pending = [(delimiter, self.heredoc_contexts[n] if n < len(self.heredoc_contexts) else self.context)
+                            for n, (delimiter, _, _) in enumerate(self.heredocs)]
+            return super().skip_heredocs(text, i, closer, runs_output)
+
+        def scan_substitutions(self, text: str, around: tuple | None = None) -> None:
+            # A text here-document's body that bash expands and that holds the capture is input to
+            # the command that wrote it (skip_heredocs), read as a here-string's word is.
+            if around and around[0] == "<<" and marker in text:
+                delimiter = next((found for found, writer in self.pending if writer is around[1]), None)
+                for _, command in self.commands:
+                    if delimiter is not None and getattr(command, "context", None) is around[1]:
+                        command.append(input_marker)
+                        readers[id(command)] = delimiter
+            super().scan_substitutions(text, around)
 
         def record(self, words: list) -> None:
             inputs = [word for word in words if input_marker in word]
@@ -622,6 +683,8 @@ def capture_safe(line: str, frame: tuple, frames: list, outer_safe: bool = False
                 return False  # concurrent guards can end each other's stop state
             continue
         input_read = any(input_marker in word for word in words)
+        delimiter = readers.get(id(words))
+        literal = not expanded and not in_shell_text(getattr(words, "context", None))
         for routed, command in run_commands(words):
             if not any(marker in word for word in command):
                 continue
@@ -645,6 +708,9 @@ def capture_safe(line: str, frame: tuple, frames: list, outer_safe: bool = False
                        or marker in word.split("=", 1)[0] for word in command[1:]):
                     return False
                 continue
+            if name == ":" and literal and not (input_read or process) and all(
+                    word in words and bare(word, marker) for word in command if marker in word):
+                continue  # the null command expands its arguments and prints nothing
             if name in ("declare", "local", "typeset", "export", "readonly"):
                 flags = "".join(word[1:] for word in command[1:] if word.startswith(("-", "+")))
                 if any(flag in flags for flag in "inpflFu"):
@@ -683,21 +749,39 @@ def capture_safe(line: str, frame: tuple, frames: list, outer_safe: bool = False
                         return False
                     continue
             if marker in printed_text(command) or input_read or process:
-                start = _command_start(line, frame[1], frames)
-                if not stdout_safe(line, start, frames, after_guard=True, outer_safe=outer_safe, shadows=shadows):
+                start, at = (_command_start(line, frame[1], frames), frames) if delimiter is None else \
+                    heredoc_writer(line, frame[1], delimiter)
+                if start < 0 or not stdout_safe(line, start, at, after_guard=True, outer_safe=outer_safe,
+                                                shadows=shadows, expanded=expanded):
                     return False
                 continue
             return False
-    return observed
+    return observed or bool(matched)
+
+
+def heredoc_writer(line: str, upto: int, delimiter: str) -> tuple:
+    """(start, frames) of the command whose unquoted `<<delimiter` (or `<<-`) is the last one
+    outside quotes before `upto`, the command a here-document body there is the input of; or
+    (-1, []) when the line holds none."""
+    found = None
+    for match in re.finditer(r"(?<!<)<<-?[ \t]*" + re.escape(delimiter) + r"(?=$|[\s;&|<>()])", line[:upto]):
+        _, quote, escaped = _scan(line, match.start())
+        if not quote and not escaped:
+            found = match.start()
+    if found is None:
+        return -1, []
+    at = frames_at(line, found)
+    return _command_start(line, found, at), at
 
 
 # The assignment word just before an array's `(`: `a=`, `a+=`, `a[1]=`, at a word's start.
 ARRAY_VALUES_OPEN = re.compile(r"(?:^|[\s;&|(])[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=$")
 
 # Names trusted only when this text has not given them another meaning. A definition in another
-# file is outside this local guarantee; explicit `builtin read` still selects the builtin.
-CONSUMERS = {"read", "mapfile", "readarray", "cat", "echo", "printf"}
-FUNCTION_DEFINITION = re.compile(r"(?<![\w-])(?:(function)[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)"
+# file is outside this local guarantee; explicit `builtin read` still selects the builtin. Bash
+# also lets a function or an alias take the null command's name (`:() { …; }`).
+CONSUMERS = {"read", "mapfile", "readarray", "cat", "echo", "printf", ":"}
+FUNCTION_DEFINITION = re.compile(r"(?<![\w-])(?:(function)[ \t]+)?([A-Za-z_][A-Za-z0-9_]*|:)"
                                  r"[ \t]*(\([ \t]*\))?[ \t]*(?=\{)")
 
 
@@ -834,6 +918,11 @@ def loose_stderr_guards(run: str, bindings=None, source_exports=None) -> list:
             self.fresh_shell = False
             self.bindings = {"local": True, "exported": False}
             self.shadows = set()
+            # Whether the outer shell expands this run's substitutions before a shell reads it as
+            # code (an unquoted here-document fed to a shell, or text inside one): a capture's
+            # value is then code, not what the consumer it stands before reads.
+            self.expanded = False
+            self.quoted_bodies = []  # whether each here-document body pending has a quoted delimiter
             self.parent = None
             self.parent_at = None
             self.text = ""
@@ -845,8 +934,17 @@ def loose_stderr_guards(run: str, bindings=None, source_exports=None) -> list:
                 part.parent_at = self.heredoc_context[3][0][0]
             part.bindings = self.bindings
             part.shadows = self.shadows
+            part.expanded = self.expanded
             part.report = self.report and not self.collecting
             part.read_run = self.heredoc_context is not None
+            return part
+
+        def part(self, kind: str, context):
+            part = super().part(kind, context)
+            if kind == "<<" and self.heredoc_context is not None:
+                # A body read as a shell's script (skip_heredocs), in the pending bodies' order; a
+                # body whose delimiter's quoting is unknown reads as unquoted.
+                part.expanded = part.expanded or not (self.quoted_bodies.pop(0) if self.quoted_bodies else False)
             return part
 
         def string_scanner(self):
@@ -855,6 +953,7 @@ def loose_stderr_guards(run: str, bindings=None, source_exports=None) -> list:
             part.bindings = ({"local": self.bindings["exported"], "exported": self.bindings["exported"]}
                              if self.fresh_shell else self.bindings)
             part.shadows = self.shadows
+            part.expanded = self.expanded
             part.report = self.report and not self.collecting
             part.read_run = True
             return part
@@ -879,8 +978,8 @@ def loose_stderr_guards(run: str, bindings=None, source_exports=None) -> list:
                 executable = executable or any(routed and marker in words for routed, words in runs)
             if not executable:
                 return inherited
-            return stdout_safe(read, _command_start(read, start, frames), frames,
-                               after_guard=True, outer_safe=inherited, shadows=self.shadows)
+            return stdout_safe(read, _command_start(read, start, frames), frames, after_guard=True,
+                               outer_safe=inherited, shadows=self.shadows, expanded=parent.expanded)
 
         def is_function_name(self) -> bool:
             found = super().is_function_name()
@@ -945,6 +1044,7 @@ def loose_stderr_guards(run: str, bindings=None, source_exports=None) -> list:
             start = text.rfind("\n", 0, i - 1) + 1
             self.heredoc_context = (text, start, i - 1, self.heredoc_targets, len(self.bodies))
             self.heredoc_targets = []
+            self.quoted_bodies = [quoted for _, _, quoted in self.heredocs]
             end = super().skip_heredocs(text, i, closer, runs_output)
             self.body_ranges.append((i, end))
             self.heredoc_context = None
@@ -958,10 +1058,14 @@ def loose_stderr_guards(run: str, bindings=None, source_exports=None) -> list:
                 return
             source, start, end, targets, before = self.heredoc_context
             left, right = targets[len(self.bodies) - before - 1]
+            # A writer inside a substitution of this text writes into that substitution, whose
+            # consumer retained_stdout reads from the writer's `<<`; one outside writes where this
+            # text's own consumer reads.
+            nested = any(kind in ("capture", "`") for kind, _ in frames_at(source, left))
             for inner in substitutions(text):
                 # Replace only this input redirection, keeping its command, pipes and stdout.
                 part = self.child()
-                part.parent, part.parent_at = self.parent, self.parent_at
+                part.parent, part.parent_at = (self, left) if nested else (self.parent, self.parent_at)
                 part.scan(source[start:left] + '<<< "$(' + inner + ')"' + source[right:end])
 
         def scan(self, text: str) -> list:
@@ -972,7 +1076,8 @@ def loose_stderr_guards(run: str, bindings=None, source_exports=None) -> list:
                 for start, end in reversed(self.body_ranges):
                     text = text[:start] + "\n" * text.count("\n", start, end) + text[end:]
                 marker = next((marker for marker in origins if marker in text), "")
-                loose.extend(loose_stderr_lines(text, self.line_quotes, self.retained_stdout(marker), self.shadows))
+                loose.extend(loose_stderr_lines(text, self.line_quotes, self.retained_stdout(marker), self.shadows,
+                                                self.expanded))
             return found
 
     scanner = StderrScanner()
@@ -1008,7 +1113,8 @@ def command_context(text: str, at: int, after: int, starts: dict) -> tuple:
     return (read[:last] if last >= 0 else read), start, end, frames
 
 
-def loose_stderr_lines(text: str, starts: dict, outer_safe: bool = False, shadows=frozenset()) -> list:
+def loose_stderr_lines(text: str, starts: dict, outer_safe: bool = False, shadows=frozenset(),
+                       expanded: bool = False) -> list:
     """The loose calls in a run whose here-document bodies are blanked and whose starting quotes
     the shared scanner supplies. Backslash continuations are joined before scanning.
     Each call is judged by its own command; quoted or escaped text runs no call.
@@ -1034,7 +1140,7 @@ def loose_stderr_lines(text: str, starts: dict, outer_safe: bool = False, shadow
                                 for kind, pos in frames):
             loose.append((call.group(0).strip(" \t"), line.strip(" \t")))
             continue
-        if not stdout_safe(read, end, frames, outer_safe=outer_safe, shadows=shadows):
+        if not stdout_safe(read, end, frames, outer_safe=outer_safe, shadows=shadows, expanded=expanded):
             loose.append((call.group(0).strip(" \t"), line.strip(" \t")))
     return loose
 

@@ -523,16 +523,20 @@ harness_test(
     ],
 )
 
-# Job test: the release credential check.
+# Job test: the release credential cases and generated shared-reader security differential.
+# The differential reads git's merge base and materializes its scripts, so it needs the checkout.
+# What it reads of the tree is this package (the harness, test-lib.sh, the two checkers, the shell
+# reader modules they import, ci-log-guard.sh and shell_reader_forms.py) and the generator's
+# known-miss rows.
 harness_test(
     name = "check_release_credentials_test",
     src = "check-release-credentials.test.sh",
+    checkout = True,
     data = [
-        "check-release-credentials.sh",
-        "shell_commands.py",
-        "shell_pairs.py",
-        "test-lib.sh",
+        ":all_files",
+        "//:.github/shell-reader-misses.tsv",
     ],
+    tags = ["no-sandbox"],
 )
 
 # Job test: the private-names sweep.

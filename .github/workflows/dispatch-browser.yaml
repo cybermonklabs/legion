@@ -132,7 +132,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:4db7add125bbd6ea0869b5ef35aa85c92681e3a4fef9740c06fefe4f1ee0f03c
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -376,7 +376,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:4db7add125bbd6ea0869b5ef35aa85c92681e3a4fef9740c06fefe4f1ee0f03c
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 18 # 180 + 4 × 120 + 408 + 5 + 62 = 1135 s; ceiling 1080 s.
@@ -628,7 +628,7 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
-          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:def184e74a7efb4636a8adb26a0de560508b4eb772e075ef9b068cd2eeddc5a7
       - name: Read the connections the multiprocess stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
@@ -655,7 +655,7 @@ jobs:
         timeout-minutes: 10
         uses: ./.github/actions/bazel-test
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:def184e74a7efb4636a8adb26a0de560508b4eb772e075ef9b068cd2eeddc5a7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -671,7 +671,7 @@ jobs:
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 10
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:def184e74a7efb4636a8adb26a0de560508b4eb772e075ef9b068cd2eeddc5a7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -766,7 +766,7 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
-          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:def184e74a7efb4636a8adb26a0de560508b4eb772e075ef9b068cd2eeddc5a7
       - name: Read the connections the embedder stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
@@ -793,7 +793,7 @@ jobs:
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:def184e74a7efb4636a8adb26a0de560508b4eb772e075ef9b068cd2eeddc5a7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
           job: ${{ inputs.job }}
@@ -806,7 +806,7 @@ jobs:
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 3
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:def184e74a7efb4636a8adb26a0de560508b4eb772e075ef9b068cd2eeddc5a7
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
@@ -984,7 +984,7 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#visual-postgres
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"
-          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+          ci_log_guard docker pull ghcr.io/cybermonklabs/legion/ci@sha256:def184e74a7efb4636a8adb26a0de560508b4eb772e075ef9b068cd2eeddc5a7
       # why: .github/ci-notes/dispatch-browser.md#postgres-connections
       - name: Read the connections the visual stack's Postgres must allow
         id: connections

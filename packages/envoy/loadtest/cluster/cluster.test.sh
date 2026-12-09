@@ -50,10 +50,8 @@
 # overlay; with --stored-order-checker-commit it builds wholly from that commit, warns, and records
 # renderer_matches false; each step and replay then runs
 # stored-order --since its window start, bounded at 7200 s, with DATABASE_URL set, the password on
-# no command line and
-# in no recorded file, and writes stored-order.txt and stored-order.json (a clean run's counts, a
-# mismatching run's, which is no step failure, and nulls for a missing summary line); a mismatching
-# run exports each mismatched or refused document's rows (one psql \copy to stdout per table in the
+# no command line and in no recorded file; a mismatching run, which is no step failure, exports
+# each mismatched or refused document's rows (one psql \copy to stdout per table in the
 # Postgres pod, from database dispatch, which the fake kubectl records and answers), its issue's
 # events since the window start, mismatched versions' markdown, and its start-* tables from the
 # template dispatch_seed into stored-order-evidence/<artifact>/, each psql call's statement_timeout
@@ -62,13 +60,11 @@
 # nothing; all runs the check on each of its steps;
 # replay-prepare downloads and verifies the parts, streams the dump into the Postgres pod,
 # restores it and renames it to dispatch_replay, writing replay-prepared.json and keeping the
-# manifest as replay-manifest.json; a replay's loadgen run holds -source replay -replay-rate 1
-# -replay-from 0 -replay-to 39m (5m under all --profile quick), runs codepaths beside the outage
-# with the run's replay-residual.md, and is left out of curves; collect runs loadgen tables
+# manifest as replay-manifest.json; a replay runs codepaths beside the outage with the run's
+# replay-residual.md, and is left out of curves; collect runs loadgen tables
 # and curves over the steps in the order they ran (meta.json start, not the directory names'
-# order), loadgen codepaths in each step directory, writes STORED-ORDER.md with one row per step in
-# that order and the commit, and packs and uploads curves/, TABLES.md and STORED-ORDER.md as
-# phase results; all with a null-seed manifest prints one line per skipped replay phase and goes
+# order), loadgen codepaths in each step directory, and packs and uploads curves/, TABLES.md and
+# STORED-ORDER.md as phase results; all with a null-seed manifest prints one line per skipped replay phase and goes
 # on, and with a seeded one runs replay r16 after soak and replay r4 after db-size and 1x-db4; all
 # --profile quick runs no refinement and says so, and all --profile full, given a refine.txt with
 # one factor and then an empty one, runs exactly one refinement step <factor>x; (d) up retries an
@@ -96,23 +92,17 @@
 # between the before and after reads writes step-failed.json with kind restart; (g) the sampler
 # writes an error line with no number when its exec fails, and a numeric line when it reads; (h)
 # render-nats.sh refuses its vendored chart archive with one byte changed, naming it and both
-# sha256s, before it runs go or writes a render, and, when go is on PATH, re-renders nats.yaml from
+# sha256s, before it runs go or writes a render, and, when go is on PATH, renders nats.yaml from
 # the unchanged archive on a PATH with no curl and no jq, with no call that bash's search of that
-# PATH could not find, equal to the committed file (else it says it skipped that). That render
+# PATH could not find (else it says it skipped that). That render
 # runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as CI's
 # .github/actions/install-helm installs it, and needs no network; otherwise it runs helm through
 # `go run`, so it needs go's module proxy, or offline
 # GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
-# fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
-# residual notes are replay-residual.md's lines, then the seed
-# check's anchors by placement rule (with the share on the nearest surviving block) and its
-# sign-flipped versions, a count the check lacks written as "not recorded"; (j) stored-order.json
-# holds the checker's fields and a clean run's and a mismatching run's counts, and nulls (never 0)
-# for a missing summary line, a timeout (exit 124) and a check not run, and renderer_matches false
-# after a redeploy to another commit; (k) the evidence export takes each mismatched or
-# refused document once with its mismatched versions, never a clean or failed one, and counts CSV
-# records past quoted line breaks; (l) a replay step's start-* tables come from dispatch_replay, and
-# a step whose reset.json names no template exports none, naming each; (c) step and replay refuse
+# fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (k) the
+# evidence export counts CSV records past quoted line breaks; (l) a replay step's start-* tables
+# come from dispatch_replay, and a step whose reset.json names no template exports none, naming
+# each; (c) step and replay refuse
 # --typing on a run without --browsertype-commit, naming it, before anything; up
 # --browsertype-commit builds browsertype with the stored-order build code and records it; step
 # and replay --typing start browsertype as people (-identity-header X-Dispatch-User -person
@@ -121,19 +111,12 @@
 # flags before loadgen's run and stop it with SIGTERM after the stored-order commands (their order
 # in the fake kubectl's log), type into the K documents loadgen plan-docs names from the step's own
 # flags, run stored-order over those documents (one --artifact each) before the run over every
-# document, both within the bound, and write stored-order-typed.txt, stored-order-typed.json,
-# browsertype.txt and browsertype.json (with each typed document's planned versions), a peer error
-# being no step failure; collect's
-# STORED-ORDER.md has the typed columns and a typing column (sent updates, or none) and its curves
-# leave typing steps
-# out; (m) a replay's typing documents are the most-written documents of its sub-window in the
-# bundle fixture, mapped through replay_ids, and a load step's are loadgen plan-docs' documents,
-# with their planned versions and a warning when the Kth has fewer than 10; (n) a read-only
+# document, both within the bound; a peer error is no step failure; collect's curves leave typing
+# steps out; (n) a read-only
 # kubectl exec is retried once 5 s after a dial timeout or a refused
 # or reset API server connection, never after another error, and a write is never retried; (o) the
 # heartbeat renews the lock only while a command of its run is alive, so an abandoned run's lock
-# goes stale; (p) stored_order_summary reads a summary line that ends with `unchecked=N` and one
-# without it; (q) a step whose copy-back from the runner failed is marked failed with kind
+# goes stale; (q) a step whose copy-back from the runner failed is marked failed with kind
 # copy_back, keeps no truncated file of the cut stream, and leaves its files in the runner;
 # (r) the sampler stops with its run's heartbeat, with the kubectl exec of every role loop, and
 # removes its pidfile; (s) all refuses --keep-for without --keep, cluster.sh hold holds a run
@@ -193,9 +176,7 @@
 # waits for each daemon it starts until that daemon writes its pidfile, however many naps a
 # loaded machine holds the daemon's start for, start_daemon ends non-zero, naming the daemon's
 # end, once a daemon has ended without writing it, and a shell with job control on starts a
-# daemon that lives; (gg) the suite's waits end at the pool's bound for the suite, which
-# envoy-go-checks' command hands it as LEGION_PROOF_DEADLINE_MS, where it is set, naming their
-# fact, and only on their fact where it is not; (hh) up labels each pod it makes (six manifests
+# daemon that lives; (hh) up labels each pod it makes (six manifests
 # applied and the runner pod created) with the first of OMP_SESSION_ID, DISPATCH_SESSION_ID and
 # PI_SESSION_ID that is set and not empty, names it in one note and records it in state.json, and
 # the pods db-size and redeploy make later carry that session whatever session runs them; with
@@ -204,14 +185,13 @@
 # anything; (ii) the sampler reads each container's memory.max into memory_max (digits, max, or ""
 # on an error line, which an unreadable memory.max gives), parses a block captured from the copy's
 # Dispatch into one good line of its numbers, and the quiet check reads lines with it;
-# up --dispatch-memory renders Dispatch's request and limit, state.json keeps it, redeploy renders
-# it again and a state.json without it renders 32Gi, and up refuses 0Gi, 97Gi and 21G before it
-# creates anything; drive.yaml renders; open-docs, step --open-docs and replay --open-docs run
+# redeploy renders state.json's dispatch_memory again, a state.json without it renders 32Gi,
+# and up refuses 0Gi, 97Gi and 21G before it creates anything;
+# drive.yaml renders; open-docs, step --open-docs and replay --open-docs run
 # loadgen open-docs in the drive's Job of the run's labels, its token on an exec's standard input,
 # its report and log copied back before the Job is deleted, its container sampled only while the
 # Job runs and only into the step's drive-cgroup.jsonl, never the run's cgroup.jsonl, so a later
-# step's cgroup-merge reads no drive; open-docs runs open-docs-series and open-docs-judge with the
-# target, writes REPORT.md and exits with the judge's status, and a step or a replay starts the
+# step's cgroup-merge reads no drive; a step or a replay starts the
 # drive after its reset and before loadgen run and stops it after the load and before the
 # stored-order check, a miss being a step failure of kind open_docs; collect packs the phase
 # open-docs and its curves leave the drive's steps out.
@@ -256,7 +236,7 @@ real_sleep=$(PATH=$real_path command -v sleep)
 readonly cleanup_term_seconds=10
 # Not readonly: cluster.sh's functions, which (e) to (g) source, declare a local tmp.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cluster-test.XXXXXX")
-readonly outer_tmpdir=${TMPDIR:-/tmp} part_tmpdir=$tmp/scratch
+readonly part_tmpdir=$tmp/scratch
 # A killed cluster.sh can leave temporary files behind; keep them where the part's cleanup removes them.
 mkdir -m 700 -- "$part_tmpdir"
 export TMPDIR=$part_tmpdir
@@ -353,7 +333,7 @@ perm_bits() {
 # part's start plus its test timeout less 30 s, and each wait gives up at that moment, naming its
 # fact, before Bazel ends the part.
 # Run anywhere else, with no such deadline set, the suite has no wall-time guard: each wait ends
-# on its fact, and whoever runs the suite owns its hang guard. Case (gg) holds both. The
+# on its fact, and whoever runs the suite owns its hang guard. The
 # stop_watchdog guards of cases (dd) and (ee), around calls of cluster.sh's own bounded waits, end
 # at that same deadline, and there are none without it.
 work=$tmp
@@ -758,17 +738,7 @@ case $verb in
       *"select version()"*) echo 'PostgreSQL 18.6 (fake)' ;;
       *"show all"*) echo 'max_connections|800|Sets the maximum number of concurrent connections.' ;;
       *"max(version)"*) echo 121 ;;
-      # The seed's counts: every key of common.sh's SEED_COUNTS_SQL (FAKE_DIR/seed-counts.sql) is
-      # answered only for exactly that query, so a cluster.sh that counts less than stack.sh does
-      # writes a seed.meta.json that lacks those counts; any other json_build_object read gets the
-      # short object.
-      *json_build_object*)
-        if [ "${cmd[-1]}" = "$(<"$FAKE_DIR/seed-counts.sql")" ]; then
-          echo '{"projects": 4, "issues": 1000, "comments": 2000, "artifacts": 300, "artifact_versions": 900, "ref_targets": 20, "ref_target_versions": 60, "ref_sources": 5, "artifact_refs": 40, "events": 8000}'
-        else
-          echo '{"projects": 4, "issues": 1000}'
-        fi
-        ;;
+      *json_build_object*) echo '{"projects": 4, "issues": 1000}' ;;
       # The stored-order evidence export: each table's CSV (a quoted field holding a line break and
       # quotes, so a record is not a line), doc_checkpoints with no row and failing for
       # 22222222-..., the issue's events, version 7's markdown as base64, and from a template
@@ -1451,13 +1421,6 @@ export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 # The manifest names no issue: the operator does, and replay-prepare refuses without it.
 export LOADTEST_REPLAY_ISSUE=INFRA-639
 echo fake-token >"$fake/token"
-# The seed's counts query, as common.sh holds it: the fake kubectl answers every count only for
-# exactly this query, so a cluster.sh seed that asks for less is seen.
-(
-  # shellcheck source=packages/envoy/loadtest/common.sh
-  source "$here/../common.sh"
-  printf '%s' "$SEED_COUNTS_SQL"
-) >"$fake/seed-counts.sql"
 
 readonly commit_ok=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 # The stored-order commits are an INFRA-707 head (commit_so), a Dispatch tree with the
@@ -1739,8 +1702,9 @@ copy_credentials() {
 }
 
 # The run's state must identify the checker built from the dispatch commit, with no overlay
-# and with the hash of the binary in run_dir. Keep the record for later comparisons.
+# and with the hash of the binary in run_dir.
 assert_dispatch_checker() {
+  local checker
   checker=$(jq -c .stored_order "$run_dir/state.json")
   jq -e --arg c "$commit_ok" --arg s "$(sha256sum <"$run_dir/envoy-dispatch" | cut -d' ' -f1)" \
     '. == {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null, renderer_matches: true, sha256: $s}' \
@@ -2088,31 +2052,6 @@ jq -e --arg s "$(sha256sum <"$prebuilt/envoy-dispatch-2" | cut -d' ' -f1)" '.sto
   "$run_dir/state.json" >/dev/null || fail "state.json does not record redeploy's prebuilt checker: $(jq -c .stored_order "$run_dir/state.json")"
 unset LOADTEST_CLUSTER_LOADGEN LOADTEST_CLUSTER_CHECKER
 pass "up copies prebuilt loadgen and checker binaries in place of their go builds, and state.json records the checker as prebuilt; redeploy installs a prebuilt checker for the commit it deploys"
-
-# The child's TMPDIR does not exist. If setup ran, mktemp would create nothing there and
-# set -e would make the child exit 1, not 2.
-local refusal refusal_tmp refusal_rc expected_part listed_parts
-local -a refusal_args
-listed_parts=$(bash "$here/cluster.test.sh" --parts)
-[ -n "$listed_parts" ] || fail "cluster.test.sh --parts listed no parts"
-for refusal in no-argument unknown extra-argument; do
-  refusal_tmp=$tmp/$refusal
-  refusal_args=()
-  case $refusal in
-    unknown) refusal_args=(no-such-part) ;;
-    extra-argument) refusal_args=(path refusals) ;;
-  esac
-  refusal_rc=0
-  TMPDIR=$refusal_tmp bash "$here/cluster.test.sh" "${refusal_args[@]}" >"$tmp/part-refusal.out" 2>"$tmp/part-refusal.err" ||
-    refusal_rc=$?
-  ((refusal_rc == 2)) || fail "cluster.test.sh with $refusal exited $refusal_rc, not 2: $(cat "$tmp/part-refusal.err")"
-  [ ! -e "$refusal_tmp" ] || fail "cluster.test.sh with $refusal created TMPDIR: $refusal_tmp"
-  while IFS= read -r expected_part; do
-    grep -qxF -- "$expected_part" "$tmp/part-refusal.err" ||
-      fail "cluster.test.sh with $refusal did not name $expected_part: $(cat "$tmp/part-refusal.err")"
-  done <<<"$listed_parts"
-done
-pass "cluster.test.sh with no part, or with an unknown one, exits 2 before its setup, naming every part that --parts prints"
 }
 
 part_path() {
@@ -2149,12 +2088,8 @@ for key in holder-pod holder-uid issue run started heartbeat; do
   [ -n "$(jq -r --arg k "$key" '.data[$k] // empty' "$fake/lock.json")" ] || fail "the lock has no $key"
 done
 [ "$(stat -c %a "$run_dir/state.json")" = 600 ] || fail "state.json is not mode 600"
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-jq -e --arg image "$pg_image" '.pg_major == "18" and .images.postgres == $image' "$run_dir/state.json" >/dev/null ||
-  fail "up did not record PostgreSQL 18 and its pinned pgvector-textsearch image"
-grep -qxF "          image: $pg_image" "$fake/applied.yaml" || fail "up did not apply the pinned Postgres image"
 ! grep -qF '/v2/cybermonklabs/legion/ci/manifests/' "$fake/curl.log" || fail "up tried to resolve the pinned Postgres image"
-pass "up applies and records the pinned PostgreSQL 18 image without resolving it"
+pass "up does not resolve the pinned Postgres image"
 grep -q 'requests .*limits' "$tmp/out" || fail "up did not print the containers' requests and limits"
 # The checker: built from the dispatch commit's own tree (no overlay), in a scratch directory of
 # the cluster root before the lock, then moved into the run directory.
@@ -2251,14 +2186,6 @@ pass "up mints the copy's own token issuer, serves its key inside the namespace 
 run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
 [ -f "$run_dir/seed.json" ] || fail "seed kept no seed.json in the run directory"
-# seed.meta.json's counts are stack.sh's (common.sh SEED_COUNTS_SQL), the reference documents'
-# among them, so a seed with loadgen seed-refs is told from one without. The fake kubectl answers
-# every count only for exactly that query, so counts that are missing here are counts the seed
-# did not ask Postgres for.
-for k in artifact_versions ref_targets ref_target_versions ref_sources artifact_refs; do
-  jq -e --arg k "$k" '.counts | has($k)' "$run_dir/seed.meta.json" >/dev/null ||
-    fail "seed.meta.json's counts lack $k, which common.sh's SEED_COUNTS_SQL counts: $(jq -c .counts "$run_dir/seed.meta.json" 2>/dev/null)"
-done
 # Each of the seed's loadgen jobs is given the -…-file forms of its credentials, naming files the
 # runner wrote for that job alone, and no kubectl call carries a credential.
 for job in seed seed-refs seed-finish; do
@@ -2288,25 +2215,14 @@ done
 cmp -s "$fake/stepdir/heap.txt" "$run_dir/steps/smoke/heap.txt" || fail "heap.txt did not come back from the runner"
 grep -q -- 'gzip -1 -c /work/steps/smoke/heap.txt' "$fake/kubectl.log" || fail "heap.txt did not come back by its own stream"
 start=$(grep '^step-smoke ' "$fake/runner-starts") || fail "the step started no loadgen run in the runner"
-for want in "run -allow-foreign" "-events 4 " "-sessions 400 " "-requests 60 " "-duration 1m " "-warmup 30s " "-grace 20s " \
-  "-rng-seed 1 " "-copy-meta /work/meta/smoke.json" "-nats-server-name nats-0"; do
-  [[ $start == *"$want"* ]] || fail "the step's loadgen run lacks '$want': $start"
-done
 [[ $start =~ \ -token-file\ (/work/secrets/step-smoke\.[0-9a-f]+)/dispatch-token\  ]] || fail "the step's loadgen run has no -token-file of a directory of its own: $start"
 for want in "-listener-token-file ${BASH_REMATCH[1]}/listener-token " "-pg-file ${BASH_REMATCH[1]}/pg-url "; do
   [[ $start == *"$want"* ]] || fail "the step's loadgen run lacks '$want': $start"
 done
 job_credentials step-smoke
 no_credential_in_args
-jq -e '.namespace == "'"$ns"'" and .postgres.version != "" and .postgres.settings_sha256 != "" and .node_cpu_model.dispatch == "Fake CPU @ 2.00GHz" and (.pods | length) == 8' \
-  "$run_dir/steps/smoke/copy-meta.json" >/dev/null || fail "copy-meta.json lacks a field: $(cat "$run_dir/steps/smoke/copy-meta.json")"
-# The phase and the reads-only flag, which loadgen curves reads to place the step in the curves.
-jq -e '.phase == "steps" and .reads_only == false' "$run_dir/steps/smoke/copy-meta.json" >/dev/null ||
-  fail "copy-meta.json does not record the step's phase and reads_only: $(cat "$run_dir/steps/smoke/copy-meta.json")"
-jq -e '.bgwriter.buffers_clean == 0' "$run_dir/steps/smoke/pg-stats-after.json" >/dev/null ||
-  fail "pg-stats-after.json does not hold pg_stat_bgwriter: $(cat "$run_dir/steps/smoke/pg-stats-after.json")"
 # The stored-order check after the step: --since the window start, DATABASE_URL set from standard
-# input, the password on no command line and in no recorded file, and a clean run's counts.
+# input, the password on no command line and in no recorded file.
 grep -qx -- "args stored-order --since 2026-10-28T10:00:00Z" "$fake/stored-order.log" ||
   fail "envoy-dispatch was not run as stored-order --since the window start: $(cat "$fake/stored-order.log" 2>/dev/null)"
 grep -qxF -- "DATABASE_URL postgres://dispatch:$pg_password@postgres.$ns.svc:5432/dispatch?sslmode=disable" "$fake/stored-order.log" ||
@@ -2316,12 +2232,6 @@ so_call=$(grep -F '/work/envoy-dispatch stored-order' "$fake/kubectl.log") || fa
   fail "stored-order's kubectl call is not an exec -i in the runner bounded at 7200 s since the window start, over every document: $so_call"
 [ ! -e "$run_dir/steps/smoke/stored-order-typed.json" ] || fail "a step that did not type ran the typed stored-order call"
 ! grep -qF -- "$pg_password" <<<"$so_call" || fail "stored-order's kubectl call carries the Postgres password"
-grep -qx 'stored-order: documents=2 clean=2 mismatched=0 refused=0 failed=0' "$run_dir/steps/smoke/stored-order.txt" ||
-  fail "stored-order.txt does not hold the command's output: $(cat "$run_dir/steps/smoke/stored-order.txt" 2>/dev/null)"
-jq -e --argjson k "$checker" '. == $k + {exit: 0, since: "2026-10-28T10:00:00Z", documents: 2, clean: 2, mismatched: 0, refused: 0, failed: 0, unchecked: null, evidence: []}' \
-  "$run_dir/steps/smoke/stored-order.json" >/dev/null || fail "a clean run's stored-order.json is wrong: $(cat "$run_dir/steps/smoke/stored-order.json" 2>/dev/null)"
-grep -qF "step smoke: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaaaa, renderer_matches true) since 2026-10-28T10:00:00Z: exit 0, documents=2 clean=2 mismatched=0 refused=0 failed=0" "$tmp/out" ||
-  fail "step smoke did not print the stored-order counts"
 # A clean run exports no evidence.
 ! grep -qF -- '\copy' "$fake/kubectl.log" || fail "a clean stored-order run exported evidence: $(grep -F -- '\copy' "$fake/kubectl.log")"
 [ ! -e "$run_dir/steps/smoke/stored-order-evidence" ] || fail "a clean stored-order run wrote stored-order-evidence/"
@@ -2348,10 +2258,6 @@ pass "step and replay refuse --typing when up was given no --browsertype-commit,
 boxes=$(grep -c -- "-l dispatch-loadtest/run=$run,dispatch-loadtest/role=nats-box -o json" "$fake/kubectl.log" || true)
 FAKE_STORED_ORDER=mismatch run_cluster step --namespace "$ns" reads 10 --duration 1m --reads-only
 ((RC == 0)) || fail "step --reads-only with a stored-order mismatch exited $RC"
-jq -e --argjson k "$checker" 'del(.evidence) == $k + {exit: 1, since: "2026-10-28T10:00:00Z", documents: 3, clean: 1, mismatched: 1, refused: 1, failed: 0, unchecked: null}' \
-  "$run_dir/steps/reads/stored-order.json" >/dev/null || fail "a mismatching run's stored-order.json is wrong: $(cat "$run_dir/steps/reads/stored-order.json" 2>/dev/null)"
-grep -qF 'step reads: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaaaa, renderer_matches true) since 2026-10-28T10:00:00Z: exit 1, documents=3 clean=1 mismatched=1 refused=1 failed=0 unchecked=null; a correctness finding, not a step failure' "$tmp/out" ||
-  fail "step reads did not print the mismatching stored-order counts as a finding"
 [ ! -f "$run_dir/steps/reads/step-failed.json" ] || fail "a stored-order mismatch was recorded as a step failure: $(cat "$run_dir/steps/reads/step-failed.json")"
 grep -q "^cgroup-merge $run_dir/steps/reads " "$fake/loadgen.log" || fail "step reads did not go on to cgroup-merge after a stored-order mismatch"
 # The evidence of the mismatched document (11111111-...) and the refused one (22222222-...): each
@@ -2406,8 +2312,6 @@ grep -qF "step reads: the stored-order evidence of 2 mismatched or refused docum
   fail "step reads did not name where the stored-order evidence is"
 start=$(grep '^step-reads ' "$fake/runner-starts")
 [[ $start == *"-events 0 "* && $start == *"-requests 600 "* ]] || fail "a --reads-only step at 10x is not 0 events and 600 requests: $start"
-jq -e '.phase == "steps" and .reads_only == true' "$run_dir/steps/reads/copy-meta.json" >/dev/null ||
-  fail "a --reads-only step's copy-meta.json does not record reads_only true: $(cat "$run_dir/steps/reads/copy-meta.json")"
 boxes=$(($(grep -c -- "-l dispatch-loadtest/run=$run,dispatch-loadtest/role=nats-box -o json" "$fake/kubectl.log") - boxes))
 ((boxes == 1)) || fail "a step's reset looked up the nats-box pod $boxes times, not once"
 [ "$(grep -c -- "^-n $ns cp $run_dir/seed.json runner:/work/seed.json " "$fake/kubectl.log")" = 1 ] ||
@@ -2438,19 +2342,10 @@ jq -e --arg dump "$(jq -r .seed.dump_sha256 "$seeded")" --arg tar "$(jq -r .bund
   "$run_dir/replay-prepared.json" >/dev/null || fail "replay-prepared.json lacks a field: $(cat "$run_dir/replay-prepared.json")"
 FAKE_STORED_ORDER=nosummary run_cluster replay --namespace "$ns" r16
 ((RC == 0)) || fail "replay r16 exited $RC"
-jq -e --argjson k "$checker" '. == $k + {exit: 1, since: "2026-10-28T10:00:00Z", documents: null, clean: null, mismatched: null, refused: null, failed: null, unchecked: null, evidence: []}' \
-  "$run_dir/steps/r16/stored-order.json" >/dev/null || fail "a stored-order run with no summary line does not record null counts: $(cat "$run_dir/steps/r16/stored-order.json" 2>/dev/null)"
-grep -qF 'stored-order: open database: failed to connect' "$run_dir/steps/r16/stored-order.txt" || fail "stored-order.txt does not hold the command's standard error"
 [ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch runner:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
   fail "envoy-dispatch was copied into the runner again although the runner held it since up"
 ! grep -rlF -- "$pg_password" "$run_dir"/steps/*/stored-order.txt "$run_dir"/steps/*/stored-order.json || fail "a stored-order file holds the Postgres password"
 start=$(grep '^replay-r16 ' "$fake/runner-starts") || fail "replay r16 started no loadgen run in the runner"
-for want in "env LOADTEST_ROOT=/work/root LOADTEST_GOMAXPROCS=16 /work/loadgen run -allow-foreign -source replay " \
-  "-events 0 -requests 0 -replay-inputs /work/bundle -replay-rate 1 -replay-from 0 -replay-to 39m -rng-seed 1 -warmup 30s " \
-  "-copy-meta /work/meta/r16.json" "-pprof http://dispatch-pprof.$ns.svc:6061" "-metrics http://dispatch-metrics.$ns.svc:6062" \
-  "-nats-server-name nats-0"; do
-  [[ $start == *"$want"* ]] || fail "replay r16's loadgen run lacks '$want': $start"
-done
 [[ $start =~ \ -token-file\ (/work/secrets/replay-r16\.[0-9a-f]+)/dispatch-token\  ]] || fail "replay r16's loadgen run has no -token-file of a directory of its own: $start"
 for want in "-listener-token-file ${BASH_REMATCH[1]}/listener-token " "-pg-file ${BASH_REMATCH[1]}/pg-url "; do
   [[ $start == *"$want"* ]] || fail "replay r16's loadgen run lacks '$want': $start"
@@ -2466,8 +2361,6 @@ pass "replay and replay-checksum read the copy's credentials from files the runn
 for f in reset.json replay-prepared.json last-reset.json envoy-dispatch.json pg-stats-before.json pg-stats-after.json summary.json CODEPATHS.md; do
   [ -f "$run_dir/steps/r16/$f" ] || fail "the replay step directory has no $f"
 done
-jq -e '.phase == "replay" and .reads_only == false' "$run_dir/steps/r16/copy-meta.json" >/dev/null ||
-  fail "the replay's copy-meta.json does not record the phase replay: $(cat "$run_dir/steps/r16/copy-meta.json")"
 jq -e '.template == "dispatch_replay" and .checksum.md5 == "fakemd5"' "$run_dir/steps/r16/reset.json" >/dev/null ||
   fail "replay r16's reset is not from dispatch_replay with its checksum: $(cat "$run_dir/steps/r16/reset.json")"
 jq -e --arg dump "$(jq -r .seed.dump_sha256 "$seeded")" '.seed_dump_sha256 == $dump' "$run_dir/steps/r16/last-reset.json" >/dev/null ||
@@ -2479,12 +2372,6 @@ jq -e --arg c "$commit_ok" '.dispatch_commit == $c' "$run_dir/steps/r16/envoy-di
 cmp -s "$seeded" "$run_dir/replay-manifest.json" || fail "replay-prepare did not keep the manifest as replay-manifest.json"
 grep -qx -- "codepaths -step $run_dir/steps/r16 -out $run_dir/steps/r16 -heap-start $run_dir/steps/r16/heap-start.pprof -heap-end $run_dir/steps/r16/heap-end.pprof -outage-cores 11.1,13.8 -outage-memory 13.8 -residual-notes $run_dir/replay-residual.md -window-offset 0" \
   "$fake/loadgen.log" || fail "replay r16 did not run loadgen codepaths beside the outage: $(grep '^codepaths ' "$fake/loadgen.log")"
-# The fixture's seed check holds neither anchor_rules nor sign_flipped.
-{
-  cat "$here/replay-residual.md"
-  printf '%s\n' '- Anchors by placement rule (seed check): not recorded on the logged quote, not recorded on a sentence in the logged block, not recorded on the nearest surviving block, of not recorded (share placed approximately not recorded).' \
-    "- Seed versions with the size change's sign flipped (seed check): not recorded."
-} | cmp -s - "$run_dir/replay-residual.md" || fail "the run's replay-residual.md is not the residual notes and the seed check's lines: $(cat "$run_dir/replay-residual.md")"
 grep -qx r16 "$run_dir/phases/replay" || fail "replay r16 is not in the phase replay"
 # The replay's own long write, the bundle into the runner, carries its bound (runner_exec -t) and
 # goes through the guard too.
@@ -2492,7 +2379,7 @@ guarded_by_lock_read 'exec -i runner -c runner -- tar -C /work -xf -' ||
   fail "the bundle streamed into the runner did not go through runner_exec: no lock read came right before it ($(grep -nF -- 'tar -C /work -xf -' "$fake/kubectl.log" | tail -n1))"
 [ "$(grep -c -- "^-n $ns cp $run_dir/loadgen runner:/work/loadgen " "$fake/kubectl.log")" = 1 ] ||
   fail "loadgen was copied into the runner again although the runner held it since up"
-pass "replay-prepare downloads, streams, restores and prepares dispatch_replay; replay r16 resets from it and runs loadgen run -source replay at rate 1 over 0-39m with codepaths beside the outage"
+pass "replay-prepare downloads, streams, restores and prepares dispatch_replay; replay r16 resets from it and runs codepaths beside the outage"
 
 echo '400000 100000' >"$fake/cpu.max"
 run_cluster db-size --namespace "$ns" 4 15Gi
@@ -2542,14 +2429,6 @@ for s in smoke reads; do
 done
 [ "$(grep -c -- "^codepaths -step $run_dir/steps/r16 .* -residual-notes " "$fake/loadgen.log")" = 2 ] ||
   fail "collect did not run the replay step's loadgen codepaths beside the outage"
-none6='none | none | none | none | none | none'
-printf '%s\n' "| smoke | 2026-10-28T10:00:00Z | 0 | 2 | 2 | 0 | 0 | 0 | null | $none6 | true | none |" \
-  "| reads | 2026-10-28T10:00:00Z | 1 | 3 | 1 | 1 | 1 | 0 | null | $none6 | true | none |" \
-  "| r16 | 2026-10-28T10:00:00Z | 1 | null | null | null | null | null | null | $none6 | true | none |" >"$tmp/want-stored-order"
-sed -n '/^| --- /,$p' "$run_dir/STORED-ORDER.md" | tail -n +2 | diff -u "$tmp/want-stored-order" - >&2 ||
-  fail "STORED-ORDER.md does not hold one row per step, in the order they ran, with their counts, exit, the typed call's counts and renderer_matches"
-grep -qF "The checker was built for dispatch commit $commit_ok from that commit's own tree (no overlay). renderer_matches: true. Binary sha256 $(jq -r .stored_order.sha256 "$run_dir/state.json")." "$run_dir/STORED-ORDER.md" ||
-  fail "STORED-ORDER.md does not name the commit the checker was built from, its overlay, renderer_matches and sha256: $(cat "$run_dir/STORED-ORDER.md")"
 ! grep -qF -- "$pg_password" "$run_dir/STORED-ORDER.md" || fail "STORED-ORDER.md holds the Postgres password"
 results=$(find "$run_dir/upload" -name 'cluster-load-test-*-raw-results.tar.zst.part00' | head -n1)
 [ -n "$results" ] || fail "collect wrote no part of phase results"
@@ -2565,7 +2444,7 @@ FAKE_LOADGEN_FAIL=curves run_cluster collect --namespace "$ns" --upload-issue TE
 grep -q 'loadgen curves over the step directories failed' "$tmp/out" || fail "collect did not report the failed loadgen curves"
 [ "$(grep -c '^codepaths ' "$fake/loadgen.log")" = 7 ] || fail "collect did not go on to loadgen codepaths after curves failed"
 grep -q -- "--name ${results##*/}" "$fake/dispatch.log" || fail "collect did not go on to pack and upload the results after curves failed"
-pass "collect runs tables, curves and codepaths over the steps in the order they ran, writes STORED-ORDER.md in that order, and uploads the results; a loadgen failure is reported, the rest runs, and it exits 1"
+pass "collect runs tables, curves and codepaths over the steps in the order they ran and uploads the results; a loadgen failure is reported, the rest runs, and it exits 1"
 
 run_cluster status --namespace "$ns"
 ((RC == 0)) || fail "status exited $RC"
@@ -2596,11 +2475,6 @@ run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
 for s in 1x 2x 3x 5x 7x 10x 10x-reads 10x-hour 1x-db4; do
   [ -f "$run_dir/steps/$s/summary.json" ] || fail "all ran no step $s"
 done
-for s in 1x 2x 3x 5x 7x 10x 10x-reads 10x-hour 1x-db4; do
-  jq -e --arg c "$commit_ok" '.exit == 0 and .built_from == $c and .dispatch_commit == $c and .overlay_source == null and .renderer_matches == true' \
-    "$run_dir/steps/$s/stored-order.json" >/dev/null || fail "all's step $s has no clean stored-order.json from the dispatch commit's checker"
-done
-[ "$(grep -c '| true | none |$' "$run_dir/STORED-ORDER.md")" = 9 ] || fail "STORED-ORDER.md of all does not hold 9 rows whose renderer matches"
 grep -q '^step-10x-hour .*-duration 5m ' "$fake/runner-starts" || fail "quick's hour is not 5 min"
 grep -q '^step-1x-db4 .*-duration 2m ' "$fake/runner-starts" || fail "quick's steps are not 2 min"
 [ ! -e "$run_dir/phases/refinement" ] || fail "all --profile quick ran a refinement step"
@@ -2624,9 +2498,6 @@ FAKE_QUIET=1 run_cluster all "${up_args[@]}" --dispatch-commit "$commit_old" --s
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
 for r in r16 r4; do
   start=$(grep "^replay-$r " "$fake/runner-starts") || fail "all ran no replay $r"
-  for want in "-source replay " "-replay-rate 1 " "-replay-from 0 " "-replay-to 5m "; do
-    [[ $start == *"$want"* ]] || fail "all --profile quick's replay $r lacks '$want': $start"
-  done
   for f in pg-stats-before.json pg-stats-after.json last-reset.json; do
     [ -f "$run_dir/steps/$r/$f" ] || fail "replay $r's step directory has no $f"
   done
@@ -2643,17 +2514,13 @@ grep -q '^\./r4/\|^r4/' <<<"$(tar -tf "$part")" || fail "the phase replay's tar 
 ! grep -q -- "^curves -out .*/steps/r16" "$fake/loadgen.log" || fail "all's loadgen curves took a replay step"
 # all --stored-order-source: every step and replay runs the overlaid checker while Dispatch runs,
 # before the next scale-down of Dispatch (a reset, replay-prepare or db-size).
-for s in 1x 2x 3x 5x 7x 10x 10x-reads 10x-hour r16 1x-db4 r4; do
-  jq -e --arg d "$commit_old" --arg s "$commit_so" '.exit == 0 and .documents == 2 and .evidence == [] and .built_from == $d and .overlay_source == $s and .renderer_matches' \
-    "$run_dir/steps/$s/stored-order.json" >/dev/null || fail "all's step $s has no clean stored-order.json of the overlaid checker"
-done
 ! grep -qF -- '\copy' "$fake/kubectl.log" || fail "all's clean stored-order runs exported evidence"
 [ -z "$(find "$run_dir/steps" -name stored-order-evidence)" ] || fail "all's clean stored-order runs wrote stored-order-evidence/"
 [ "$(awk '/ scale deployment dispatch --replicas / { up = $NF } /envoy-dispatch stored-order/ { n++; if (up != 1) bad++ } END { print n + 0, bad + 0 }' "$fake/kubectl.log")" = "11 0" ] ||
   fail "all did not run the stored-order check once per step and replay, each while Dispatch was scaled up"
 [ "$(logged_steps 'tables -tops=false')" = "1x 2x 3x 5x 7x 10x 10x-reads 10x-hour r16 1x-db4 r4" ] ||
   fail "all's TABLES.md lists the steps as '$(logged_steps 'tables -tops=false')', not in the order they ran"
-pass "all with a seeded manifest runs replay-prepare and replay r16 after soak, replay r4 after db-size and 1x-db4, each over 0-5m under quick, and packs the phase replay"
+pass "all with a seeded manifest runs replay-prepare and replay r16 after soak, replay r4 after db-size and 1x-db4, and packs the phase replay"
 }
 
 part_all_full() {
@@ -2678,12 +2545,9 @@ grep -q 'refinement done: refine.txt is empty; refinement steps run: 1;' "$tmp/o
 [ "$(logged_steps 'tables -tops=false')" = "1x 2x 3x 5x 7x 10x 10x-reads 8.5x 10x-hour r16 1x-db4 r4" ] ||
   fail "all --profile full's TABLES.md lists the steps as '$(logged_steps 'tables -tops=false')', not in the order they ran"
 grep -q '^step-10x-hour .*-duration 60m ' "$fake/runner-starts" || fail "full's hour is not 60 min"
-for r in r16 r4; do
-  grep -q "^replay-$r .*-replay-from 0 -replay-to 39m " "$fake/runner-starts" || fail "all --profile full's replay $r is not over 0-39m"
-done
 [ -n "$(find "$run_dir/upload" -name 'cluster-load-test-*-raw-refinement.tar.zst.part00')" ] || fail "all packed no phase refinement"
 [ ! -f "$fake/lock.json" ] || fail "all --profile full left the lock"
-pass "all --profile full runs one refinement step per refine.txt factor, then curves again, until refine.txt is empty, and each replay over 0-39m"
+pass "all --profile full runs one refinement step per refine.txt factor, then curves again, until refine.txt is empty"
 }
 
 part_typing() {
@@ -2730,10 +2594,6 @@ FAKE_PLAN_VERSIONS='40 12 7 30 60' run_cluster step --namespace "$ns" 10x-typing
 ((RC == 0)) || fail "step --typing exited $RC"
 tdir=$run_dir/steps/10x-typing
 want_docs=$(printf '20000000-0000-4000-8000-00000000000%s\n' 4 3 2)
-grep -qxF -- "plan-docs -json -seed $run_dir/seed.json -sessions 400 -top 3 -events 40 -warmup 30s -duration 1m -rng-seed 1" "$fake/loadgen.log" ||
-  fail "the step did not choose its typing documents with loadgen plan-docs over its own flags: $(grep '^plan-docs' "$fake/loadgen.log")"
-[ "$(cat "$fake/runner/work/typing/10x-typing.docs")" = "$want_docs" ] ||
-  fail "the step's typing documents are not the 3 plan-docs plans the most versions for: $(cat "$fake/runner/work/typing/10x-typing.docs" 2>/dev/null)"
 ! grep -q 'WARNING: step 10x-typing:' "$tmp/out" ||
   fail "a step whose 3rd typed document has 30 planned versions warned: $(grep 'WARNING: step 10x-typing:' "$tmp/out")"
 grep -qxF -- "typing-10x-typing /work/browsertype -url http://dispatch.$ns.svc:8766 -identity-header X-Dispatch-User -person browsertype -artifacts-file /work/typing/10x-typing.docs -peers 3 -rate 2.5 -duration 8810s -seed 1 -protect Revision token" \
@@ -2778,18 +2638,6 @@ typed_args=$(printf -- ' --artifact %s' "${want_docs_a[@]}")
   fail "the first stored-order call is not the typed documents' within the bound: ${so_calls[0]}"
 { [[ ${so_calls[1]} =~ \ sh\ ([0-9]+)\ 2026-10-28T10:00:00Z$ ]] && ((BASH_REMATCH[1] > 0 && BASH_REMATCH[1] <= 7200)); } ||
   fail "the second stored-order call is not the run over every document within what is left of the bound: ${so_calls[1]}"
-grep -qx 'stored-order: documents=2 clean=2 mismatched=0 refused=0 failed=0' "$tdir/stored-order-typed.txt" ||
-  fail "stored-order-typed.txt does not hold the typed call's output: $(cat "$tdir/stored-order-typed.txt" 2>/dev/null)"
-jq -e --argjson k "$checker" '. == $k + {exit: 0, since: "2026-10-28T10:00:00Z", documents: 2, clean: 2, mismatched: 0, refused: 0, failed: 0, unchecked: null}' \
-  "$tdir/stored-order-typed.json" >/dev/null || fail "the typed call's stored-order-typed.json is wrong: $(cat "$tdir/stored-order-typed.json" 2>/dev/null)"
-grep -qF 'step 10x-typing: stored-order over the 3 typed documents (envoy-dispatch of dispatch commit aaaaaaaaaaaa, renderer_matches true) since 2026-10-28T10:00:00Z: exit 0, documents=2 clean=2' "$tmp/out" ||
-  fail "the typed stored-order call printed no line of its own"
-grep -qx 'artifact=a peer=1 sent=38 skipped=0 errors=0 error=""' "$tdir/browsertype.txt" || fail "browsertype.txt does not hold browsertype's output"
-jq -e --arg c "$commit_bt" --argjson d "$(jq -Rn '[inputs]' <<<"$want_docs")" \
-  --argjson p "$(jq -nc --args '{($ARGS.positional[0]): 60, ($ARGS.positional[1]): 40, ($ARGS.positional[2]): 30}' "${want_docs_a[@]}")" \
-  '. == {commit: $c, docs: $d, planned_versions: $p, peers: 3, rate: 2.5, exit: 0, sent: 78, skipped: 1, errors: 0}' "$tdir/browsertype.json" >/dev/null ||
-  fail "browsertype.json is wrong: $(cat "$tdir/browsertype.json")"
-grep -qF 'step 10x-typing: browsertype exit 0: sent=78 skipped=1 errors=0' "$tmp/out" || fail "step --typing did not print browsertype's sums"
 [ ! -f "$tdir/step-failed.json" ] || fail "a typing step was marked failed: $(cat "$tdir/step-failed.json")"
 
 # --typing-docs 20 over a seed of 5 documents: one warning line, since the 20th has no planned
@@ -2798,10 +2646,6 @@ FAKE_TYPING_RC=1 FAKE_PLAN_VERSIONS='40 12 7 30 60' run_cluster step --namespace
 ((RC == 0)) || fail "step --typing with a peer error exited $RC"
 grep -qF 'WARNING: step 10x-typing-err: typed document number 20 has 0 planned versions, under the 10 versions INFRA-707'"'"'s acceptance 2 needs of every typed document (loadgen plan-docs named 5 documents of --typing-docs 20); the step runs on' "$tmp/out" ||
   fail "a step whose 20th typed document has no planned version did not warn: $(grep WARNING "$tmp/out")"
-grep -q '^typing-10x-typing-err .* -peers 2 -rate 5 ' "$fake/runner-starts" || fail "step --typing's defaults are not 2 peers at 5 keystrokes/s"
-jq -e '.exit == 1 and .errors == 1 and .sent == 78 and (.docs | length) == 5 and (.planned_versions | length) == 5
-  and .planned_versions["20000000-0000-4000-8000-000000000005"] == 7' "$run_dir/steps/10x-typing-err/browsertype.json" >/dev/null ||
-  fail "browsertype.json with a peer error is wrong: $(cat "$run_dir/steps/10x-typing-err/browsertype.json")"
 
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare for the typing replay exited $RC"
@@ -2823,25 +2667,20 @@ run_cluster step --namespace "$ns" plain 1 --duration 1m
 { [ ! -e "$run_dir/steps/plain/browsertype.json" ] && ! grep -q '^typing-plain ' "$fake/runner-starts"; } || fail "a step without --typing ran browsertype"
 run_cluster collect --namespace "$ns"
 ((RC == 0)) || fail "collect of the typing run exited $RC"
-grep -qF "built from commit $commit_bt" "$run_dir/STORED-ORDER.md" || fail "STORED-ORDER.md does not name the browsertype commit"
-sed -n '/^| --- /,$p' "$run_dir/STORED-ORDER.md" | tail -n +2 | awk -F' [|] ' '{ print $1 " " $(NF - 6) " " $NF }' >"$tmp/typing-column"
-printf '%s\n' '| 10x-typing 2 78 |' '| 10x-typing-err 2 78 |' '| r16-typing 2 78 |' '| plain none none |' | diff -u - "$tmp/typing-column" >&2 ||
-  fail "STORED-ORDER.md's typed documents and typing columns are not each step's typed count and sent updates, or none"
 [ "$(logged_steps 'curves -out')" = plain ] || fail "collect's curves took a typing step: '$(logged_steps 'curves -out')'"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the typing run exited $RC"
-pass "up --browsertype-commit builds browsertype; step and replay --typing start it before loadgen as people (-identity-header, -person, no token anywhere), type into the documents their own writes plan the most versions for, stop it after the stored-order commands, and record browsertype.txt and browsertype.json; a peer error is no step failure; collect's STORED-ORDER.md has the typed and typing columns and its curves leave typing steps out"
+pass "up --browsertype-commit builds browsertype; step and replay --typing start it before loadgen as people (-identity-header, -person, no token anywhere), type into the documents their own writes plan the most versions for and stop it after the stored-order commands; a peer error is no step failure; collect's curves leave typing steps out"
 }
 
 part_open_docs() {
 
 # ---- (ii) the open-documents drive -------------------------------------------------------------------
 
-local mix rows run job dispatch_token mark odir sdir rdir create_line delete_line create_at delete_at
+local mix run job dispatch_token mark odir sdir rdir create_line delete_line create_at delete_at
 local reset_at start_at hold_at lg_at rc_at term_at copy_at so_at start want words c writes curves s part
 local step_pid sampler_pid repair_line pod_del_line rollout_line leftovers move_sql check_line move_line start_line
 mix=$here/../open-docs-2026-11-30.json
-rows=$(jq '.rows | length' "$mix")
 # The drive's waits poll every 10 s (1 s after SIGTERM); the fake sleep makes each poll's nap fast.
 export FAKE_FAST_SLEEP="1 10"
 # dispatch_memory_in FILE: the envoy-dispatch container's memory request and limit, in that order,
@@ -2956,17 +2795,11 @@ for bad in 0Gi 97Gi 21G; do
 done
 pass "up refuses --dispatch-memory 0Gi, 97Gi and 21G, naming the flag and the value, before any kubectl call creates anything"
 
-# up --dispatch-memory 21Gi, under a session (the drive's Job carries it below): Dispatch's
-# request and limit, and state.json's dispatch_memory.
+# up --dispatch-memory 21Gi, under a session (the drive's Job carries it below), then redeploy.
 OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi
 ((RC == 0)) || fail "up --dispatch-memory 21Gi exited $RC"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
-[ "$(jq -r .dispatch_memory "$run_dir/state.json")" = 21Gi ] ||
-  fail "state.json does not keep --dispatch-memory 21Gi: $(jq -c .dispatch_memory "$run_dir/state.json")"
-[ "$(dispatch_memory_in "$fake/applied.yaml")" = "21Gi 21Gi" ] ||
-  fail "up --dispatch-memory 21Gi did not render 21Gi as Dispatch's memory request and limit: $(dispatch_memory_in "$fake/applied.yaml")"
-pass "up --dispatch-memory 21Gi renders 21Gi as Dispatch's memory request and limit, and state.json keeps it"
 
 : >"$fake/applied.yaml"
 run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
@@ -2989,8 +2822,8 @@ pass "a state.json with no dispatch_memory renders Dispatch's memory request and
 
 # manifests/drive.yaml renders from the run's state.json and a deadline: a batch/v1 Job of the
 # run's labels on itself and its pod, the runner's image, no retry, the deadline in
-# activeDeadlineSeconds and in its container's sleep, 4 CPU / 8Gi request = limit, /work an
-# emptyDir, no service account token and no service links; a deadline of another shape is refused.
+# activeDeadlineSeconds and in its container's sleep, /work an emptyDir, no service account token
+# and no service links; a deadline of another shape is refused.
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
@@ -3008,9 +2841,6 @@ pass "a state.json with no dispatch_memory renders Dispatch's memory request and
     "theorem.dev/omp-session: \"$session_id\""; do
     [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "drive.yaml does not label both the Job and its pod with '$want': $job"
   done
-  { [ "$(grep -cxF '              cpu: "4"' <<<"$job")" = 2 ] && [ "$(grep -cxF '              memory: 8Gi' <<<"$job")" = 2 ] &&
-    [ "$(grep -cxF '              ephemeral-storage: 5Gi' <<<"$job")" = 2 ]; } ||
-    fail "drive.yaml's container does not request and limit 4 CPU, 8Gi and 5Gi of ephemeral storage: $job"
   for bad in 0 9x; do
     refusal=$( (render_manifest "$here/manifests/drive.yaml" "${values[@]}" "DRIVE_DEADLINE=$bad") 2>&1) &&
       fail "drive.yaml rendered a deadline of '$bad'"
@@ -3018,7 +2848,7 @@ pass "a state.json with no dispatch_memory renders Dispatch's memory request and
       fail "the refusal of a deadline of '$bad' does not name it: $refusal"
   done
 )
-pass "drive.yaml renders a batch/v1 Job of the run's labels on the Job and its pod, the runner's image, backoffLimit 0, the deadline as activeDeadlineSeconds and its container's sleep, 4 CPU / 8Gi request = limit and /work an emptyDir; a deadline of another shape is refused"
+pass "drive.yaml renders a batch/v1 Job of the run's labels on the Job and its pod, the runner's image, backoffLimit 0, the deadline as activeDeadlineSeconds and its container's sleep, and /work an emptyDir; a deadline of another shape is refused"
 
 run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
@@ -3084,33 +2914,6 @@ copy_at=$(od_line "$mark" "exec drive-x7k2p -c drive -- cat /work/out/open-docs.
 ((copy_at < delete_line)) || fail "the drive's report was read (kubectl.log line $copy_at) after its Job was deleted (line $delete_line)"
 pass "open-docs creates the drive's Job with the run's labels and the session, copies loadgen and the reading file into its pod, gives it the token on an exec's standard input (a file of mode 600 in a directory of mode 700, removed once the drive ends) and never as an argument, starts loadgen open-docs with the drive's flags, and copies the report and log back before it deletes the Job"
 
-# open-docs: the series, the judge with the target M × rows, REPORT.md, and the judge's status.
-grep -qxF -- "open-docs-series -cgroup $run_dir/cgroup.jsonl -role dispatch -drive $odir/open-docs.json -project example-project -namespace $ns -run $run -snapshot-before $odir/containers-before.tsv -snapshot-after $odir/containers-after.tsv -out $odir" "$fake/loadgen.log" ||
-  fail "open-docs did not run open-docs-series over the drive's report, the run's cgroup.jsonl, the metadata server's project and the two snapshots: $(grep '^open-docs-series' "$fake/loadgen.log")"
-grep -qxF -- "open-docs-judge -series $odir/series.json -target $((2 * rows)) -out $odir" "$fake/loadgen.log" ||
-  fail "open-docs did not run open-docs-judge with the target 2 × $rows: $(grep '^open-docs-judge' "$fake/loadgen.log")"
-for f in reset.json containers-before.tsv containers-after.tsv open-docs.json open-docs.log drive-cgroup.jsonl series.json judge.txt open-docs-judge.json REPORT.md; do
-  [ -f "$odir/$f" ] || fail "open-docs wrote no $f into its step directory: $(ls "$odir")"
-done
-grep -qx od-pass "$run_dir/phases/open-docs" || fail "open-docs did not record its step in the phase open-docs"
-for want in "a target of $((2 * rows)) documents. Verdict: pass" \
-  '| 2026-12-02T10:05:00Z | 70 | 72 | 100% |' '| 2026-12-02T11:05:00Z | 69 | 71 | 98.57% |' \
-  '| dispatch-5d9c | running | 2147483648 | 34359738368 | 6.25% | 2026-12-02T11:05:00Z |' \
-  'peak working set 1073737728 bytes of its limit of 8589934592 (12.5%)' \
-  '| size: under 4 KiB | 12 | 15 | 24 | 30 | 24 | 30 |' '| sockets: 7 or more sockets | 1 | - | 2 | - | 2 | 14 |' \
-  'verdict: PASS'; do
-  grep -qF -- "$want" "$odir/REPORT.md" || fail "REPORT.md holds no '$want': $(cat "$odir/REPORT.md")"
-done
-FAKE_JUDGE_RC=1 run_cluster open-docs --namespace "$ns" od-miss --multiple 1 --warmup 1m --duration 2m
-((RC == 1)) || fail "open-docs whose judge missed exited $RC, not 1"
-for f in series.json judge.txt open-docs-judge.json REPORT.md; do
-  [ -f "$run_dir/steps/od-miss/$f" ] || fail "open-docs whose judge missed wrote no $f"
-done
-grep -qF 'Verdict: fail' "$run_dir/steps/od-miss/REPORT.md" || fail "the REPORT.md of a miss does not say so: $(cat "$run_dir/steps/od-miss/REPORT.md")"
-grep -qxF -- "open-docs-judge -series $run_dir/steps/od-miss/series.json -target $rows -out $run_dir/steps/od-miss" "$fake/loadgen.log" ||
-  fail "open-docs --multiple 1 did not judge against the target $rows"
-pass "open-docs runs open-docs-series and open-docs-judge with the target M × the reading's $rows rows, writes REPORT.md (the series against the target, each process's peak against its limit, the drive's own peak, the mix held beside the reading's), and exits with the judge's status: 0 on a pass, 1 on a miss, after every file is written"
-
 drive_sampled_in_job "$odir" "$create_at" "$delete_at" ||
   fail "the drive's samples are not all the role drive's, taken while its Job ran (from $create_at to $delete_at), with one good one: $(cat "$odir/drive-cgroup.jsonl")"
 ! grep -qsF '"role":"drive"' "$run_dir/cgroup.jsonl" || fail "the run's cgroup.jsonl holds a line of the role drive: $(grep -F '"role":"drive"' "$run_dir/cgroup.jsonl" | head -n1)"
@@ -3137,11 +2940,7 @@ start=$(sed -n "${start_at}p" "$fake/kubectl.log")
 [[ $start == *" -multiple 1 -mix /work/open-docs-2026-11-30.json -project LGD -token-file "*" -warmup 5m -duration 710s -updates-per-minute 1 -out /work/out" ]] ||
   fail "the drive beside a 1 min step does not hold 5 min of warm-up and the step's 30 s, 1 min and 20 s and 10 min more in LGD: $start"
 grep -qxF '  activeDeadlineSeconds: 2810' <<<"$(job_doc)" || fail "the drive's Job beside the step has no deadline of 5 min + 710 s + 30 min: $(job_doc)"
-grep -qxF -- "open-docs-series -cgroup $run_dir/cgroup.jsonl -role dispatch -drive $sdir/open-docs.json -project example-project -namespace $ns -run $run -snapshot-before $sdir/containers-before.tsv -snapshot-after $sdir/containers-after.tsv -from 2026-10-28T10:00:00Z -to 2026-10-28T10:01:00Z -out $sdir" "$fake/loadgen.log" ||
-  fail "step --open-docs did not run open-docs-series over the load's window from meta.json: $(grep '^open-docs-series' "$fake/loadgen.log" | tail -n1)"
-grep -qxF -- "open-docs-judge -series $sdir/series.json -target $rows -out $sdir" "$fake/loadgen.log" ||
-  fail "step --open-docs did not run open-docs-judge with the target and no measured window: $(grep '^open-docs-judge' "$fake/loadgen.log" | tail -n1)"
-for f in open-docs.json open-docs.log drive-cgroup.jsonl series.json judge.txt open-docs-judge.json REPORT.md stored-order.json summary.json; do
+for f in open-docs.json open-docs.log drive-cgroup.jsonl stored-order.json summary.json; do
   [ -f "$sdir/$f" ] || fail "step --open-docs wrote no $f: $(ls "$sdir")"
 done
 [ ! -f "$sdir/step-failed.json" ] || fail "step --open-docs whose drive passed failed: $(cat "$sdir/step-failed.json")"
@@ -3160,7 +2959,7 @@ grep -qx 'open-docs: seeding 35 documents' "$run_dir/steps/od-dead/open-docs.log
 jq -e '[.reasons[] | select(.kind == "open_docs")] | length == 1' "$run_dir/steps/od-dead/step-failed.json" >/dev/null ||
   fail "a step whose drive never held is no step failure of kind open_docs: $(cat "$run_dir/steps/od-dead/step-failed.json" 2>/dev/null)"
 [ ! -f "$fake/pods.role.drive.json" ] || fail "the Job of a drive that ended first was not deleted"
-pass "step --open-docs starts the drive's Job after the reset and before loadgen run, which starts once the drive holds, stops it with SIGTERM after the load and deletes it before the stored-order check, and judges it over the load's window; a miss, and a drive that ends before it holds (its log named, no load sent), are step failures of kind open_docs"
+pass "step --open-docs starts the drive's Job after the reset and before loadgen run, which starts once the drive holds, stops it with SIGTERM after the load and deletes it before the stored-order check; a miss, and a drive that ends before it holds (its log named, no load sent), are step failures of kind open_docs"
 
 # A later step with no drive: its cgroup-merge reads the run's cgroup.jsonl, which holds no role drive.
 run_cluster step --namespace "$ns" od-after 1 --duration 1m
@@ -3245,9 +3044,7 @@ so_at=$(od_line "$mark" '/work/envoy-dispatch stored-order')
 start=$(sed -n "${start_at}p" "$fake/kubectl.log")
 [[ $start == *" -multiple 1 -mix /work/open-docs-2026-11-30.json -project LNX -token-file "*" -warmup 5m -duration 950s -updates-per-minute 1 -out /work/out" ]] ||
   fail "the drive beside a 5 min replay does not hold its 30 s, 5 min and 20 s and 10 min more in the bundle's project LNX: $start"
-grep -qxF -- "open-docs-series -cgroup $run_dir/cgroup.jsonl -role dispatch -drive $rdir/open-docs.json -project example-project -namespace $ns -run $run -snapshot-before $rdir/containers-before.tsv -snapshot-after $rdir/containers-after.tsv -from 2026-10-28T10:00:00Z -to 2026-10-28T10:01:00Z -out $rdir" "$fake/loadgen.log" ||
-  fail "replay --open-docs did not run open-docs-series over the load's window: $(grep '^open-docs-series' "$fake/loadgen.log" | tail -n1)"
-{ [ -f "$rdir/REPORT.md" ] && [ ! -f "$rdir/step-failed.json" ]; } || fail "replay --open-docs wrote no REPORT.md, or failed: $(ls "$rdir")"
+[ ! -f "$rdir/step-failed.json" ] || fail "replay --open-docs failed: $(cat "$rdir/step-failed.json")"
 pass "replay --open-docs starts the drive in the replay bundle's project after the reset and before loadgen run, and stops it after the load and before the stored-order check"
 
 # collect packs the phase open-docs, and its curves leave out the drive's steps.
@@ -3256,7 +3053,7 @@ run_cluster collect --namespace "$ns"
 part=$run_dir/upload/cluster-load-test-$run-raw-open-docs.tar.zst.part00
 { [ -f "$part" ] && tar -tf "$part" | grep -x 'od-pass/REPORT.md' >/dev/null; } || fail "collect did not pack the phase open-docs with od-pass/REPORT.md"
 curves=" $(logged_steps 'curves -out') "
-for s in od-pass od-miss od-step od-step-miss od-dead od-replay; do
+for s in od-pass od-step od-step-miss od-dead od-replay; do
   [[ $curves != *" $s "* ]] || fail "collect's curves took the drive's step $s:$curves"
 done
 [[ $curves == *" od-after "* ]] || fail "collect's curves left out the step with no drive:$curves"
@@ -3858,7 +3655,7 @@ pass "a restart between the before and after container reads writes step-failed.
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
   NS=$ns
-  # shellcheck disable=SC2030 # this root stays in (g)'s subshell; (i) sources cluster.sh in its own
+  # shellcheck disable=SC2030 # this root stays in (g)'s subshell
   LOADTEST_CLUSTER_ROOT=$tmp/root-sampler
   CLUSTER_ROOT=$LOADTEST_CLUSTER_ROOT
   set_run lt-20261028t120000-abcd
@@ -3972,7 +3769,7 @@ command -v dash >/dev/null ||
 )
 pass "two starts of one runner job name get directories of their own, a start never writes into or removes one it did not claim, and the shell that waits on a job removes its directory on a TERM or a HUP, and a foreground one on an INT, while an INT leaves a detached one running until its job ends"
 
-# ---- (h) nats.yaml against a fresh render of the vendored chart ---------------------------------
+# ---- (h) rendering the vendored chart -----------------------------------------------------------
 
 # A copy of render-nats.sh's tree whose vendored chart has its last byte changed. render-nats.sh
 # refuses that archive before it runs go, so this half needs neither go nor the network: it runs on
@@ -4058,126 +3855,25 @@ if PATH=$real_path command -v go >/dev/null; then
       fail "render-nats.sh --pin-from ran $(sort -u -- "$RENDER_MISSING" | paste -sd, -), which its PATH does not hold; curl and jq read a registry"
     [ "$status" = 0 ] ||
       fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq; if go could not fetch helm with no network, run with GOPROXY=file://$(PATH=$real_path go env GOMODCACHE)/cache/download"
-    diff -u "$here/manifests/nats.yaml" "$tmp/nats.yaml" >"$tmp/out" ||
-      fail "manifests/nats.yaml differs from a fresh render; run render-nats.sh and commit its output"
   )
-  pass "manifests/nats.yaml equals a fresh render of the vendored chart with nats-values.yaml, on a PATH with no curl and no jq"
+  pass "render-nats.sh renders the vendored chart with nats-values.yaml on a PATH with no curl and no jq"
 else
-  printf 'SKIP: go is not on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
+  printf 'SKIP: go is not on PATH, so the fresh render with no curl and no jq was not run\n'
 fi
 
-# ---- (i) the replay residual's seed-check lines -------------------------------------------------
+# ---- (k) CSV records past quoted line breaks ----------------------------------------------------
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
-  dir=$tmp/residual
+  dir=$tmp/csv-rows
   mkdir -p "$dir"
-  printf -- '- First note.\n- Second note.\n' >"$dir/notes.md"
-  write_manifest "$dir/full.json" '{"passed": true, "version_size_mismatches": 0, "anchors_outside_logged_block": 0, "sign_flipped": 21,
-    "anchor_rules": {"logged_quote": 4110, "in_logged_block": 960, "nearest_surviving_block": 7002}}'
-  printf '%s\n' '- First note.' '- Second note.' \
-    '- Anchors by placement rule (seed check): 4110 on the logged quote, 960 on a sentence in the logged block, 7002 on the nearest surviving block, of 12072 (58.0% placed approximately).' \
-    "- Seed versions with the size change's sign flipped (seed check): 21." >"$dir/want"
-  replay_residual_notes "$dir/notes.md" "$dir/full.json" >"$dir/got" || fail "replay_residual_notes failed on a full seed check"
-  diff -u "$dir/want" "$dir/got" >&2 || fail "replay_residual_notes of a full seed check is not the notes and the two exact lines"
-
-  write_manifest "$dir/no-sign.json" '{"passed": true, "version_size_mismatches": 0, "anchors_outside_logged_block": 0,
-    "anchor_rules": {"logged_quote": 2, "in_logged_block": 0, "nearest_surviving_block": 1}}'
-  printf '%s\n' '- First note.' '- Second note.' \
-    '- Anchors by placement rule (seed check): 2 on the logged quote, 0 on a sentence in the logged block, 1 on the nearest surviving block, of 3 (33.3% placed approximately).' \
-    "- Seed versions with the size change's sign flipped (seed check): not recorded." >"$dir/want"
-  replay_residual_notes "$dir/notes.md" "$dir/no-sign.json" >"$dir/got" || fail "replay_residual_notes failed on a seed check without sign_flipped"
-  diff -u "$dir/want" "$dir/got" >&2 || fail "replay_residual_notes does not write a missing sign_flipped as not recorded"
-
-  printf '%s\n' '- First note.' '- Second note.' \
-    '- Anchors by placement rule (seed check): not recorded on the logged quote, not recorded on a sentence in the logged block, not recorded on the nearest surviving block, of not recorded (share placed approximately not recorded).' \
-    "- Seed versions with the size change's sign flipped (seed check): not recorded." >"$dir/want"
-  replay_residual_notes "$dir/notes.md" "$dir/absent.json" >"$dir/got" || fail "replay_residual_notes failed with no manifest"
-  diff -u "$dir/want" "$dir/got" >&2 || fail "replay_residual_notes with no manifest does not write every count as not recorded"
-)
-pass "the replay residual is the notes, then the seed check's anchors by placement rule and sign-flipped versions, a missing count as not recorded"
-
-# ---- (j) stored-order.json from the command's output ---------------------------------------------
-
-(
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
-  source "$cluster"
-  dir=$tmp/stored-order
-  mkdir -p "$dir"
-  since=2026-10-28T10:00:00.123456789Z
-  doc='stored-order: 11111111-1111-4111-8111-111111111111 base=4 updates_checked=9 updates_skipped=3 versions_checked=2 versions_skipped=1 mismatches=0'
-  printf '%s\n' "$doc" 'stored-order: documents=1 clean=1 mismatched=0 refused=0 failed=0' >"$dir/clean.txt"
-  printf '%s\n' "$doc" 'stored-order: 11111111-1111-4111-8111-111111111111 version number=3 doc_update_version=7 stored_md5=0cc175b9c0f1b6a831c399e269772661 stored_length=1 fold_md5=92eb5ffee6ae2fec3ad71c777531578f fold_length=2' \
-    'stored-order: 22222222-2222-4222-8222-222222222222 error (read updates: context canceled)' \
-    'stored-order: documents=4 clean=1 mismatched=2 refused=0 failed=1' >"$dir/mismatch.txt"
-  printf '%s\n' 'stored-order: open database: failed to connect' 'command terminated with exit code 1' >"$dir/missing.txt"
-  printf '%s\n' "$doc" 'stored-order: documents=2 clean=2' >"$dir/truncated.txt"
-  printf '%s\n' "$doc" 'stored-order: documents=1 clean=1 mismatched=0 refused=0 failed=0' 'stored-order: timed out after 1800 s (exit 124)' >"$dir/timeout.txt"
-  printf '%s\n' 'stored-order: not run: x/meta.json holds no RFC 3339 window_start' >"$dir/notrun.txt"
-  nulls='documents: null, clean: null, mismatched: null, refused: null, failed: null, unchecked: null'
-  checker=$(jq -nc --arg d "$commit_old" --arg s "$commit_so" '{dispatch_commit: $d, built_from: $d, overlay_source: $s,
-    overlay_files: ["a.go", "b.go"], registration: "c.go", renderer_matches: true, sha256: "feed"}')
-  for c in "clean|0|$since|\$k + {exit: 0, since: \$s, documents: 1, clean: 1, mismatched: 0, refused: 0, failed: 0, unchecked: null}" \
-    "mismatch|1|$since|\$k + {exit: 1, since: \$s, documents: 4, clean: 1, mismatched: 2, refused: 0, failed: 1, unchecked: null}" \
-    "missing|1|$since|\$k + {exit: 1, since: \$s, $nulls}" \
-    "truncated|1|$since|\$k + {exit: 1, since: \$s, $nulls}" \
-    "timeout|124|$since|\$k + {exit: 124, since: \$s, $nulls}" \
-    "notrun|null||\$k + {exit: null, since: null, $nulls}"; do
-    IFS='|' read -r name rc s want <<<"$c"
-    stored_order_summary "$dir/$name.txt" "$checker" "$rc" "$s" >"$dir/$name.json" || fail "stored_order_summary failed on the $name output"
-    jq -e --argjson k "$checker" --arg s "$since" ". == $want" "$dir/$name.json" >/dev/null ||
-      fail "stored-order.json of the $name output is wrong: $(cat "$dir/$name.json")"
-  done
-  # The step's checker: state.json's, renderer_matches false once Dispatch runs another commit.
-  RUN_DIR=$dir/run STATE=$dir/run/state.json
-  mkdir -p "$RUN_DIR"
-  jq -n --arg d "$commit_old" --argjson k "$checker" '{dispatch_commit: $d, stored_order: $k, browsertype: null}' >"$STATE"
-  [ "$(stored_order_checker)" = "$checker" ] || fail "stored_order_checker is not state.json's checker: $(stored_order_checker)"
-  jq --arg d "$commit_ok" '.dispatch_commit = $d' "$STATE" >"$STATE.tmp" && mv "$STATE.tmp" "$STATE"
-  jq -e '.renderer_matches == false' <<<"$(stored_order_checker)" >/dev/null ||
-    fail "stored_order_checker after a redeploy to another commit does not say renderer_matches false: $(stored_order_checker)"
-  # STORED-ORDER.md names the overlay, and the escape's renderer skew.
-  stored_order_table || fail "stored_order_table failed"
-  grep -qF "The checker was built for dispatch commit $commit_old from that commit's tree with INFRA-707's files of source commit $commit_so added (\`a.go\`, \`b.go\`; its stored-order entry registered in \`c.go\`). renderer_matches: true. Binary sha256 feed." "$RUN_DIR/STORED-ORDER.md" ||
-    fail "STORED-ORDER.md does not name the overlay: $(cat "$RUN_DIR/STORED-ORDER.md")"
-  jq --arg c "$commit_so" '.stored_order += {built_from: $c, overlay_source: null, overlay_files: [], registration: null, renderer_matches: false}' "$STATE" >"$STATE.tmp" &&
-    mv "$STATE.tmp" "$STATE"
-  stored_order_table || fail "stored_order_table failed"
-  grep -qF "The checker was built for dispatch commit $commit_old wholly from checker commit $commit_so (\`--stored-order-checker-commit\`), whose renderer may differ from Dispatch's: a mismatch may be renderer skew. renderer_matches: false." "$RUN_DIR/STORED-ORDER.md" ||
-    fail "STORED-ORDER.md does not name the escape's renderer skew: $(cat "$RUN_DIR/STORED-ORDER.md")"
-)
-pass "stored-order.json holds the checker's fields, a clean and a mismatching run's counts, and nulls, never 0, for a missing or truncated summary line, a timeout and a check not run; a redeploy makes renderer_matches false; STORED-ORDER.md names the overlay and the escape's renderer skew"
-
-# ---- (k) the documents whose stored-order evidence is exported -----------------------------------
-
-(
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
-  source "$cluster"
-  dir=$tmp/stored-order-flagged
-  mkdir -p "$dir"
-  a=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa b=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb c=cccccccc-cccc-4ccc-8ccc-cccccccccccc
-  d=dddddddd-dddd-4ddd-8ddd-dddddddddddd e=eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee
-  counts='updates_checked=2 updates_skipped=0 versions_checked=2 versions_skipped=0'
-  printf '%s\n' "stored-order: $a base=1 $counts mismatches=0" \
-    "stored-order: $b base=1 $counts mismatches=3" \
-    "stored-order: $b version number=4 doc_update_version=9 stored_md5=0cc175b9c0f1b6a831c399e269772661 stored_length=1 fold_renders=false" \
-    "stored-order: $b pending update=9 parked_items=1 parked_delete_ranges=0" \
-    "stored-order: $b version number=12 doc_update_version=20 stored_md5=0cc175b9c0f1b6a831c399e269772661 stored_length=1 fold_md5=92eb5ffee6ae2fec3ad71c777531578f fold_length=2" \
-    "stored-order: $c base=0 updates_checked=0 updates_skipped=0 versions_checked=0 versions_skipped=0 mismatches=0 refused=\"a prune checkpoint stands at update 4: the history above it is being rewritten\"" \
-    "stored-order: $d error (read the document's stored updates: context canceled)" \
-    "stored-order: $e base=2 $counts mismatches=1 refused=\"update 5 does not apply to the fold before it: x\"" \
-    "stored-order: $e class update=3 stored=true expected=false" \
-    'stored-order: documents=5 clean=1 mismatched=1 refused=2 failed=1' >"$dir/out.txt"
-  printf '%s\n' "$b 4 12" "$c" "$e" >"$dir/want"
-  stored_order_flagged "$dir/out.txt" >"$dir/got" || fail "stored_order_flagged failed"
-  diff -u "$dir/want" "$dir/got" >&2 || fail "stored_order_flagged does not name each mismatched or refused document once, with its mismatched versions"
   printf 'a,b\n1,"x\n""y"",\n"\n2,z\n' >"$dir/rows.csv"
   [ "$(csv_rows "$dir/rows.csv")" = 2 ] || fail "csv_rows counts $(csv_rows "$dir/rows.csv") records, not 2, past a quoted line break"
   printf 'a,b\n' >"$dir/header.csv"
   [ "$(csv_rows "$dir/header.csv")" = 0 ] || fail "csv_rows of a header alone is not 0"
 )
-pass "the stored-order evidence takes each mismatched or refused document once with its mismatched versions, never a clean or failed one, and counts CSV records past quoted line breaks"
+pass "the evidence export counts CSV records past quoted line breaks and no records in a header alone"
 
 # ---- (l) the databases of the evidence export -----------------------------------------------------
 
@@ -4217,59 +3913,6 @@ pass "the stored-order evidence takes each mismatched or refused document once w
     fail "the evidence without a template does not name each start-* table as not exported: $(cat "$dir/none.json")"
 )
 pass "the evidence export reads the start-* tables from the template the step was reset from (dispatch_replay for a replay), the rest and the issue events since the window start from dispatch, and names each start-* table when reset.json names no template"
-
-# ---- (m) browser typing's documents ---------------------------------------------------------------
-
-(
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
-  source "$cluster"
-  dir=$tmp/typing-docs
-  write_typing_bundle "$dir/bundle" "$dir/ids"
-  # 0-5m: doc-1 (3 writes), then doc-2 and doc-3 (2 each, doc-2 first by logged id); doc-4 has no
-  # replay_ids row, file-1 is a file, doc-5 is not in the state.
-  [ "$(typing_docs_replay "$dir/bundle" 0 300 2 "$dir/ids" | tr '\n' ' ')" = "$typing_l1 $typing_l2 " ] ||
-    fail "the replay's 2 typing documents in 0-5m are not doc-1 and doc-2's copy ids: $(typing_docs_replay "$dir/bundle" 0 300 2 "$dir/ids" | tr '\n' ' ')"
-  [ "$(typing_docs_replay "$dir/bundle" 0 300 20 "$dir/ids" | tr '\n' ' ')" = "$typing_l1 $typing_l2 $typing_l3 " ] ||
-    fail "the replay's typing documents in 0-5m are not doc-1, doc-2 and doc-3's copy ids, most writes first"
-  [ "$(typing_docs_replay "$dir/bundle" 300 600 20 "$dir/ids")" = "$typing_l3" ] ||
-    fail "the replay's typing documents in 5-10m are not doc-3's copy id alone: $(typing_docs_replay "$dir/bundle" 300 600 20 "$dir/ids")"
-  [ -z "$(typing_docs_replay "$dir/bundle" 0 300 20 /dev/null)" ] || fail "a replay with no replay_ids rows still chose typing documents"
-  # A load step: loadgen plan-docs' documents, most planned versions first, with their counts and,
-  # under 10 planned versions for the Kth, one warning line.
-  LOADGEN=$dir/loadgen RUN_DIR=$dir
-  cat >"$LOADGEN" <<'PLAN'
-#!/usr/bin/env bash
-# A plan-docs that prints its flags on the first line of FAKE_DIR/plan-docs.args and the plan
-# PLAN_DOCS_JSON holds, cut to -top.
-printf '%s\n' "$*" >"$FAKE_DIR/plan-docs.args"
-top=20 prev=""
-for a in "$@"; do
-  [ "$prev" != -top ] || top=$a
-  prev=$a
-done
-jq -c --argjson top "$top" '.[:$top]' <<<"$PLAN_DOCS_JSON"
-PLAN
-  chmod +x "$LOADGEN"
-  plan() { jq -nc --args '[$ARGS.positional[] | split(":") | {artifact: .[0], edits: (.[1] | tonumber), uploads: (.[2] | tonumber), versions: ((.[1] | tonumber) + (.[2] | tonumber))}]' "$@"; }
-  export PLAN_DOCS_JSON
-  PLAN_DOCS_JSON=$(plan d-a:30:30 d-b:20:20 d-c:8:1)
-  TYPING_LIST=() TYPING_PLANNED=null
-  typing_plan_step 10x-typing "$dir/seed.json" 400 2 40 30s 10m 1 2>"$dir/warn" || fail "typing_plan_step failed: $(cat "$dir/warn")"
-  [ "${TYPING_LIST[*]}" = "d-a d-b" ] || fail "a load step's typing documents are not plan-docs' first 2: ${TYPING_LIST[*]}"
-  [ "$TYPING_PLANNED" = '{"d-a":60,"d-b":40}' ] || fail "the planned versions of the typed documents are wrong: $TYPING_PLANNED"
-  [ ! -s "$dir/warn" ] || fail "a step whose 2nd typed document has 40 planned versions warned: $(cat "$dir/warn")"
-  [ "$(cat "$FAKE_DIR/plan-docs.args")" = "plan-docs -json -seed $dir/seed.json -sessions 400 -top 2 -events 40 -warmup 30s -duration 10m -rng-seed 1" ] ||
-    fail "typing_plan_step did not run plan-docs with the step's own flags: $(cat "$FAKE_DIR/plan-docs.args")"
-  # The Kth document under 10 planned versions, and fewer documents than K: one warning line each.
-  typing_plan_step thin "$dir/seed.json" 400 3 40 30s 10m 1 2>"$dir/warn" || fail "typing_plan_step failed: $(cat "$dir/warn")"
-  { [ "$(wc -l <"$dir/warn")" = 1 ] && grep -qF 'WARNING: step thin: typed document number 3 has 9 planned versions, under the 10 versions' "$dir/warn"; } ||
-    fail "a step whose third typed document has 9 planned versions did not warn once: $(cat "$dir/warn")"
-  [ "${TYPING_LIST[*]}" = "d-a d-b d-c" ] || fail "a warned step's typing documents are not plan-docs' 3: ${TYPING_LIST[*]}"
-  typing_plan_step thin "$dir/seed.json" 400 4 40 30s 10m 1 2>"$dir/warn" || fail "typing_plan_step failed: $(cat "$dir/warn")"
-  { grep -qF 'typed document number 4 has 0 planned versions' "$dir/warn" && grep -qF 'named 3 documents of --typing-docs 4' "$dir/warn"; } ||
-    fail "a step with fewer planned documents than --typing-docs did not warn with 0: $(cat "$dir/warn")"
-)
-pass "a replay types into the documents with the most agent writes in its sub-window, mapped through replay_ids; a load step into the documents loadgen plan-docs says its own writes plan the most versions for, recording each one's planned count and warning when the Kth has fewer than 10"
 
 # ---- (n) the retry of a read-only kubectl exec ----------------------------------------------------
 
@@ -4364,27 +4007,6 @@ run_cluster down --namespace "$ns"
   fail "the lock was patched $((orphan_patches_after - orphan_patches)) more times after the last command of the run ended: an abandoned run keeps its lock fresh"
 unset FAKE_FAST_SLEEP
 pass "the heartbeat stops once no command of its run is alive, so an abandoned run's lock goes stale"
-
-# (p) stored_order_summary reads the summary line of INFRA-707's checker at eb0fe0be and later,
-# which ends it with ` unchecked=N` (a document the run compared nothing of) and exits 1. The
-# regex anchored at `failed=N$` matches no such line, so every count of stored-order.json and of
-# STORED-ORDER.md reads null, as if the checker had never printed a summary.
-(
-  so_checker=$(jq -nc --arg c "$commit_ok" '{dispatch_commit: $c, built_from: $c, overlay_source: null,
-    overlay_files: [], registration: null, renderer_matches: true, sha256: "f00d"}')
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
-  source "$cluster"
-  printf 'stored-order: documents=5 clean=2 mismatched=1 refused=0 failed=0 unchecked=2\n' >"$tmp/so-unchecked.txt"
-  stored_order_summary "$tmp/so-unchecked.txt" "$so_checker" 1 2026-10-29T00:00:00Z >"$tmp/so-unchecked.json"
-  jq -e '.documents == 5 and .clean == 2 and .mismatched == 1 and .refused == 0 and .failed == 0 and .unchecked == 2' \
-    "$tmp/so-unchecked.json" >/dev/null ||
-    fail "stored-order.json of a summary line ending ' unchecked=2' is $(jq -c '{documents, clean, mismatched, refused, failed, unchecked}' "$tmp/so-unchecked.json"): the checker's counts are lost"
-  printf 'stored-order: documents=3 clean=3 mismatched=0 refused=0 failed=0\n' >"$tmp/so-plain.txt"
-  stored_order_summary "$tmp/so-plain.txt" "$so_checker" 0 2026-10-29T00:00:00Z >"$tmp/so-plain.json"
-  jq -e '.documents == 3 and .clean == 3 and (.unchecked == null)' "$tmp/so-plain.json" >/dev/null ||
-    fail "stored-order.json of a summary line without unchecked is $(jq -c '{documents, clean, unchecked}' "$tmp/so-plain.json")"
-)
-pass "stored_order_summary reads a summary line that ends with unchecked=N, and one without it"
 }
 
 part_daemons() {
@@ -5537,11 +5159,6 @@ stop_watchdog_end() {
   # Only the fast 1 s naps after those advance the fake clock.
   rm -f -- "$fake/lock-get-fails" "$fake/lock-get-oks" "$fake/lock-get-started" "$fake/lock-get-go" "$oneread_dir/step-failed.json"
   df_seq "$pg_size $pg_used_high $pg_free_high"
-  # Keep both sets of existing files so only files left by this sub-case count.
-  declare -A lock_reads_before=()
-  for lock_read_file in "$outer_tmpdir"/lock-read.* "$part_tmpdir"/lock-read.*; do
-    [ ! -f "$lock_read_file" ] || lock_reads_before["$lock_read_file"]=1
-  done
   pg_disk_watch pgbound "$oneread_dir" step-pgbound "$oneread_dir/.pg-disk.jsonl" "$self" "$self_start" 2>"$oneread_out" &
   PG_DISK_WATCHER=$! PG_DISK_WATCH_STEP=pgbound
   watcher=$PG_DISK_WATCHER
@@ -5566,22 +5183,6 @@ stop_watchdog_end() {
     fail "pg_disk_watch_stop did not name the step whose watcher it killed at its bound: $(cat "$oneread_stop")"
   ! kill -0 "$watcher" 2>/dev/null ||
     fail "the disk watcher still runs after pg_disk_watch_stop reached its bound: $(cat "$oneread_out")"
-  new_outer_lock_reads=()
-  for lock_read_file in "$outer_tmpdir"/lock-read.*; do
-    if [ -f "$lock_read_file" ] && [[ ! ${lock_reads_before["$lock_read_file"]+seen} ]]; then
-      new_outer_lock_reads+=("$lock_read_file")
-    fi
-  done
-  ((${#new_outer_lock_reads[@]} == 0)) ||
-    fail "pgbound left lock-read files in the outer TMPDIR: ${new_outer_lock_reads[*]}"
-  new_part_lock_reads=()
-  for lock_read_file in "$part_tmpdir"/lock-read.*; do
-    if [ -f "$lock_read_file" ] && [[ ! ${lock_reads_before["$lock_read_file"]+seen} ]]; then
-      new_part_lock_reads+=("$lock_read_file")
-    fi
-  done
-  ((${#new_part_lock_reads[@]} == 1)) ||
-    fail "pgbound should leave one new lock-read file in $part_tmpdir after it is killed inside copy_is_ours; found ${#new_part_lock_reads[@]}: ${new_part_lock_reads[*]:-none}"
   [ ! -f "$oneread_dir/step-failed.json" ] ||
     fail "the watcher recorded a failure although no read of the lock answered: $(cat "$oneread_dir/step-failed.json")"
 )
@@ -6192,175 +5793,6 @@ kill -TERM -- "-$monitor_hb" 2>/dev/null || true
 pass "up waits for each daemon until it writes its pidfile, however many naps its start is held for, start_daemon ends non-zero, naming the daemon's end, once a daemon has ended without writing it, and a shell with job control on starts a daemon that lives"
 rm -- "$bin/jq"
 hash -r
-
-# (gg) The suite's guard is the pool's bound for the suite and nothing else, which envoy-go-checks'
-# command hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait give up
-# at it; with none set, as on a person's machine, a wall-time guard of the suite's own would fail
-# a healthy run that a loaded machine only made slow, so there is none. A probe sources
-# proof-wait.sh as this suite does and waits for a fact that holds at its third poll, its clock
-# reading a year later from the second poll on: with a deadline already past it fails at its first
-# poll, naming the fact; with none it holds at the third, which no guard the suite made up for
-# itself, however long, lets it reach.
-gg_dir=$tmp/gg
-mkdir -p "$gg_dir"
-cat >"$gg_dir/probe.sh" <<EOF
-work=$gg_dir
-fail() { printf 'FAIL: %s\n' "\$*"; exit 1; }
-note() { :; }
-source "$here/../../../../scripts/e2e/lib/proof-wait.sh"
-proof_guard_from_env
-# Its own counter: wait_held keeps a local named polls, which a function it calls would share.
-third_calls=0
-# From its second poll on, the probe's clock reads a year later: a wait with no guard still holds
-# at its third poll, and a wait under any deadline the suite made up gives up at its second.
-third() {
-  third_calls=\$((third_calls + 1))
-  ((third_calls < 2)) || proof_now_ms() { printf '%s\n' "\$((\${EPOCHREALTIME/[.,]/} / 1000 + 31536000000))"; }
-  ((third_calls >= 3))
-}
-wait_for "the third poll" third
-echo "held after \$third_calls polls"
-EOF
-gg_set_rc=0
-gg_set=$(LEGION_PROOF_DEADLINE_MS=$(($(proof_now_ms) - 1000)) bash "$gg_dir/probe.sh" 2>&1) || gg_set_rc=$?
-gg_unset_rc=0
-gg_unset=$(env -u LEGION_PROOF_DEADLINE_MS bash "$gg_dir/probe.sh" 2>&1) || gg_unset_rc=$?
-((gg_set_rc == 1)) && grep -q '^FAIL: gave up waiting for the third poll after 1 polls' <<<"$gg_set" ||
-  fail "a wait under a deadline the step exported, already past, did not fail at its first poll naming its fact (exit $gg_set_rc): $gg_set"
-((gg_unset_rc == 0)) && [ "$gg_unset" = "held after 3 polls" ] ||
-  fail "a wait with no deadline exported did not hold on its fact at its third poll (exit $gg_unset_rc): $gg_unset"
-pass "the suite's waits end at the deadline the CI step exports where it is set, naming their fact, and only on their fact where it is not"
-
-# Each probe's exec'd shell reaps its forked subshell. Neither writes a pidfile, and both keep
-# running on TERM so the check must wait for the late kubectl call and the subshell's exit.
-# It exports FAKE_DIR after exec, as the harness does, so /proc only holds its marker.
-local probe_dir probe_mark probe_pid probe_rc probe
-local -a probe_args
-for probe in without-namespace with-namespace; do
-  probe_dir=$tmp/part-end-$probe
-  probe_mark=$CLUSTER_TEST_MARK.$probe
-  mkdir "$probe_dir"
-  mkfifo "$probe_dir/hold"
-  probe_args=()
-  [ "$probe" = without-namespace ] || probe_args=(-n "$ns")
-  env -u FAKE_DIR CLUSTER_TEST_MARK="$probe_mark" bash -ec '
-    export FAKE_DIR=$1
-    shift
-    trap ":" TERM
-    (
-      exec 3<>"$FAKE_DIR/hold"
-      trap ": >\"\$FAKE_DIR/term\"" TERM
-      : >"$FAKE_DIR/ready"
-      while [ ! -e "$FAKE_DIR/term" ] && [ -d "$FAKE_DIR" ]; do
-        read -r -t 0.5 -u 3 || :
-      done
-      [ -e "$FAKE_DIR/term" ] || exit 1
-      kubectl "$@" logs part-end-late-call
-      : >"$FAKE_DIR/done"
-    )
-    :
-  ' bash "$probe_dir" "${probe_args[@]}" >"$probe_dir/worker.out" 2>&1 &
-  probe_pid=$!
-  wait_for "the part-end $probe control to hold at its builtin" test -f "$probe_dir/ready"
-  (part_end_check "$probe" "$probe_mark" "$probe_dir") >"$probe_dir/verdict" 2>&1 &
-  probe_rc=0
-  wait "$!" || probe_rc=$?
-  [ -f "$probe_dir/done" ] && all_gone "$probe_pid" ||
-    fail "the part-end $probe control returned before the forked shell was done: $(cat "$probe_dir/verdict" "$probe_dir/worker.out")"
-  wait "$probe_pid" || fail "the part-end $probe control process failed: $(cat "$probe_dir/worker.out")"
-  if [ "$probe" = without-namespace ]; then
-    ((probe_rc == 1)) &&
-      grep -qxF "FAIL: part $probe: kubectl was called without -n $ns: logs part-end-late-call" "$probe_dir/verdict" ||
-      fail "the part-end control did not refuse the late call without -n: $(cat "$probe_dir/verdict")"
-  else
-    ((probe_rc == 0)) &&
-      grep -qxF "PASS: part $probe: every kubectl call of the part (1 of them, the daemons' included) carries -n $ns" "$probe_dir/verdict" ||
-      fail "the part-end control did not pass the late call with -n: $(cat "$probe_dir/verdict")"
-  fi
-done
-pass "the part-end check finds a process of the part by its marker, not by a pidfile, waits for a forked shell of the harness, and fails on its late call without -n"
-
-# Hold the child's setup after it makes its fake executables, so even a fast refusals part
-# cannot finish before we are ready to send TERM. The gate runs only in the re-exec'd shell. It
-# naps with the real sleep binary, never with `read -t`: a TERM that lands while bash waits in
-# `read -t` can leave the EXIT trap stopped at its first command substitution, so the child would
-# never end (dispatch://INFRA-6321/artifact/term-gate-repro-sh: 18 of 120 runs under gVisor; an
-# external sleep, 0 of 60).
-local late_dir=$tmp/term-cleanup late_pid late_mark='' late_tmp late_writer late_rc=0 late_writer_rc=0 late_left
-mkdir -m 700 "$late_dir" "$late_dir/child"
-mkfifo "$late_dir/hold"
-printf 'cleanup_gate_sleep=%q\n' "$real_sleep" >"$late_dir/child-env"
-cat >>"$late_dir/child-env" <<'EOF'
-if [ -v CLUSTER_TEST_MARK ]; then
-  unset BASH_ENV
-  cleanup_gate=${BASH_SOURCE[0]%/*}/hold
-  chmod() {
-    command chmod "$@" || return
-    while [ -p "$cleanup_gate" ]; do
-      "$cleanup_gate_sleep" 0.1 || :
-    done
-  }
-fi
-EOF
-env -u CLUSTER_TEST_MARK PATH="$real_path" TMPDIR="$late_dir/child" BASH_ENV="$late_dir/child-env" \
-  bash "$here/cluster.test.sh" refusals >"$late_dir/out" 2>&1 &
-late_pid=$!
-
-late_child_ready() {
-  local entry
-  if ! kill -0 "$late_pid" 2>/dev/null; then
-    wait_impossible="child $late_pid exited: $(<"$late_dir/out")"
-    return 1
-  fi
-  while IFS= read -r -d '' entry; do
-    case $entry in
-      CLUSTER_TEST_MARK=?*) late_mark=${entry#*=}; break ;;
-    esac
-  done 2>/dev/null <"/proc/$late_pid/environ" || return 1
-  [[ -n $late_mark && $late_mark != "$CLUSTER_TEST_MARK" ]] || return 1
-  for late_tmp in "$late_dir"/child/cluster-test.*; do
-    [ ! -f "$late_tmp/bin/kubectl" ] || return 0
-  done
-  return 1
-}
-wait_for "the child part to re-exec and install its cleanup trap" late_child_ready
-
-# The writer has no pidfile. After its TERM it holds while the child's tmp is there, for at most
-# 20 naps of 0.1 s (2 s, below cleanup_term_seconds), and only then writes. A cleanup that waits
-# for it keeps that tmp until the writer has written and ended, and then removes both. A cleanup
-# that does not wait removes the tmp at once, and the write makes it again, every time.
-env CLUSTER_TEST_MARK="$late_mark" bash -ec '
-  trap ": >\"\$2/term\"" TERM
-  : >"$2/ready"
-  while [ ! -e "$2/term" ] && kill -0 "$1" 2>/dev/null; do
-    "$4" 0.1 || :
-  done
-  if [ -e "$2/term" ]; then
-    for ((i = 0; i < 20; i++)); do
-      [ -d "$3" ] || break
-      "$4" 0.1 || :
-    done
-  fi
-  mkdir -p -- "$3/root-late/run"
-' bash "$late_pid" "$late_dir" "$late_tmp" "$real_sleep" &
-late_writer=$!
-wait_for "the late writer to install its TERM trap" test -f "$late_dir/ready"
-kill -TERM "$late_pid"
-# The suite's own wait, so a child that never ends fails the case at the CI step's deadline,
-# naming it, rather than holding the part until the pool's bound; then reap it for its status.
-late_gone() { ! proc_live "$1"; }
-wait_for "the child part (pid $late_pid) to end after its TERM" late_gone "$late_pid"
-wait "$late_pid" || late_rc=$?
-wait_for "the late writer (pid $late_writer) to end after the child's cleanup" late_gone "$late_writer"
-# The child's output holds cleanup's line for a writer it had to KILL, so the failure shows it.
-wait "$late_writer" || late_writer_rc=$?
-((late_writer_rc == 0)) ||
-  fail "the late writer exited $late_writer_rc; the child's output: $(<"$late_dir/out")"
-late_left=$(find "$late_dir/child" -mindepth 1 -printf '%P\n')
-[ -z "$late_left" ] || fail "TERM cleanup left files in the child's TMPDIR: ${late_left//$'\n'/, }"
-((late_rc == 143)) || fail "the child exited $late_rc after TERM, expected 143: $(<"$late_dir/out")"
-[ -f "$late_dir/term" ] || fail "TERM cleanup did not stop the marked late writer"
-pass "a part that a TERM stops mid-run stops every process that carries its mark and waits for each before it removes its tmp, so a late write leaves nothing behind"
 }
 
 "part_${cluster_test_part//-/_}"

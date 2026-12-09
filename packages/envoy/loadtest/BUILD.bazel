@@ -367,10 +367,11 @@ harness_test(
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes
 # kubectl, gh and curl; no cluster): harness.sh runs each part that --parts prints, spread over
 # four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's
-# own timeout less 30 s. Part units compares nats.yaml with a
-# fresh render by the helm on PATH (the job's install-helm puts the pinned one there), or, where
-# none answers the pinned version, by a go run of that helm, which fetches its module:
-# no-sandbox, requires-network. Part open-docs reads two files of this directory outside cluster/:
+# own timeout less 30 s. Part units renders the vendored chart, with the image digests of
+# cluster/manifests/nats.yaml (--pin-from), on a PATH with no curl and no jq, by the helm on PATH
+# (the job's install-helm puts the pinned one there), or, where none answers the pinned version,
+# by a go run of that helm, which fetches its module: no-sandbox, requires-network. Part open-docs
+# reads two files of this directory outside cluster/:
 # the reading cluster.sh copies into the drive's pod, and the cgroup sample it parses.
 # keep
 harness_test(

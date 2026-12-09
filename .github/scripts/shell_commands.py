@@ -62,8 +62,8 @@ each can be a command word and each can be its first argument; a value written
 `a[0]+=`, sets no element of those lists, a listed limit, though every_body reads its value as a
 command of its own); an alias the text defines is each text a definition gives it, read as the
 words of its first command, its quotes and escapes taken off as bash takes them (`alias b="'curl'
-x"` runs curl) and its substitutions' commands left out (`alias b='curl "$(echo x)"'` runs curl),
-whether or not expand_aliases is set, and the first word of that text is read as an
+x"` runs curl) and its substitutions' commands discovered separately when that alias is invoked,
+whether or not expand_aliases is set. The first word of its outer text is read as an
 alias again, as bash does (`alias c=b`); compound alias text and an alias after a reserved word
 are listed limits; a
 `$'…'` word is decoded; env's `-S STRING` is STRING's words, and the `$@`, `$*`
@@ -355,8 +355,11 @@ class Scanner:
         self.started = False
         self.quoted = False
         self.at_word_start = True
-        if len(self.words) == 3 and self.words[0] == "case" and self.words[2] == "in":
-            self.words = []  # `case WORD in` runs nothing, and its first pattern follows
+        if (len(self.words) >= 3 and self.words[-3] == "case" and self.words[-1] == "in"
+                and all(word in COMMAND_WORDS for word in self.words[:-3])):
+            # `case WORD in`, where a command starts (`{ case …`, `then case …`), runs nothing, and
+            # its first pattern follows.
+            self.words = []
             self.cases += 1
             self.pattern = ""
         elif self.words == ["esac"] and self.cases:
@@ -503,12 +506,30 @@ class Scanner:
     def unalias(self, words: list[str], seen: frozenset) -> list[list[str]]:
         """The words with the alias at command position, past the assignments before it, read as
         each text a definition gives it, and the first word of that text read as an alias again,
-        but not one already being read (`alias c=b` runs b's text; `alias ls='ls -l'` stops)."""
+        but not one already being read (`alias c=b` runs b's text; `alias ls='ls -l'` stops).
+        Invoked alias text also expands substitutions. Scan those with this reader's contexts and
+        modes, without recording or alias-expanding the outer commands a second time."""
         at = next((i for i, word in enumerate(words) if not ASSIGNMENT.match(word)), len(words))
         if at >= len(words) or words[at] not in self.aliases or words[at] in seen:
             return [words]
-        return [out for value in self.aliases[words[at]]
-                for out in self.unalias(words[:at] + alias_words(value) + words[at + 1:], seen | {words[at]})]
+        # The aliases being read, which neither the alias text's scan nor the next unalias expands.
+        blocked = seen | {words[at]}
+        expanded = []
+        for value in self.aliases[words[at]]:
+            if not self.collecting and not self.deferred():
+                part = self.part("string", self.context)
+                # A map of its own for each text: a string its scan hands a shell can define aliases.
+                part.aliases = {name: values for name, values in self.aliases.items() if name not in blocked}
+                # Ordinary $(...), backticks and process substitutions use suspend/resume on
+                # this same scanner, not a child. Suppress only the alias text's outer root;
+                # nested roots and child scanners must retain native record/expand dispatch.
+                part.record = lambda command, scanner=part, outer=part.root, native=part.record: (
+                    None if scanner.root is outer else native(command))
+                part.expand = lambda command, scanner=part, outer=part.root, native=part.expand: (
+                    [command] if scanner.root is outer else native(command))
+                self.commands += part.scan(value)
+            expanded += self.unalias(words[:at] + alias_words(value) + words[at + 1:], blocked)
+        return expanded
 
     def record(self, words: list[str]) -> None:
         """Notes the command an ended simple command's words run (command_of), a string it hands a

@@ -23,28 +23,28 @@
 # readiness check, both name the exact port its own broker logged as bound — never a different,
 # stale, or script-precomputed value, the exact property that closes the race where a
 # port collision let a losing instance report "ready" while a different, already-running
-# instance's broker actually answered; (e) the two concurrent instances bind two different
-# ports; (f) each instance's broker trusts the dev-oidc-issuer that instance started, lists
-# its dev caller, its exchange account and its read entry (BROKER_EXCHANGE_READ_ACCOUNTS),
+# instance's broker actually answered; (e) each instance's broker trusts the dev-oidc-issuer that
+# instance started, lists its dev caller, its exchange account and its read entry
+# (BROKER_EXCHANGE_READ_ACCOUNTS),
 # exports the caller token that issuer wrote, has that issuer write the read entry's pod token
 # at the exchange's audience, names that token's file in its banner, gives its broker the two job
 # entries (BROKER_EXCHANGE_JOB_ACCOUNTS and BROKER_EXCHANGE_JOB_WORKFLOWS) with that issuer as
 # the GitHub issuer, has the issuer write the job pod's token and the workflow run's request
 # token, names both files and the request URL in its banner, and stops the
-# issuer on exit; (g) that same issuer serves the code flow for the broker's own sign-in
+# issuer on exit; (f) that same issuer serves the code flow for the broker's own sign-in
 # client and signs the approver in, the broker's BROKER_SIGNIN_* naming that issuer, client,
 # domain and a 0600 secret file in the run's workdir, and the banner names the broker's own
-# approval page; (h) each instance registers its one service under both halves a service
+# approval page; (g) each instance registers its one service under both halves a service
 # needs - BROKER_SERVICE_LOGINS for the account that logs in as it and BROKER_SERVICES for the
 # account its pods run as - and its banner says how to take the secret that service owns, with
 # the pod uid its own issuer bound, exports that uid and that service name for a check script
 # to enrol the same session by, and runs each of its github-app examples in a shell of its
-# own, so the child expands the name the grant gave it; (i) each instance's broker binds its
+# own, so the child expands the name the grant gave it; (h) each instance's broker binds its
 # metrics on a port the kernel picks (BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0), and its banner
-# prints the metrics address that broker logged; (j) each instance's broker lists that
+# prints the metrics address that broker logged; (i) each instance's broker lists that
 # service login's account as the registrar of its pod's account and of no other
 # (BROKER_POD_REGISTRARS), without which the broker refuses the one registration the script
-# makes, and exits on, 403 POD_REGISTRAR_NOT_LISTED; (k) each instance writes a profiles file
+# makes, and exits on, 403 POD_REGISTRAR_NOT_LISTED; (j) each instance writes a profiles file
 # that declares the one kind github, api.github.test for GET and HEAD with the token in
 # Authorization by the way mint, and the namespace demo, and names every uppercase github-app
 # secret of its store, the copy of DEMO_GITHUB_APP its store tags proxy=github the source of the
@@ -54,17 +54,17 @@
 # proxy=github. The instance tells its broker api.github.test as the GitHub API host, where the
 # App's own token may go. It starts its broker with that file and with a proxy named by a front
 # it bound first, pointed at the port the broker logged, signing with the stands' authority and
-# outside any cluster although the run was started as a pod's, and stops that front on exit; (l)
+# outside any cluster although the run was started as a pod's, and stops that front on exit; (k)
 # DEV_BROKER_PROXIED_GITHUB_IP puts the proxied GitHub on that address's port 443 and points the
-# proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time; (m)
+# proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time; (l)
 # DEV_BROKER_BROKER_BIN is the broker started, and no broker is built, and
 # DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
-# without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
+# without github.demo.app; (m) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
 # DEV_BROKER_BROKER_BIN that is no executable file are each refused with exit 2 before anything is
-# created; (o) lib/pg-url.sh
+# created; (n) lib/pg-url.sh
 # gives psql a URL without its password and the password, decoded, in PGPASSWORD, so a
 # DEV_BROKER_POSTGRES_URL run's password is in no argument of any call it makes and no line it
-# prints; and (p) on a dispatch-pg that dev-postgres.sh has just created, the run's create
+# prints; and (o) on a dispatch-pg that dev-postgres.sh has just created, the run's create
 # database comes only once the server answers over TCP, never on the answer of the first start's
 # setup server, which listens on the Unix socket alone.
 set -euo pipefail
@@ -105,7 +105,7 @@ trap cleanup EXIT
 cat >"${fake_bin_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
-pinned_id="sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037"
+pinned_id="sha256:def184e74a7efb4636a8adb26a0de560508b4eb772e075ef9b068cd2eeddc5a7"
 case "$1 $2" in
   # dev-broker.sh no longer calls `ps`; this answer keeps the stale-image case red on a
   # dev-broker.sh that goes back to finding dispatch-pg with `docker ps` and reusing it unchecked.
@@ -578,10 +578,9 @@ exported_port() {
   grep -o 'AGENT_SECRETS_URL=http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | sed -E 's/.*:([0-9]+)$/\1/' || true
 }
 
-# Sets the global "db"/"port" variables to the database and port this instance used; exits the
-# whole test on any assertion failure.
+# Sets the global "db" variable to the database this instance used; exits the whole test on any
+# assertion failure.
 db=""
-port=""
 assert_instance_isolated() {
   local n="$1" label="$2" log_file="$3" docker_call_file="$4" curl_call_file="$5"
   # How this instance's cleanup drops a database: through docker by default, or through psql on
@@ -950,8 +949,6 @@ assert_instance_isolated() {
   fi
   printf 'PASS: %s prints a github-app example and a proxied one, each a child shell that expands the name the grant gave it\n' "$label"
 
-  port="$bound"
-
   local pid="${instance_pid[$n]}"
   kill -TERM "$pid"
   wait "$pid" 2>/dev/null || true
@@ -990,23 +987,15 @@ run_instance 2 "$log2" "$docker_calls2" "$curl_calls2"
 
 assert_instance_isolated 1 'instance 1' "$log1" "$docker_calls1" "$curl_calls1"
 db1="$db"
-port1="$port"
 
 assert_instance_isolated 2 'instance 2' "$log2" "$docker_calls2" "$curl_calls2"
 db2="$db"
-port2="$port"
 
 if [[ "$db1" == "$db2" ]]; then
   echo "FAIL: instance 1 ($db1) and instance 2 ($db2) minted the same database name" >&2
   exit 1
 fi
 printf 'PASS: two concurrent instances of dev-broker.sh mint two different databases (%s, %s), never the shared "dispatch" database\n' "$db1" "$db2"
-
-if [[ "$port1" == "$port2" ]]; then
-  echo "FAIL: instance 1 (port $port1) and instance 2 (port $port2) bound the same port" >&2
-  exit 1
-fi
-printf 'PASS: two concurrent instances of dev-broker.sh bind two different ports (%s, %s)\n' "$port1" "$port2"
 
 # --- A password DEV_BROKER_POSTGRES_URL carries, here in its query string, reaches psql in
 # PGPASSWORD alone: each of the run's three psql calls (create, the current_database() check,

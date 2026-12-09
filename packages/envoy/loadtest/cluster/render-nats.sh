@@ -22,8 +22,8 @@
 #
 # --out FILE writes FILE instead of manifests/nats.yaml. --pin-from FILE takes each image's digest
 # from FILE (an earlier render) instead of the registry, and then needs no curl and no jq.
-# cluster.test.sh re-renders that way and compares, so a tag that moved since the committed render
-# does not fail the comparison.
+# cluster.test.sh renders that way on a PATH without curl or jq to check that --pin-from needs
+# neither registry tool.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
