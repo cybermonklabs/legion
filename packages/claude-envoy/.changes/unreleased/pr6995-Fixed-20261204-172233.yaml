@@ -13,9 +13,10 @@ body: |-
     path such as `/app` is hidden only where it stands as a whole path, so it never changes words
     such as `src/app/main.ts`.
     File and directory context rows show relative mention names and safe file contents or listings.
-    Pictures use placeholders. Claude Code's note of where it saved a picture stays hidden, but a
-    person's message with the same words keeps its row and Dispatch ID. A request-prefix or
-    system-prompt change shows a notice without its text.
+    Pictures use placeholders. Claude Code's notes of where it saved a picture stay hidden, with or
+    without the picture's sizes, and its note of a picture's sizes alone shows as Claude Code's
+    row, live and on replay. A person's message with the same words keeps its row and Dispatch ID.
+    A request-prefix or system-prompt change shows a notice without its text.
     Claude Code poll events that enter the conversation appear in order with a notice that
     Claude Code saved no text for them. The view hides transport markers and raw poll data.
     The mod keeps the original input and step times when it sends them in a batch. Clearing a

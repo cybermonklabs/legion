@@ -11,9 +11,10 @@
 // A `!` command a person runs in bash mode writes two rows by the same door: the person's line
 // (`claudeBashCommandLine`) and what it printed (`claudeBashOutput`), which is Claude Code's.
 //
-// A picture a person sent writes a row of the same kind: Claude Code's note of where it put the
-// bytes (`isPictureAttachmentRow`), which the live view drops as it drops the command's
-// bookkeeping.
+// A picture a person sent writes a row of the same kind: Claude Code's notes of where it put each
+// picture's bytes and of the sizes it showed it at (`claudePictureNotes`). The live view drops the
+// notes of where, as it drops the command's bookkeeping, and draws the notes of sizes alone as
+// Claude Code's own words.
 //
 // A line a person types while a turn is running arrives wrapped in framing of Claude Code's own
 // (`claudeMidTurnMessage`), and the live view draws the person's words out of it and none of the
@@ -313,22 +314,52 @@ export function claudeBashOutput(content: readonly ModContentBlock[]): string | 
 }
 
 /**
- * The row Claude Code writes of where it put a picture's bytes: one text block holding
- * `[Image: source: <absolute path>]` and nothing else.
+ * The notes Claude Code writes of a picture a person sent, each the whole text of one block.
  *
- * In the pinned 2.1.311 binary, `T5` at byte 248159044 formats this note, and `hs` at byte
- * 257666393 records the notes beside the person's picture as a user row with `isMeta: true`
- * and `turnCompanion: true`. The live `session.append` projection, `uvr` at byte 260368404,
- * forwards `isMeta` but not `turnCompanion`. The live view and transcript reader therefore
- * hide this shape only on an `isMeta` row with no verified Dispatch tag (`appendMessages`).
- * A person's literal text of the same shape is still their message.
+ * In the pinned 2.1.311 binary, `T5` at byte 248159044 formats one note per picture:
+ * `[Image source: <path>]` where it has the path and no sizes (`WGt`), and otherwise `[Image: `
+ * (`i2r`) followed by `source: <path>`, the sizes, or both joined by `, `, then `]`. The sizes
+ * read `original WxH, displayed at WxH. Multiply coordinates by N.NN to map to original image.`,
+ * whole numbers of pixels and `toFixed(2)` of the original width over the displayed one.
+ *
+ * A note that names the path holds the picture's local path, which the record leaves out, so
+ * `PICTURE_PATH_NOTE` is every note with a path, sizes or none. A note of the sizes alone holds
+ * nothing private and is Claude Code's word to the model of how to map coordinates, so the view
+ * draws it as Claude Code's row: `PICTURE_SIZE_NOTE` is that note's exact text.
+ *
+ * Each pattern is anchored at both ends, and each repeated class in it is followed by a character
+ * the class cannot hold: `[^\]]+` by `]`, each `\d+` by `x`, `,` or `.`. So a text has one way to
+ * match, a repeat gives back no more characters than it took, and each give-back fails on its next
+ * character at once: a test reads a block in time that grows with its length and no faster.
  */
-const PICTURE_ATTACHMENT_ROW = /^\[Image: source: \/[^\]]+\]$/
+const PICTURE_PATH_NOTE = /^\[Image:? source: \/[^\]]+\]$/
+const PICTURE_SIZE_NOTE =
+  /^\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+\.\d{2} to map to original image\.\]$/
 
-/** Whether the row's whole text has the picture-note shape. This alone says nothing about who
- *  wrote the row: the caller must also check its native `isMeta` flag and verified Dispatch tag. */
-export function isPictureAttachmentRow(content: readonly ModContentBlock[]): boolean {
-  return PICTURE_ATTACHMENT_ROW.test(claudeRowText(content).trim())
+/**
+ * What a row of Claude Code's picture notes shows: the notes of sizes alone, one per line, after
+ * the notes that name a path are left out, so `""` where every note names one; or `undefined`
+ * where any block is anything but a text block whose whole text is one of the notes, and the row
+ * is no row of picture notes.
+ *
+ * `hs` at byte 257666393 writes every note of one prompt's pictures into one user row, a text
+ * block per note, with `isMeta: true` and `turnCompanion: true`. The live `session.append`
+ * projection, `uvr` at byte 260368404, forwards `isMeta` but not `turnCompanion`. This alone says
+ * nothing about who wrote the row: the caller must also check its native `isMeta` flag and
+ * verified Dispatch tag (`appendMessages`), since a person's literal text of the same shape is
+ * still their message.
+ */
+export function claudePictureNotes(content: readonly ModContentBlock[]): string | undefined {
+  if (content.length === 0) return undefined
+  const sizes: string[] = []
+  for (const block of content) {
+    const text = block.type === "text" ? block["text"] : undefined
+    if (typeof text !== "string") return undefined
+    const note = text.trim()
+    if (PICTURE_SIZE_NOTE.test(note)) sizes.push(note)
+    else if (!PICTURE_PATH_NOTE.test(note)) return undefined
+  }
+  return sizes.join("\n")
 }
 
 /** The tags and the two fixed sentences the wrapper around a mid-turn message is made of

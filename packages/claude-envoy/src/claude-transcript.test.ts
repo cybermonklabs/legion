@@ -1177,56 +1177,98 @@ test("a person's Send the session took as their prompt reads as their tagged row
   ])
 })
 
-// The 2.1.311 binary's `hs` (byte 257666393) writes the picture note with `isMeta` and
-// `turnCompanion`; `uvr` (byte 260368404) forwards only `isMeta` live. Restore uses the same
-// flag and verified Dispatch tag, not a stronger check that only the saved row could satisfy.
-test("a picture companion stays hidden but tagged and typed picture-note text survive restore and history", async () => {
-  const asUser = { asUser: true, kind: "plugin", name: "claude-envoy" } as const
-  const person = { kind: "user" } as const
-  const picture = [text("Look at this"), { source: { data: "…", type: "base64" }, type: "image" }]
-  const words = [text("[Image: source: /work/picture.png]")]
-  const messageId = "88888888-8888-4888-8888-888888888888"
-  const lines = [
-    promptLine("picture", null, 1, picture, { origin: person }),
-    promptLine("companion", "picture", 2, words, { isMeta: true, turnCompanion: true }),
-    promptLine("person-send", "companion", 3, words, {
-      isMeta: true,
-      origin: asUser,
-      promptSource: "plugin",
-    }),
-    promptLine("person-typed", "person-send", 4, words, { origin: person }),
-  ]
-  const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
-    draw(prompt("picture", 1, picture, person))
-    draw({
-      at: AT + 2,
-      door: "note",
-      kind: "append",
-      message: { content: words, isMeta: true, role: "user", type: "user" },
-      origin: { kind: "engine" },
-      uuid: "companion",
+// The 2.1.311 binary's `hs` (byte 257666393) writes all the notes `T5` (byte 248159044) formats
+// for a prompt's pictures as one row, a text block each, with `isMeta` and `turnCompanion`; `uvr`
+// (byte 260368404) forwards only `isMeta` live, where the row, which names no `promptId`,
+// `promptSource` or `origin`, arrives by the `note` door under the engine's origin. Restore uses
+// the same flag and verified Dispatch tag, not a stronger check that only the saved row could
+// satisfy: it leaves out each note of where Claude Code put a picture's bytes and shows the notes
+// of sizes alone as Claude Code's row, as the live view did.
+const PATH_NOTE = "[Image: source: /work/picture.png]"
+const SIZED_PATH_NOTE =
+  "[Image: source: /work/second.png, original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]"
+const BARE_PATH_NOTE = "[Image source: /work/picture.png]"
+const SIZE_NOTE =
+  "[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]"
+
+test.each([
+  ["a note of where it put a picture's bytes", [PATH_NOTE], undefined],
+  ["a note of where it put a picture's bytes without its sizes", [BARE_PATH_NOTE], undefined],
+  ["notes of where it put two pictures' bytes", [BARE_PATH_NOTE, SIZED_PATH_NOTE], undefined],
+  ["a note of a picture's sizes alone", [SIZE_NOTE], SIZE_NOTE],
+  [
+    "notes of two pictures, one of where it put the bytes and one of sizes alone",
+    [PATH_NOTE, SIZE_NOTE],
+    SIZE_NOTE,
+  ],
+] as const)(
+  "Claude Code's row of %s restores and pages as it was live, and a tagged Send and typed text of its words keep the person's rows",
+  async (_label, notes, sizes) => {
+    const asUser = { asUser: true, kind: "plugin", name: "claude-envoy" } as const
+    const person = { kind: "user" } as const
+    const picture = [
+      text("Look at this"),
+      ...notes.map(() => ({ source: { data: "…", type: "base64" }, type: "image" })),
+    ]
+    const words = notes.map((note) => text(note))
+    const messageId = "88888888-8888-4888-8888-888888888888"
+    const lines = [
+      promptLine("picture", null, 1, picture, { origin: person }),
+      promptLine("companion", "picture", 2, words, { isMeta: true, turnCompanion: true }),
+      promptLine("person-send", "companion", 3, words, {
+        isMeta: true,
+        origin: asUser,
+        promptSource: "plugin",
+      }),
+      promptLine("person-typed", "person-send", 4, words, { origin: person }),
+    ]
+    const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+      draw(prompt("picture", 1, picture, person))
+      draw({
+        at: AT + 2,
+        door: "note",
+        kind: "append",
+        message: { content: words, isMeta: true, role: "user", type: "user" },
+        origin: { kind: "engine" },
+        uuid: "companion",
+      })
+      draw({
+        ...prompt("person-send", 3, words, asUser),
+        dispatchMessageId: messageId,
+        message: { content: words, isMeta: true, role: "user", type: "user" },
+        wrote: "message",
+      })
+      draw(prompt("person-typed", 4, words, person))
     })
-    draw({
-      ...prompt("person-send", 3, words, asUser),
-      dispatchMessageId: messageId,
-      message: { content: words, isMeta: true, role: "user", type: "user" },
-      wrote: "message",
-    })
-    draw(prompt("person-typed", 4, words, person))
-  })
-  expect(
-    drawn.map(({ dispatchMessageId, id, parts, role }) => ({ dispatchMessageId, id, parts, role })),
-  ).toEqual([
-    {
-      dispatchMessageId: undefined,
-      id: "u:picture",
-      parts: [text("Look at this"), text("[image]")],
-      role: "user",
-    },
-    { dispatchMessageId: messageId, id: "u:person-send", parts: words, role: "user" },
-    { dispatchMessageId: undefined, id: "u:person-typed", parts: words, role: "user" },
-  ])
-})
+    expect(
+      drawn.map(({ dispatchMessageId, id, parts, role }) => ({
+        dispatchMessageId,
+        id,
+        parts,
+        role,
+      })),
+    ).toEqual([
+      {
+        dispatchMessageId: undefined,
+        id: "u:picture",
+        parts: [text("Look at this"), ...notes.map(() => text("[image]"))],
+        role: "user",
+      },
+      ...(sizes === undefined
+        ? []
+        : [
+            {
+              dispatchMessageId: undefined,
+              id: "e:companion",
+              parts: [text("Claude Code:"), text(sizes)],
+              role: "user" as const,
+            },
+          ]),
+      { dispatchMessageId: messageId, id: "u:person-send", parts: words, role: "user" },
+      { dispatchMessageId: undefined, id: "u:person-typed", parts: words, role: "user" },
+    ])
+  },
+)
 
 // Measured on 2.1.311: Claude Code's own row of a `!` command's output and an SDK client's prompt
 // of the very same words both reach the mod by the `command` door, `unclassified`, and only the

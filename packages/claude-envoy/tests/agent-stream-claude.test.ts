@@ -1820,86 +1820,181 @@ test("a person's message with a picture keeps the person's text as a part of its
   ])
 })
 
-// The pinned 2.1.311 binary's `hs` (byte 257666393) writes an `isMeta` picture companion;
-// `uvr` (byte 260368404) forwards that flag but not `turnCompanion` to the live hook.
-test("Claude Code's note of where it put a picture's bytes records nothing", () => {
-  const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
-  const source = "[Image: source: /work/picture.png]"
-  live.feed(
+// The pinned 2.1.311 binary's `T5` (byte 248159044) writes one note per picture a person sent,
+// and `hs` (byte 257666393) writes all of a prompt's notes as one user row, a text block each,
+// with `isMeta`; `uvr` (byte 260368404) forwards that flag but not `turnCompanion` to the live
+// hook. `Ie` (byte 253267248) gives the row no `promptId`, `promptSource` or `origin`, so `H`
+// (byte 272852530) files it by the `note` door and `I` (byte 272851714) under the engine's origin.
+const PATH_NOTE = "[Image: source: /work/picture.png]"
+const SIZED_PATH_NOTE =
+  "[Image: source: /work/second.png, original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]"
+const BARE_PATH_NOTE = "[Image source: /work/picture.png]"
+const SIZE_NOTE =
+  "[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]"
+const OTHER_SIZE_NOTE =
+  "[Image: original 1000x750, displayed at 800x600. Multiply coordinates by 1.25 to map to original image.]"
+
+/** A person's Send of a picture for each of `notes`, which `tagFor` names as `row-picture`, and
+ *  the row of Claude Code's notes beside those pictures, a text block each, by `door` under
+ *  `origin`. */
+function pictureRows(
+  notes: readonly string[],
+  door: Extract<ModEvent, { kind: "append" }>["door"],
+  origin: ModAppendOrigin,
+): ModEvent[] {
+  const content = notes.map((text) => ({ text, type: "text" as const }))
+  return [
     appendRow(
       "prompt",
       [
         { text: "What colour is this picture?", type: "text" },
-        { source: { data: "…", type: "base64" }, type: "image" },
+        ...notes.map(() => ({ source: { data: "…", type: "base64" }, type: "image" })),
       ],
       { origin: { asUser: true, kind: "plugin" }, uuid: "row-picture" },
     ),
-    appendRow("prompt", [{ text: source, type: "text" }], {
-      message: {
-        content: [{ text: source, type: "text" }],
-        isMeta: true,
-        role: "user",
-        type: "user",
-      },
-      origin: { kind: "user" },
-      uuid: "row-source",
-    }),
-  )
-
-  expect(messages(live.replay()).map((message) => message.parts)).toEqual([
-    [
-      { text: "What colour is this picture?", type: "text" },
-      { text: "[image]", type: "text" },
-    ],
-  ])
-})
-
-test("a tagged Send and typed picture-note text keep the person's rows and tag", () => {
-  const live = harness({ tagFor: (row) => (row === "row-send" ? "m1" : undefined) })
-  const content = [{ text: "[Image: source: /work/picture.png]", type: "text" as const }]
-  live.feed(
-    appendRow("prompt", content, {
+    appendRow(door, content, {
       message: { content, isMeta: true, role: "user", type: "user" },
-      origin: { asUser: true, kind: "plugin" },
-      uuid: "row-send",
+      origin,
+      uuid: "row-notes",
     }),
-    appendRow("prompt", content, { origin: { kind: "user" }, uuid: "row-typed" }),
-  )
+  ]
+}
 
-  const shown = live.published.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
-  expect(
-    shown.map(({ dispatchMessageId, id, parts, role }) => ({ dispatchMessageId, id, parts, role })),
-  ).toEqual([
-    { dispatchMessageId: "m1", id: "u:row-send", parts: content, role: "user" },
-    { dispatchMessageId: undefined, id: "u:row-typed", parts: content, role: "user" },
-  ])
-  expect(messages(live.replay())).toEqual(shown)
+test.each([
+  ["a note of where it put a picture's bytes", [PATH_NOTE]],
+  ["a note of where it put a picture's bytes without its sizes", [BARE_PATH_NOTE]],
+  ["notes of where it put two pictures' bytes", [BARE_PATH_NOTE, SIZED_PATH_NOTE]],
+] as const)("Claude Code's row of %s records nothing", (_label, notes) => {
+  const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
+  live.feed(...pictureRows(notes, "note", { kind: "engine" }))
+
+  expect(messages(live.replay()).map((message) => message.id)).toEqual(["u:row-picture"])
+  expect(JSON.stringify(live.published)).not.toContain("/work/")
 })
 
-// The picture-note check reads the whole text of each untagged `isMeta` row, live and again at
-// each replay, so its time grows with the row's length and no faster. A row that opens the note's
-// shape and never closes it is no note.
-test("an isMeta row of 1,000,017 characters that opens a picture note and never closes it is read within 1,000 ms", () => {
-  const live = harness()
-  const words = `[Image: source: /${"a".repeat(1_000_000)}`
-  expect(words).toHaveLength(1_000_017)
-  const content = [{ text: words, type: "text" as const }]
-  const started = performance.now()
-  live.feed(
-    appendRow("prompt", content, {
-      message: { content, isMeta: true, role: "user", type: "user" },
-      origin: { kind: "user" },
-      uuid: "row-open-note",
-    }),
-  )
-  const shown = messages(live.replay())
-  const took = performance.now() - started
+// The person's origin by the prompt door is one case, to show that what the row's blocks are
+// decides, not the door or origin the row arrives by.
+test.each([
+  ["a note of a picture's sizes alone", [SIZE_NOTE], "note", { kind: "engine" }, SIZE_NOTE],
+  [
+    "notes of two pictures, one of where it put the bytes and one of sizes alone",
+    [PATH_NOTE, SIZE_NOTE],
+    "note",
+    { kind: "engine" },
+    SIZE_NOTE,
+  ],
+  [
+    "notes of two pictures' sizes alone",
+    [SIZE_NOTE, OTHER_SIZE_NOTE],
+    "note",
+    { kind: "engine" },
+    `${SIZE_NOTE}\n${OTHER_SIZE_NOTE}`,
+  ],
+  [
+    "notes of two pictures, one of where it put the bytes and one of sizes alone, by the prompt door under the person's origin",
+    [BARE_PATH_NOTE, SIZE_NOTE],
+    "prompt",
+    { kind: "user" },
+    SIZE_NOTE,
+  ],
+] as const)(
+  "Claude Code's row of %s shows as Claude Code's, with no note of where it put any bytes",
+  (_label, notes, door, origin, words) => {
+    const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
+    live.feed(...pictureRows(notes, door, origin))
 
-  expect(shown.map((message) => [message.id, message.role])).toEqual([["u:row-open-note", "user"]])
-  const [first] = shown
-  expect(first === undefined ? "" : textOf(first).slice(0, 20)).toBe("[Image: source: /aaa")
-  expect(took).toBeLessThan(1_000)
-})
+    expect(
+      messages(live.replay()).flatMap((message) =>
+        message.id === "u:row-picture" ? [] : [[message.id, message.parts]],
+      ),
+    ).toEqual([
+      [
+        "e:row-notes",
+        [
+          { text: "Claude Code:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+    expect(JSON.stringify(live.published)).not.toContain("/work/")
+  },
+)
+
+test.each([
+  ["a note of where it put a picture's bytes", PATH_NOTE],
+  ["a note of where it put a picture's bytes without its sizes", BARE_PATH_NOTE],
+  ["a note of a picture's sizes alone", SIZE_NOTE],
+] as const)(
+  "a tagged Send and typed text of %s keep the person's rows and tag",
+  (_label, words) => {
+    const live = harness({ tagFor: (row) => (row === "row-send" ? "m1" : undefined) })
+    const content = [{ text: words, type: "text" as const }]
+    live.feed(
+      appendRow("prompt", content, {
+        message: { content, isMeta: true, role: "user", type: "user" },
+        origin: { asUser: true, kind: "plugin" },
+        uuid: "row-send",
+      }),
+      appendRow("prompt", content, { origin: { kind: "user" }, uuid: "row-typed" }),
+    )
+
+    const shown = live.published.flatMap((frame) =>
+      frame.kind === "message" ? [frame.message] : [],
+    )
+    expect(
+      shown.map(({ dispatchMessageId, id, parts, role }) => ({
+        dispatchMessageId,
+        id,
+        parts,
+        role,
+      })),
+    ).toEqual([
+      { dispatchMessageId: "m1", id: "u:row-send", parts: content, role: "user" },
+      { dispatchMessageId: undefined, id: "u:row-typed", parts: content, role: "user" },
+    ])
+    expect(messages(live.replay())).toEqual(shown)
+  },
+)
+
+// The picture-note check reads the whole text of each block of every untagged `isMeta` row, live
+// and again at each replay, so its time grows with the row's length and no faster. A row that
+// opens a note's shape and never closes it is no note, and the view draws it: this checks that it
+// shows, and not as whose row.
+test.each([
+  ["1,000,017", "a picture note", "[Image: source: /", "a"],
+  ["1,000,016", "a picture note without sizes", "[Image source: /", "a"],
+  [
+    "1,000,076",
+    "a picture size note whose multiplier is 1,000,000 digits",
+    "[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by ",
+    "2",
+  ],
+] as const)(
+  "an isMeta row of %s characters that opens %s and never closes it is read within 1,000 ms",
+  (characters, _shape, opening, filler) => {
+    const live = harness()
+    const words = `${opening}${filler.repeat(1_000_000)}`
+    expect(words.length.toLocaleString("en-US")).toBe(characters)
+    const content = [{ text: words, type: "text" as const }]
+    const started = performance.now()
+    live.feed(
+      appendRow("note", content, {
+        message: { content, isMeta: true, role: "user", type: "user" },
+        origin: { kind: "engine" },
+        uuid: "row-open-note",
+      }),
+    )
+    const shown = messages(live.replay())
+    const took = performance.now() - started
+
+    expect(shown).toHaveLength(1)
+    // A row's words are its last text part, whoever's row the view draws it as: a person's row
+    // holds no other part, and Claude Code's names its source in a part before them.
+    const said = shown[0]?.parts.findLast((part) => part.type === "text")
+    expect(said?.type === "text" ? said.text.slice(0, 20) : "").toBe(words.slice(0, 20))
+    expect(took).toBeLessThan(1_000)
+  },
+)
 
 // A line a person types at the terminal while a turn is running reaches the view by the
 // `delivery` door, inside framing Claude Code wrote for the model (`../src/claude-rows`,

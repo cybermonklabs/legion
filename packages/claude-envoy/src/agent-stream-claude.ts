@@ -40,9 +40,9 @@ import {
   claudeCommandOutput,
   claudeEchoedCommandLine,
   claudeMidTurnMessage,
+  claudePictureNotes,
   claudeRowText,
   isCommandBookkeeping,
-  isPictureAttachmentRow,
 } from "./claude-rows"
 import { isPrivateAttachment, isSupplementalAttachment } from "./claude-transcript-events"
 import { dispatchCardWords, envoyCardEvent } from "./envoy-card-event"
@@ -674,11 +674,26 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       return
     }
     const dispatchId = dispatchMessageId ?? deps.tagFor?.(uuid)
-    if (
-      message.isMeta === true &&
-      dispatchId === undefined &&
-      isPictureAttachmentRow(message.content)
-    ) {
+    // Claude Code writes its notes beside a prompt's pictures as one `isMeta` row, whatever door
+    // and origin it arrives by (`claudePictureNotes`): the notes of where it put the bytes are left
+    // out, and the notes of sizes alone are Claude Code's words to the model. A row a Dispatch
+    // message names is a person's Send, and stays their row whatever its words are.
+    const pictureSizes =
+      message.isMeta === true && dispatchId === undefined
+        ? claudePictureNotes(message.content)
+        : undefined
+    if (pictureSizes !== undefined) {
+      if (pictureSizes === "") return
+      yield {
+        content:
+          mode === "metadata"
+            ? ""
+            : capAgentStreamText(pictureSizes, AGENT_STREAM_LIMITS.partChars),
+        id: uuid,
+        origin: "Claude Code",
+        role: "event",
+        timestamp,
+      }
       return
     }
     const claimed = deps.appendedRow?.(uuid) === true
