@@ -1,21 +1,24 @@
 name: CI job dispatch-memory
 
-# The steps of `.github/workflows/ci.yaml#dispatch-memory` and `.github/workflows/ci.yaml#dispatch-lock-order` jobs, in a file of their own.
-# ci.yaml's job of each id calls this file and passes its own id as `job`, and the jobs of this
-# file for it run while the others are skipped. Each caller keeps `needs: changes` and the whole
-# `if:` that decides whether its jobs run, so the `if:` here only picks which jobs those are. The
-# two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# The steps of ci.yaml's dispatch-memory and dispatch-lock-order callers, in one reusable file.
+# Each caller passes its own id as `job` and keeps `needs: changes` and the condition that
+# selects it. Here inputs.job picks the caller's jobs, and dispatch-memory's jobs also read
+# their own unit's presence in bazel_units to skip units Bazel reached no target of
+# (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+# The callers share a file because ci.yaml already calls as many reusable workflows as
+# check-workflow-files.sh allows (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps here keeps ci.yaml within its size cap. A change to this file reaches
+# both callers' step targets; targets that read every workflow file (//:github_workflows)
+# also reach it. A change to ci.yaml runs every job whole. A slow suite held back on a pull
+# request, dispatch-memory among them, runs there only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# dispatch-memory runs the real-process memory tests, a slow suite held back on a pull request, in
-# two jobs that run beside each other: dispatch-memory, the Dispatch server's memory tests, on
-# Postgres, and dispatch-memory-cistore, the CI store's memory test.
-# dispatch-lock-order runs the Dispatch server's concurrent write tests with the advisory-lock
-# registry's recorder on and judges the lock order they recorded, which a pull request runs
+# dispatch-memory runs two real-process memory units beside each other: dispatch-memory, the
+# Dispatch server's memory tests on Postgres (unit dispatch-memory), and dispatch-memory-cistore,
+# the CI store's memory test (unit cistore).
+# dispatch-lock-order runs the concurrent write tests with the advisory-lock recorder on and
+# judges their recorded order (unit dispatch-lock-order). Pull requests need no lane label for it
 # (.github/ci-notes/ci.md#the-lock-order-job-records-what-the-concurrent-write-tests-take).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
@@ -48,7 +51,7 @@ env:
 
 jobs:
   dispatch-memory:
-    if: inputs.job == 'dispatch-memory'
+    if: inputs.job == 'dispatch-memory' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['dispatch-memory'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     services:
@@ -69,6 +72,10 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: dispatch-memory/dispatch-memory
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/dispatch:dispatch_test
+        //.github/ci/jobs:dispatch-memory_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,8 +87,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -105,21 +110,28 @@ jobs:
       - id: service-address
         name: Read the service's own address
         run: .github/scripts/postgres-service-address.sh "${{ job.services.postgres.id }}" >>"$GITHUB_OUTPUT"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-memory
+          export-go-env: 'true'
+      # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so the filter
+      # comes from go-tagged-tests.sh at run time.
+      - name: List the memory-tagged tests to run
+        id: tagged-tests
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/cmd/dispatch)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the Dispatch server
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
-        run: |
-          pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./cmd/dispatch)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory.jsonl" --format standard-verbose --raw-command -- go test -json -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: dispatch-memory
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-memory
+          flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=3600 --local_test_jobs=1 --test_env=DISPATCH_TEST_DATABASE_URL
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -131,49 +143,46 @@ jobs:
 
   # The CI store's memory test, in a job of its own so it runs beside the server's memory tests
   # rather than after them. The test runs its own NATS server in a child process and uses no
-  # database, so the job has no Postgres service.
+  # database, so the job has no Postgres service. Bazel builds the test binary. The host Go
+  # converts the test's log with test2json. The job restores no Go family.
   dispatch-memory-cistore:
-    if: inputs.job == 'dispatch-memory'
+    if: inputs.job == 'dispatch-memory' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['cistore'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: dispatch-memory/cistore
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/cistore:cistore_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
-      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+          job: dispatch-memory
+      # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so the
+      # filter comes from go-tagged-tests.sh at run time.
+      - name: List the memory-tagged tests to run
+        id: tagged-tests
+        run: |
+          filter=$(.github/scripts/go-tagged-tests.sh memory packages/envoy/internal/cistore)
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
-        run: |
-          pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./internal/cistore)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory-cistore.jsonl" --format standard-verbose --raw-command -- go test -json -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore
-        working-directory: packages/envoy
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+        uses: ./.github/actions/bazel-test
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: dispatch-memory
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: cistore
+          flags: --config=memory --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=2400
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -205,6 +214,10 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: dispatch-lock-order/dispatch-lock-order
+      BAZEL_TARGETS: >-
+        //.github/scripts:dispatch_lock_order
+        //.github/ci/jobs:dispatch-lock-order_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -216,8 +229,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -227,6 +238,8 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -239,13 +252,22 @@ jobs:
       - id: service-address
         name: Read the service's own address
         run: .github/scripts/postgres-service-address.sh "${{ job.services.postgres.id }}" >>"$GITHUB_OUTPUT"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-lock-order
+          export-go-env: 'true'
       # why: .github/ci-notes/ci.md#the-lock-order-job-records-what-the-concurrent-write-tests-take
       - name: The concurrent write tests, and the lock order they recorded
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
           DISPATCH_LOCK_ORDER_RECORD: ${{ runner.temp }}/lock-order
-        run: ../../.github/scripts/dispatch-lock-order.sh
-        working-directory: packages/envoy
+        uses: ./.github/actions/bazel-test
+        with:
+          job: dispatch-lock-order
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-lock-order
+          flags: --test_env=DISPATCH_TEST_DATABASE_URL --test_env=DISPATCH_LOCK_ORDER_RECORD --test_env=RUNNER_TEMP --test_timeout=1500
       # The records, so a reader of a failed run sees every edge and the writes that made it.
       - name: Upload the lock-order records
         if: failure()
