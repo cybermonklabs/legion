@@ -70,6 +70,37 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 	}
 }
 
+func TestGeneratedFindOverAFormulaUsesItsRenderGrammarOnly(t *testing.T) {
+	t.Parallel()
+	doc, err := ParseRendered("**left $x$** right.\n", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finder := validOf(t, doc).EditQuoteFinder()
+	r, err := finder.Find("left x right", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, ok := ContainingTextblock(doc, r.From)
+	if !ok {
+		t.Fatal("the match has no textblock")
+	}
+	quote, math, err := at.FindOver(at.Node.Children[0].Marks[0], r, r, Spelling{})
+	if err != nil || !math || quote != "**left $x$** right" {
+		t.Fatalf("FindOver = %q in math %t (%v), want the formula and its bold span", quote, math, err)
+	}
+	generated := finder.WithRenderedQuotes(math)
+	if index, matches, found := generated.OccurrenceOf(quote, r); !found || index != 0 || matches != 1 {
+		t.Fatalf("the generated find has occurrence %d of %d, found %t; want the original range", index, matches, found)
+	}
+	if got, err := generated.Find(quote, nil, nil); err != nil || got != r {
+		t.Fatalf("the generated find resolves to %+v (%v), want %+v", got, err, r)
+	}
+	if _, err := finder.Find(quote, nil, nil); !errors.Is(err, ErrTargetNotFound) {
+		t.Fatalf("the request finder inherited a generated find's grammar: %v, want a miss on this non-creating build", err)
+	}
+}
+
 // A quote whose only matches span textblocks resolves, for an edit's finder, to the first of them,
 // whatever occurrence it names, so the edit refuses it as spanning blocks rather than as ambiguous
 // or out of range; and one with several matches inside textblocks is ambiguous among those alone.

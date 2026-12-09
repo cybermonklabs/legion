@@ -365,11 +365,11 @@ func grownBy(document rendering, from, to *pmdoc.Node) (rendering, error) {
 //
 // kept for one release: roll-window-attributes
 func answerHasRoom(tree, block *pmdoc.Node, attrs pmdoc.Attrs) (bool, error) {
-	markdown, err := renderTree(tree)
+	markdown, math, err := renderTreeWritingMath(tree)
 	if err != nil {
 		return false, err
 	}
-	document := renderingOf(markdown)
+	document := renderingOf(markdown, math)
 	answered := *block
 	answered.Attrs = attrs
 	grown, err := grownBy(document, block, &answered)

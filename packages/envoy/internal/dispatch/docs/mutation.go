@@ -438,11 +438,13 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err != nil && !errors.Is(err, ErrDocOutsideSchema) {
 		return err
 	}
-	// The same bytes in two grammars are two trees (`$y$` is a formula in one and text in the
-	// other), so equal bytes leave the content alone only where both trees are written in one
-	// grammar (pmdoc.WritesMath, read only for equal bytes), as the update observer measures it
-	// (replicaRendering.sameAs).
-	unchanged := beforeMarkdown == markdown && (err != nil || pmdoc.WritesMath(before.Node()) == pmdoc.WritesMath(tree.Node()))
+	// Equal bytes leave the content alone only in the same grammar. Reuse the render's layout
+	// where it recorded one; both grammars also govern the growth measurement below.
+	beforeMath, afterMath := pmdoc.WritesMath(before.Node()), layout.WritesMath()
+	if layout == nil {
+		afterMath = pmdoc.WritesMath(tree.Node())
+	}
+	unchanged := beforeMarkdown == markdown && (err != nil || beforeMath == afterMath)
 	if unchanged {
 		// One string retained, not two equal ones: the write's rendering and the one it was
 		// compared with.
@@ -457,7 +459,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if contentChanged {
 		added = addedAskBlockIDs(before.Node(), tree.Node())
 	}
-	if err := refuseGrowth(growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
+	if err := refuseGrowth(growth{before: beforeMarkdown, beforeMath: beforeMath, after: markdown, afterMath: afterMath, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
 	}}); err != nil {
 		return err
@@ -763,7 +765,7 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	if err := weighRendering("", canonical); err != nil {
+	if err := weighRendering("", false, canonical, pmdoc.WritesMath(tree)); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
 	if err := refuseCICheckText(introducedCIChecks(tree, nil)); err != nil {

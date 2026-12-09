@@ -354,7 +354,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	heavy := strings.Repeat("a\n\n", 16_384) + "a\n"
-	if size := pmdoc.MeasureDocument(heavy); !size.TooHeavy() {
+	if size := pmdoc.MeasureDocument(heavy, false); !size.TooHeavy() {
 		t.Fatalf("the version measures %+v, want past the element limit", size)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, heavy); err != nil {

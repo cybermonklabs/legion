@@ -33,7 +33,7 @@ func proseMarkdownMeasured(t *testing.T, size int) (string, pmdoc.DocumentSize) 
 		markdown.WriteString(next.String())
 	}
 	text := markdown.String()
-	measured := pmdoc.MeasureDocument(text)
+	measured := pmdoc.MeasureDocument(text, false)
 	if !measured.Counted || measured.Bytes > pmdoc.MaxDocumentBytes || measured.Elements > pmdoc.MaxDocumentElements {
 		t.Fatalf("%d bytes of prose measure %+v, past a bound an upload obeys", size, measured)
 	}

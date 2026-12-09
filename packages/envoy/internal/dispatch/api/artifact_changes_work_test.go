@@ -64,13 +64,13 @@ func requirementsVersion(blocks int, word, last string) string {
 // sets name the reworded requirement and no other block.
 func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 	// Not parallel: it writes the package variable writtenIDReads, the hook compareVersions calls.
-	one := pmdoc.MeasureDocument(requirementsVersion(1, "a", "a"))
-	two := pmdoc.MeasureDocument(requirementsVersion(2, "a", "a"))
+	one := pmdoc.MeasureDocument(requirementsVersion(1, "a", "a"), false)
+	two := pmdoc.MeasureDocument(requirementsVersion(2, "a", "a"), false)
 	elements, bytes := two.Elements-one.Elements, two.Bytes-one.Bytes
 	blocks := (pmdoc.MaxDocumentElements - (one.Elements - elements)) / elements
 	word := strings.Repeat("a", 1+(pmdoc.MaxDocumentBytes-(one.Bytes-bytes))/blocks-bytes)
 	reworded := strings.Repeat("b", len(word))
-	if size := pmdoc.MeasureDocument(requirementsVersion(blocks, word, word)); size.TooLong() || size.TooHeavy() {
+	if size := pmdoc.MeasureDocument(requirementsVersion(blocks, word, word), false); size.TooLong() || size.TooHeavy() {
 		t.Fatalf("the version of %d requirements measures %+v, past what one upload may send", blocks, size)
 	}
 	if cut, err := readCutVersion(requirementsVersion(blocks, word, word), nil); err != nil || len(cut.blocks) != blocks {

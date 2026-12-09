@@ -183,8 +183,8 @@ func indexedBefore(ctx context.Context, q store.Queryer, artifactID string, vers
 // before wrote during the roll, each of which the block-index reconciliation indexes at the latest
 // owed version alone (docs' indexOwedDocument) - and then the text stands since the earliest of
 // the owed versions from which every version up to this one holds a block of that same text, as
-// the renderer cuts the version's stored markdown (versionBlockTexts), in a version whose stamp
-// reads it in this version's grammar (math, pmdoc.StampReadsMath) unless the text holds no `$`
+// the renderer cuts the version's stored markdown (versionBlockTexts), where both the version's
+// stamp and its re-render read it in this version's grammar (math), unless the text holds no `$`
 // (pmdoc.ReadsAlikeInEitherGrammar). So a version that rewrote a block and a later one that left
 // it alone, indexed in one pass, date the change to the first, and the text-change time a reader
 // takes from the row (c-spec-tie) is that version's. The owed versions are read newest first and
@@ -220,11 +220,12 @@ func textSince(ctx context.Context, q store.Queryer, artifactID string, version 
 		if err := rows.Scan(&number, &markdown, &stamp, &created); err != nil {
 			return nil, nil, fmt.Errorf("read a version of %s no pass indexed: %w", artifactID, err)
 		}
-		held, readMath := versionBlockTexts(markdown, stamp), pmdoc.StampReadsMath(stamp)
+		held, renderMath := versionBlockTexts(markdown, stamp)
+		readMath := pmdoc.StampReadsMath(stamp)
 		standing := pending[:0]
 		for _, index := range pending {
 			body := *bodies[index]
-			if _, holds := held[body]; holds && !pmdoc.ReadsApart(body, readMath, math) {
+			if _, holds := held[body]; holds && !pmdoc.ReadsApart(body, readMath, math) && !pmdoc.ReadsApart(body, renderMath, math) {
 				since[index], at[index] = number, created
 				standing = append(standing, index)
 			}
@@ -240,22 +241,22 @@ func textSince(ctx context.Context, q store.Queryer, artifactID string, version 
 
 // versionBlockTexts is the text of every block of a version's stored markdown, as the renderer
 // cuts it for the block index: the markdown read back by its renderer version stamp
-// (pmdoc.ParseStoredRendering, nil for none) and rendered with its block offsets. A version that
-// does not read back holds no block textSince can match.
-func versionBlockTexts(markdown string, stamp *int) map[string]struct{} {
+// (pmdoc.ParseStoredRendering, nil for none) and rendered with its block offsets, and that render's
+// grammar. A version that does not read back holds no block textSince can match.
+func versionBlockTexts(markdown string, stamp *int) (map[string]struct{}, bool) {
 	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	rendered, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	texts := make(map[string]struct{}, len(offsets))
 	for _, offset := range offsets {
 		texts[rendered[offset.From:offset.To]] = struct{}{}
 	}
-	return texts
+	return texts, layout.WritesMath()
 }
 
 // IndexedVersion is what a version's own row and its document's row say of its block index: the

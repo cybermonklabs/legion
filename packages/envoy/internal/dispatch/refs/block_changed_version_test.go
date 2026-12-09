@@ -212,3 +212,48 @@ func TestMathBlockIndexDatesADeferredFormulaByEachVersionsGrammar(t *testing.T) 
 		t.Fatalf("formula x at version 3 is dated to version %d, which stores literal $x$ in the base grammar; want 3", got.version)
 	}
 }
+
+// A newer math writer escapes literal dollars even in a document holding no formula. This
+// build re-renders that tree in the base grammar, where the same dollars are bare. They must
+// not date a later formula back to the literal-dollar version; dollar-free text still dates back.
+func TestDeferredFormulaDatingChecksTheRerendersGrammar(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")
+	first, firstBlocks := documentOf([]part{{"formula", "paragraph", "Before."}, {"plain", "paragraph", "Before too."}})
+	firstAt := writeStoredVersion(t, tx, artifact, 1, first)
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, firstAt, first, firstBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+		t.Fatal(err)
+	}
+	literal, _ := documentOf([]part{{"formula", "paragraph", `\$x\$`}, {"plain", "paragraph", "Plain."}})
+	secondAt := writeStoredVersion(t, tx, artifact, 2, literal)
+	formula, blocks := documentOf([]part{{"formula", "paragraph", "$x$"}, {"plain", "paragraph", "Plain."}})
+	thirdAt := writeStoredVersion(t, tx, artifact, 3, formula)
+	if _, err := tx.Exec(ctx, `
+		update artifact_versions set renderer_version = $2 where artifact_id = $1 and number in (2, 3)
+	`, artifact, pmdoc.MathRendererVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 3, thirdAt, formula, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index the formula after a literal-dollar version: won %t, %v", won, err)
+	}
+	changes := blockChanges(t, tx, artifact)
+	if got := changes["formula"]; got.version != 3 || !got.at.Equal(thirdAt) {
+		t.Fatalf("formula x is dated at version %d, %s; want version 3, %s, never the earlier literal dollars", got.version, got.at, thirdAt)
+	}
+	if got := changes["plain"]; got.version != 2 || !got.at.Equal(secondAt) {
+		t.Fatalf("dollar-free text is dated at version %d, %s; want version 2, %s", got.version, got.at, secondAt)
+	}
+	var version int
+	var body string
+	if err := tx.QueryRow(ctx, `
+		select version, text from document_block_texts
+		where artifact_id = $1 and block_id = 'formula' order by version desc limit 1
+	`, artifact).Scan(&version, &body); err != nil {
+		t.Fatal(err)
+	}
+	if version != 3 || body != "$x$" {
+		t.Fatalf("the formula's text row is version %d, %q; want version 3 holding $x$", version, body)
+	}
+}

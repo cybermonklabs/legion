@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -190,7 +191,7 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 			// Measure a few units to estimate the fixed cost and the cost per
 			// repeat. Only upload refusals decide the bracket and the boundary.
 			const sample = 4
-			a, b := MeasureDocument(shape.build(sample)), MeasureDocument(shape.build(2*sample))
+			a, b := MeasureDocument(shape.build(sample), false), MeasureDocument(shape.build(2*sample), false)
 			if !a.Counted || !b.Counted || b.Elements <= a.Elements {
 				t.Fatalf("cannot estimate a repeat's weight from %d and %d units: %+v, %+v", sample, 2*sample, a, b)
 			}
@@ -229,16 +230,46 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 					high = middle
 				}
 			}
-			if size := MeasureDocument(shape.build(low)); size.TooHeavy() {
+			if size := MeasureDocument(shape.build(low), false); size.TooHeavy() {
 				t.Errorf("%d units, which an upload takes, measure %+v, past the limit", low, size)
 			}
-			if size := MeasureDocument(shape.build(high)); !size.TooHeavy() {
+			if size := MeasureDocument(shape.build(high), false); !size.TooHeavy() {
 				t.Errorf("%d units, which an upload refuses, measure %+v, within the limit", high, size)
 			}
 		})
 	}
-	if size := MeasureDocument("---\ntitle: x\n---\n\n" + strings.Repeat("# a\n", MaxDocumentElements/4)); !size.Counted || size.Elements != MaxDocumentElements {
+	if size := MeasureDocument("---\ntitle: x\n---\n\n"+strings.Repeat("# a\n", MaxDocumentElements/4), false); !size.Counted || size.Elements != MaxDocumentElements {
 		t.Fatalf("front matter and %d headings measure %+v, want the %d elements of the headings alone", MaxDocumentElements/4, size, MaxDocumentElements)
+	}
+}
+
+func TestMeasureDocumentCountsTheRenderGrammar(t *testing.T) {
+	t.Parallel()
+	tree := &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("a*b*c_d_e")}}},
+		{Type: "math_block", Children: mathText("*a*\n\n_\n$$")},
+	}}
+	markdown, math, err := RenderWritingMath(tree)
+	if err != nil || !math {
+		t.Fatalf("render the formulas: math %t, %v", math, err)
+	}
+	for _, math := range []bool{false, true} {
+		budget := NewWriteBudget()
+		parsed, err := parseMarkdown(blockReader.withMath(math, true), markdown, fromStart, true, "", budget, nil)
+		if err != nil {
+			t.Fatalf("read the rendering in math %t: %v", math, err)
+		}
+		size := MeasureDocument(markdown, math)
+		if !size.Counted || size.Bytes != len(markdown) || size.Elements != budget.elements.made {
+			t.Fatalf("math %t measures %+v, want %d bytes and the parse's %d elements", math, size, len(markdown), budget.elements.made)
+		}
+		inline, display := formulaSources(parsed, "math_inline"), formulaSources(parsed, "math_block")
+		if math && (size.Elements != 3*blockWeight || !slices.Equal(inline, []string{"a*b*c_d_e"}) || !slices.Equal(display, []string{"*a*\n\n_\n$$"})) {
+			t.Fatalf("the math read measures %+v with inline %q and display %q, want one paragraph and both formula sources", size, inline, display)
+		}
+	}
+	if base, formulas := MeasureDocument(markdown, false), MeasureDocument(markdown, true); base.Elements == formulas.Elements {
+		t.Fatalf("the two readings weigh the same: base %+v, math %+v; the formula source must make Markdown only in the base read", base, formulas)
 	}
 }
 
@@ -301,10 +332,10 @@ func TestAnEscapeWeighsAnElement(t *testing.T) {
 	if _, err := ParseForWrite(strings.Repeat(`\)\_`, units+1), nil); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("%d units of \\)\\_: %v, want ErrTooManyElements", units+1, err)
 	}
-	if size := MeasureDocument(strings.Repeat(`\)\_`, units)); !size.Counted || size.Elements != MaxDocumentElements {
+	if size := MeasureDocument(strings.Repeat(`\)\_`, units), false); !size.Counted || size.Elements != MaxDocumentElements {
 		t.Fatalf("%d units of \\)\\_ measure %+v, want %d elements", units, size, MaxDocumentElements)
 	}
-	if size := MeasureDocument("`" + strings.Repeat(`\_`, 2*MaxDocumentElements) + "`"); !size.Counted || size.Elements > 10 {
+	if size := MeasureDocument("`"+strings.Repeat(`\_`, 2*MaxDocumentElements)+"`", false); !size.Counted || size.Elements > 10 {
 		t.Fatalf("a code span of backslashes measures %+v, want a few elements", size)
 	}
 	if err := NewWriteBudget().RefusePlainText(strings.Repeat(")_", MaxDocumentElements)); err != nil {
@@ -330,7 +361,7 @@ func TestInlineHTMLWeighsTwoElements(t *testing.T) {
 	if _, err := ParseForWrite(strings.Repeat("<b>a</b>", spans+1), nil); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("%d spans: %v, want ErrTooManyElements", spans+1, err)
 	}
-	if size := MeasureDocument(strings.Repeat("<b>a</b>", spans)); !size.Counted || size.Elements != 3+5*spans {
+	if size := MeasureDocument(strings.Repeat("<b>a</b>", spans), false); !size.Counted || size.Elements != 3+5*spans {
 		t.Fatalf("%d spans measure %+v, want %d elements", spans, size, 3+5*spans)
 	}
 }
@@ -344,7 +375,7 @@ func TestATableThePaddingRefusesMeasuresPastTheLimit(t *testing.T) {
 	if _, err := ParseForWrite(table, nil); !errors.Is(err, ErrTablePadding) {
 		t.Fatalf("the table's upload: %v, want ErrTablePadding", err)
 	}
-	if size := MeasureDocument(table); !size.TooHeavy() {
+	if size := MeasureDocument(table, false); !size.TooHeavy() {
 		t.Fatalf("the table measures %+v, want it past the limit", size)
 	}
 }
@@ -438,7 +469,7 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 					tree, err = parseMarkdown(blockReader.withMath(true, false), markdown, fromStart, true, "", budget, nil)
 					weight = budget.elements.made
 				} else {
-					size := MeasureDocument(markdown)
+					size := MeasureDocument(markdown, false)
 					if !size.Counted {
 						t.Fatalf("%s spelling %d: %d units measure %+v, want them counted", typeName, index, units, size)
 					}

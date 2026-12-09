@@ -215,7 +215,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
+		if err := weighRendering("", false, canonical, pmdoc.WritesMath(tree)); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		// Supplied markdown is a caller's write, so a block pointer, a check block or a reading it

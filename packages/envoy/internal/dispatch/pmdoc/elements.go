@@ -308,20 +308,20 @@ func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
 
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
-// MeasureDocument is the DocumentSize of markdown, a whole document. Its elements are counted
-// exactly as an upload's parse counts them, its guard included, so markdown MeasureDocument finds
-// within both limits is what one upload may send, as far as its size goes. Markdown an upload's
-// parse refuses for its shape - nested past the parse's bounds, or tables whose short rows would
+// MeasureDocument is the DocumentSize of a whole rendered document, read in its render's grammar
+// (WritesMath, Layout.WritesMath), keeping math-language fences as code. Its element count uses an
+// upload's guard and write budget. Markdown whose shape an upload's parse refuses - nested past
+// the parse's bounds, or tables whose short rows would
 // take more padding cells than one write may add, which the parse leaves as a paragraph that weighs
 // next to nothing - measures as markdown past the element limit: a 101-column header over 200
 // one-cell rows measured 407 elements where it weighs 82,111 written whole. The renderer refuses a
 // tree nested that deep, and writes such short rows only where it leaves browser-made spans
 // unwritten.
-func MeasureDocument(markdown string) DocumentSize {
+func MeasureDocument(markdown string, math bool) DocumentSize {
 	size := DocumentSize{Bytes: len(markdown)}
 	source := []byte(markdown)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
-	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
+	root, count, pc, err := blockReader.withMath(math, true).read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
 	if err != nil || count.passed() {
 		return size
 	}

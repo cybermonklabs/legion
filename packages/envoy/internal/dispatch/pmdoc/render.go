@@ -247,7 +247,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
-	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
+	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes(), r.math) {
 		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
@@ -282,9 +282,9 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bo
 	return r
 }
 
-func holdsBrowserOnlyShape(markdown []byte) bool {
+func holdsBrowserOnlyShape(markdown []byte, math bool) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
-	root, err := blockReader.parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
+	root, err := blockReader.withMath(math, true).parse(markdown[rest:], unclosed, readBackBudget(), fromStart)
 	return err == nil && browserOnlyShape(root) != ""
 }
 

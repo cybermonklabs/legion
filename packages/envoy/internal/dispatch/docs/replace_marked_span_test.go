@@ -446,6 +446,25 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 	}
 }
 
+func TestRefusedFindAcrossAFormulaSpanNamesItsRenderedFind(t *testing.T) {
+	// Not parallel: seedRebuildableMath uses pmdoc.CreateStagedForTest to seed existing math.
+	for _, prefix := range []string{"", "- "} {
+		t.Run(prefix, func(t *testing.T) {
+			markdown := prefix + "**left $x$** right.\n"
+			service, artifactID, _, _, _ := seedRebuildableMath(t, markdown)
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+				Op: "replace", Find: prefix + "left x right", With: "changed",
+			}}, model.Actor{Kind: "user", ID: "alice"}, nil)
+			var crossed *ErrFindCrossesSpan
+			want := prefix + "**left $x$** right"
+			if !errors.As(err, &crossed) || crossed.Own.Quote != want || crossed.Own.Occurrence != nil {
+				t.Fatalf("the refused edit = %v, want the generated find %q with its formula and bold span", err, want)
+			}
+			requireDocument(t, service, artifactID, markdown, "the refused formula-span edit")
+		})
+	}
+}
+
 // A replace's find that runs past a span's edge and spells the span's own markup over all of the
 // span's text it covers is taken, whatever the span: a link, bold, italic or code each take the
 // one rule (pmdoc.TextblockAt.CrossedSpan). The with is written over the text the find covers,
@@ -615,7 +634,7 @@ func spanMarkup(t *testing.T, service *Service, artifactID string, span pmdoc.Sp
 	if !ok {
 		t.Fatalf("no textblock of the stored document holds the span %q at %d", span.Text, span.Range.From)
 	}
-	markup, err := at.FindOver(span.Mark, span.Range, span.Range, pmdoc.Spelling{})
+	markup, _, err := at.FindOver(span.Mark, span.Range, span.Range, pmdoc.Spelling{})
 	if err != nil {
 		t.Fatalf("spell the span %q: %v", span.Text, err)
 	}

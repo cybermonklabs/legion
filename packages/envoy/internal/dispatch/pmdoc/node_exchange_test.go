@@ -1202,11 +1202,11 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 				t.Errorf("the exchange costs the write %d elements, want %d", fresh.elements.made, row.weight)
 			}
 			if row.canonical {
-				markdown, err := Render(doc)
+				markdown, math, err := RenderWritingMath(doc)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if size := MeasureDocument(markdown); !size.Counted || size.Elements != row.weight {
+				if size := MeasureDocument(markdown, math); !size.Counted || size.Elements != row.weight {
 					t.Errorf("the canonical Markdown %q weighs %+v, want %d elements, what its exchange costs", markdown, size, row.weight)
 				}
 			}

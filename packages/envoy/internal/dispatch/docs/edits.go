@@ -3011,7 +3011,7 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 		named = pmdoc.Range{From: min(named.From, link.Range.From), To: max(named.To, link.Range.To)}
 		kept = pmdoc.Range{From: min(kept.From, link.Range.From), To: max(kept.To, link.Range.To)}
 	}
-	own, err := at.FindOver(span.Mark, named, r, spelled)
+	own, ownMath, err := at.FindOver(span.Mark, named, r, spelled)
 	if err != nil {
 		return err
 	}
@@ -3035,13 +3035,17 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 	// blockedWritten is the text the replace writes over the find that crosses Blocked.
 	var blockedWritten pmdoc.Written
 	for index, quote := range quotes {
+		var readMath *bool
+		if quote == own {
+			readMath = &ownMath
+		}
 		// A find whose list marker selected its item is named with that marker, the text after it
 		// being what the marker made it match (pmdoc.ParseListItemQuote), so the find named selects
 		// that item too and the edit removes what the refused one would have.
 		if byMarker && quote != "" {
 			quote = strings.TrimSuffix(op.Find, pmdoc.ParseListItemQuote(op.Find).Text) + quote
 		}
-		if refusal.Own, blocked, blocking, blockedWritten = findKeepingRange(tree, at, op, quote, named, kept, byMarker); refusal.Own.Quote != "" {
+		if refusal.Own, blocked, blocking, blockedWritten = findKeepingRange(tree, at, op, quote, readMath, named, kept, byMarker); refusal.Own.Quote != "" {
 			// A second quote is the find spelling each span's markup, the text alone refused;
 			// a find that writes Another as it is spells that link's markup.
 			refusal.OwnSpellsMarkup = index > 0 || refusal.Another.Mark.Type != ""
@@ -3161,13 +3165,18 @@ func blockReplacementRemoves(at pmdoc.TextblockAt, r pmdoc.Range) (pmdoc.Range, 
 // marker, and its occurrence counts the items it selects (pmdoc.QuoteFinder.FindListItem). blocked
 // is the span quote crosses where it matches r and is refused there, blocking why it crosses it,
 // and written the text op writes over quote there (crossedSpan), and all three are zero otherwise.
-func findKeepingRange(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, quote string, r, removed pmdoc.Range, byMarker bool) (named NamedFind, blocked pmdoc.Span, blocking pmdoc.Crossing, written pmdoc.Written) {
+// readMath is the render's grammar for a generated quote, and nil for the plain-text alternative.
+func findKeepingRange(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, quote string, readMath *bool, r, removed pmdoc.Range, byMarker bool) (named NamedFind, blocked pmdoc.Span, blocking pmdoc.Crossing, written pmdoc.Written) {
 	if quote == "" {
 		return NamedFind{}, pmdoc.Span{}, pmdoc.CrossesNoSpan, pmdoc.Written{}
 	}
 	finder, err := tree.finder()
 	if err != nil {
 		return NamedFind{}, pmdoc.Span{}, pmdoc.CrossesNoSpan, pmdoc.Written{}
+	}
+	if readMath != nil {
+		rendered := finder.WithRenderedQuotes(*readMath)
+		finder = &rendered
 	}
 	occurrenceOf := finder.OccurrenceOf
 	if byMarker {
@@ -3184,7 +3193,7 @@ func findKeepingRange(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, qu
 	// The find named is resolved as the op resolves its find: it must match r and select a list
 	// item exactly where the refused find did, so the op removes the same text, removed, the same
 	// item where the delete removes one, and cross no span there under the with op writes over it.
-	resolved, spelled, selects, err := resolveEditQuote(tree, "find", named.Quote, named.Occurrence)
+	resolved, spelled, selects, err := resolveQuoteWithFinder(tree, finder, "find", named.Quote, named.Occurrence)
 	if err != nil || resolved != r || selects != byMarker {
 		return NamedFind{}, pmdoc.Span{}, pmdoc.CrossesNoSpan, pmdoc.Written{}
 	}
@@ -3220,6 +3229,12 @@ func resolveEditQuote(tree *batchTree, field, quote string, occurrence *int) (r 
 	if err != nil {
 		return pmdoc.Range{}, pmdoc.Spelling{}, false, err
 	}
+	return resolveQuoteWithFinder(tree, finder, field, quote, occurrence)
+}
+
+// resolveQuoteWithFinder shares request and generated-find resolution. Only a generated find
+// uses a finder whose Markdown read follows its renderer (WithRenderedQuotes).
+func resolveQuoteWithFinder(tree *batchTree, finder *pmdoc.QuoteFinder, field, quote string, occurrence *int) (r pmdoc.Range, spelled pmdoc.Spelling, byMarker bool, err error) {
 	if pmdoc.ParseListItemQuote(quote).Text != "" {
 		if r, err = finder.FindWritten(quote, occurrence); err == nil {
 			return r, pmdoc.Spelling{}, false, nil

@@ -61,7 +61,7 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			if want == "" {
 				want = tooLong(test.before, test.after)
 			}
-			err := weighRendering(test.before, test.after)
+			err := weighRendering(test.before, false, test.after, false)
 			if want == "-" {
 				if err != nil {
 					t.Fatalf("refused: %v, want it taken", err)
@@ -72,6 +72,28 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 				t.Fatalf("got %v, want ErrDocumentTooLarge saying %q and what to do", err, want)
 			}
 		})
+	}
+}
+
+func TestDocumentBoundMeasuresExistingFormulaSourceAsMath(t *testing.T) {
+	// Not parallel: seedRebuildableMath uses pmdoc.CreateStagedForTest to seed existing math.
+	service, artifactID, _, _, _ := seedRebuildableMath(t, "$$\nx\n$$\n")
+	source := strings.Repeat(")_", 40_000)
+	markdown := "$$\n" + source + "\n$$\n"
+	if size := pmdoc.MeasureDocument(markdown, false); !size.TooHeavy() {
+		t.Fatalf("the wrong grammar measures %+v, want source past the document's element bound", size)
+	}
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := joinedReplaceText(service, artifactID, markdown, actor); err != nil {
+		t.Fatalf("grow an existing formula whose source is opaque to the document bound: %v", err)
+	}
+	written, _, math, err := service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil || !math || written != markdown {
+		t.Fatalf("the replacement serves %q in math %t (%v), want the formula source unchanged", written, math, err)
+	}
+	// The same source sent as fresh input still spends the input grammar's write budget.
+	if _, err := SeedRendering(source); !errors.Is(err, pmdoc.ErrTooManyElements) {
+		t.Fatalf("fresh source-shaped text = %v, want ErrTooManyElements rather than a math read", err)
 	}
 }
 

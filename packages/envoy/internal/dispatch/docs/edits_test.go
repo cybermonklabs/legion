@@ -3747,7 +3747,7 @@ func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 func TestApplyOperationReplaceChargesTheWriteForOneParseOfItsWith(t *testing.T) {
 	t.Parallel()
 	dense := strings.Repeat(")_", 30_000)
-	measured := pmdoc.MeasureDocument(dense)
+	measured := pmdoc.MeasureDocument(dense, false)
 	if measured.TooHeavy() || 2*measured.Elements <= pmdoc.MaxDocumentElements {
 		t.Fatalf("the with makes %d elements, want one parse of it under %d and two over", measured.Elements, pmdoc.MaxDocumentElements)
 	}

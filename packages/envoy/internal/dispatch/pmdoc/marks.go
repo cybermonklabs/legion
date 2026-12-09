@@ -599,13 +599,15 @@ func (at TextblockAt) eachLink(r Range, visit func(link Mark, runs []*Node, span
 // `https://a.example/docs/1 b` in `*a **https://a.example/docs/1** b*`, for `docs/1 b`, it is
 // `**https://a.example/docs/1** b`, not `***https://a.example/docs/1** b*`. r must end between
 // characters, as every range a matcher returns does (slice16).
-func (at TextblockAt) FindOver(mark Mark, r, quoted Range, spelled Spelling) (string, error) {
+// It also reports the grammar of that find's rendering, so a generated find is read in that
+// grammar rather than as fresh request input.
+func (at TextblockAt) FindOver(mark Mark, r, quoted Range, spelled Spelling) (string, bool, error) {
 	if markTypeMarkup(mark.Type) == 0 {
-		return "", nil
+		return "", false, nil
 	}
 	runs, err := inlineRange(at.Node, at.Content.From-1, r.From, r.To)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, markType := range [...]string{"strong", "emphasis"} {
 		if markup, _ := spelled.writes(Mark{Type: markType}, quoted.From, quoted.To); markup {
@@ -619,7 +621,11 @@ func (at TextblockAt) FindOver(mark Mark, r, quoted Range, spelled Spelling) (st
 			run.Marks = withoutMark(run.Marks, markType)
 		}
 	}
-	return lineMarkdown(&Node{Type: "paragraph", Children: runs}), nil
+	markdown, math, err := RenderWritingMath(&Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: runs}}})
+	if err != nil {
+		return "", false, nil
+	}
+	return strings.TrimSuffix(markdown, "\n"), math, nil
 }
 
 // KeptOnSpace is each part of span, a bold or italic span mark covers, that written, the text

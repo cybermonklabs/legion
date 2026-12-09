@@ -957,3 +957,64 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 		t.Fatalf("doc2 freshness after Order 2 = %v, want 2", freshness)
 	}
 }
+
+// Reconciliation cuts live text but stamps each excerpt at the stored version. A newer math
+// writer's literal dollars re-render bare here, so that cut is omitted rather than served as a
+// formula. A dollar-free mention is still served, and neither mention remains owed.
+func TestExcerptReconciliationOmitsCutsThatReadApartFromTheirVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	const live = "Costs $x$; see dispatch://CORE-1.\n\nPlain cites dispatch://CORE-2.\n"
+	const stored = "Costs \\$x\\$; see dispatch://CORE-1.\n\nPlain cites dispatch://CORE-2.\n"
+	document := createOwedDocument(t, database, service, "CORE-1", "", "literal-dollar-excerpts", live, stored)
+	settle(t, database, document)
+	if _, err := database.Pool.Exec(ctx, `
+		update artifact_versions set renderer_version = $2 where artifact_id = $1 and number = 1
+	`, document, pmdoc.MathRendererVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id)
+		values ('artifact', $1, 'issue', 'CORE-1'), ('artifact', $1, 'issue', 'CORE-2')
+	`, document); err != nil {
+		t.Fatal(err)
+	}
+	if markdown, _, math, err := service.TextWithBlocks(ctx, document); err != nil || math || markdown != live {
+		t.Fatalf("the live tree serves %q in math %t (%v), want literal dollars in the base grammar", markdown, math, err)
+	}
+	if documents, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || documents != 1 {
+		t.Fatalf("reconcile the two mentions: documents %d, %v; want 1", documents, err)
+	}
+	rows := readStoredRefs(t, database, document)
+	if len(rows) != 2 {
+		t.Fatalf("stored %d mentions, want both retained", len(rows))
+	}
+	for _, target := range []refs.Target{{Kind: "issue", ID: "CORE-1"}, {Kind: "issue", ID: "CORE-2"}} {
+		row := rows[target]
+		if row.ExcerptVersion == nil || *row.ExcerptVersion != 1 {
+			t.Fatalf("%v stays owed or dates elsewhere: %+v; want recorded at version 1", target, row)
+		}
+		served, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, target.Kind, target.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		excerpt, held := served[document]
+		if target.ID == "CORE-1" {
+			if row.ExcerptText != nil || row.ExcerptBlockID != nil || held {
+				t.Fatalf("literal dollars are stored or served under the math stamp: row %+v, excerpt %+v, held %t", row, excerpt, held)
+			}
+		} else if !held || excerpt.Text != "Plain cites dispatch://CORE-2." || !excerpt.TextMath || row.ExcerptText == nil || *row.ExcerptText != excerpt.Text {
+			t.Fatalf("the dollar-free mention serves %+v (held %t), row %+v; want its text in the stored version's grammar", excerpt, held, row)
+		}
+	}
+	if isOwed(t, database, document) || owedVersionOfDocument(t, database, document) != 0 {
+		t.Fatal("a grammar-mismatched cut left the document owed")
+	}
+	if drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, referenceExcerptBatch, nil); err != nil || len(drifted) != 0 {
+		t.Fatalf("the next pass lists %+v (%v), want no owed work", drifted, err)
+	}
+	if version, attempts := backoffAttempts(t, database, document); version != 0 || attempts != 0 {
+		t.Fatalf("the grammar difference was deferred at version %d with %d attempts, want no retry", version, attempts)
+	}
+}

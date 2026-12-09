@@ -159,7 +159,7 @@ func BenchmarkABlockPlacedInAMebibyteContainerWhoseLinesRepeatItsText(b *testing
 	shape := &mebibyteList
 	shape.Do(func() {
 		shape.list, shape.block = listWhoseLinesRepeatItsBlock(5_000, 63)
-		shape.size = pmdoc.MeasureDocument(shape.list)
+		shape.size = pmdoc.MeasureDocument(shape.list, false)
 		b.Logf("the list is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
 	})
 	if shape.size.TooLong() || shape.size.TooHeavy() {
@@ -332,7 +332,7 @@ func BenchmarkARequestPlacing256BlocksOfAMebibyteList(b *testing.B) {
 	shape := &paragraphList
 	shape.Do(func() {
 		shape.list, shape.texts = mebibyteListOfParagraphs()
-		shape.size = pmdoc.MeasureDocument(shape.list)
+		shape.size = pmdoc.MeasureDocument(shape.list, false)
 		b.Logf("the list is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
 	})
 	if shape.size.TooLong() || shape.size.TooHeavy() {
@@ -519,7 +519,7 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			list, texts := shape.build()
 			markdown := list + "\n"
-			size := pmdoc.MeasureDocument(markdown)
+			size := pmdoc.MeasureDocument(markdown, false)
 			t.Logf("the document is %d bytes and %d elements (counted %t)", size.Bytes, size.Elements, size.Counted)
 			if size.TooLong() || size.TooHeavy() {
 				t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",
@@ -555,7 +555,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 			shape.once.Do(func() {
 				shape.list, shape.texts = shape.build()
 				shape.document = shape.list + "\n"
-				shape.size = pmdoc.MeasureDocument(shape.document)
+				shape.size = pmdoc.MeasureDocument(shape.document, false)
 				b.Logf("the document is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
 				nested := footnoteParseOf(shape.document, "document", renderingRead{}, true).Nested
 				shape.parsed = make([]string, len(shape.texts))
@@ -613,7 +613,7 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 	t.Parallel()
 	list, texts := listWithDistinctQuotedCopies()
 	document := list + "\n"
-	size := pmdoc.MeasureDocument(document)
+	size := pmdoc.MeasureDocument(document, false)
 	t.Logf("the document is %d bytes and %d elements (counted %t)", size.Bytes, size.Elements, size.Counted)
 	if size.TooLong() || size.TooHeavy() {
 		t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",

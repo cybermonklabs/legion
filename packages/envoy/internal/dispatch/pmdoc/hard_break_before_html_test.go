@@ -206,6 +206,34 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
+func TestInlineHTMLAfterAHardBreakKeepsDollarLinesInTheRenderGrammar(t *testing.T) {
+	t.Parallel()
+	for _, math := range []bool{false, true} {
+		first := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Control."}}}
+		head, dollars := "Control.\n\n", "$$"
+		if math {
+			first.Children = []*Node{{Type: "math_inline", Children: mathText("x")}}
+			head, dollars = "$x$\n\n", pastAnyBlock+"$$"
+		}
+		tree := &Node{Type: "doc", Children: []*Node{first, {Type: "paragraph", Children: []*Node{
+			{Type: "text", Text: "a"},
+			{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+			{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<!--\n$$\n-->")}}},
+		}}}}
+		want := head + "a\\\n    <!--\n" + dollars + "\n-->\n"
+		written, writtenMath, err := RenderWritingMath(tree)
+		if err != nil || writtenMath != math || written != want {
+			t.Fatalf("math %t renders %q in math %t (%v), want %q", math, written, writtenMath, err, want)
+		}
+		if back, err := ParseRendered(written, writtenMath); err != nil || !back.Equal(tree) {
+			t.Fatalf("math %t: the HTML comment did not read back from %q: %v", math, written, err)
+		}
+		if err := RefuseMisreadDocument(tree); err != nil {
+			t.Fatalf("math %t: the document's own HTML comment is refused: %v", math, err)
+		}
+	}
+}
+
 // In a heading and in a table cell, Go writes a hard break before inline HTML as it writes any
 // hard break there, and the HTML as it is: neither the line the break opens nor a later line of
 // the HTML is judged (htmlOnBreakLines). Each tree holds the text `x`, a hard break and either

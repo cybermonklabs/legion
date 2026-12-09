@@ -49,9 +49,6 @@ func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 	for _, test := range corpus {
 		t.Run(test.Name, func(t *testing.T) {
 			markdown := strings.Join(test.Lines, "\n")
-			if !ReadsAlikeInEitherGrammar(markdown) {
-				t.Fatalf("the row holds a `$`, which the two grammars may read apart: hold it in questionBlocksMathCases instead")
-			}
 			if test.Pmdoc {
 				for _, read := range []struct {
 					name  string

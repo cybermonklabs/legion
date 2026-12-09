@@ -986,6 +986,34 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 	}
 }
 
+func TestRenderJudgesBrowserOnlyShapesInTheRenderGrammar(t *testing.T) {
+	t.Parallel()
+	const blank = "  ```\n  \n  ```"
+	const bare = "  ```\n  ```"
+	const list = "- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n" + blank + "\n  :::\n"
+	for _, row := range []struct {
+		name, formula, after, want string
+	}{
+		{"formula source is no empty quote", ">", "", blank},
+		{"formula source hides no later empty quote", "~~~", "\n>\n", bare},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			markdown := "$$\n" + row.formula + "\n$$\n\n" + list + row.after
+			tree, err := ParseRendered(markdown, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			written, math, err := RenderWritingMath(tree)
+			if err != nil || !math || !strings.Contains(written, row.want) {
+				t.Fatalf("rendered %q in math %t (%v), want the empty code written as %q", written, math, err, row.want)
+			}
+			if back, err := ParseRendered(written, math); err != nil || !back.Equal(tree) {
+				t.Fatalf("the rendering %q reads as another tree: %v", written, err)
+			}
+		})
+	}
+}
+
 // The forms those contexts leave alone are still escaped where they do open a block: a lone
 // `:::` inside a typed block closes it, a delimiter row under a header with as many cells makes a
 // table, and `--` after a list item's `- ` finishes a thematic break.
