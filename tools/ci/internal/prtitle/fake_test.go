@@ -116,8 +116,14 @@ type fake struct {
 	edits     map[int64]object    // GraphQL edit-history answers by pull request number
 	open      []object            // GraphQL nodes of the open pull requests
 
-	runsPage int // workflow runs per REST page
+	runsPage int // workflow runs per REST page, at most the query's per_page
 	openPage int // pull requests per GraphQL page
+
+	// Faults affect served rows, never the count of matching runs. A duplicate can fill the
+	// omitted row's place, so a raw row count alone cannot prove a list complete.
+	omitRuns         map[int64]bool
+	duplicateRuns    []int64
+	refuseRunHistory bool
 
 	remaining, limit int // the REST budget the next answer reports
 	requests         []string
@@ -368,32 +374,101 @@ func (f *fake) answer(w http.ResponseWriter, build func() (int, any)) {
 	_, _ = w.Write(data)
 }
 
+// workflowRuns applies the query before pagination. GitHub advertises the whole count but
+// serves at most 1000 rows of a filtered query, even when the next page would hold older runs.
 func (f *fake) workflowRuns(w http.ResponseWriter, query url.Values) {
-	head := query.Get("head_sha")
 	page, _ := strconv.Atoi(query.Get("page"))
-	if page == 0 {
+	if page < 1 {
 		page = 1
 	}
+	size := f.runsPage
+	if requested, _ := strconv.Atoi(query.Get("per_page")); requested > 0 {
+		size = min(size, requested)
+	}
 	f.mu.Lock()
-	var matching []any
+	if f.refuseRunHistory {
+		f.mu.Unlock()
+		f.answer(w, func() (int, any) { return http.StatusNotFound, notFound })
+		return
+	}
+	var matching []object
 	for _, run := range f.runs {
-		if run["head_sha"] == head {
+		keep := true
+		for key, field := range map[string]string{"head_sha": "head_sha", "event": "event", "branch": "head_branch"} {
+			if value := query.Get(key); value != "" && run[field] != value {
+				keep = false
+			}
+		}
+		if status := query.Get("status"); status != "" && run["status"] != status && run["conclusion"] != status {
+			keep = false
+		}
+		if created := query.Get("created"); created != "" && !createdMatches(f.t, run["created_at"].(string), created) {
+			keep = false
+		}
+		if keep {
 			matching = append(matching, run)
 		}
 	}
 	sort.Slice(matching, func(i, j int) bool {
-		return number(matching[i].(object)["id"]) > number(matching[j].(object)["id"])
+		return number(matching[i]["id"]) > number(matching[j]["id"])
 	})
 	total := len(matching)
-	start, end := min((page-1)*f.runsPage, total), min(page*f.runsPage, total)
-	if end < total {
-		w.Header().Set("Link", fmt.Sprintf(`<%s/repositories/%s/actions/workflows/pr-title.yaml/runs?head_sha=%s&per_page=%d&page=%d>; rel="next"`,
-			f.server.URL, repositoryID, head, f.runsPage, page+1))
+	var served []object
+	for _, run := range matching {
+		if !f.omitRuns[number(run["id"])] {
+			served = append(served, run)
+		}
 	}
+	for _, id := range f.duplicateRuns {
+		for _, run := range matching {
+			if number(run["id"]) == id {
+				served = append(served, run)
+				break
+			}
+		}
+	}
+	available := min(len(served), 1000)
+	start, end := min((page-1)*size, available), min(page*size, available)
+	if end < available {
+		next := url.Values{}
+		for key, values := range query {
+			next[key] = slices.Clone(values)
+		}
+		next.Set("page", strconv.Itoa(page+1))
+		w.Header().Set("Link", fmt.Sprintf(`<%s/repositories/%s/actions/workflows/pr-title.yaml/runs?%s>; rel="next"`,
+			f.server.URL, repositoryID, next.Encode()))
+	}
+	rows := toAny(served[start:end])
 	f.mu.Unlock()
 	f.answer(w, func() (int, any) {
-		return http.StatusOK, object{"total_count": total, "workflow_runs": append([]any{}, matching[start:end]...)}
+		return http.StatusOK, object{"total_count": total, "workflow_runs": rows}
 	})
+}
+
+// createdMatches implements GitHub's inclusive ranges and comparison filters at whole-second
+// resolution. The repair's bounded windows must not lose or double-count a boundary second.
+func createdMatches(t testing.TB, created, query string) bool {
+	t.Helper()
+	value := *at(t, created)
+	if lower, upper, ok := strings.Cut(query, ".."); ok {
+		return !value.Before(*at(t, lower)) && !value.After(*at(t, upper))
+	}
+	for _, op := range []string{">=", "<=", ">", "<"} {
+		if bound, ok := strings.CutPrefix(query, op); ok {
+			limit := *at(t, bound)
+			switch op {
+			case ">=":
+				return !value.Before(limit)
+			case "<=":
+				return !value.After(limit)
+			case ">":
+				return value.After(limit)
+			case "<":
+				return value.Before(limit)
+			}
+		}
+	}
+	return value.Equal(*at(t, query))
 }
 
 // rerun answers a native re-run as GitHub does: a completed run starts its next attempt, queued;
@@ -483,6 +558,53 @@ func title7358(f *fake, keepQueued bool) {
 	f.edits[pull7358] = loadObject(f.t, "edits-7358.include.txt")
 	if !keepQueued {
 		f.dropRun(queued7358)
+	}
+}
+
+// titleRunHistory extends title7358 without changing captured bytes. The failed title row is
+// older than the generated skipped base-only runs; no generated run carries a title check.
+func titleRunHistory(f *fake, shape string) {
+	title7358(f, false)
+	failed := f.run(failed7358)
+	var skipped object
+	for _, run := range f.runs {
+		if run["conclusion"] == "skipped" {
+			skipped = run
+			break
+		}
+	}
+	if skipped == nil {
+		f.t.Fatal("title7358 has no skipped base-only run")
+	}
+	f.runs = []object{failed}
+	count := 1000
+	if shape == "short" || shape == "duplicate" || shape == "refused" {
+		count = 1
+	}
+	if shape == "exact-second" {
+		f.runs = nil
+	}
+	for i := range count {
+		run := maps.Clone(skipped)
+		run["id"] = failed7358 + 10000 + int64(i)
+		run["check_suite_id"] = int64(900000000000 + i)
+		created := "2026-12-05T22:20:00Z"
+		if i >= 500 && shape != "exact-second" {
+			created = "2026-12-05T22:21:00Z"
+		}
+		run["created_at"], run["run_started_at"], run["updated_at"] = created, created, created
+		f.runs = append(f.runs, run)
+	}
+	switch shape {
+	case "short", "duplicate":
+		f.omitRuns = map[int64]bool{failed7358: true}
+		if shape == "duplicate" {
+			f.duplicateRuns = []int64{number(f.runs[1]["id"])}
+		}
+	case "budget":
+		f.remaining = 101
+	case "refused":
+		f.refuseRunHistory = true
 	}
 }
 

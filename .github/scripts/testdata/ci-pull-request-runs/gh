@@ -11,21 +11,19 @@ refusal. Every other call exits 2, naming it, so a case sees each call it did no
   CI_RUNS_GH_LOG                 when set, each call this stand-in gets appends one line, its
                                  arguments (`$*`), to that file
 
-The layout of CI_RUNS_GH_PULL_REQUEST_RUNS. A read counts as answered when it is served; a refused
-read is not counted, so a read refused at every attempt of gh-read.sh stays refused.
+The layout of CI_RUNS_GH_PULL_REQUEST_RUNS. Pull reads count as answered only when served, so a
+refused pull read stays refused at every attempt of gh-read.sh.
   pull-<k>.json, pull.json       the k-th answered read of `repos/<o>/<r>/pulls/<n>` is pull-<k>.json,
                                  else the highest numbered file below k (so past the last one the
                                  last answers again), else pull.json; with none of them the read
                                  is refused
   pull-<k>.refused               the k-th read is refused (empty file)
-  snapshot-<k>/<status>.json     the k-th answered read of a runs list
-                                 (`repos/<o>/<r>/actions/workflows/<file>/runs` or
-                                 `repos/<o>/<r>/actions/runs`) whose `status=` is requested, queued,
-                                 pending, waiting or in_progress, counted for each status apart;
+  snapshot-<k>/<status>.json     the first (k=1) or later (k=2) snapshot of each live status;
+                                 the harness's ten-second sleep marks the later phase in state,
+                                 so count probes, pages and split windows share one snapshot;
                                  where snapshot-<k> does not exist the highest existing snapshot
-                                 below k answers; a status with no file in that snapshot answers an
-                                 empty list
-  snapshot-<k>/<status>.refused  that read is refused
+                                 below k answers; a status with no file answers an empty list
+  snapshot-<k>/<status>.refused  that snapshot's read is refused
   completed.json, .refused       the runs list whose `status=` is completed (empty list when absent)
   head.json, head.refused        a runs list with no `status=` (the runs at a head; empty when absent)
   run-<id>.json, .refused        `repos/<o>/<r>/actions/runs/<id>`; a run with no file is refused
@@ -36,19 +34,20 @@ read is not counted, so a read refused at every attempt of gh-read.sh stays refu
                                  as a proxy's `200 Connection established`, is skipped); a cancel of a
                                  run with no file exits 2, so a case sees each cancel it did not expect
   compare-<base>...<head>.json   `repos/<o>/<r>/compare/<base>...<head>`, or .refused; refused when absent
-Each runs list keeps only the runs whose `event`, `head_sha`, `head_branch` (the query's `branch`)
-and `status` (or `conclusion`, for a conclusion's name) equal the query's values, and sets
-`total_count` to their number; `created` is not read.
+Each runs list applies event, head_sha, branch, status and created (inclusive ranges or comparison
+operators), newest first. total_count counts all matching rows, but only the first 1000 can be
+served, in per_page-sized pages. A count probe may omit --paginate; other lists require it.
+Optional history_omit_ids and history_duplicate_ids in a case's runs document remove or repeat
+served rows after counting, including within split windows, to model an incomplete leaf.
 
 A refused read prints GitHub's captured 404 (pull-404.json on stdout, pull-404.stderr on stderr,
 both beside this file; the README says how they were captured) and exits 1, as gh ends on an
 answer GitHub refuses. An HTTP answer of a status outside 2xx prints its body and `gh: <message>
 (HTTP <status>)` on stderr and exits 1; `-i` prints its status line and headers first, and
 `--silent` prints nothing. `rate_limit` answers both budgets the callers spend with requests left,
-so gh-read.sh reads a refusal as the call's own and not a spent budget. Lists (the runs and the
-jobs) are answered only to a call with --paginate, as gh prints every page, and through the call's
---jq as gh prints it (a string raw, any other value as compact JSON); a read that carries -f/-F
-fields without -X GET, or another method, exits 2."""
+so gh-read.sh reads a refusal as the call's own and not a spent budget. Apart from runs count
+probes, lists require --paginate. --jq applies to each page as gh applies it (strings raw, other
+values compact JSON). A read with -f/-F fields without -X GET, or another method, exits 2."""
 import json
 import os
 import re
@@ -81,7 +80,7 @@ def fail(message, status=2):
 if not ARGS or ARGS[0] != "api":
     fail("a call this stand-in does not answer")
 
-method, jq_filter, paginate, include, silent, fields, endpoint = "", None, False, False, False, False, ""
+method, jq_filter, paginate, include, silent, fields, endpoint = "", None, False, False, False, {}, ""
 rest = ARGS[1:]
 at = 0
 while at < len(rest):
@@ -99,9 +98,11 @@ while at < len(rest):
     elif arg.startswith("--jq="):
         jq_filter, at = arg.split("=", 1)[1], at + 1
     elif arg in ("-f", "-F", "--raw-field", "--field"):
-        fields, at = True, at + 2
+        key, _, value = rest[at + 1].partition("=")
+        fields[key], at = value, at + 2
     elif arg.startswith(("--raw-field=", "--field=")):
-        fields, at = True, at + 1
+        key, _, value = arg.split("=", 1)[1].partition("=")
+        fields[key], at = value, at + 1
     elif arg == "--paginate":
         paginate, at = True, at + 1
     elif arg in ("-i", "--include"):
@@ -118,6 +119,7 @@ while at < len(rest):
 endpoint = re.sub(r"^https://api\.github\.com/", "", endpoint).lstrip("/")
 path, _, query_text = endpoint.partition("?")
 query = dict(parse_qsl(query_text, keep_blank_values=True))
+query.update(fields)
 REPO = r"repos/[^/]+/[^/]+"
 
 
@@ -139,13 +141,18 @@ def refused():
 
 
 def serve(value):
+    serve_values([value])
+
+
+def serve_values(values):
     log()
     if silent:
         sys.exit(0)
+    data = "\n".join(json.dumps(value) for value in values) + "\n"
     if jq_filter is None:
-        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.write(data)
         sys.exit(0)
-    done = subprocess.run(["jq", "-r", "-c", jq_filter], input=json.dumps(value), text=True,
+    done = subprocess.run(["jq", "-r", "-c", jq_filter], input=data, text=True,
                           capture_output=True, check=False)
     sys.stdout.write(done.stdout)
     sys.stderr.write(done.stderr)
@@ -184,6 +191,18 @@ def counted(name, choose):
     return found
 
 
+def created_matches(value, wanted):
+    if ".." in wanted:
+        lower, upper = wanted.split("..", 1)
+        return lower <= value <= upper
+    for op in (">=", "<=", ">", "<"):
+        if wanted.startswith(op):
+            bound = wanted[len(op):]
+            return {">=": value >= bound, "<=": value <= bound,
+                    ">": value > bound, "<": value < bound}[op]
+    return value == wanted
+
+
 def runs_matching(document):
     runs = document.get("workflow_runs", [])
     for key, field in (("event", "event"), ("head_sha", "head_sha"), ("branch", "head_branch")):
@@ -191,30 +210,46 @@ def runs_matching(document):
             runs = [run for run in runs if run.get(field) == query[key]]
     if "status" in query:
         runs = [run for run in runs if query["status"] in (run.get("status"), run.get("conclusion"))]
-    return dict(document, total_count=len(runs), workflow_runs=runs)
+    if "created" in query:
+        runs = [run for run in runs if created_matches(run["created_at"], query["created"])]
+    return sorted(runs, key=lambda run: (run["created_at"], run["id"]), reverse=True)
+
+
+def serve_runs(document):
+    if not paginate and jq_filter != ".total_count":
+        whole_list("a runs list")
+    matching = runs_matching(document)
+    omitted = set(document.get("history_omit_ids", []))
+    served = [run for run in matching if run["id"] not in omitted]
+    by_id = {run["id"]: run for run in matching}
+    served += [by_id[run_id] for run_id in document.get("history_duplicate_ids", []) if run_id in by_id]
+    served = served[:1000]
+    size = min(100, max(1, int(query.get("per_page", 30))))
+    start = (max(1, int(query.get("page", 1))) - 1) * size
+    stops = range(start, max(start + 1, len(served)), size) if paginate else [start]
+    serve_values([{"total_count": len(matching), "workflow_runs": served[at:at + size]} for at in stops])
 
 
 def serve_runs_list():
     need_get()
-    whole_list("a runs list")
     status = query.get("status", "")
     if status in LIVE:
-        def choose(k):
-            snapshots = sorted(int(p.name.split("-", 1)[1]) for p in answers.glob("snapshot-*")
-                               if p.is_dir() and p.name.split("-", 1)[1].isdigit())
-            below = [j for j in snapshots if j <= k]
-            if not below:
-                return EMPTY_RUNS
-            found = answer_file(answers / f"snapshot-{below[-1]}" / status)
-            return EMPTY_RUNS if found is False else found
-        serve(runs_matching(counted(f"runs-{status}", choose)))
+        state = Path(os.environ["CI_RUNS_GH_STATE"])
+        phase = 2 if (state / "later").exists() else 1
+        snapshots = sorted(int(p.name.split("-", 1)[1]) for p in answers.glob("snapshot-*")
+                           if p.is_dir() and p.name.split("-", 1)[1].isdigit())
+        below = [j for j in snapshots if j <= phase]
+        found = answer_file(answers / f"snapshot-{below[-1]}" / status) if below else EMPTY_RUNS
+        if found is None:
+            refused()
+        serve_runs(EMPTY_RUNS if found is False else found)
     stem = "completed" if status == "completed" else "head" if status == "" else None
     if stem is None:
         fail(f"a runs list with status={status} is no read this stand-in answers")
     found = answer_file(answers / stem)
     if found is None:
         refused()
-    serve(runs_matching(EMPTY_RUNS if found is False else found))
+    serve_runs(EMPTY_RUNS if found is False else found)
 
 
 def serve_http(file):

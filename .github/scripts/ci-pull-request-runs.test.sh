@@ -20,8 +20,8 @@
 # Each case runs the script as its step runs it, in a directory of its own, against the stand-in
 # gh, testdata/ci-pull-request-runs/gh (its header gives every route and how it answers), which
 # serves the case's answers from CI_RUNS_GH_PULL_REQUEST_RUNS: `pull-<k>.json` (or `.refused`) for
-# the k-th read of `repos/<o>/<r>/pulls/<n>`, `snapshot-<k>/<status>.json` for the k-th runs list
-# of a live status, `completed.json`, `head.json` (the runs at a head), `run-<id>.json`,
+# the k-th read of `repos/<o>/<r>/pulls/<n>`, `snapshot-1/<status>.json` and
+# `snapshot-2/<status>.json` for the first and later live snapshots, `completed.json`, `head.json` (the runs at a head), `run-<id>.json`,
 # `jobs-<id>.json`, `cancel-<id>.http` and `compare-<base>...<head>.json`. Every answer is a copy of
 # a fixture of testdata/ci-pull-request-runs (its README says how each was captured) with the
 # fields the case names changed: ids, heads, statuses and times. The times are counted from the
@@ -85,7 +85,7 @@
 # candidates, the configured graph's matrix names, an earlier changes that failed, and the
 # candidate-read row.
 #
-# Run from anywhere: .github/scripts/ci-pull-request-runs.test.sh
+# Run from anywhere: .github/scripts/ci-pull-request-runs.test.sh [history-completeness]
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -93,6 +93,11 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+
+case ${1:-} in
+  "" | history-completeness) ;;
+  *) echo "usage: $0 [history-completeness]" >&2; exit 2 ;;
+esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -247,7 +252,8 @@ begin() {
   own_created=$(at "-$own_age")
   mkdir -p "$c/answers" "$c/lists" "$c/bin"
   ln -s "$stand_in" "$c/bin/gh"
-  printf '%s\n' '#!/usr/bin/env bash' 'printf "sleep %s\n" "$*" >> "$CI_RUNS_GH_LOG"' > "$c/bin/sleep"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "sleep %s\n" "$*" >> "$CI_RUNS_GH_LOG"' \
+    '[ "${1:-}" != 10 ] || : > "$CI_RUNS_GH_STATE/later"' > "$c/bin/sleep"
   chmod +x "$c/bin/sleep"
   local base=$fixtures/event-$action.json
   [ "$fork" = false ] || base=$fixtures/event-fork.json
@@ -287,6 +293,11 @@ seal() {
     [ ! -e "$c/lists/$list.jsonl" ] ||
       jq -s '{total_count: length, workflow_runs: .}' "$c/lists/$list.jsonl" > "$c/answers/$list.json"
   done
+  if [ -f "$c/history-target" ]; then
+    list=$c/answers/$(<"$c/history-target")
+    jq --slurpfile fault "$c/history-fault.json" '. + $fault[0]' "$list" > "$c/history-answer.json"
+    mv "$c/history-answer.json" "$list"
+  fi
 }
 
 # run_mode <mode> [<script>]: the script (or a control's copy) in <mode>, as its step runs it;
@@ -529,6 +540,114 @@ cancels_r1_holds() { all_true "$(succeeded)" "$(is "$(cancelled_runs)" "$(ids "$
 no_skip_holds() { all_true "$(succeeded)" "$(is "$(skip_written)" "")"; }
 want_skip=''
 skips_holds() { all_true "$(succeeded)" "$(is "$(skip_written)" "$want_skip")"; }
+
+# history_rows <jsonl list> <status> <count> <shape>: generated later runs of this head.
+# They need no own-run or jobs answers: cancellation spares their head, and same-head selection
+# excludes them because they were created after this run. Only the omitted older source matters.
+history_rows() {
+  local row
+  row=$(a_run "$((own + 1000))" "$H" "$2" "$(at -60)")
+  jq -cn --argjson row "$row" --argjson count "$3" --arg shape "$4" \
+    --arg early "$(at -90)" --arg late "$(at -60)" '
+    range($count) as $i | $row
+    | {id: (.id + $i), event, head_sha, head_branch, status, conclusion, run_attempt,
+       head_repository: {full_name: .head_repository.full_name}, pull_requests}
+    | .created_at = (if $shape != "exact-second" and $i < 500 then $early else $late end)
+    | .updated_at = $late | .run_started_at = .created_at' >> "$1"
+}
+
+# history_fault <answer path> <shape> <repeated id>: total_count still advertises the source
+# that the transport omits. The duplicate shape has enough raw rows but too few distinct IDs.
+history_fault() {
+  printf '%s\n' "$1" > "$c/history-target"
+  jq -cn --argjson missing "$R1" --arg shape "$2" --argjson repeated "$3" '
+    {history_omit_ids: [$missing],
+     history_duplicate_ids: (if $shape == "duplicate" then [$repeated] else [] end)}' > "$c/history-fault.json"
+}
+
+history_completeness() {
+  local shape phase live_status result
+  for shape in splittable short duplicate exact-second; do
+    echo "case: history-completeness same-head $shape"
+    begin_same "history-same-$shape"
+    if [ "$shape" = exact-second ]; then
+      rm "$c/lists/head.jsonl"
+      history_rows "$c/lists/head.jsonl" completed 1000 "$shape"
+    else
+      at_head "$(a_run "$R1" "$H" completed "$(at -1200)")"
+      jobs_of "$R1" jobs-ready.json
+      if [ "$shape" = splittable ]; then
+        # Source + current run + 999 later skip runs: the first 1000 hide the work source.
+        history_rows "$c/lists/head.jsonl" completed 999 "$shape"
+      else
+        history_fault head.json "$shape" "$own"
+      fi
+    fi
+    run_mode same-head
+    if [ "$shape" = splittable ]; then
+      want_skip=$R1
+      result=$(skips_holds)
+      check "finds the older work source behind the 1000-run ceiling instead of doing duplicate work" "$result"
+    else
+      result=$(all_true "$(no_skip_holds)" "$(has_line "^::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $H, so this run does its work\$")")
+      check "$shape history writes no skip and uses the existing refused-read warning, never known absence" "$result"
+    fi
+  done
+
+  # Both live snapshots must be whole. The other snapshot contains no older-head source, so it
+  # cannot rescue a truncated answer. Each of the five statuses also gets a short-leaf case.
+  for phase in 1 2; do
+    for shape in splittable short duplicate exact-second; do
+      history_cancel "$phase" queued "$shape"
+    done
+  done
+  for live_status in in_progress requested pending waiting; do
+    history_cancel 1 "$live_status" short
+  done
+  for shape in splittable short duplicate exact-second; do
+    history_cancel completed completed "$shape"
+  done
+}
+
+# history_cancel <snapshot|completed> <status> <shape>: the source exists only in this list.
+history_cancel() {
+  local phase=$1 live_status=$2 shape=$3 list answer result
+  echo "case: history-completeness cancel $phase $live_status $shape"
+  begin "history-cancel-$phase-$live_status-$shape" "$H" synchronize "$H0"
+  reads "$H" "$H" "$H"
+  list=$c/lists/$phase.jsonl
+  answer=snapshot-$phase/$live_status.json
+  [ "$phase" != completed ] || answer=completed.json
+  if [ "$shape" != exact-second ]; then
+    listed "$phase" "$(a_run "$R1" "$H0" "$live_status" "$(at -600)" "updated_at=\"$(at -10)\"")"
+  fi
+  case $shape in
+    splittable) history_rows "$list" "$live_status" 1000 "$shape" ;;
+    exact-second) history_rows "$list" "$live_status" 1000 "$shape" ;;
+    short | duplicate)
+      history_rows "$list" "$live_status" 1 "$shape"
+      history_fault "$answer" "$shape" "$((own + 1000))"
+      ;;
+  esac
+  run_mode cancel
+  if [ "$shape" = splittable ]; then
+    if [ "$phase" = completed ]; then
+      result=$(all_true "$(quiet_holds)" "$(listed_as "$R1" 'ended before the cancel')")
+      check "finds the older recently completed run behind the ceiling and records that it ended" "$result"
+    else
+      check "snapshot $phase finds and cancels the older $live_status run behind the ceiling" "$(cancels_r1_holds)"
+    fi
+  else
+    result=$(all_true "$(is "$status" 1)" "$(has_line "^::error::GitHub refused the list of the branch's $live_status runs at every attempt\$")")
+    check "snapshot $phase $live_status $shape fails with the existing list error, never reports a complete cancel" "$result"
+  fi
+}
+
+history_completeness
+if [ "${1:-}" = history-completeness ]; then
+  summary "filtered run histories are count-checked before same-head or cancellation decisions"
+  exit 0
+fi
 
 echo "case: C1, a synchronize at H: the runs of the older heads H0 (in progress) and Hp (queued), both created before, are force-cancelled"
 # Also the order of the reads and lists (D3, "The cancel"): the first list, in_progress first; two

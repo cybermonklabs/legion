@@ -22,7 +22,7 @@
 # Each case is one check that holds on the script and fails on its control, a broken copy of the
 # script under $work/controls (or the script behind a gh that drops --paginate).
 #
-# Run from anywhere: .github/scripts/ci-replacement-family.test.sh
+# Run from anywhere: .github/scripts/ci-replacement-family.test.sh [history-completeness]
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -32,6 +32,11 @@ captured=$script_dir/testdata/ci-replacement/run-47251097814.json
 source "$script_dir/test-lib.sh"
 # shellcheck source=.github/scripts/ci-step-test-lib.sh
 source "$script_dir/ci-step-test-lib.sh"
+
+case ${1:-} in
+  "" | history-completeness) ;;
+  *) echo "usage: $0 [history-completeness]" >&2; exit 2 ;;
+esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -182,6 +187,44 @@ row() {
   fi
   check "$description [control: $control]" "$result"
 }
+
+# The count is over the whole filtered population, not just candidate names. Later unrelated
+# dispatches can hide older validated replacements behind GitHub's 1000-row ceiling.
+history_completeness() {
+  local shape result
+  cp "$gh_dir/runs.json" "$work/family-runs.json"
+  for shape in splittable short duplicate exact-second; do
+    echo "case: history-completeness replacement family $shape"
+    jq --arg shape "$shape" --argjson r2 "$R2" --argjson r3 "$R3" --argjson self "$SELF" '
+      map(select(.id == $r2 or .id == $r3)) as $sources
+      | $sources[0] as $template
+      | (if $shape == "splittable" or $shape == "exact-second" then 1000 else 1 end) as $count
+      | [range($count) as $i | $template
+          | .id = ($self + 1000 + $i) | .display_title = "CI unrelated dispatch"
+          | .created_at = (($template.created_at | fromdateiso8601)
+              + (if $shape != "exact-second" and $i < 500 then 600 else 1200 end) | todateiso8601)] as $later
+      | {workflow_runs: ((if $shape == "exact-second" then [] else $sources end) + $later),
+         history_omit_ids: (if $shape == "short" or $shape == "duplicate" then [$r2] else [] end),
+         history_duplicate_ids: (if $shape == "duplicate" then [$later[0].id] else [] end)}' \
+      "$work/family-runs.json" > "$gh_dir/runs.json"
+    family
+    if [ "$shape" = splittable ]; then
+      check "the older validated R2 and R3 remain sources behind 1000 later dispatches" "$(the_family)"
+    else
+      result=$([ "$status" -eq 1 ] &&
+        [[ $err == *"::error::ci-replacement-family.sh: the read of the workflow_dispatch runs of ci.yaml on "* ]] &&
+        echo true || echo false)
+      check "$shape history fails the family read instead of accepting only the visible sources" "$result"
+    fi
+  done
+  cp "$work/family-runs.json" "$gh_dir/runs.json"
+}
+
+history_completeness
+if [ "${1:-}" = history-completeness ]; then
+  summary "the replacement family requires a whole count-checked filtered run history"
+  exit 0
+fi
 
 echo "case: the stand-in gh answers a list only to an explicit, paginated GET"
 probe() { CI_FAMILY_GH_DIR=$gh_dir "$script_dir/testdata/ci-replacement-family/gh" "$@" > /dev/null 2>&1 && echo 0 || echo $?; }

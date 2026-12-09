@@ -4,11 +4,12 @@ the reads of ci-replacement-family.sh from the directory CI_FAMILY_GH_DIR names,
 rate_limit route, which gh-read.sh asks after a refusal. Every other call exits 2, naming it.
 
   repos/<o>/<r>/actions/runs/<id>                 run-<id>.json there; refused where it is absent
-  repos/<o>/<r>/actions/workflows/ci.yaml/runs    runs.json there, a JSON array of run objects,
-                                                  as one page {"total_count", "workflow_runs"},
-                                                  keeping only those whose event, head_branch and
-                                                  head_sha equal the call's event, branch and
-                                                  head_sha fields where it gives them
+  repos/<o>/<r>/actions/workflows/ci.yaml/runs    runs.json there: an array, or an object with
+                                                  workflow_runs and optional history_omit_ids /
+                                                  history_duplicate_ids fault fields; filters
+                                                  event, branch, head_sha, status and created,
+                                                  counts all matches but serves at most 1000,
+                                                  in per_page-sized pages, newest first
   repos/<o>/<r>/actions/runs/<id>/artifacts       artifacts-<id>.json there, a JSON array of
                                                   artifact objects, as one page {"total_count",
                                                   "artifacts"}; refused where it is absent
@@ -16,8 +17,8 @@ rate_limit route, which gh-read.sh asks after a refusal. Every other call exits 
                                                   or without https://api.github.com/ before it
 
 A route whose text holds CI_FAMILY_GH_REFUSE (when set) is refused at every call: gh's 404 body on
-stdout, `gh: Not Found (HTTP 404)` on stderr, exit 1. A list is answered only to a call with
---paginate, and a call with -f/-F fields only with -X GET, since gh sends such a call as a POST;
+stdout, `gh: Not Found (HTTP 404)` on stderr, exit 1. A runs count probe (.total_count) may omit
+--paginate; other lists require it. A call with -f/-F fields needs -X GET, since gh otherwise sends a POST;
 either mistake exits 2. --jq is applied as gh applies it (a string raw, any other value as compact
 JSON), one result a line; a zip takes no --jq. CI_FAMILY_GH_LOG, when set, gets each call's
 arguments, joined by spaces, one call a line."""
@@ -29,6 +30,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 ARGS = sys.argv[1:]
 CALL = " ".join(ARGS)
@@ -73,7 +75,8 @@ if fields and method.upper() != "GET":
     fail("a call with -f or -F fields and no -X GET is sent as a POST")
 if method and method.upper() != "GET":
     fail(f"method {method}")
-route = re.sub(r"^https://api\.github\.com/", "", endpoint).lstrip("/").partition("?")[0]
+route, _, query = re.sub(r"^https://api\.github\.com/", "", endpoint).lstrip("/").partition("?")
+fields = dict(parse_qsl(query, keep_blank_values=True)) | fields
 if os.environ.get("CI_FAMILY_GH_REFUSE") and os.environ["CI_FAMILY_GH_REFUSE"] in route:
     refused()
 
@@ -81,19 +84,19 @@ if os.environ.get("CI_FAMILY_GH_REFUSE") and os.environ["CI_FAMILY_GH_REFUSE"] i
 def serve(value, as_list):
     if as_list and not paginate:
         fail("a list read without --paginate reads its first page alone")
+    serve_values([value])
+
+
+def serve_values(values):
+    data = "\n".join(json.dumps(value) for value in values) + "\n"
     if jq_filter is None:
-        print(json.dumps(value))
+        print(data, end="")
         return
-    out = subprocess.run(["jq", "-c", jq_filter], input=json.dumps(value), capture_output=True, text=True)
+    out = subprocess.run(["jq", "-r", "-c", jq_filter], input=data, capture_output=True, text=True)
     if out.returncode != 0:
         print(out.stderr, file=sys.stderr, end="")
         sys.exit(1)
-    for line in out.stdout.splitlines():
-        try:
-            parsed = json.loads(line)
-        except json.JSONDecodeError:
-            parsed = None
-        print(parsed if isinstance(parsed, str) else line)
+    print(out.stdout, end="")
 
 
 def answer(name, kind):
@@ -108,6 +111,18 @@ def answer(name, kind):
     sys.exit(0)
 
 
+def created_matches(value, wanted):
+    if ".." in wanted:
+        lower, upper = wanted.split("..", 1)
+        return lower <= value <= upper
+    for op in (">=", "<=", ">", "<"):
+        if wanted.startswith(op):
+            bound = wanted[len(op):]
+            return {">=": value >= bound, "<=": value <= bound,
+                    ">": value > bound, "<": value < bound}[op]
+    return value == wanted
+
+
 if route == "rate_limit":
     serve({"resources": {"core": {"remaining": 5000, "reset": 0}, "graphql": {"remaining": 5000, "reset": 0}}}, False)
     sys.exit(0)
@@ -115,9 +130,29 @@ if re.fullmatch(r"repos/[^/]+/[^/]+/actions/workflows/ci\.yaml/runs", route):
     path = HERE / "runs.json"
     if not path.is_file():
         refused()
+    document = json.loads(path.read_text())
+    if isinstance(document, list):
+        document = {"workflow_runs": document}
     keep = {"event": "event", "branch": "head_branch", "head_sha": "head_sha"}
-    runs = [r for r in json.loads(path.read_text()) if all(r.get(field) == fields[key] for key, field in keep.items() if key in fields)]
-    serve({"total_count": len(runs), "workflow_runs": runs}, True)
+    runs = [r for r in document["workflow_runs"]
+            if all(r.get(field) == fields[key] for key, field in keep.items() if key in fields)]
+    if "status" in fields:
+        runs = [r for r in runs if fields["status"] in (r.get("status"), r.get("conclusion"))]
+    if "created" in fields:
+        runs = [r for r in runs if created_matches(r["created_at"], fields["created"])]
+    runs.sort(key=lambda run: run["created_at"], reverse=True)
+    total = len(runs)
+    omitted = set(document.get("history_omit_ids", []))
+    served = [run for run in runs if run["id"] not in omitted]
+    by_id = {run["id"]: run for run in runs}
+    served += [by_id[run_id] for run_id in document.get("history_duplicate_ids", []) if run_id in by_id]
+    served = served[:1000]
+    if not paginate and jq_filter != ".total_count":
+        fail("a list read without --paginate reads its first page alone")
+    size = min(100, max(1, int(fields.get("per_page", 30))))
+    start = (max(1, int(fields.get("page", 1))) - 1) * size
+    stops = range(start, max(start + 1, len(served)), size) if paginate else [start]
+    serve_values([{"total_count": total, "workflow_runs": served[at:at + size]} for at in stops])
     sys.exit(0)
 match = re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/(\d+)(/artifacts)?", route)
 if match:

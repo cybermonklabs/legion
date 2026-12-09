@@ -20,8 +20,8 @@ lint job's whole-tree Biome check requires; formatting changes no value.
 
 These files are the material; a case copies the ones it needs into a directory of its own under the
 names the stand-in `gh` reads (`gh` in this directory, whose header gives the layout whole):
-`pull-<k>.json` for the k-th read of the pull request, `snapshot-<k>/<status>.json` for the k-th
-list of the runs in one live status, `completed.json`, `head.json` for the runs at a head,
+`pull-<k>.json` for the k-th read of the pull request, `snapshot-1/<status>.json` and
+`snapshot-2/<status>.json` for the first and later live-status snapshots, `completed.json`, `head.json` for the runs at a head,
 `run-<id>.json`, `jobs-<id>.json`, `cancel-<id>.http` and `compare-<base>...<head>.json`, with a
 `.refused` file for a read refused at every attempt. A case edits a copy, never the file here: the
 head of a pull request's read, a run's `created_at` or `head_sha`, and the like.
@@ -33,6 +33,38 @@ head of a pull request's read, a run's `created_at` or `head_sha`, and the like.
 refused read as GitHub's captured 404 of a pull request, `pull-404.json` on stdout and
 `pull-404.stderr` on stderr with exit 1. It answers no other call: each exits 2, naming it. It is
 hand-made, from the routes and shapes of the captures below.
+
+The live snapshot changes when the harness's stand-in ten-second sleep marks the later phase.
+It does not change for a count probe, a next page or a split created window within that phase.
+The old one-call-per-snapshot answers and their consumer expectations are unchanged.
+
+Run lists apply `event`, `head_sha`, `branch`, `status` and `created` before counting.
+They serve real `per_page`-sized pages, at most 1000 rows of one filtered query, while `total_count` still counts the whole matching population.
+An unpaginated `.total_count` probe is allowed; other list reads still require `--paginate`.
+
+### Generated history-completeness cases
+
+`.github/scripts/ci-pull-request-runs.test.sh history-completeness` runs only these cases.
+The default harness also runs them.
+They generate rows in their temporary case directories from the captured run template, keeping only the fields the consumer reads; no captured JSON file changes.
+
+- Same-head selection has an older completed work source, this run, and 999 later completed skip runs.
+  The capped first 1000 omit the work source.
+  A whole read must find it and avoid duplicate work.
+- Each live snapshot has a case whose older queued run is behind 1000 later same-head runs, split across two seconds.
+  Only that snapshot holds the older-head source, so the other snapshot cannot hide an incomplete read.
+  Each of the other four live statuses also has a short-leaf case.
+- The recently completed list has the same capped history.
+  Its older source must be logged as ended before the cancel, not silently omitted.
+- Each reader also gets a short leaf, a leaf whose duplicate row fills the omitted source's place, and exactly 1000 distinct runs created in one second.
+  The first two use `history_omit_ids` and optional `history_duplicate_ids` in the temporary answer document.
+  These faults alter served rows after query filtering and counting, including in split windows.
+  Thus the advertised count exceeds the number of distinct served IDs, even when the raw row count agrees.
+  The single-second population cannot be accepted as complete merely because its advertised count equals its 1000 served rows.
+
+Incomplete same-head reads must keep the existing successful, no-skip refusal warning, rather than report known absence.
+Incomplete cancellation lists must keep the existing failing list-error outcome.
+The stage-1 cases assert these consumer results; a physical ignore-`total_count` mutation belongs with the production guard, not with a guard that does not yet exist.
 
 ## Captured
 

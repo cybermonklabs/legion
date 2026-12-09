@@ -261,6 +261,81 @@ func TestRepairSelection(t *testing.T) {
 	})
 }
 
+// These cases exercise Edit, not the run-list helper: a truncated history must not become
+// no-legacy-run, and a splittable history must still repair the failed row behind skipped runs.
+func TestRepairRunHistoryCompleteness(t *testing.T) {
+	for _, shape := range []string{"splittable", "short", "duplicate", "exact-second", "budget", "refused"} {
+		t.Run(shape, func(t *testing.T) {
+			f := newFake(t)
+			titleRunHistory(f, shape)
+			floor := -1
+			if shape == "budget" {
+				floor = 100
+			}
+			got := f.repairer(true, floor).Edit(t.Context(), EditRequest{PullRequest: pull7358, Head: head7358})
+			switch shape {
+			case "splittable":
+				expect(t, got, want{result: Repaired, pull: pull7358, run: failed7358, attempt: 1, newAttempt: 2})
+				if accepted := f.accepted(); !slices.Equal(accepted, []int64{failed7358}) {
+					t.Errorf("accepted re-runs %v: want the failed title row behind 1000 skipped base-only runs", accepted)
+				}
+			default:
+				result := Error
+				if shape == "budget" {
+					result = Budget
+				}
+				expect(t, got, want{result: result, pull: pull7358})
+				if !got.Unanswered() {
+					t.Errorf("outcome %+v: incomplete history was reported as an answered selection", got)
+				}
+				if len(f.accepted()) != 0 || f.count("POST /repos/") != 0 {
+					t.Errorf("requests %v: an incomplete history requested a re-run", f.recorded())
+				}
+			}
+		})
+	}
+}
+
+func TestCutoverRunHistoryCompleteness(t *testing.T) {
+	for _, shape := range []string{"splittable", "short", "duplicate", "exact-second", "budget", "refused"} {
+		t.Run(shape, func(t *testing.T) {
+			f := newFake(t)
+			titleRunHistory(f, shape)
+			f.open = []object{openNode(pull7358, "scratch/infra-7988/r1-main", head7358)}
+			floor := -1
+			if shape == "budget" {
+				floor = 100
+			}
+			repairer := f.repairer(false, floor)
+			inventory := repairer.Inventory(t.Context(), *at(t, "2026-12-06T00:00:00Z"))
+			if inventory.PullRequests != 1 || len(inventory.Outcomes) != 1 {
+				t.Fatalf("inventory %+v: want the one stacked-base pull request's outcome", inventory)
+			}
+			if shape == "splittable" {
+				expect(t, inventory.Outcomes[0], want{result: WouldRepair, pull: pull7358, run: failed7358, attempt: 1})
+				if !inventory.Complete || len(inventory.Incomplete) != 0 {
+					t.Errorf("inventory %+v: a splittable history omitted the failed title row", inventory)
+				}
+			} else {
+				result := Error
+				if shape == "budget" {
+					result = Budget
+				}
+				expect(t, inventory.Outcomes[0], want{result: result, pull: pull7358})
+				if inventory.Complete || len(inventory.Incomplete) == 0 {
+					t.Errorf("inventory complete %v (%v): incomplete run history was accepted as complete", inventory.Complete, inventory.Incomplete)
+				}
+				if _, err := repairer.ApplyInventory(t.Context(), inventory); err == nil {
+					t.Error("an inventory with incomplete run history was accepted for apply")
+				}
+			}
+			if f.count("POST /repos/") != 0 {
+				t.Errorf("requests %v: inventory or its refused apply requested a re-run", f.recorded())
+			}
+		})
+	}
+}
+
 func TestRepairHeadChanged(t *testing.T) {
 	t.Run("an edit for a head the pull request has left", func(t *testing.T) {
 		f := newFake(t)
