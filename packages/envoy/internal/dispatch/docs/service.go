@@ -168,6 +168,18 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
+	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
+	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
+	// compaction commits on a transaction of its own, on the compaction pool, which no caller's
+	// rollback reaches, so a caller that must write nothing sets it: cmd/dispatch's decisions step
+	// under --dry-run, whose own transactions roll back, and whose step refuses a dry run through a
+	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
+	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
+	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
+	// document it writes from the store (coldFork).
+	// kept for one release: decisions-step
+	NoCompactionQueue bool
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -666,8 +678,9 @@ type Service struct {
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
-	// Shutdown stops and Quiesce pauses (compactionQueue). Every committed append and every load
-	// notes its room there; noteStoredUpdates names them.
+	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
+	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
+	// noteStoredUpdates names them.
 	compactions *compactionQueue
 	// processID names this process to the other envoy-dispatch processes on its database: it is
 	// minted once, when the service is built at boot, and is what the room-sync listener's
@@ -1175,6 +1188,12 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
+	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
+	// returns at its next take, and every note after finds the queue shut.
+	// kept for one release: decisions-step
+	if deps.NoCompactionQueue {
+		service.compactions.shutDown()
+	}
 	// The store tells the queue of every append it commits and every load it reads; a store that
 	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
 	// it wraps.
