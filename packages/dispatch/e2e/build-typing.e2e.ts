@@ -37,11 +37,9 @@ import { asUser } from "./users";
 /** Every fact these rows poll for lands in milliseconds once the write is on its way. */
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-/** How long a wait on the first row's build may run before it reads as a hang. Sized for a
- *  build with nothing throttling the renderer: 120 short paragraphs (`BLOCKS`), built a batch
- *  at a time after the page's own load and draw. 30 s is half a row's own budget
- *  (`testTimeout`, e2e/playwright.config.ts), so a wait that runs it out fails by its own name
- *  inside the row rather than at the row's timeout. */
+/** How long a wait on the first or third row's short-document build may run before it reads as
+ *  a hang: 30 s. Sized for a build with nothing throttling the renderer: 120 short paragraphs
+ *  (`BLOCKS`), built a batch at a time after the page's own load and draw. */
 const BUILD_TIMEOUT_MS = 30_000;
 
 /** The mark the page's document carries once its editor has built every block and the build has
@@ -281,7 +279,7 @@ async function theServerIsDoneWith(artifactId: string): Promise<void> {
  *  `afterEach` waits for the server to finish with it (`theServerIsDoneWith`). The wait is in the
  *  hook rather than at the row's end because the hook runs after a throw in the row's body too,
  *  so a failed try leaves the stack as quiet as a passed one for the retry and the next row. The
- *  first row sets nothing, so the hook does nothing after it. */
+ *  first and third rows set nothing, so the hook does nothing after either. */
 let artifactToWaitOut: string | undefined;
 
 // The server's wait on the second row's document (`artifactToWaitOut`). The hook clears the id
@@ -591,9 +589,11 @@ test("keys pressed through the build of a long document leave its text and caret
   }
 });
 
-// @pr: The live document's textbox must be named and multiline from the first batch that takes edits.
+// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
+// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
+// The fast unit regression still runs on pull requests.
 // SLOW(>=2s): a real sign-in and a 120-block document loaded through its first usable batch.
-test("the document editor is named and multiline from its first usable batch @pr", async ({
+test("the document editor is named and multiline from its first usable batch", async ({
   browser,
 }) => {
   const issue = await makeIssue();
