@@ -5,8 +5,8 @@ package api
 // (`internal/runtime/sandbox`'s `contractAnnotation`, DaemonAPIVersion()), and the drift read gives
 // a pod recorded below the floor the floor kind (`runtime.DriftFloor`), which breaks, so the
 // daemon opens an update round over it. The opening follows `pod_update_max_open_rounds` and
-// `pod_update_rounds_per_minute`, except when a reviewer waits on that pod. A project's pause
-// can still hold the opening. A pod recorded above this daemon's own contract, after a pin
+// `pod_update_rounds_per_minute`. A project's pause can still hold the opening.
+// A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising the floor is below.
 func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 

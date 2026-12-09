@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The reviewer starts in the ordinary writable issue workspace named by `LEGION_WORKSPACE`, on tmux and in eligible issue pods.
+  The reviewer starts in the ordinary writable issue workspace named by `LEGION_WORKSPACE`, on tmux and in issue pods.
   Fresh and resumed reviewers use the normal workspace launch and backend session-resume paths.
   Reviewers and their subagents can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
   They coordinate shared writes, preserve unrelated work, and identify the source commit and local edits for each run.
@@ -15,12 +15,12 @@ body: |-
   Review evidence names the recorded head, base and range, and distinguishes recorded-commit reads from locally edited builds, tests and debugging.
   The reviewer uses ordinary Git without a reviewer-only shim, command filter or global/system configuration suppression.
   A pod's reviewer receives the same nine runtime Git configuration pairs as other roles, not thirteen.
-  Normal provisioning persists `gc.auto=0` and `maintenance.auto=false` in shared clones on tmux and in issue pods.
+  Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false`; tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
   Ordinary credential routing, commit trailers, push leak checks, role namespaces and private mounts are unchanged.
   Every role's namespace still covers the retired review-clone root, and tmux workspace removal still removes a retired review clone.
   Role-init still logs both verified launch commits before a pod reviewer starts.
   The daemon API floor remains the released `reviewer-own-clone` entry.
-  Reviewer launches and deliveries still wait for replacement of a pod below that floor, but no reviewer-only exact-image wait remains.
+  No reviewer-only floor or exact-image wait remains: the general paced update round replaces a below-floor pod for every role, without a separate reviewer launch or delivery hold.
   The general image, contract and session-identity checks remain.
   A known-current reviewer's workspace check uses its own shim.
   If a legacy or unrecorded-contract reviewer's shim answers clean, the launcher also checks the ordinary issue workspace in the same recorded pod.
@@ -32,8 +32,10 @@ body: |-
   `legion probe-image` adds the mark `omp-resume-in-cwd=<taken|absent|unread>` to its OK line, read from the same `omp --help` as `omp-session-id`.
   The Kubernetes image probe refuses an image whose Oh My Pi does not take the option, naming its version.
   The tmux boot gate refuses a configured Oh My Pi that does not take it, naming its version and the invocation without the launch prefix's arguments.
-  The Oh My Pi that `.omp-pin` names takes the option, from `v18.18.6-sami.20261203-024609` on.
-  An issue pod an earlier release made on another worker image cannot show that its Oh My Pi takes the option.
+  The known-support threshold is the `task-branch-adoption` entry, whose image already pins Oh My Pi `18.18.6-sami.20261203-095017`, which takes the option.
+  The image probe requires the image's plugin to declare its maker's own contract, and every later pin also takes the option.
+  A pod alive at rollout recorded at or above that entry resumes with the flag, even on another image.
+  A retained pod on another worker image whose maker is below that entry, or records none, cannot show that its Oh My Pi takes the option.
   An Oh My Pi resume into such a pod starts a fresh session in the workspace instead, charged nothing, with the current plugin installed.
   That role's conversation starts again once for each such resume, until the pod is replaced; its saved session and the workspace's files are kept.
   The issue and its architect get a `session-forgotten` notice that says why, and no launch waits for the pod's replacement.

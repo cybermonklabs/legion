@@ -482,12 +482,12 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // version.go, the number of the entry from which a pod's shim adopts a
 // task's own branch (api.DaemonAPITaskBranchAdoption), that of the entry from which a pod's
 // shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads),
-// and that of the entry from which every pod's Oh My Pi is known to take --resume-in-cwd
-// (api.DaemonAPIReviewSharedWorkspace).
+// and the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
+// already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract.
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPIReviewSharedWorkspace()}
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -210,9 +209,7 @@ type heldMessage struct {
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A reviewer whose issue pod is below the contract floor receives nothing there
-// (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement.
-// A released reviewer goes through the design gate and wake before the row waits for replacement.
+// retired.
 // A released merger is held by the rule that holds its start
 // (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
@@ -254,13 +251,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
 	}
-	var reviewerWait error
-	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim)
-		if reviewerWait != nil && !held.Released() {
-			return reviewerWait
-		}
-	}
 	if held.Released() {
 		if m.role == claim.RoleMerger {
 			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
@@ -276,21 +266,13 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
 	// whichever comes first (parkedWait).
-	// A released reviewer still needs this wake: its launch can record the pod that must
-	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
 	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
-		if reviewerWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
-			return reviewerWait
-		}
 		return err
 	} else if !turn.IsZero() {
 		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
 			m.what, m.role, turn.UTC().Format(time.RFC3339)))
 	} else if waits {
 		return wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role)
-	}
-	if reviewerWait != nil {
-		return reviewerWait
 	}
 	launch := r.supervisedClaim(m.token)
 	if launch.Generation == 0 {

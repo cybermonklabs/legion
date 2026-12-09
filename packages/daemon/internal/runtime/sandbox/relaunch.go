@@ -470,13 +470,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			l.kept = &kept
 		}
 	}
-	// A reviewer needs a pod at the contract floor or above.
-	// Other roles can work in an older pod until its update round replaces it.
-	if !replace {
-		if err := r.reviewerAwaitsReplacement(l, s, pod); err != nil {
-			return runtime.Locator{}, err
-		}
-	}
 	if !replace && covered {
 		if _, moved := r.movedSessionStore(pod); moved {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
@@ -1038,30 +1031,16 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
 }
 
-// reviewerAwaitsReplacement refuses a reviewer's launch into a kept pod below the contract floor.
-// The issue's update round replaces the pod.
-func (r *Runtime) reviewerAwaitsReplacement(l launch, s *sandbox, pod *corev1.Pod) error {
-	if l.spec.Role != claim.RoleReviewer {
-		return nil
-	}
-	reason, below := r.floorDrift(s.Spec.PodTemplate.Metadata.Annotations)
-	if !below {
-		return nil
-	}
-	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("pod %s needs replacement before review: %s; its update round replaces it", l.name, reason.Text),
-	})
-}
-
 // resumeDirectoryUnknown refuses an Oh My Pi resume, by file or by id, into the live pod s holds,
 // which the launch keeps, when nothing shows that pod's Oh My Pi takes --resume-in-cwd, which every
 // Oh My Pi resume carries (agentArgv). Two things show it. A pod that runs the configured image
 // throughout runs the Oh My Pi this daemon's boot probe held to the flag
-// (ImageProbe.RequireResumeInCWD). A pod whose template records a maker at or above the entry from
-// which every pod's image was held to the flag (Contracts.BelowResumeInCWD) runs the image its own
-// maker's probe held to it, whatever image the deployment has moved to since. Any other pod, on
-// another image and recorded below that entry, recording none, or recording what is no number,
+// (ImageProbe.RequireResumeInCWD). A pod whose template records a maker at or above the task-branch
+// adoption entry also takes the flag (Contracts.BelowResumeInCWD): that entry's image already pins
+// an Oh My Pi with the option, and the image probe requires its plugin to declare the maker's
+// contract. Later pins take it too, so a pod alive at rollout at or above that entry resumes with
+// the flag even on another image. Any other pod, on another image and recorded below that entry,
+// recording none, or recording what is no number,
 // may run an Oh My Pi without the flag, which would stop at it. A resume without the flag could
 // run the session in the directory it was saved in, so neither is sent: the error wraps
 // runtime.ErrResumeDirectoryUnknown, naming the pod, its image and its record, and the claim's

@@ -250,8 +250,6 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	s.noteBootRounds(claims)
 	sweep := s.beginPodUpdateSweep(now, byIssue)
 	s.forgetLaunchRounds(byIssue)
-	// A reviewer's wait is kept for the issues with a live claim alone (reviewerPods.keepOnly).
-	s.reviewerPods.keepOnly(issues)
 	s.forgetBootRounds(byIssue)
 	var replacements []podReplacement
 	for _, issue := range issues {
@@ -527,23 +525,17 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // pod a launch, with each role it owes one. These are the holds a round's bound can move by
 // (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes). Each
 // issue's holds are read through its claims (podHolds.awaited) and the pod's lacked roles
-// (podHolds.lacked). For a reviewer awaiting the
-// contract-floor round, only held merge-forward rows and role messages to its claim stop
-// counting as held work for that round.
+// (podHolds.lacked).
 func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time) (map[string]podHolds, error) {
 	since := now
 	groups := map[string][]supervise.Claim{}
-	var floorWaits []string
 	for _, c := range claims {
 		if c.UpdateOpenedAt != nil && c.UpdateOpenedAt.Before(since) {
 			since = *c.UpdateOpenedAt
 		}
 		groups[c.Issue] = append(groups[c.Issue], c)
-		if s.reviewerPods.awaitsFloorRound(c) {
-			floorWaits = append(floorWaits, c.Issue)
-		}
 	}
-	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits)
+	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now)
 	if s.afterPauseHoldsRead != nil {
 		s.afterPauseHoldsRead()
 	}
@@ -875,11 +867,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil
 	}
-	// A reviewer that waits on a pod below the contract floor opens it outside both limits
-	// (reviewerWaitsOnFloor): its start waits on this replacement, which the floor's drift opens
-	// anyway.
-	unpaced := s.reviewerWaitsOnFloor(issue, group, pod, round, drift.reasons)
-	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock, unpaced); {
+	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock); {
 	case step.pauseHeld:
 		s.log.Info("supervise: a project's pause holds this drifted issue's pod; no update round opens over it until the hold ends",
 			"issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
@@ -3856,15 +3844,13 @@ type podOpeningStep struct {
 // opening carried. No limit holds that post back and nothing more is charged for it: it is the
 // same opening, holding the slot it was charged
 // (podUpdateSweep.reposts). Any other round is an opening, which a limit of the project may hold
-// back (podUpdateSweep.holds), and then nothing is posted, unless unpaced: a reviewer waits on
-// the pod below the contract floor (reviewerWaitsOnFloor), so no limit holds the opening back,
-// and it is charged as any opening is. Otherwise it is posted with reasons,
+// back (podUpdateSweep.holds), and then nothing is posted. Otherwise it is posted with reasons,
 // and charged to the sweep and to this daemon's record of its own openings
 // (recordPodUpdateOpening) only where that post can reach a claim whose machine records the round
 // (openPodUpdate): an opening no claim records holds no slot, and charged all the same it would
 // hold one for ever.
 func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUpdateSweep, issue string,
-	told []supervise.Claim, pod, reasons string, repository ghrepo.Repository, clock roundClock, unpaced bool) podOpeningStep {
+	told []supervise.Claim, pod, reasons string, repository ghrepo.Repository, clock roundClock) podOpeningStep {
 	if clock.held() {
 		return podOpeningStep{pauseHeld: true}
 	}
@@ -3873,10 +3859,8 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}
 	}
-	if !unpaced {
-		if limit, held := sweep.holds(issue); held {
-			return podOpeningStep{held: limit}
-		}
+	if limit, held := sweep.holds(issue); held {
+		return podOpeningStep{held: limit}
 	}
 	opened := s.openPodUpdate(ctx, issue, told, pod, reasons, repository, clock)
 	if opened {

@@ -37,9 +37,9 @@ Do not attribute output from an edited checkout to the untouched recorded commit
 Create no commit and push nothing.
 The implementer authors and pushes fixes.
 Your handoff is a record on the Dispatch issue, never a commit.
-Before a merge or relaunch, preserve your local edits and evidence through the existing work-preservation workflow.
-Send the merging role the paths and saved-work locations through its role topic.
-Save scratch evidence on Dispatch when the pod or its disk will be replaced.
+Before a merge or relaunch, save staged and unstaged tracked edits (`git diff --binary HEAD`), untracked files and evidence under `$TMPDIR`.
+Before the shared write, tell the implementer which paths you changed and where you saved them through its role topic.
+If pod or disk replacement would delete `$TMPDIR`, attach the saved diff, files and evidence to Dispatch.
 A kept session does not preserve uncommitted files or running jobs.
 
 Every review subagent's brief must include the recorded head, base and exact review range.

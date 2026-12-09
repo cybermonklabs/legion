@@ -81,7 +81,6 @@ go_library(
         "review_body.go",
         "review_permission.go",
         "review_reads.go",
-        "reviewer_pod.go",
         "secrets.go",
         "session_conflicts.go",
         "silence.go",

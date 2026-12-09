@@ -1186,12 +1186,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.staleRefusesClaim() {
 		return nil
 	}
-	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
-	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor is
-	// handed its task in the pod that replaces it, once its process runs there and is ready.
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
-		return nil
-	}
 	// Nor is a reviewer handed anything by a process launched for a head other than the one its
 	// record holds now (reviewHeadHolds). The task waits, unsent and charged nothing, while the
 	// process is replaced for the record's head, and goes to the process that replacement starts

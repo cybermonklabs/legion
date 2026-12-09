@@ -567,8 +567,8 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
 // BelowTaskBranch), MergedHeads the first whose pods' shim and launcher leave a workspace read's
 // merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads),
-// and ResumeInCWD the first whose pods' Oh My Pi is known to take --resume-in-cwd
-// (api.DaemonAPIReviewSharedWorkspace, BelowResumeInCWD); zero holds no pod below any of them.
+// and ResumeInCWD the task-branch entry, from which pods' Oh My Pi is known to take --resume-in-cwd
+// (api.DaemonAPITaskBranchAdoption, BelowResumeInCWD); zero holds no pod below any of them.
 type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
@@ -589,9 +589,8 @@ type PodContract struct {
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether
-// the pod was made below c's floor: the one floor rule, which the drift read (floorDrift), a
-// reviewer's launch (reviewerAwaitsReplacement) and the daemon's reviewer rule (internal/daemon's
-// reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
+// the pod was made below c's floor, as the drift read (floorDrift) checks for every role.
+// A pod that records no contract counts as made at the first floor, so
 // the move onto the release that began the record replaces no pod, and a later floor above the
 // first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved
 // back, is above the floor and gets no reason: a newer daemon's pod is no pod this one has
@@ -632,13 +631,13 @@ func (c Contracts) BelowMergedHeads(pod PodContract) bool {
 }
 
 // BelowResumeInCWD is whether pod, whose template records its maker's contract, was made below c's
-// ResumeInCWD, read by belowEntry. A daemon at or above that entry boots only on a worker image
-// whose probe showed its Oh My Pi takes --resume-in-cwd (ImageProbe.RequireResumeInCWD), which
-// every deployment requires since the architect runs on Oh My Pi alone, and makes each pod on that
-// image alone, so a pod recorded at or above it takes the flag, whatever image the deployment has
-// moved to since. A pod below it, or recording none, may run an Oh My Pi without the flag, so an
-// Oh My Pi resume into it is refused unless it runs the configured image this daemon's own probe
-// passed (resumeDirectoryUnknown), and the claim starts a fresh agent there instead.
+// ResumeInCWD, the task-branch adoption entry, read by belowEntry. That entry's image already pins
+// an Oh My Pi that takes --resume-in-cwd, and the image probe requires the image's plugin to declare
+// the daemon's own contract (ImageProbe.Contract). Later image pins also take the flag, so a pod
+// alive at rollout recorded at or above that entry resumes with it, even on another image.
+// A pod below it, or recording none, may run an Oh My Pi without the flag, so an Oh My Pi resume
+// into it is refused unless it runs the configured image this daemon's own probe passed
+// (resumeDirectoryUnknown), and the claim starts a fresh agent there instead.
 func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
 	return c.belowEntry(c.ResumeInCWD, pod)
 }

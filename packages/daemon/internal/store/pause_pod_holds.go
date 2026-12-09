@@ -315,25 +315,16 @@ const owedRolesOfHold = `coalesce((select array_agg(distinct r.role order by r.r
 // end where the pod was built without every such role (runtime.IssuePodRoles.PodLacks),
 // while the hold still stands for the all-heads read.
 func unusedPausePod(project, issue string) string {
-	return pausePodNeededOnlyByClaims(project, issue, "false") + `
+	return pausePodNeededOnlyByClaims(project, issue) + `
 		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + `)
 		and not exists (` + pauseOwesLaunch(project, issue) + `)`
 }
 
 // pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a claim for
-// every owed launch. If the issue's reviewer awaits the floor round (reviewerWaiting, a SQL
-// boolean), it ignores only merge_forward rows for the reviewer and role_message rows to
-// the token of that issue's reviewer claim.
-func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
+// every owed launch.
+func pausePodNeededOnlyByClaims(project, issue string) string {
 	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
-		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
-			and ((` + reviewerWaiting + `) and (
-				(o.kind = 'merge_forward' and o.payload->>'role' = '` + string(claim.RoleReviewer) + `')
-				or (o.kind = 'role_message' and exists (select 1 from claims reviewer
-					where reviewer.project = ` + project + ` and reviewer.issue = ` + issue + `
-					and reviewer.role = '` + string(claim.RoleReviewer) + `'
-					and reviewer.token = o.payload->>'role'))
-			)) is not true)
+		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
 			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.role = owed.role))`
 }
@@ -408,10 +399,7 @@ func pauseOwesLaunchWhere(project, issue string) string {
 // over a hold that stands (OpenPausePodHoldTx), so the standing hold reads what that later pause
 // owes the pod's roles. A later pause that opened a hold of its own belongs to that hold instead.
 // A standing hold can first become unused at the end of the latest pause (holdEnded).
-//
-// floorWaits names issues whose reviewer awaits the live pod's round at the contract floor.
-// Only ClaimsOnlySince uses it. UnusedSince still counts every queued held row.
-func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, floorWaits []string) ([]PausePodHold, error) {
+func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+`,
@@ -419,7 +407,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				`+holdUnusedSince+`,
 				`+holdRolesOnlySince+`, ro.roles_only,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
-					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])")+`
+					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue")+`
 					then `+holdEnded+` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
@@ -440,7 +428,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
 				and h.ended_at is null and k.kept is not null
 			where h.project = $1 and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
-			order by h.issue, h.held_at`, project, since, now, floorWaits)
+			order by h.issue, h.held_at`, project, since, now)
 		if err != nil {
 			return err
 		}

@@ -1297,8 +1297,9 @@ func (f mergedForwardFence) Message() string {
 			since = fmt.Sprintf(" and `git diff %s %s`", f.Replaced, f.Head)
 		}
 		next = fmt.Sprintf("Pull request #%d stands at head %s. Your verdict must name the recorded launch head in `LEGION_REVIEW_HEAD`."+
-			" If that is not head %s, preserve your local edits and evidence through the existing work-preservation workflow."+
-			" Coordinate shared writes with the implementer through its role topic."+
+			" If that is not head %s, save staged and unstaged tracked edits (`git diff --binary HEAD`), untracked files and evidence under `$TMPDIR` before a merge or relaunch."+
+			" Before the shared write, tell the implementer which paths you changed and where you saved them through its role topic."+
+			" If pod or disk replacement would delete `$TMPDIR`, attach the saved diff, files and evidence to Dispatch."+
 			" Then end this turn with no review: the daemon starts your process again at head %s."+
 			" A kept session does not preserve uncommitted files."+
 			" At recorded head %s, use ordinary tools to check the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"`"+
