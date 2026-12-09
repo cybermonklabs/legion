@@ -327,8 +327,8 @@ var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
 	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
-	// EditLost is an edit, or a suggestion's accept, whose text a concurrent change removed before
-	// it could be versioned.
+	// EditLost is an edit, a suggestion's accept, or a reject that wrote text again where it
+	// joined two blocks, whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}
 	// QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several
 	// places, or a quote a reply names that its block holds more than once, with no occurrence.

@@ -9,6 +9,9 @@ body: |-
   with `4412`: a writable document socket that a broker-issued token opened on an issue's spec or
   Verification document closes once the check of who writes those documents refuses that token,
   or its read fails. No value changes.
+
+  The OpenAPI documents declare `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, with the `EditLostError`
+  body, on `DELETE /api/v1/comments/{id}` and `DELETE /api/v2/comments/{id}`.
 time: 2026-11-25T22:56:02Z
 custom:
   Issue: INFRA-5567

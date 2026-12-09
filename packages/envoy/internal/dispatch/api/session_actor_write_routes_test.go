@@ -135,7 +135,7 @@ func actorWriteAnswerProbes() map[string]actorWriteAnswerProbe {
 	add(http.MethodPut, "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", "200", actorWriteSourceSave)
 	both(http.MethodPut, "/projects/{key}/legion/daemon", "200", actorWriteDaemon)
 	both(http.MethodPut, "/settings/delivery", "200", actorWriteDeliverySettings)
-	// The five lost-edit refusals register their own stored-row expectation (actorWriteLostEdit),
+	// The seven lost-edit refusals register their own stored-row expectation (actorWriteLostEdit),
 	// so they are not routed through add: its actorWriteExpectStored reads an /edits answer's
 	// version, which a 409 does not have.
 	for _, name := range []string{
@@ -144,6 +144,8 @@ func actorWriteAnswerProbes() map[string]actorWriteAnswerProbe {
 		http.MethodPost + " /api/v1/projects/{key}/artifacts/{slug}/edits 409",
 		http.MethodPost + " /api/v2/artifacts/{id}/edits 409",
 		http.MethodPut + " /api/v2/comments/{id}/state 409",
+		http.MethodDelete + " /api/v1/comments/{id} 409",
+		http.MethodDelete + " /api/v2/comments/{id} 409",
 	} {
 		probes[name] = actorWriteLostEdit
 	}
@@ -692,18 +694,37 @@ func actorWriteSuggestion(t *testing.T, w *actorAnswerWorld, login string, site 
 // (actorWriteNewDocument) a lost-edit probe writes into and T's socket removes.
 const actorWriteLostEditParagraph = "A passage the sweep reads."
 
+// actorWriteSplitLeft and actorWriteSplitRight are the two paragraphs the lost-edit probe of a
+// comment delete adds to its fresh document. The end of the first and the start of the second, QQ
+// and ZZ, are the text of a pending insert suggestion, as though it had typed them, with a
+// paragraph break between, into "Hello world." (actorWriteSplitInsert), so its reject joins the
+// two paragraphs again.
+const (
+	actorWriteSplitLeft  = "HelloQQ"
+	actorWriteSplitRight = "ZZ world."
+)
+
 // actorWriteLostEdit is site's route's real 409 EDIT_LOST_TO_CONCURRENT_CHANGE, whose participants
 // are the document's connected actors (docs/lostedit.go, lostWriteParticipants): T among them,
 // connected through a writable document socket its broker token opens. On a fresh document the
-// login's own write replaces the text of a paragraph, or accepts a suggestion anchored in it. Its
-// writer is never T, whom lostWriteParticipants would leave out as the writer: an edit's bearer
-// caller names a session, so the edit names U, whom both readers see; the accept, which takes the
-// person scope, names none and is the login's person. The write is held after its first append
-// (docs.PauseAfterFirstAppend), holding the document's advisory lock, while T's socket removes that
-// paragraph; once the room holds T's change the write goes on, finds its text gone from the room,
-// and is refused, naming T.
+// login's own write replaces the text of a paragraph, accepts a suggestion anchored in it, or
+// deletes the login's own comment on a pending insert suggestion that split a paragraph in two
+// (actorWriteSplitInsert). Its writer is never T, whom lostWriteParticipants would leave out as
+// the writer: an edit's bearer caller names a session, so the edit names U, whom both readers see;
+// the accept and the delete, which take the person's own credential and a body naming no writer,
+// are the login's person. The write is held after its first append (docs.PauseAfterFirstAppend),
+// holding the document's advisory lock, while T's socket removes a paragraph; once the room holds
+// T's change the write goes on, finds its text gone from the room, and is refused, naming T.
 // The edit on POST /api/v2/artifacts/{id}/edits carries a summary, so its refusal comes from
 // applyEdits' NamedVersion capture, and the other three edits routes' from its SnapshotVersion.
+//
+// The delete's first append is its reject of the suggestion (docs.RejectDeletedCommentSuggestion),
+// which joins the two paragraphs: it keeps the first paragraph's element and writes the second's
+// remaining text into it under the delete's own client (pmdoc.Update). T's socket removes that
+// first paragraph, as T's copy holds it before the reject, HelloQQ, so the text the reject wrote
+// again goes with it, and the delete is refused at the version it settles after the reject
+// (deleteCommentAs, docs.SettleVersion). Its request names no writer and carries no body: the
+// writer's own person-scoped token is the comment's author (correctionActor).
 //
 // The room holds T's change once it answers a request for its document, sent on T's socket after
 // the change, with a state holding everything T's copy holds (syncedPeer.barrier). The held write's
@@ -722,6 +743,13 @@ func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site se
 	}
 	document := actorWriteNewDocument(t, w, site)
 	room := document.Artifact.ID
+	// removed is the paragraph T's socket removes while the write is held.
+	deletes, removed := site.method == http.MethodDelete, actorWriteLostEditParagraph
+	seed := []map[string]any{{"op": "insert", "after": "end", "markdown": "T's own line, written with its socket's token."}}
+	if deletes {
+		removed = actorWriteSplitLeft
+		seed = append(seed, map[string]any{"op": "insert", "after": "end", "markdown": actorWriteSplitLeft + "\n\n" + actorWriteSplitRight})
+	}
 	token := "lost-edit-T-" + uuid.NewString()
 	answer := personScopedTokenAnswer(w.caller.jkt)
 	answer.Session, answer.Person = sightHidden, rlsOwner
@@ -731,7 +759,7 @@ func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site se
 			Number int `json:"number"`
 		} `json:"version"`
 	}](t, wantStatus(t, "T's API write with its socket's token", w.serve(t, w.caller.presenting(t, http.MethodPost, "/api/v1/artifacts/"+room+"/edits", token, map[string]any{
-		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "T's own line, written with its socket's token."}},
+		"ops": seed,
 	})), http.StatusOK))
 	if seeded.Version == nil {
 		t.Fatal("T's API write with its socket's token stored no version, so no stored author names T")
@@ -754,18 +782,22 @@ func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site se
 	w.expectActorAt(t, "$.participants[].act", stored["act"])
 
 	target := actorWritePath(t, site, actorWriteDocumentValues(w, site, document))
-	body := map[string]any{
+	edit := map[string]any{
 		"ops":   []map[string]any{{"op": "replace", "find": actorWriteLostEditParagraph, "with": "A passage the sweep reads, edited."}},
 		"actor": claimActorBody(sightSeen, sightSeenTitle),
 	}
 	if site.route == "/api/v2/artifacts/{id}/edits" {
-		body["summary"] = "The lost-edit probe's named version"
+		edit["summary"] = "The lost-edit probe's named version"
 	}
-	if strings.HasSuffix(site.route, "/comments/{id}/state") {
+	var body any = edit
+	switch {
+	case strings.HasSuffix(site.route, "/comments/{id}/state"):
 		suggestion := idOf(t, "T's fresh suggestion in the paragraph", actorWriteSeedT(t, w, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments", map[string]any{
 			"body": "Say it plainer.", "anchor": map[string]any{"artifact": room, "quote": "A passage"}, "suggestion": map[string]any{"replace_with": "A paragraph"},
 		}, http.StatusCreated))
 		target, body = actorWritePath(t, site, map[string]string{"id": suggestion}), map[string]any{"state": "accepted"}
+	case deletes:
+		target, body = actorWritePath(t, site, map[string]string{"id": actorWriteSplitInsert(t, w, room, login)}), nil
 	}
 	awaitSettled(t, w.database, room)
 	writer := w.readerToken(t, login, "lost-edit-"+uuid.NewString(), []string{model.ScopePerson, model.ScopeApprove})
@@ -807,12 +839,12 @@ func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site se
 					own += child.Text
 				}
 			}
-			if own != actorWriteLostEditParagraph {
+			if own != removed {
 				kept = append(kept, block)
 			}
 		}
 		if len(kept) == len(tree.Children) {
-			return errors.New("T's copy of the document holds no paragraph " + strconv.Quote(actorWriteLostEditParagraph))
+			return errors.New("T's copy of the document holds no paragraph " + strconv.Quote(removed))
 		}
 		tree.Children = kept
 		return nil
@@ -830,6 +862,40 @@ func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site se
 	}
 	peer.closeAndWait(t)
 	return response
+}
+
+// actorWriteSplitInsert writes into room, as a browser writes one, the mark of a pending insert
+// suggestion that split a paragraph in two: one mark id, of kind insert, over QQ at the end of
+// actorWriteSplitLeft and over ZZ at the start of actorWriteSplitRight (writeBrowserMark, once for
+// each run, as docs' TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain marks them). The two
+// runs meet across the paragraph boundary, so they are one span (pmdoc.MarkSpans), which the
+// reject deletes whole, joining the paragraphs (docs.rejectedInsert), and which an anchor on the
+// mark quotes with a space for the boundary (pmdoc.FindMark). It answers the id of the comment
+// login makes on that mark, whose replacement is that quote. The comment is made at login's
+// sign-in, which is the login's person: the create takes no person from a personal token, whose
+// bearer must name a session (bearerSessionActor), and the delete is its author's alone (403
+// NOT_AUTHOR), which the writer's person-scoped token is (correctionActor).
+func actorWriteSplitInsert(t *testing.T, w *actorAnswerWorld, room, login string) string {
+	t.Helper()
+	documents, ok := w.deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("the world's document service is %T, want *docs.Service", w.deps.Docs)
+	}
+	mark := "lost-edit-insert-" + uuid.NewString()
+	for _, run := range []string{"QQ", "ZZ"} {
+		writeBrowserMark(t, w.database, documents, room, docs.MarkSpec{
+			Kind: docs.MarkSuggestion, ID: mark, Attrs: browserSuggestionAttrs(mark, "user:"+login, "insert"),
+		}, run)
+	}
+	const quote = "QQ ZZ"
+	comment := createThreadComment(t, w.handler, w.issue, map[string]any{
+		"body": "Keep the paragraph whole.", "anchor": map[string]any{"artifact": room, "mark_id": mark},
+		"suggestion": map[string]any{"replace_with": quote},
+	}, login)
+	if comment.Anchor == nil || comment.Anchor.Quote != quote {
+		t.Fatalf("%s's comment on the split insert has anchor %#v, want its one mark quoting %q across the two paragraphs", login, comment.Anchor, quote)
+	}
+	return comment.ID
 }
 
 func actorWriteCommentState(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {

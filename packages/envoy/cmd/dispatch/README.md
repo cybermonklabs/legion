@@ -10282,6 +10282,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Delete a comment, its author alone (`403 NOT_AUTHOR`): the comment keeps its place, and no read of it gives its body again.
   Its rules are its description in its route file under `internal/dispatch/api` (`route_<path>+<method>.go`), which `GET /api/v1` serves and the docs site's API reference prints.
+  Where the reject of a pending insert suggestion joins the blocks the insert split, a change a concurrent browser deletion removes before the delete's version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, and nothing is deleted.
   Its `/api/v2` successor is `DELETE /api/v2/comments/{id}`, the same delete (`deleteCommentAs`), which answers a missing comment `404 COMMENT_NOT_FOUND`.
 
 - `/api/v1/comments/{id}/history?before=` (GET; cookie, trusted header, or bearer)

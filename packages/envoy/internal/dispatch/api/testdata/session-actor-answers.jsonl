@@ -271,6 +271,8 @@
 {"document":"dispatch-openapi.json","method":"DELETE","route":"/api/v1/comments/{id}","status":"200","path":"$.reply_block.deleted_by.act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
 {"document":"dispatch-openapi.json","method":"DELETE","route":"/api/v1/comments/{id}","status":"200","path":"$.resolved_by","target":"Actor","holder":"Comment","probe":"WRITE"}
 {"document":"dispatch-openapi.json","method":"DELETE","route":"/api/v1/comments/{id}","status":"200","path":"$.resolved_by.act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
+{"document":"dispatch-openapi.json","method":"DELETE","route":"/api/v1/comments/{id}","status":"409","path":"$.participants[]","target":"Actor","holder":"EditLostError","probe":"WRITE"}
+{"document":"dispatch-openapi.json","method":"DELETE","route":"/api/v1/comments/{id}","status":"409","path":"$.participants[].act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
 {"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/comments/{id}","status":"200","path":"$.comment.author","target":"Actor","holder":"CommentWithTrees","probe":"GET"}
 {"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/comments/{id}","status":"200","path":"$.comment.author.act","target":"ActorAct","holder":"Actor","probe":"GET"}
 {"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/comments/{id}","status":"200","path":"$.comment.deleted_by","target":"Actor","holder":"CommentWithTrees","probe":"GET"}
@@ -1206,6 +1208,8 @@
 {"document":"dispatch-openapi-v2.json","method":"DELETE","route":"/api/v2/comments/{id}","status":"200","path":"$.reply_block.deleted_by.act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
 {"document":"dispatch-openapi-v2.json","method":"DELETE","route":"/api/v2/comments/{id}","status":"200","path":"$.resolved_by","target":"Actor","holder":"Comment","probe":"WRITE"}
 {"document":"dispatch-openapi-v2.json","method":"DELETE","route":"/api/v2/comments/{id}","status":"200","path":"$.resolved_by.act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
+{"document":"dispatch-openapi-v2.json","method":"DELETE","route":"/api/v2/comments/{id}","status":"409","path":"$.participants[]","target":"Actor","holder":"EditLostError","probe":"WRITE"}
+{"document":"dispatch-openapi-v2.json","method":"DELETE","route":"/api/v2/comments/{id}","status":"409","path":"$.participants[].act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
 {"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/comments/{id}","status":"200","path":"$.author","target":"Actor","holder":"CommentReadV2","probe":"GET"}
 {"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/comments/{id}","status":"200","path":"$.author.act","target":"ActorAct","holder":"Actor","probe":"GET"}
 {"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/comments/{id}","status":"200","path":"$.blocks.item.changed_by[]","target":"Actor","holder":"GraphNode","probe":"GET"}

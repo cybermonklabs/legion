@@ -226,6 +226,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if rejectedInsert && !s.deleteLeavesSettlement {
 		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
 		if err != nil {
+			endBeforeLostEditRefusal(r.Context(), err, tx, ledger)
 			s.writeHandlerError(w, r, err)
 			return
 		}
