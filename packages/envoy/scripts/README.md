@@ -929,11 +929,22 @@ DEV_BROKER_ONEPASSWORD_VAULT=<vault id> DEV_BROKER_ONEPASSWORD_TOKEN_FILE=<token
   packages/envoy/scripts/store-forms-check.sh --store onepassword
 ```
 
-It starts `dev-broker.sh` in that store's mode, takes its banner's exports, enrolls a pod session
-under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)
-whose key directory `AGENT_SECRETS_KEY_DIR` names, and with the `agent-secrets` the stack built
-runs, on a fresh name `STORE_CHECK_<hex>`: `secret create` (the value piped in), `show`, `list
---json`, `set`, `retag --tier human`, `delete` and `restore`. Each write's reread is signed with
+It starts `dev-broker.sh` in that store's mode and waits for the stack to be ready.
+Readiness requires `dev-broker: ready.` and the complete banner exports the check needs:
+nonempty `AGENT_SECRETS_URL`, `DEV_BROKER_DIR`, `DEV_BROKER_SERVICE`, `DEV_BROKER_POD_UID` and `PATH`.
+The ready line may precede those exports, and they may arrive in stages.
+Only exports from the newly started stack count, not inherited session settings.
+The check polls every half second for up to 30 minutes and stops waiting when the stack exits.
+
+It applies the banner's exports once, expanding the literal `$PATH` suffix against the caller's path.
+It enrolls a pod session under the stack's registrar with `dev-airlock-stands enroll-pod`,
+as the banner's own example does.
+`AGENT_SECRETS_KEY_DIR` names the session's key directory.
+The stack's `agent-secrets` then runs these forms on a fresh name `STORE_CHECK_<hex>`:
+`secret create` (the value piped in), `show`, `list --json`, `set`, `retag --tier human`, `delete`
+and `restore`.
+
+Each write's reread is signed with
 that session, so the broker answers it with what it now serves, and a write's row needs that
 answer: `broker: serving ...` after create, set, retag and restore, `broker: ... is deleted in
 ...` after delete. A reread the broker only accepted (HTTP 202, `broker: rereading ...`), its
@@ -945,8 +956,8 @@ and set wrote. `show` and `list --json` must name the secret. On 1Password, whic
 restores an item, the `restore` row passes on the form's refusal naming the 1Password app's
 Archive. It prints `PASS <row>` (a write's with what it observed)
 or `FAIL <row>: <why>` per form and `store-forms-check: <n> rows ran, <m> passed`, and exits 0
-only when all seven passed; a stack that printed no banner, or that the session could not be
-enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
+only when all seven passed; a stack that printed no complete banner, or that the session could not
+be enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
 back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`;
 onepassword: `op item delete`, for good), and the run must then fail on `show`. The GCP run leaves
 its secret deleted in Secret Manager's own sense (an expire time 30 days out); `gcloud secrets
@@ -957,15 +968,22 @@ op; a missing one of jq, setsid, gcloud or op is refused by name, exit 2, before
 On 1Password it also refuses, exit 2 and before anything starts, the vault named `Agent`, which
 holds the agents' website logins: given by its name, or by an id `op vault get` names `Agent`, in
 any case; and a vault `op` cannot name, since it cannot then see which vault it would write.
-`store-forms-check.test.sh` holds it to sixteen controls behind stand-ins for `dev-broker.sh`,
+`store-forms-check.test.sh` holds it to seventeen controls behind stand-ins for `dev-broker.sh`,
 `dev-airlock-stands`, `agent-secrets` and `op` on `PATH`, which `envoy-go-checks` runs as
 "Isolation test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a
-banner without its exports, the vanished control, writes that change nothing, writes that take
-effect while the broker only accepts each reread, a stack the session cannot be enrolled in, a
-machine without setsid, and on 1Password a full pass with `restore` refused, a `restore` that
-succeeds failing its row, the vault and token file unset (exit 2), the vanished control through
-`op`, and four refusals of the `Agent` vault: an id `op` names `Agent`, one it names `aGeNt` with a
-space before it, the name `Agent` itself, and a vault `op` cannot name.
+stack that exits after its ready line alone (so the check refuses it without waiting out the
+startup bound), the vanished control, writes that change nothing, writes that take effect while
+the broker only accepts each reread, a stack the session cannot be enrolled in, a machine without
+setsid, and on 1Password a full pass with `restore` refused, a `restore` that succeeds failing its
+row, the vault and token file unset (exit 2), the vanished control through `op`, and four refusals
+of the `Agent` vault: an id `op` names `Agent`, one it names `aGeNt` with a space before it, the
+name `Agent` itself, and a vault `op` cannot name.
+The seventeenth control coordinates staged publication with the consumer's polling through FIFOs:
+ready alone, connection exports, enrollment exports, then `PATH`. Each incomplete stage stays held
+until the consumer polls again, so the check must wait for publication rather than win a
+scheduling race. The run starts with inherited session settings and must still pass all seven
+forms using the new stack's exports. Failure diagnostics include the consumer's stderr as well as
+its stdout and exit status.
 
 ## aws-moto-check.sh
 

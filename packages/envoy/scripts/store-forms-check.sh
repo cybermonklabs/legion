@@ -7,7 +7,7 @@
 # caller sets, under whatever Google credential the caller's environment gives agent-secrets;
 # onepassword: DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE, which the
 # caller sets, the forms signing in as 1Password's own tools do, OP_SERVICE_ACCOUNT_TOKEN or the
-# caller's op), waits for its banner, takes the banner's exports, enrolls a pod session under the stack's
+# caller's op), waits for its banner's required exports, takes the exports, enrolls a pod session under the stack's
 # registrar (dev-airlock-stands enroll-pod, as the banner's own example does) whose key directory
 # AGENT_SECRETS_KEY_DIR names, and with the agent-secrets the stack built runs, on a fresh name
 # STORE_CHECK_<hex>, in order:
@@ -176,29 +176,45 @@ DEV_BROKER_AGENT_SECRETS_BIN="${DEV_BROKER_AGENT_SECRETS_BIN:-}" setsid bash "$d
 broker_pid=$!
 # dev-broker.sh builds the broker and its clients first, which a cold build cache makes slow: the
 # wait is 30 minutes, and ends at once when the stack exits.
+# The ready line precedes the exports. Read complete lines again on each poll until this producer
+# has supplied the URL, directory, enrollment fields and client PATH; inherited session settings
+# cannot establish readiness. Apply the exports only once, so PATH's suffix is expanded once.
 ready=false
 for _ in $(seq 1 3600); do
   if grep -q '^dev-broker: ready\.' "$work/broker.out" 2>/dev/null; then
-    ready=true
-    break
+    banner_exports=()
+    banner_url="" banner_dir="" banner_service="" banner_pod_uid="" banner_path=""
+    while IFS= read -r line; do
+      if [[ "$line" =~ ^\ \ export\ ([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
+        name="${BASH_REMATCH[1]}"
+        value="${BASH_REMATCH[2]}"
+        case "$name" in
+        AGENT_SECRETS_URL) banner_url="$value" ;;
+        DEV_BROKER_DIR) banner_dir="$value" ;;
+        DEV_BROKER_SERVICE) banner_service="$value" ;;
+        DEV_BROKER_POD_UID) banner_pod_uid="$value" ;;
+        PATH)
+          banner_path="$value"
+          value="${value%:\$PATH}:$PATH"
+          ;;
+        esac
+        banner_exports+=("$name=$value")
+      fi
+    done <"$work/broker.out"
+    if [ -n "$banner_url" ] && [ -n "$banner_dir" ] && [ -n "$banner_service" ] &&
+      [ -n "$banner_pod_uid" ] && [ -n "$banner_path" ]; then
+      export "${banner_exports[@]}"
+      ready=true
+      break
+    fi
   fi
   if ! kill -0 "$broker_pid" 2>/dev/null; then
     break
   fi
   sleep 0.5
 done
-while IFS= read -r line; do
-  if [[ "$line" =~ ^\ \ export\ ([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
-    name="${BASH_REMATCH[1]}"
-    value="${BASH_REMATCH[2]}"
-    if [ "$name" = PATH ]; then
-      value="${value%:\$PATH}:$PATH"
-    fi
-    export "$name=$value"
-  fi
-done <"$work/broker.out"
-if [ "$ready" != true ] || [ -z "${AGENT_SECRETS_URL:-}" ] || [ -z "${DEV_BROKER_DIR:-}" ]; then
-  echo "store-forms-check: the stack printed no banner with AGENT_SECRETS_URL and DEV_BROKER_DIR, so no form ran" >&2
+if [ "$ready" != true ]; then
+  echo "store-forms-check: the stack printed no complete banner with AGENT_SECRETS_URL, DEV_BROKER_DIR, DEV_BROKER_SERVICE, DEV_BROKER_POD_UID and PATH, so no form ran" >&2
   tail -20 "$work/broker.err" >&2 || true
   summary
 fi
@@ -220,8 +236,7 @@ echo "store-forms-check: agent-secrets sha256: ${client_sha%% *}"
 # the broker's own answer.
 keys="$work/session-key"
 mkdir -p "$keys"
-if [ -z "${DEV_BROKER_SERVICE:-}" ] || [ -z "${DEV_BROKER_POD_UID:-}" ] ||
-  ! thumbprint="$(agent-secrets keygen --out "$keys" 2>"$work/keygen.err")" ||
+if ! thumbprint="$(agent-secrets keygen --out "$keys" 2>"$work/keygen.err")" ||
   ! dev-airlock-stands enroll-pod --url "$AGENT_SECRETS_URL" --service "$DEV_BROKER_SERVICE" \
     --token-file "$DEV_BROKER_DIR/registrar-token" --pod-token-file "$DEV_BROKER_DIR/pod-token" \
     --pod-uid "$DEV_BROKER_POD_UID" --thumbprint "$thumbprint" >"$work/enroll.json" 2>"$work/enroll.err" ||

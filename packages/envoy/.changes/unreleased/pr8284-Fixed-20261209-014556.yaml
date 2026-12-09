@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The store-forms check waits for the broker banner's required connection, enrollment and PATH
+  exports before running forms, even when the ready line appears before those exports.
+  Inherited session settings do not count as exports from the new stack.
+time: 2026-12-09T01:45:56Z
+custom:
+  Issue: pr8284

@@ -14,7 +14,7 @@
 #      line says the broker answered its reread;
 #   2. a show that fails (STUB_FAIL=show) prints `FAIL show`, fails each row that reads its effect
 #      back through show, `7 rows ran, 1 passed`, and exits 1;
-#   3. a banner that lacks the exports runs no form: `0 rows ran`, exit 1;
+#   3. a stack that exits after its ready line alone runs no form: `0 rows ran`, exit 1;
 #   4. --control vanished, which removes the secret from the memory file after create, fails on
 #      show;
 #   5. set, retag, delete and restore that change nothing (STUB_NOOP=1) and print only the line of
@@ -33,7 +33,9 @@
 #  13. a vault id op names Agent (STUB_VAULT_NAME=Agent) is refused, exit 2, before any stack starts;
 #  14. so is one op names agent in another case, with a space (STUB_VAULT_NAME=' aGeNt');
 #  15. so is the name Agent given in place of the id, before op is asked;
-#  16. so is a vault op cannot name (STUB_VAULT_FAIL=1): the check cannot see which vault it is.
+#  16. so is a vault op cannot name (STUB_VAULT_FAIL=1): the check cannot see which vault it is;
+#  17. a banner published in stages after ready waits for its connection, enrollment and PATH
+#      exports despite inherited settings, then passes all seven forms.
 #
 # It prints a PASS: or FAIL: line per property and then `store-forms-check.test.sh: passed` or
 # `store-forms-check.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -64,7 +66,8 @@ mkdir -p "$WORK/bin"
 # The stand-in stack: its banner names a broker URL, DEV_BROKER_DIR, where the stand-in
 # agent-secrets keeps the memory secrets file and the registrar's and pod's token files lie, and
 # the service and pod uid a pod session enrolls under; then it waits to be stopped.
-# STUB_NO_EXPORTS prints the ready line alone.
+# STUB_NO_EXPORTS exits after the ready line alone: there will be no later exports to wait for.
+# STUB_SPLIT_BANNER holds each incomplete stage until the consumer has polled it.
 cat >"$WORK/bin/dev-broker.sh" <<'EOF'
 #!/usr/bin/env bash
 # The store settings the check started this stack with, for a row that reads which they were.
@@ -72,6 +75,19 @@ if [ -n "${STUB_STACK_ENV:-}" ]; then
   echo "${DEV_BROKER_ONEPASSWORD_VAULT:-}|${DEV_BROKER_ONEPASSWORD_TOKEN_FILE:-}|${DEV_BROKER_GCP_PREFIX:-}|${DEV_BROKER_GCP_KMS_KEY_NAME:-}" >"$STUB_STACK_ENV"
 fi
 dir="$(mktemp -d)"
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 0' TERM
+if [ -n "${STUB_SPLIT_BANNER:-}" ]; then
+  exec 3<>"$STUB_SPLIT_BANNER/published" 4<>"$STUB_SPLIT_BANNER/advance"
+fi
+pause_banner() {
+  [ -n "${STUB_SPLIT_BANNER:-}" ] || return 0
+  printf '%s\n' "$1" >&3
+  if ! IFS= read -r -t 30 _ <&4; then
+    echo "dev-broker stand-in: no release after $1" >&2
+    exit 1
+  fi
+}
 echo '{"secrets": []}' >"$dir/memory-secrets.json"
 echo registrar >"$dir/registrar-token"
 echo pod >"$dir/pod-token"
@@ -82,15 +98,17 @@ else
   cp "$(dirname "$0")/agent-secrets" "$dir/bin/agent-secrets"
 fi
 echo "dev-broker: ready."
-if [ -z "${STUB_NO_EXPORTS:-}" ]; then
-  echo "  export AGENT_SECRETS_URL=http://127.0.0.1:9"
-  echo "  export AGENT_SECRETS_APPROVER=ada@example.com"
-  echo "  export DEV_BROKER_DIR=$dir"
-  echo "  export PATH=$dir/bin:$(dirname "$0"):$PATH"
-  echo "  export DEV_BROKER_SERVICE=legion-daemon"
-  echo "  export DEV_BROKER_POD_UID=00000000-0000-0000-0000-000000000001"
-fi
-trap 'exit 0' TERM
+[ -z "${STUB_NO_EXPORTS:-}" ] || exit 0
+pause_banner ready
+echo "  export AGENT_SECRETS_URL=http://127.0.0.1:9"
+echo "  export AGENT_SECRETS_APPROVER=ada@example.com"
+echo "  export DEV_BROKER_DIR=$dir"
+pause_banner connection
+echo "  export DEV_BROKER_SERVICE=legion-daemon"
+echo "  export DEV_BROKER_POD_UID=00000000-0000-0000-0000-000000000001"
+pause_banner enrollment
+echo "  export PATH=$dir/bin:$(dirname "$0"):$PATH"
+if [ -n "${STUB_SPLIT_BANNER:-}" ]; then printf 'complete\n' >&3; fi
 if [ -n "${STUB_STACK_ENV:-}" ] && [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
   echo "client=$DEV_BROKER_AGENT_SECRETS_BIN" >>"$STUB_STACK_ENV"
 fi
@@ -218,7 +236,7 @@ run() {
   echo "$?" >"$WORK/$name.exit"
   set -e
 }
-seen() { printf 'exit %s, printed %s' "$(cat "$WORK/$1.exit")" "$(tr '\n' '|' <"$WORK/$1.out")"; }
+seen() { printf 'exit %s, stdout %s, stderr %s' "$(cat "$WORK/$1.exit")" "$(tr '\n' '|' <"$WORK/$1.out")" "$(tr '\n' '|' <"$WORK/$1.err")"; }
 has() { grep -qxF -- "$2" "$WORK/$1.out"; }
 
 run full -- --store memory
@@ -253,7 +271,7 @@ judge "$([ "$(cat "$WORK/failed.exit")" = 1 ] && grep -q '^FAIL show: ' "$WORK/f
 
 run no-exports STUB_NO_EXPORTS=1 -- --store memory
 judge "$([ "$(cat "$WORK/no-exports.exit")" = 1 ] && has no-exports 'store-forms-check: 0 rows ran, 0 passed' && echo 0 || echo 1)" \
-  "control 3: a banner without its exports runs no form and fails" "$(seen no-exports)"
+  "control 3: a stack that exits after its ready line alone runs no form and fails" "$(seen no-exports)"
 
 run vanished -- --store memory --control vanished
 judge "$([ "$(cat "$WORK/vanished.exit")" = 1 ] && grep -q '^PASS create: ' "$WORK/vanished.out" && grep -q '^FAIL show: ' "$WORK/vanished.out" && echo 0 || echo 1)" \
@@ -328,6 +346,39 @@ judge "$([ "$(cat "$WORK/op-agent-name.exit")" = 2 ] && grep -qF 'DEV_BROKER_ONE
 run op-unnamed "${onepassword[@]}" STUB_VAULT_FAIL=1 -- --store onepassword
 judge "$([ "$(cat "$WORK/op-unnamed.exit")" = 2 ] && grep -qF 'op cannot say which vault DEV_BROKER_ONEPASSWORD_VAULT names' "$WORK/op-unnamed.err" && [ ! -e "$WORK/op-unnamed.stack" ] && echo 0 || echo 1)" \
   "control 16: a vault op cannot name is refused before any stack starts" "$(seen op-unnamed), stderr $(tr '\n' '|' <"$WORK/op-unnamed.err")"
+
+# Each polling sleep first waits for a published stage, then returns with the next stage held.
+# Only a subsequent poll releases it. So, whether or not the check's first poll precedes the
+# stand-in's ready line, its polls find, in this order: the ready line with no exports; the
+# connection exports without the enrollment ones; the enrollment exports without PATH. PATH
+# appears only after all three. The 30-second reads are hang guards, not delays.
+mkdir -p "$WORK/split-bin" "$WORK/split-banner"
+mkfifo "$WORK/split-banner/published" "$WORK/split-banner/advance"
+: >"$WORK/split-banner/observed"
+cat >"$WORK/split-bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" != 0.5 ]; then exec "$STUB_REAL_SLEEP" "$@"; fi
+exec 3<>"$STUB_SPLIT_BANNER/published" 4<>"$STUB_SPLIT_BANNER/advance"
+if [ -f "$STUB_SPLIT_BANNER/polled" ]; then
+  printf 'continue\n' >&4
+fi
+: >"$STUB_SPLIT_BANNER/polled"
+if ! IFS= read -r -t 30 stage <&3; then
+  echo "polling stand-in: no next banner stage" >&2
+  exit 1
+fi
+printf '%s\n' "$stage" >>"$STUB_SPLIT_BANNER/observed"
+EOF
+chmod +x "$WORK/split-bin/sleep"
+run split-banner PATH="$WORK/split-bin:$WORK/bin:$PATH" STUB_REAL_SLEEP="$(command -v sleep)" \
+  STUB_SPLIT_BANNER="$WORK/split-banner" AGENT_SECRETS_URL=http://inherited.invalid \
+  DEV_BROKER_DIR="$WORK/inherited" DEV_BROKER_SERVICE=inherited DEV_BROKER_POD_UID=inherited -- --store memory
+judge "$([ "$(cat "$WORK/split-banner.exit")" = 0 ] &&
+  [ "$(cat "$WORK/split-banner/observed")" = $'ready\nconnection\nenrollment\ncomplete' ] &&
+  has split-banner 'store-forms-check: 7 rows ran, 7 passed' &&
+  has split-banner 'PASS set: the broker answered its reread; the store holds the write' && echo 0 || echo 1)" \
+  "control 17: split banner publication waits for this stack's required exports, then all seven forms pass" \
+  "$(seen split-banner), publication stages $(tr '\n' '|' <"$WORK/split-banner/observed")"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "store-forms-check.test.sh: failed ($FAILED of $((PASSED + FAILED)))"
