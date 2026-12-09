@@ -1045,17 +1045,15 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
 	mark := statements.mark()
-	// The request is built on the test's goroutine and served on one of its own, so the test can end
-	// the statement it waits for while the route runs: the request dispatchRequest sends, with the
-	// context of the test.
-	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(t.Context())
-	response := httptest.NewRecorder()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		handler.ServeHTTP(response, request)
-		answered <- response
-	}()
+	answered := startJSONRequest(t, t.Context(), handler, http.MethodGet, target, nil)
 	meaning := testwait.Until(t, "the routed meaning statement to wait for a lock on embeddings", func() (int, bool) {
+		// Report an early answer instead of waiting for a query that the route never queued.
+		select {
+		case early := <-answered:
+			t.Fatalf("%s control: GET %s answered before its meaning statement waited for the lock on embeddings: status=%d body=%.600s",
+				label, target, early.Code, early.Body.String())
+		default:
+		}
 		pid := embeddingsWaiter(t, database)
 		return pid, pid != 0
 	})
