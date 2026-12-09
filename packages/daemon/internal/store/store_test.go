@@ -71,9 +71,8 @@ func emptyStore(t *testing.T) *Store {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
-	name := "legion_store_test_" + randomSuffix(t)
 	span := testdbcost.Start(t, "create", "store.emptyStore", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"))
 	adminURL := *base
 	adminURL.Path = "/postgres"
 	admin, err := pgxpool.New(ctx, adminURL.String())
@@ -83,6 +82,8 @@ func emptyStore(t *testing.T) *Store {
 	}
 	t.Cleanup(admin.Close)
 
+	name := "legion_store_test_" + randomSuffix(t)
+	span.Set(testdbcost.DB(name))
 	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
 	if err := span.Statement(func() error {
 		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")

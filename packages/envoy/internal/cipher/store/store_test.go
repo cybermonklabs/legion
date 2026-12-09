@@ -227,7 +227,14 @@ func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {
 		t.Fatalf("insert v8-shaped launcher_credentials row: %v", err)
 	}
 
-	if err := applyMigrationFile(t, tx, "0005_credential_requests.up.sql"); err != nil {
+	sql, err := migrationFiles.ReadFile("migrations/0005_credential_requests.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := testdbcost.Migration(t, tx.Conn().Config().Database, 5, "0005_credential_requests.up.sql", func() error {
+		_, err := tx.Exec(ctx, string(sql))
+		return err
+	}); err != nil {
 		t.Fatalf("migration 0005 should succeed against a pre-existing launcher_credentials row: %v", err)
 	}
 

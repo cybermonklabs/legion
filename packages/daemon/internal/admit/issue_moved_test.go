@@ -965,11 +965,11 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		// is that transaction's own moment and the whole backfill is that one value. No store
 		// reports it, so it is timed as the migration it is (testdbcost.Migration).
 		var minted time.Time
-		name, migration := movedAtMigration(t)
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := tx.QueryRow(ctx, "select now()").Scan(&minted); err != nil {
 				t.Fatalf("read the migration transaction's own time: %v", err)
 			}
+			name, migration := movedAtMigration(t)
 			if err := testdbcost.Migration(t, tx.Conn().Config().Database, movedAtVersion, name, func() error {
 				_, err := tx.Exec(ctx, migration)
 				return err

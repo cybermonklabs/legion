@@ -598,7 +598,11 @@ type scratchDispatch struct {
 	command *exec.Cmd
 	exited  chan error
 	output  *syncBuffer
-	// ready is when the last start's wait saw GET /api/v1 answer 200.
+	// readyObserved reports whether a start's wait saw GET /api/v1 answer 200.
+	// It stays true across stops and restarts.
+	readyObserved bool
+	// ready is when the recorded first start's wait saw that 200.
+	// It remains zero when that start has no active span.
 	ready time.Time
 	// fatalf is how start fails the test: t.Fatalf, which newScratchDispatch sets. A test of a start
 	// that fails sets its own, which must end the goroutine that runs start as t.Fatalf does
@@ -672,6 +676,8 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 // the test that follows the launch. The child links no testdbcost, so its migrations record no
 // spans themselves; the dedicated key counts this span as scratch boot time, not ordinary
 // migration time. A restart records no second span.
+// Each successful wait sets readyObserved, which stays true across stops.
+// Only a wait with an active span captures its readiness time in ready.
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
@@ -780,7 +786,10 @@ func (d *scratchDispatch) start() {
 		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				d.ready = time.Now()
+				d.readyObserved = true
+				if span != nil {
+					d.ready = time.Now()
+				}
 				return true
 			}
 		}

@@ -7,6 +7,10 @@ body: |-
   No production process sets an observer, so a migration there pays one atomic load and a nil check, reads nothing more and allocates nothing.
   It reports once for each attempt that reaches the report point, and a report's failure is the result of the migration's statements at that point, not of a later record or commit.
   The daemon's test helpers that create, drop or migrate a Postgres database, and a scratch Dispatch's first start in `internal/daemon`'s tests, each record a span through Envoy's `testdbcost`, which writes nothing unless `DATABASE_COST_DIR` or `RUNNER_TEMP` is set.
+  Only a recorded first start captures when `GET /api/v1` answered 200 (`ready`).
+  With recording off, the helper keeps no readiness time.
+  `emptyStore` keeps admin-pool creation and cleanup registration before generating its random database suffix.
+  The moved-at migration lookup follows `select now()` inside the same transaction.
 
   The store's migration tests no longer apply migrations 1 to N to each empty database.
   `migrateThrough`'s first call on a store that `emptyStore` made, while its database holds no relation and its non-system catalog fingerprint (namespaces, functions, types, extensions, event triggers, large objects and the database's role settings) is unchanged since `emptyStore` made it, replaces the database with a file copy of a template migrated through N, under the same name.

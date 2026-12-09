@@ -1,6 +1,9 @@
 kind: Fixed
 body: |-
   Test-only: record the shared graph seeds without additional SQL, compare their recorder-set and recorder-unset behavior, and use a template-marked leftover for the broker harness's drop-error scenario.
+  `loopTestDBAt` opens its admin pool and defers its close before reading random bytes for the database name.
+  The migration 0005 test reports file-read errors with `t.Fatal(err)`.
+  Other migration helper callers keep their formatted read errors.
 time: 2026-12-08T00:15:32Z
 custom:
   Issue: pr7215

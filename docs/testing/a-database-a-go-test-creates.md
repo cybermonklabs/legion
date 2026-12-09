@@ -369,6 +369,11 @@ Its first start (`scratchDispatch.start` in `packages/daemon/internal/daemon`) r
 The span holds the child's boot, its migration of the empty database included.
 A restart records no span, and `TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone` holds both.
 `.github/scripts/database_cost.py` counts that span as a scratch boot, apart from the migrations.
+The helper sets `readyObserved` when `GET /api/v1` answers 200.
+That flag stays true across stops and restarts.
+Only a recorded first start captures the readiness time in `ready`.
+With recording off, `ready` stays zero.
+The set-and-unset scenario prints `readyObserved` after each start, so both copies report readiness without depending on timestamp collection.
 
 In CI, every job that runs a database-using Go package runs each test binary through `.github/scripts/go-cpu-exec.py` ([the CPU rule](the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary)).
 For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters, version text (`server_version`) and WAL insertion position (`wal_insert_lsn`, from `pg_current_wal_insert_lsn()`) from both readings in the binary's row, with when each reading started and ended (`read_start`, `read_end`), since a reading lies outside the binary's window.
