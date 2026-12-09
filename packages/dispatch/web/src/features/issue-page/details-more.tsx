@@ -299,9 +299,9 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  *
  * The history's log is read only while Details is open or an address opens it, so a load that
  * leaves Details shut costs no request for it. Whether an item's address names a turn of a
- * thread the history holds is the outline's own landing's answer (`AddressedHistoryTurn`), so
- * Details opens at that turn exactly when the outline lands on the turn's nearest drawn ancestor
- * and says there that the thread is in the history.
+ * thread the history holds is the outline's own landing's answer (`AddressedHistoryTurn`).
+ * A closed Details opens in that answer's commit task, before the outline's landing frame:
+ * Close takes the focus, so `landOnRow` leaves it there and no row supplies the panel's facts.
  *
  * Directly above the history, outside the three sections and with no fold control of its own,
  * stands the Legion block (`LegionBlock`), drawn only while Details is open, beside the one part
@@ -330,13 +330,14 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // here.
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
   const item = namesItem && turn?.following === following ? turn : undefined;
+  const opensItem = item !== undefined;
   // A handoff's page address and `/steps` name a place in the history: the entry that holds the
   // handoff, or the newest run, for the following of the address the reader is at.
   const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
     route?.kind === "handoff" ? { following, id: route.handoffId, kind: "handoff" } : undefined;
   const inHistory: AddressedHistory | undefined =
     handoff ?? (route?.kind === "steps" ? { following, kind: "steps" } : undefined);
-  const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
+  const opensHistory = route?.kind === "activity" || inHistory !== undefined || opensItem;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
@@ -353,8 +354,15 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // of `/activity` or `/collaborators` from an address that opens no Details opens it again. Where
   // Details has no drawer to open, each following is noted as opened all the same.
   const openedFor = useRef<string | undefined>(undefined);
+  // Only an addressed history turn opens synchronously. Together with AddressedHistoryTurn's
+  // layout effect, this lets Margin focus Close on open before the pending landing frame.
+  useLayoutEffect(() => {
+    if (!opensItem || openedFor.current === following) return;
+    openedFor.current = following;
+    openDetails?.(true);
+  }, [following, openDetails, opensItem]);
   useEffect(() => {
-    if (openedFor.current === following) return;
+    if (opensItem || openedFor.current === following) return;
     openedFor.current = opensPanel ? following : undefined;
     if (!opensPanel || openDetails === undefined) return;
     openDetails(true);
@@ -372,7 +380,15 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
         })
       );
     }
-  }, [following, holdLandedPlace, openDetails, openDetailsAt, opensCollaborators, opensPanel]);
+  }, [
+    following,
+    holdLandedPlace,
+    opensItem,
+    openDetails,
+    openDetailsAt,
+    opensCollaborators,
+    opensPanel,
+  ]);
   const drawsHistory = drawer?.open === true || opensHistory;
   // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
   const open = drawer === undefined || drawer.open;
@@ -462,6 +478,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
  * taken back as the outline lets go of it. Those reads are the outline's own, under its keys and
  * with its freshness, so this costs no request of its own.
  *
+ * Report the turn in this commit, not a later passive-effect update: DetailsHistory must open
+ * the drawer and let Margin take the focus before the outline's landing frame.
+ *
  * Drawn only while the address names an ask, a comment or a message of the outline, the only
  * address that can name such a turn, so the tree is built here only then. It draws nothing.
  */
@@ -492,7 +511,7 @@ function AddressedHistoryTurn({
     search,
   });
   const id = fallback?.kind === "agents-only" ? fallback.id : undefined;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (id === undefined) return;
     onTurn({ following, id });
     return () => onTurn(undefined);
