@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -46,6 +47,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
+	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
+		return bootConfig{}, err
 	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
@@ -110,6 +114,25 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
 	}
 	*target = value
+	return nil
+}
+
+// testHookDeadline reads a test-only deadline into target, leaving it unchanged when unset.
+// It accepts clock.Deadline's String form: an RFC 3339 moment, or "none" for no end.
+// A set value requires DISPATCH_TEST_HOOKS=1.
+func testHookDeadline(env settingValues, name string, testHooksEnabled bool, target *clock.Deadline) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	deadline, err := clock.ParseDeadline(raw)
+	if err != nil {
+		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
+	}
+	*target = deadline
 	return nil
 }
 
