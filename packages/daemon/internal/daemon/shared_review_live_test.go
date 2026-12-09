@@ -38,7 +38,7 @@ import (
 const sharedReviewLiveIssue = "REVIEW-1"
 const sharedReviewLiveWait = 30 * time.Minute
 
-// sharedReviewUnsupportedIssue is the issue whose pod a daemon below the review-shared-workspace
+// sharedReviewUnsupportedIssue is the issue whose pod a daemon below the task-branch-adoption
 // entry makes, for the unsupported route (unsupportedResumeDirectory).
 const sharedReviewUnsupportedIssue = "REVIEW-2"
 
