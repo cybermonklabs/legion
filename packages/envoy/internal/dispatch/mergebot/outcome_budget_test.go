@@ -2,12 +2,14 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -92,7 +94,9 @@ func TestPartialCauseReadsSurviveTheNextClaim(t *testing.T) {
 
 type oneSlowMember struct {
 	*fakeReads
-	slow atomic.Bool
+	slow       atomic.Bool
+	timeouts   *clocktest.Fake
+	timeoutErr error
 }
 
 func (r *oneSlowMember) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
@@ -112,8 +116,14 @@ func (r *oneSlowMember) Changes(ctx context.Context, repo string, number int, he
 		if err := r.fakeReads.read(ctx, "changes 1"); err != nil {
 			return mergebot.MemberChange{}, err
 		}
+		deadline := r.timeouts.Now().Add(mergebot.OutcomeReadTimeout)
+		if armed := r.timeouts.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
+			r.t.Fatalf("slow read deadline is not armed on its timeout clock: %v; want %v", armed, deadline)
+		}
+		r.timeouts.Advance(mergebot.OutcomeReadTimeout)
 		<-ctx.Done()
-		return mergebot.MemberChange{}, ctx.Err()
+		r.timeoutErr = ctx.Err()
+		return mergebot.MemberChange{}, r.timeoutErr
 	}
 	if err := ctx.Err(); err != nil {
 		return mergebot.MemberChange{}, err
@@ -138,11 +148,14 @@ func TestOneSlowReadDoesNotCancelOtherCausesAndKeepsCompletedReads(t *testing.T)
 	}
 	gh.changes[1] = change(1, "b/else.go")
 	gh.changes[2] = change(2, "a/a.go")
-	reads := &oneSlowMember{fakeReads: gh}
+	reads := &oneSlowMember{fakeReads: gh, timeouts: clocktest.New(botPassAt)}
 	reads.slow.Store(true)
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: reads, Now: func() time.Time { return botPassAt }}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: reads, Now: func() time.Time { return botPassAt }, TimeoutClock: reads.timeouts}
 	evaluate(t, pool, bot)
 	bot.Step(t.Context())
+	if !errors.Is(reads.timeoutErr, context.DeadlineExceeded) {
+		t.Fatalf("slow read ended with %v, want context.DeadlineExceeded", reads.timeoutErr)
+	}
 	causes, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)
 	if err != nil || len(causes) != 1 || causes[0].Run != 22 || causes[0].Verdict != "leaves" {
 		t.Fatalf("one timed-out read cancelled the independent cause: %+v, %v", causes, err)
