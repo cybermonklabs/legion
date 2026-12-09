@@ -61,7 +61,7 @@ A job budget is the backstop above the sum of its step budgets, so it never fire
 
 The alone job provisionally allows 9 minutes per browser step and 26 minutes per job.
 [Its budget section](#alone-budget) records the sources and keeps earlier native measurements as history.
-Only this job uses the approved step-plus-job formula instead of the Bazel fixed-ceiling policy below.
+Only this job uses the step-plus-job budget rule above instead of the Bazel fixed-ceiling policy below.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
 from the runners' spread rather than from the maximum, because on that step the maximum was a
@@ -91,7 +91,7 @@ The modelled jobs run rows as Bazel targets; ask-card retains its complete nativ
 For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
-The alone job is the approved exception to the fixed-ceiling policy below.
+The alone job follows the step-plus-job budget rule above rather than the fixed-ceiling policy below.
 Every other modelled job keeps its existing `timeout-minutes` ceiling, which no change raises.
 For those jobs, the rule above holds through the browser-step bound rather than a higher job ceiling.
 Their two Bazel steps carry no budget of their own.
@@ -109,7 +109,7 @@ It must still cover the longest step plus 15 per cent, without exceeding the bou
 
 The alone row uses provisional Bazel limits, not an integrated measurement.
 Its 291-second reading and six-minute calculation describe the native command.
-Only this job uses the approved step-plus-job formula:
+Only this job uses the step-plus-job budget rule above:
 `540 + 4*120 + (448+5) + 7 + 62 = 1542 seconds`, rounded up to 26 minutes.
 [Alone budget](#alone-budget) gives the sources and the work included in the nine-minute browser envelope.
 
@@ -139,7 +139,7 @@ Those two steps and the 17 s of steps that upload the second run's output give t
 A step cut at its bound fails by name, which signals that its bound needs another derivation.
 For jobs other than alone, a sum above the fixed ceiling must be reduced by making a step faster.
 
-The incoming notes' earlier Bazel sample measured its slowest alone leg at 3.88 minutes.
+The Bazel budget model's earlier sample measured its slowest alone leg at 3.88 minutes.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
 The visual browser step also had a 120 s run; its budget still holds the slower 183 s run.
 The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
@@ -1098,7 +1098,7 @@ job and rides in it, which is what keeps one job list and not two
 digest is a literal.
 
 Both mutually exclusive Bazel browser branches provisionally use nine minutes.
-The job provisionally uses 26 minutes under its approved step-plus-job formula.
+The job provisionally uses 26 minutes under the step-plus-job budget rule in this file's head.
 This exception changes no other job's fixed-ceiling policy.
 The source accounting below is provisional, not an integrated measurement.
 
@@ -1253,16 +1253,16 @@ inside their 2-minute budgets. Neither second attempt ran.
 
 The native job counted the browser step (360 s), four bounded artifact attempts (120 s each) and
 the retained 448 s: 360 + 4 x 120 + 448 = 1,288 s, or 21 min 28 s, rounded up to the same
-22-minute job limit. These limits described the native command, not the incoming Bazel wrapper.
+22-minute job limit. These limits described the native command, not the Bazel wrapper.
 
 The provisional Bazel job budget retains that 448 s of overhead.
-The completed jobs APIs for native run 48197865098 and incoming Bazel run 48207550988 expose the same two post operations.
+The completed jobs APIs for native run 48197865098 and Bazel run 48207550988 expose the same two post operations.
 Setup-bun's post maximum rose from one second to six seconds, adding five seconds.
 Checkout's post maximum stayed at one second.
 There is no new distinct post operation.
 
-Bazel setup contributes seven seconds, measured in incoming run 48207550988.
-The 62-second data-build input comes from the incoming notes, without an established run reference.
+Bazel setup contributes seven seconds, measured in run 48207550988.
+The 62-second data-build input comes from the Bazel budget model above, without an established run reference.
 That input's cold-cache attribution remains unconfirmed.
 Run 48207550988's four alone legs passed, but the run failed elsewhere and lacked this branch's added clock workload.
 Those legs do not measure this merged command or establish a cold-cache condition.

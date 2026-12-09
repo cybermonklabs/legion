@@ -393,7 +393,8 @@ export interface ThreadLists {
   readonly choose: (next: ThreadChoice) => void;
   /** What the choice that is on draws. */
   readonly view: ChoiceView;
-  /** Asks for the next 20 rows, or joins the requested page's reads while it is busy. */
+  /** Asks for the next 20 rows unless busy. Only Waiting on me opens an interactive scope and
+   *  marks the page requested before the busy check, so its pending reads can be promoted. */
   readonly showNext: () => void;
   /** Each record a page or a thread's read that the view holds gives, by the record's id. */
   readonly records: ReadonlyMap<string, ThreadRecord>;
@@ -580,7 +581,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
       openInteractiveScope(client);
       setWaitingRequested(true);
     }
-    // A busy press joins the page already requested; it must not ask for another 20.
+    // Only Waiting on me requests promotion above. No busy choice asks for another 20.
     if (on.busy) return;
     setShown((before) => ({ ...before, [choice]: before[choice] + THREADS_PAGE }));
   }, [choice, client, on.busy]);

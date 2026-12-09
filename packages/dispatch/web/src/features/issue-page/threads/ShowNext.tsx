@@ -12,9 +12,10 @@ import { DASHBOARD_WORDS } from "../page-words";
  * shows stay drawn.
  *
  * A press asks the view for the next 20 rows, and the view reads a route's next page only then
- * (R3, R15). While those rows wait on a read the control reads busy, and a press asks the view
- * to join that page's reads, not advance another page. The view promotes any waiting thread
- * fetches. The control is never disabled, so the focus stays on it.
+ * (R3, R15). While those rows wait on a read the control reads busy. No choice advances another
+ * page while busy. Only Waiting on me opens an interactive scope and marks the page requested
+ * before the busy check, so its pending reads can be promoted. The control is never disabled,
+ * so the focus stays on it.
  */
 export function ShowNext({
   busy,
@@ -25,7 +26,8 @@ export function ShowNext({
   readonly busy: boolean;
   /** The number the control says is left. */
   readonly left: number;
-  /** Asks for the next 20 rows, or joins the current page's reads while busy. */
+  /** Asks for the next 20 rows unless busy. Only Waiting on me opens an interactive scope and
+   *  marks the page requested before the busy check, so its pending reads can be promoted. */
   readonly onShow: () => void;
 }): ReactNode {
   if (left <= 0) return null;
