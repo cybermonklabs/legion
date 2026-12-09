@@ -10,8 +10,19 @@ those same Files in their commands and inputs, and retain their configured
 label attributes. Each role records its executable label/File, ownership kind,
 resolution label/File, runtime Files and runtime target edges. The serializer
 also records the matching configured attributes, configuration-bearing output
-root, command, standard-tool argv, fixed/private environment and input closure.
-A provider or an inventory entry without its executable dependency cannot pass.
+root, command, the adapter's described tool commands, fixed/private
+environment and input closure.
+
+The aspect adds what Bazel itself reports for each native payload: every
+action the target registered (target.actions), with its mnemonic, argv, fixed
+environment, inputs, outputs and, for a file write or template, its content;
+and the test's runfiles. The pin policy requires exactly one action whose argv
+is the provider's command, compares its environment and input closure with the
+provider's, and reads each tool's input and use from that action, its argv and
+the generated script/spec it consumes. A provider without that action, or
+whose action the test never runs, cannot pass. The tie ends at the Bazel
+action: whether an adapter honours the spec it reads is shown by its real spawn
+and the wrong-tool plants, never by this metadata.
 
 Language-owned executable integrations also publish their actual executable
 through tool_attributes.native_tools and the pin rule's additional_tools
@@ -28,6 +39,20 @@ _ConfiguredConsumerBindingInfo = provider(fields = ["record", "inputs", "nodes"]
 # Their DefaultInfo runfiles and the provider's inputs retain the complete Files.
 _TRAVERSED_ATTRIBUTES = ["tool", "tools", "resolution", "resolutions", "runtime", "runner", "helpers", "go_root", "bun", "bun_install", "markdown_reader", "biome_native", "js_runtime_bin", "js_runtime_lib", "js_runtime_files", "_go", "_shell", "_posix_files"]
 
+# Bazel documents an action's content for file writes and template expansions.
+_CONTENT_MNEMONICS = ["FileWrite", "TemplateExpand"]
+
+def _registered_action(action):
+    """One action as Bazel registered it, never as a provider describes it."""
+    return {
+        "mnemonic": action.mnemonic,
+        "argv": action.argv,
+        "env": action.env,
+        "inputs": sorted([file.path for file in action.inputs.to_list()]),
+        "outputs": sorted([file.path for file in action.outputs.to_list()]),
+        "content": action.content if action.mnemonic in _CONTENT_MNEMONICS else None,
+    }
+
 def _configured_consumer_impl(target, ctx):
     dependencies = []
     if ctx.rule:
@@ -38,7 +63,10 @@ def _configured_consumer_impl(target, ctx):
     native = QualityCheckInfo in target
     info = target[QualityCheckInfo] if native else None
     configuration = quality_configuration(ctx, info.platform if native else "")
-    record = quality_binding(target.label, info, configuration, ctx.rule.attr) if native else {
+    record = quality_binding(target.label, info, configuration, ctx.rule.attr) | {
+        "actions": [_registered_action(action) for action in target.actions],
+        "runfiles": sorted([file.path for file in target[DefaultInfo].default_runfiles.files.to_list()]),
+    } if native else {
         "target": str(target.label),
         "configuration": configuration,
         "native": False,

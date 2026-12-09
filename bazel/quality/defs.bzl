@@ -25,12 +25,12 @@ QualityCheckInfo = provider(fields = {
     "comparison": "B for census, S for ShellCheck.",
     "missing_comparison": "fallback_class_set, incomplete or not_applicable.",
     "tools": "Actual configured executable labels, files, resolution and runtime closure.",
-    "command": "Configured native adapter executable and exact arguments.",
-    "tool_commands": "Standard-tool argv arrays and the per-file projection field, when applicable.",
+    "command": "The argv of the check's one registered native action; the pin policy compares it with the action Bazel reports.",
+    "tool_commands": "The standard-tool commands the adapter runs, as the rule describes them, and the per-file projection field. Not a Bazel argv.",
     "environment": "Checker fixed variables, declared PATH source and private directories. No inheritance.",
     "action_environment": "Native action environment, without default shell environment.",
     "platform": "Required OS/CPU of the checker and its adapter.",
-    "inputs": "Complete declared file depset.",
+    "inputs": "Complete file depset of the check's registered native action.",
 })
 
 def quality_file(file):
@@ -69,9 +69,10 @@ def quality_tool(target, file, kind, resolution = None, runtime = []):
 def quality_binding(label, info, configuration, attrs):
     """Serialize QualityCheckInfo identically for an aspect or a rule's own context.
 
-    Each role must also have a matching configured attribute edge. The policy
-    checks that relation and the action input closure; provider text alone is
-    not evidence of a dependency.
+    Each role must also have a matching configured attribute edge. The aspect
+    adds the payload's registered actions; the policy reads each role's input
+    and use from the action whose argv is this command. Provider text alone is
+    not evidence of a dependency or of use.
     """
     tools = {}
     labels = {}
@@ -484,6 +485,9 @@ exit "$status"
     )
     # This document describes THIS rule context. consumer_bindings never visits
     # this target, so neither it nor an aspect result depends on the pin verdict.
+    # It carries no registered actions: the final action reads this document, so
+    # it cannot describe that action. Only this record keeps the policy's
+    # rule-context exception; every payload is held to its registered action.
     ctx.actions.write(self_binding, json.encode_indent({
         "schema": "legion.consumer-bindings.v1",
         "schema_version": 1,
