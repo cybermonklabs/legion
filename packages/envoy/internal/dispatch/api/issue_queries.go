@@ -117,16 +117,16 @@ func listingShapesV1(source issueListingSource) listingShapes {
 
 func listingShapesV2(source issueListingSource, order issueListOrdering) listingShapes {
 	return listingShapesOf(func(pinned, paged, after bool) string {
-		pageFilters := ""
+		pageProject := ""
 		if after && order.sort.Field == "created" && (order.group == "" || order.group == "none") {
-			pageFilters = fencedPageFilters(issueListFiltersV2, issueListProjectFilterV2)
+			pageProject = issueListProjectFilterV2
 		}
-		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, after, true, source, order, pageFilters, listingRowsV2)
+		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, after, true, source, order, pageProject, listingRowsV2)
 	}, true)
 }
 
 // fencedPageFilters is the where clause of a page read from an index held in its order
-// (issueListingQuery's pageFilters), over filters whose project arm is project: the project arm
+// (issueListingQuery's pageProject), over filters whose project arm is project: the project arm
 // stays visible to the index scan, and the other filters are tested per candidate behind OFFSET 0.
 // Without that boundary, a generic plan multiplies their unknown selectivities down to one row and
 // sorts the whole table instead of reading the ordered index into the page limit.
@@ -376,7 +376,22 @@ var issuePositionValues = func() map[string]issuePositionValue {
 // grouped order whose sort descends, the group always ascending, is two, the groups past the
 // position's and the position's group with the rest past, each a seek of the index held in the
 // order, whose union the page reads in order (issueListingQuery).
-func positionSeeks(fields []issueOrderField, first int) []string {
+//
+// indexed writes the seeks of a page read from an index held in its order, each a leaf of that
+// union: a leaf holds each run before its own at the position's value by `= any(array[value])`,
+// which the index seeks as it seeks `=`. An equality would make the run a constant of the leaf,
+// and the planner leaves a constant out of the leaf's order, so the page could merge the leaf only
+// by sorting it, and any index held in the leaf's other fields would serve the leaf as well as the
+// order's own: a grouped creation page then read its position's group from issues_created_order,
+// filtering out the rows of every other group past the position's time. inclusive writes the last
+// run, which ends on the key, past the position by an inclusive row comparison beside an
+// inequality on the key, which together pass the rows the strict comparison passes, since no two
+// rows share a key. The planner estimates a row comparison by its first field alone, and strictly
+// past the position's own value of that field it counts none of the rows that hold the value, the
+// rows the page reads first: past a position at the lowest rank, a descending one-project page
+// (oneProjectPredicate) then cost issues_rank_order, which holds the run alone and filters the
+// project, no more than issues_project_rank_order, which holds the project first.
+func positionSeeks(fields []issueOrderField, first int, indexed, inclusive bool) []string {
 	type positionRun struct {
 		field               issueOrderField
 		expressions, values []string
@@ -393,10 +408,10 @@ func positionSeeks(fields []issueOrderField, first int) []string {
 	}
 	seeks := make([]string, 0, len(runs))
 	var at []string
-	for _, run := range runs {
-		past := " > "
+	for place, run := range runs {
+		past, through := " > ", " >= "
 		if run.field.descending {
-			past = " < "
+			past, through = " < ", " <= "
 		}
 		expression, value := run.expressions[0], run.values[0]
 		var beyond string
@@ -409,16 +424,23 @@ func positionSeeks(fields []issueOrderField, first int) []string {
 			beyond = "(" + expression + past + value + " or (" + expression + " is not null and " + value + " is null))"
 		case len(run.expressions) == 1:
 			beyond = expression + past + value
+		case inclusive && place == len(runs)-1:
+			key := len(run.expressions) - 1
+			beyond = "(" + strings.Join(run.expressions, ", ") + ")" + through + "(" + strings.Join(run.values, ", ") + ")" +
+				" and " + run.expressions[key] + " <> " + run.values[key]
 		default:
 			beyond = "(" + strings.Join(run.expressions, ", ") + ")" + past + "(" + strings.Join(run.values, ", ") + ")"
 		}
 		seeks = append(seeks, strings.Join(append(slices.Clone(at), beyond), " and "))
 		for index, compared := range run.expressions {
-			equal := " = "
-			if run.field.nulls != "" {
-				equal = " is not distinct from "
+			switch {
+			case run.field.nulls != "":
+				at = append(at, compared+" is not distinct from "+run.values[index])
+			case indexed:
+				at = append(at, compared+" = any(array["+run.values[index]+"])")
+			default:
+				at = append(at, compared+" = "+run.values[index])
 			}
-			at = append(at, compared+equal+run.values[index])
 		}
 	}
 	return seeks
@@ -711,21 +733,24 @@ const issueResolvedJoin = `left join issue_resolved res on res.issue_key = i.key
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
 // order is the shared page/answer ordering; its zero value keeps the v1/default lifecycle order.
 // A present page that reads an ordered index (newIssueOrderedListingTexts: a rank page, and a
-// /api/v2 page of every project whose order holds an index of its own, groupedIssueListsV2) uses
-// pageFilters to read that index before resolving any issue; its count is a separate read in this
-// statement, under the same snapshot. shape is the version's rows (listingRows): the terms its
-// filters read, the parent each row answers, whether each row answers its cut ancestors, and
-// whether the text is a Whole-subtree page's.
+// /api/v2 page of every project whose order holds an index of its own, groupedIssueListsV2) reads
+// that index before resolving any issue, under pageProject, the predicate of its project arm,
+// which the index scan reads with the other filters fenced per candidate (fencedPageFilters);
+// pageProject is empty for a page that orders and cuts the filtered rows. Its count is a separate
+// read in this statement, under the same snapshot. shape is the version's rows (listingRows): the
+// terms its filters read, the parent each row answers, whether each row answers its cut
+// ancestors, and whether the text is a Whole-subtree page's.
 //
 // after writes the paged text that reads the page after a position of order (readIssuePosition):
 // its values bind the parameters after the page's offset, one for each field of the order, and
 // the page term alone reads past them (positionSeeks), so the count, `matched`, `filtered` and the
 // empty page's row read every issue the filters match, and a position past the last row answers
-// that row and the count. An indexed page reads past the position in pageFilters, and where the
-// order's directions part it into several seeks it reads each from the index and the union of
-// them in the order, each a range of the index held in that order.
-func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, after, readAdvances bool, source issueListingSource, order issueListOrdering, pageFilters string, shape listingRows) string {
-	indexedPage := pageFilters != ""
+// that row and the count. An indexed page reads past the position beside its fenced filters, by
+// seeks written for an index (positionSeeks' indexed, and inclusive where pageProject is
+// oneProjectPredicate), and where the order's directions part it into several seeks it reads each
+// from the index and the union of them in the order, each a range of the index held in that order.
+func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, after, readAdvances bool, source issueListingSource, order issueListOrdering, pageProject string, shape listingRows) string {
+	indexedPage := pageProject != ""
 	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
@@ -799,7 +824,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	// rowColumns are the columns `filtered` takes of each matched issue: every one the select and
 	// the walk read for the unpaged text, which both read their rows from `filtered`, and the
 	// page's order alone for the paged one, which reads the page's issues by their keys. A page
-	// read from the ordered index (pageFilters) has no `filtered` term and resolves only its keys.
+	// read from the ordered index (pageProject) has no `filtered` term and resolves only its keys.
 	rowColumns, rows, from := issueListRowColumns, "filtered", "filtered i"
 	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values, shape.parent)
 	if shape.ancestors {
@@ -818,9 +843,10 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		}
 		var seeks []string
 		if after {
-			seeks = positionSeeks(order.fields(pagePriority), parameter+2)
+			seeks = positionSeeks(order.fields(pagePriority), parameter+2, indexedPage, pageProject == oneProjectPredicate)
 		}
 		if indexedPage {
+			pageFilters := fencedPageFilters(filters, pageProject)
 			pageRows, rowsOrder := "select i.key from issues i"+pinnedJoin+"\n\t\t"+pageFilters, pageOrder
 			switch {
 			case len(seeks) == 1:
@@ -830,8 +856,9 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 				// page merges the leaves in that order. A leaf keeps an order and a limit of its
 				// own: one with a where clause of its own is no union member the planner can fold
 				// into the page, and one planned with no order reads its whole range. Each leaf
-				// answers the order's values as columns, so the page reads the union in their
-				// order, merging the leaves rather than sorting them.
+				// answers the order's values as columns, and holds the runs before its own by an
+				// array equality (positionSeeks' indexed), which leaves them in its order, so the
+				// page reads the union in their order, merging the leaves rather than sorting them.
 				fields := order.fields(pagePriority)
 				selected, merged := make([]string, len(fields)), make([]string, len(fields))
 				for index, field := range fields {
@@ -1231,15 +1258,20 @@ const (
 	rankScopeProjects
 )
 
-// noProjectPredicate is the project predicate of a rank listing of every project.
-const noProjectPredicate = "true"
+// noProjectPredicate is the project predicate of a rank listing of every project, and
+// oneProjectPredicate of one project, whose page after a position seeks inclusive
+// (positionSeeks).
+const (
+	noProjectPredicate  = "true"
+	oneProjectPredicate = "i.project_key = $1"
+)
 
 // Ordered texts are built once, as the default texts are, for each source a listing of the
 // present reads (listingSource) and, on /api/v1, for a read at a cut, in each rankScope.
 var (
 	rankIssueLists = [2]issueOrderedListingTexts{
 		rankScopeAll:        newIssueOrderedListingTexts(false, noProjectPredicate, issueListOrdering{sort: querySort{Field: "rank"}}),
-		rankScopeOneProject: newIssueOrderedListingTexts(false, "i.project_key = $1", issueListOrdering{sort: querySort{Field: "rank"}}),
+		rankScopeOneProject: newIssueOrderedListingTexts(false, oneProjectPredicate, issueListOrdering{sort: querySort{Field: "rank"}}),
 	}
 	rankIssueListsV2 = func() [2][3]issueOrderedListingTexts {
 		var texts [2][3]issueOrderedListingTexts
@@ -1247,7 +1279,7 @@ var (
 			order := issueListOrdering{sort: querySort{Field: "rank", Descending: descending}}
 			for scope, project := range [3]string{
 				rankScopeAll:        noProjectPredicate,
-				rankScopeOneProject: "i.project_key = $1",
+				rankScopeOneProject: oneProjectPredicate,
 				rankScopeProjects:   "i.project_key = any($1::text[])",
 			} {
 				texts[direction][scope] = newIssueOrderedListingTexts(true, project, order)
@@ -1296,11 +1328,11 @@ func newIssueOrderedListingTexts(v2 bool, project string, order issueListOrderin
 		withoutProject = strings.NewReplacer(pairs...)
 	}
 	build := func(pinned, paged, after bool, source issueListingSource) string {
-		pageFilters := ""
+		pageProject := ""
 		if paged && source != listingAtCut {
-			pageFilters = fencedPageFilters(filters, project)
+			pageProject = project
 		}
-		text := issueListingQuery(filters, priorityTerms, parameters, pinned, paged, after, true, source, order, pageFilters, rows)
+		text := issueListingQuery(filters, priorityTerms, parameters, pinned, paged, after, true, source, order, pageProject, rows)
 		if withoutProject != nil {
 			text = withoutProject.Replace(text)
 		}
