@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -61,7 +62,7 @@ func answerChainsHome(engineDir string) string {
 // modelRoles. Go neither normalizes roles nor expands chains. The answering Oh My Pi normalizes
 // the roles and gives each assigned role without its own chain the default chain. Keeping both
 // orders also preserves which chain wins when two keys match the refused model equally.
-func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, dir string, environ []string, runAnswer func(context.Context, answer.Request) (answer.Reply, error)) func(context.Context, answer.Request) (answer.Reply, error) {
+func (w *workflowRuntime) answerWithChains(cfg config.Config, rt runtime.Runtime, st *store.Store, dir string, environ []string, runAnswer func(context.Context, answer.Request) (answer.Reply, error)) func(context.Context, answer.Request) (answer.Reply, error) {
 	getenv := func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
@@ -72,6 +73,7 @@ func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, d
 		Read: answerchains.Read(cfg.OmpInvocation, getenv, answerChainsHome(dir), w.answers.start),
 		Log:  w.log,
 	}
+	resolver.Launch, _ = rt.(runtime.LaunchOverlayReader)
 	return func(ctx context.Context, req answer.Request) (answer.Reply, error) {
 		req.FallbackChains = answer.FallbackChains{}
 		var issue *record.Issue
@@ -86,7 +88,7 @@ func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, d
 		} else if issue == nil {
 			w.log.Warn("answer chains: the asking agent has no issue record, so its question carries no fallback chains",
 				"role", req.Agent.Role, "issue", req.Agent.Issue)
-		} else if settings := resolver.Chains(ctx, issue.Tree, req.Agent.Issue, req.Agent.Role); settings.FallbackChains != nil {
+		} else if settings := resolver.Chains(ctx, issue.Tree, req.Agent.Issue, req.Agent.Token, req.Agent.Role); settings.FallbackChains != nil {
 			chains, err := answer.ParseFallbackChains(settings.FallbackChains, settings.ModelRoles)
 			if err != nil {
 				w.log.Warn("answer chains: the asking role's fallback chains could not be decoded, so its question carries none",

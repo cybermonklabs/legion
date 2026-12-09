@@ -154,7 +154,7 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 		stopTools()
 		return nil, fmt.Errorf("the answer loop: %w", err)
 	}
-	runAnswer := w.answerWithChains(cfg, st, dir, environ, engine.Answer)
+	runAnswer := w.answerWithChains(cfg, s.runtime, st, dir, environ, engine.Answer)
 	loop, err := answerloop.New(w.answersLoop(cfg, p, s, st, client, tools, runAnswer))
 	if err != nil {
 		engine.Close()

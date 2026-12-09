@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -77,7 +78,7 @@ func newChainWiring(t *testing.T) *chainWiring {
 func (r *chainWiring) loop(t *testing.T, runAnswer func(context.Context, answer.Request) (answer.Reply, error), configure ...func(*answerloop.Config)) *answerloop.Loop {
 	t.Helper()
 	cfg := answerQuestionLoopConfig(t, r.st, r.s, r.c, r.file, r.cfg, plan{project: r.c.Project},
-		r.w.answerWithChains(r.cfg, r.st, r.dir, r.environ, runAnswer))
+		r.w.answerWithChains(r.cfg, r.s.runtime, r.st, r.dir, r.environ, runAnswer))
 	cfg.Log = r.w.log
 	for _, change := range configure {
 		change(&cfg)
@@ -320,6 +321,77 @@ func TestAStoppedAgentsAnswerCarriesTheChainsOhMyPiReadsFromItsWholeOverlayList(
 			got := testwait.Receive(t, "the stopped agent's engine request", seen)
 			if got.Agent.Role != r.c.Role || got.Agent.Issue != r.c.Issue || !reflect.DeepEqual(got.FallbackChains, want) {
 				t.Fatalf("engine request for %+v carries fallback chains and model roles %#v, want role %s, issue %s and Oh My Pi's fallback chains and model roles %#v", got.Agent, got.FallbackChains, r.c.Role, r.c.Issue, want)
+			}
+		})
+	}
+}
+
+type chainLaunchRuntime struct {
+	runtime.Runtime
+	read func(context.Context, claim.Token, claim.Role, []runtime.Variant) ([]string, error)
+}
+
+func (r chainLaunchRuntime) LaunchOverlays(ctx context.Context, token claim.Token, role claim.Role, variants []runtime.Variant) ([]string, error) {
+	return r.read(ctx, token, role, variants)
+}
+
+func TestAKeptPodsAnswerReadsNativeChainsFromItsEffectiveLaunchOverlays(t *testing.T) {
+	t.Parallel()
+	for _, empty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("empty-record=%t", empty), func(t *testing.T) {
+			t.Parallel()
+			r := newChainWiring(t)
+			overlay := func(name, chain, model string) string {
+				return writeChainWiringFile(t, r.dir, name, fmt.Sprintf(
+					"retry:\n  fallbackChains:\n    %s: [%s]\nmodelRoles:\n  %s: %s\n", chain, model, chain, model))
+			}
+			opA := overlay("operator-a.yml", "vision", "openai/gpt-5.2")
+			opB := overlay("operator-b.yml", "vision", "anthropic/claude-opus-5-5")
+			removed := overlay("removed.yml", "slow", "anthropic/claude-sonnet-5-5")
+			roleA := overlay("role-a.yml", "default", "openai/gpt-5.2")
+			roleB := overlay("role-b.yml", "default", "anthropic/claude-opus-5-5")
+			added := overlay("added.yml", "smol", "anthropic/claude-haiku-4-5")
+			addedRole := overlay("role-added.yml", "plan", "openai/gpt-5.2")
+			r.cfg.Runtime = config.Runtime{Kubernetes: &config.Kubernetes{Pod: config.PodConfig{
+				Env: map[string]string{"PI_CONFIG_FILES": strings.Join([]string{opB, opA, added}, ":")},
+			}}}
+			r.cfg.RoleConfigFiles[r.c.Role] = []string{roleB, roleA, addedRole}
+			effective := []string{opA, opB, removed, roleA, roleB}
+			if empty {
+				effective = nil
+			}
+			r.s.runtime = chainLaunchRuntime{Runtime: r.s.runtime, read: func(_ context.Context, token claim.Token, role claim.Role, variants []runtime.Variant) ([]string, error) {
+				if token != r.c.Token || role != r.c.Role || len(variants) != 0 {
+					t.Errorf("launch query = %s, %s, %+v; want exact token %s and base role %s without variants", token, role, variants, r.c.Token, r.c.Role)
+				}
+				return effective, nil
+			}}
+			want, _ := r.printedChains(t, effective)
+			printed := r.listed(t, []string{opB, opA, added, roleB, roleA, addedRole})
+			current, err := answer.ParseFallbackChains(printed.FallbackChains, printed.ModelRoles)
+			if err != nil {
+				t.Fatalf("Oh My Pi printed current chains %s and raw roles %s: %v", printed.FallbackChains, printed.ModelRoles, err)
+			}
+			if reflect.DeepEqual(want, current) {
+				t.Fatal("the effective and current lists produce the same native settings, so this case proves no mismatch")
+			}
+			started := make(chan *exec.Cmd, 2)
+			r.w.answers.start = func(cmd *exec.Cmd) (func(), error) {
+				started <- cmd
+				return procgroup.NoReaper(cmd)
+			}
+			seen := make(chan answer.Request, 1)
+			loop := r.loop(t, captureChainRequest(seen))
+			receiveAnswerQuestion(t, loop, r.c, "kept-overlays")
+			got := testwait.Receive(t, "the kept pod's engine request after the native read", seen)
+			if got.Agent.Token != r.c.Token || !reflect.DeepEqual(got.FallbackChains, want) {
+				t.Fatalf("engine request for %+v carries %#v, want native chains and raw model roles %#v from the effective list", got.Agent, got.FallbackChains, want)
+			}
+			if len(started) != 1 {
+				t.Fatalf("native reads = %d, want exactly one", len(started))
+			}
+			if files, _ := envValue((<-started).Env, "PI_CONFIG_FILES"); files != strings.Join(effective, ":") {
+				t.Errorf("native PI_CONFIG_FILES = %q, want the complete effective list %q", files, strings.Join(effective, ":"))
 			}
 		})
 	}

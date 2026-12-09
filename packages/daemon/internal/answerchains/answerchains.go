@@ -250,31 +250,31 @@ func printedSettings(output []byte) (Settings, error) {
 // Resolver reads the fallback chains of the agent that asks a question, with its model roles:
 // Operator, the operator's overlays (Overlays); RoleFiles, each role's own (role_config_files);
 // Arms, the reader a launch's arms come from (internal/daemon's launchVariants), nil for a daemon
-// that reads none, whose launches run in no experiment; Read, the read of one list (Read's
-// answer); and Log, which takes the line of each question that carries no chain for a reason other
-// than the agent having none. Read and Log may not be nil.
+// that reads none, whose launches run in no experiment; Launch, an optional reader of the effective
+// launch list, which replaces the configured composition; Read, the read of one list (Read's
+// answer); and Log, which takes each warning. Read and Log may not be nil.
 type Resolver struct {
 	Operator  []string
 	RoleFiles map[claim.Role][]string
 	Arms      func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
+	Launch    runtime.LaunchOverlayReader
 	Read      func(ctx context.Context, overlays []string) (Settings, error)
 	Log       *slog.Logger
 }
 
-// Chains is the fallback chains of role's agent on issue in tree, with its complete raw model
-// roles, as Oh My Pi reads both in one run under the list the launch gives that agent (Overlays,
-// over the arms Arms answers). A successful read keeps both objects even where the chains are `{}`:
-// the answer gets no configured chain then, but its roles, nulls included, still reach the
-// answering Oh My Pi. Every failure answers the zero Settings, each logged at Warn on one line that
-// names the role and the reason — the first overlay of the list this process cannot read
-// (podsafety.CheckOverlay, as the boot gate checks it), with its error, before any read; a read
-// that refused, with the list and the error; an arms read that failed, with its error.
+// Chains reads the fallback chains and complete raw model roles of token's role on issue in tree.
+// Launch supplies the complete overlay list when present, after Arms resolves the launch variants.
+// Otherwise Overlays composes the configured operator, role and arm files. A successful read keeps
+// both objects even where the chains are `{}`: its roles, nulls included, still reach Oh My Pi.
+// Every failure answers zero Settings and logs a warning naming the role and reason. Failed arms
+// or launch-list reads start no native read. No independent configured-list fallback follows them.
+// An overlay this process cannot read also stops the read (podsafety.CheckOverlay).
 //
 // An arms read that fails answers none, never the chain of the role's own files alone: a launch
 // whose arms read fails starts no agent (internal/daemon's specs refuse the spawn, "the experiment
 // variants of …"), so no launch of this claim ever ran on the role's files without its arms, and a
 // chain read without them may name a configuration the asking agent never had.
-func (r Resolver) Chains(ctx context.Context, tree, issue string, role claim.Role) Settings {
+func (r Resolver) Chains(ctx context.Context, tree, issue string, token claim.Token, role claim.Role) Settings {
 	var arms experiment.Arms
 	if r.Arms != nil {
 		var err error
@@ -284,7 +284,18 @@ func (r Resolver) Chains(ctx context.Context, tree, issue string, role claim.Rol
 			return Settings{}
 		}
 	}
-	overlays := Overlays(r.Operator, r.RoleFiles[role], arms.Variants)
+	var overlays []string
+	if r.Launch != nil {
+		var err error
+		overlays, err = r.Launch.LaunchOverlays(ctx, token, role, arms.Variants)
+		if err != nil {
+			r.Log.Warn("answer chains: the launch overlay list could not be read, so the question carries no fallback chains",
+				"role", role, "issue", issue, "token", token, "error", err)
+			return Settings{}
+		}
+	} else {
+		overlays = Overlays(r.Operator, r.RoleFiles[role], arms.Variants)
+	}
 	for _, file := range overlays {
 		if err := podsafety.CheckOverlay(file); err != nil {
 			r.Log.Warn("answer chains: the daemon cannot read an overlay of the asking role, so its question carries no fallback chains",

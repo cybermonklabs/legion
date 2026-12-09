@@ -205,6 +205,8 @@ type WebSearch interface {
 // where the daemon's record holds one, the issue's pull request), which the gh tool's description
 // and the system prompt name in the words the tool's own refusals use.
 type Agent struct {
+	// Token names the exact claim, including a numbered agent, independently of its base Role.
+	Token   claim.Token
 	Role    claim.Role
 	Issue   string
 	Session string

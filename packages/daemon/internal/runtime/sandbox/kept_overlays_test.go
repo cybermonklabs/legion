@@ -82,15 +82,24 @@ func drawnIntoAlpha(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-// toldKeptTester resumes the tester at generation 2 under r, fails the test unless that launch
-// kept loc's pod, and answers the PI_CONFIG_FILES its start command carries.
+// toldKeptTester compares the read-only overlay query with the tester's actual generation 2
+// PI_CONFIG_FILES. The launch must keep loc's pod.
 func toldKeptTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) string {
 	t.Helper()
+	spec := workerSpec(t)
+	queried, err := r.LaunchOverlays(g.ctx, spec.Claim, spec.Role, spec.Variants)
+	if err != nil {
+		t.Fatalf("LaunchOverlays: %v", err)
+	}
 	kept := resumeTester(t, g, r, loc)
 	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
 		t.Fatalf("Resume replaced the pod %s with %s; this test is about the pod a launch keeps", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
 	}
-	return startEnv(startSent(t, g, 2))["PI_CONFIG_FILES"]
+	told := startEnv(startSent(t, g, 2))["PI_CONFIG_FILES"]
+	if strings.Join(queried, ":") != told {
+		t.Errorf("LaunchOverlays = %q, want the actual kept launch's PI_CONFIG_FILES %q", queried, told)
+	}
+	return told
 }
 
 // keptOf is what r reads of loc's stored Sandbox for a launch of spec that keeps its pod (keptBy).
@@ -654,5 +663,38 @@ func TestALaunchLogsEachEntryItLeavesOutOnce(t *testing.T) {
 	if lines := leftOutLines(logs); len(lines) != 1 {
 		t.Errorf("after generation 3, started in the kept pod under the configuration it was built with, the log holds %d lines of entries a launch left out, want generation 2's alone:\n%s",
 			len(lines), strings.Join(lines, "\n"))
+	}
+}
+
+func TestLaunchOverlaysKeepsEmptyAndUnreadableRecordsConsistentWithLaunches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, record string
+		want         []string
+	}{
+		{"recorded-empty", `{"roles":{"tester":{"operator":[],"own":[]}},"arms":[]}`, nil},
+		{"undecodable-record", `{"roles":`, []string{sharedOverlay, testerOverlay}},
+		{"missing-role-record", `{"roles":{"reviewer":{"operator":[],"own":[]}},"arms":[]}`, []string{sharedOverlay, testerOverlay}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			built := func(o *Options) {
+				operatorTells(o, sharedOverlay)
+				mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml")
+				mountOverlay(o, "role-tester", testerOverlay, "tester.yml")
+				o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+			}
+			g := newRig(t, nil, withWaitsToTheDeadline(), withOptions(built))
+			loc := g.spawn(workerSpec(t))
+			r2 := restartedOver(t, g, loc, func(o *Options) {
+				built(o)
+				operatorTells(o, projectOverlay, sharedOverlay)
+				mountOverlay(o, "operator-project", projectOverlay, "project.yml")
+			})
+			holdOverlayRecord(t, g, r2, loc.Sandbox.Name, tc.record)
+			if got, want := toldKeptTester(t, g, r2, loc), strings.Join(tc.want, ":"); got != want {
+				t.Errorf("PI_CONFIG_FILES = %q, want %q from the record and held files", got, want)
+			}
+		})
 	}
 }

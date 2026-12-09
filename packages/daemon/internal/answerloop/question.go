@@ -185,7 +185,7 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	// The answer is handed the project's pause flag, so its tools refuse every write while the
 	// project is paused (answer.Request.Paused).
 	req := answer.Request{
-		Agent:         answer.Agent{Role: conv.Role, Issue: conv.Issue, Session: conv.Session, Phase: facts.Phase, GHUsage: agent.Usage()},
+		Agent:         answer.Agent{Token: conv.Token, Role: conv.Role, Issue: conv.Issue, Session: conv.Session, Phase: facts.Phase, GHUsage: agent.Usage()},
 		Store:         sessionStore,
 		ChangeNote:    changeNote(conv.Issue, facts),
 		Question:      answer.Question{ID: q.ID, Text: origin.Text, Asker: origin.Asker, Where: origin.Where},

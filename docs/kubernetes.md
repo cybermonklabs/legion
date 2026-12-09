@@ -2210,6 +2210,8 @@ For messages that can ask nothing, the engine can accept `none`.
 
 A model call that the provider refuses moves the answer to the next model of the asking agent's fallback chain, as the agent's own run moves.
 At each question the daemon reads that agent's configured `retry.fallbackChains` and complete raw merged `modelRoles` in one `omp config list --json` run, started the way the answer is (in the runner, or in the memory scope), under the agent's whole `PI_CONFIG_FILES` (`answerWithChains` and `answerchains.Read`).
+Under tmux, and where the agent's pod is not live, that list is the configured one that a new pane or pod gets: the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into.
+While the agent's pod is live, the list is the one that a launch keeping that pod gives the role, not the paths configured since (`LaunchOverlays`, and "What a role started in a kept pod is told" in [Operator configuration](#operator-configuration)).
 The request keeps both objects in Oh My Pi's key order, including every role and raw value, so where two chain keys match the refused model equally, the first key's chain applies (`answer.ParseFallbackChains`).
 The daemon neither normalizes role values nor expands chains.
 The engine writes the complete raw role record to the answer's settings, except for `judge`, which remains the engine's own.
@@ -2218,6 +2220,7 @@ A chain keyed by a model role, such as `vision`, therefore applies through the a
 The answer still starts on the session's model.
 Each fallback call counts against `bounds.model_calls` and is priced at its own model's price.
 Where the daemon's process cannot read a file of the agent's list, or Oh My Pi refuses the list, the request carries no chain, and the daemon logs the role with the file or the list.
+Where the daemon cannot tell which list a launch gives the agent's role, the request carries no chain either, and the daemon logs the role with the reason.
 Boot logs each role whose overlay files the daemon's process cannot read.
 With no chain that applies, a refused call ends the answer with the fault `provider_error`.
 

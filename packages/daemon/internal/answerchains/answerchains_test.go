@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -307,7 +308,7 @@ func TestTheAnswerIsTheChainOfTheRolesOwnOverlay(t *testing.T) {
 	var log testlog.Buffer
 	r := f.resolver(&log, []string{operator}, map[claim.Role][]string{claim.RoleImplementer: {own}})
 
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 	requireChains(t, got.FallbackChains, f.printed(t, []string{operator, own}), "default")
 	requireRoles(t, got.ModelRoles, f.printedRoles(t, []string{operator, own}))
 	if lines := logLines(t, &log); len(lines) != 0 {
@@ -331,7 +332,7 @@ func TestAnArmsOverlayAddsItsChainKeyToTheRoles(t *testing.T) {
 		return experiment.Arms{Variants: []runtime.Variant{{Experiment: "fallbacks", Name: "slow", ConfigFiles: []string{arm}}}}, nil
 	}
 
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 	requireChains(t, got.FallbackChains, f.printed(t, []string{own, arm}), "default", "slow")
 	if want := []string{"ACME-1", "ACME-7", "implementer"}; !slices.Equal(asked, want) {
 		t.Errorf("Arms was asked %q, want %q", asked, want)
@@ -349,7 +350,7 @@ func TestTheOperatorsChainKeyAndTheRolesBothReachTheAnswer(t *testing.T) {
 	var log testlog.Buffer
 	r := f.resolver(&log, []string{operator}, map[claim.Role][]string{claim.RoleImplementer: {own}})
 
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 	requireChains(t, got.FallbackChains, f.printed(t, []string{operator, own}), "smol", "default")
 }
 
@@ -382,7 +383,7 @@ func TestOneReadAnswersTheChainsAndTheModelRolesOfTheSameList(t *testing.T) {
 	var log testlog.Buffer
 	r := f.resolver(&log, []string{operator}, map[claim.Role][]string{claim.RoleImplementer: {own}})
 
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 	requireChains(t, got.FallbackChains, listed.FallbackChains, "vision")
 	requireRoles(t, got.ModelRoles, listed.ModelRoles)
 	if lines := logLines(t, &log); len(lines) != 0 {
@@ -411,7 +412,7 @@ func TestChangedOverlaysReachTheNextQuestion(t *testing.T) {
 			ModelRoles:     f.printedRoles(t, []string{own}),
 		}
 
-		got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+		got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 		requireChains(t, got.FallbackChains, printed.FallbackChains)
 		requireRoles(t, got.ModelRoles, printed.ModelRoles)
 		if i == 0 {
@@ -465,7 +466,7 @@ func TestAnOverlayTheDaemonCannotReadAnswersNoChainAndLogsTheRoleAndTheFile(t *t
 				return read(ctx, overlays)
 			}
 
-			if got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer); !none(got) {
+			if got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer); !none(got) {
 				t.Fatalf("Chains answered %s with the model roles %q, want no chain", got.FallbackChains, got.ModelRoles)
 			}
 			if reads != 0 {
@@ -530,7 +531,7 @@ func TestAListOhMyPiRefusesAnswersNoChainAndLogsItsErrorLine(t *testing.T) {
 	var log testlog.Buffer
 	r := f.resolver(&log, nil, map[claim.Role][]string{claim.RoleImplementer: list})
 
-	if got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer); !none(got) {
+	if got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer); !none(got) {
 		t.Fatalf("Chains answered %s with the model roles %q, want no chain", got.FallbackChains, got.ModelRoles)
 	}
 	line := oneLine(t, &log, claim.RoleImplementer)
@@ -577,7 +578,7 @@ func TestNoOverlayOrOverlaysWithoutAChainAnswerNoChain(t *testing.T) {
 			var log testlog.Buffer
 			r := f.resolver(&log, operator, map[claim.Role][]string{claim.RoleImplementer: own})
 
-			got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+			got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 			requireChains(t, got.FallbackChains, printed)
 			requireRoles(t, got.ModelRoles, roles)
 			if tc.null != "" {
@@ -631,7 +632,7 @@ func TestTheReadTakesNoneOfTheDaemonsOwnSettings(t *testing.T) {
 		Read:      answerchains.Read("", os.Getenv, home, procgroup.NoReaper),
 		Log:       slog.New(slog.NewJSONHandler(&log, nil)),
 	}
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 	requireChains(t, got.FallbackChains, printed)
 	requireRoles(t, got.ModelRoles, printedSetting(t, omp, "modelRoles", "/", listEnv))
 	if lines := logLines(t, &log); len(lines) != 0 {
@@ -673,10 +674,10 @@ func TestTheDaemonsHomeDoesNotReachTheRead(t *testing.T) {
 	if string(printed) != "{}" {
 		t.Fatalf("Oh My Pi printed %s for the list alone, want {}", printed)
 	}
-	implementer := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+	implementer := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 	requireChains(t, implementer.FallbackChains, printed)
 	requireRoles(t, implementer.ModelRoles, f.printedRoles(t, []string{without}))
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-8", claim.RolePlanner)
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-8", "legion-acme-acme-8-planner", claim.RolePlanner)
 	requireChains(t, got.FallbackChains, f.printed(t, []string{with}), "default")
 	if lines := logLines(t, &log); len(lines) != 0 {
 		t.Errorf("the log took %v, want nothing", lines)
@@ -703,7 +704,7 @@ func TestTheReadTakesNoProjectSettingsFromTheDaemonsWorkingDirectory(t *testing.
 	}
 	var log testlog.Buffer
 	r := f.resolver(&log, nil, map[claim.Role][]string{claim.RoleImplementer: {own}})
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 	requireChains(t, got.FallbackChains, printed)
 	requireRoles(t, got.ModelRoles, f.printedRoles(t, []string{own}))
 }
@@ -740,7 +741,7 @@ func TestTheReadStartsOneCommandThroughTheStarterItIsGiven(t *testing.T) {
 		Log:       slog.New(slog.NewJSONHandler(&log, nil)),
 	}
 
-	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer)
+	got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer)
 	requireChains(t, got.FallbackChains, f.printed(t, []string{own}), "default")
 	requireRoles(t, got.ModelRoles, f.printedRoles(t, []string{own}))
 	if len(started) != 1 {
@@ -774,6 +775,10 @@ func TestAnArmsReadThatFailsAnswersNoChain(t *testing.T) {
 		Arms: func(context.Context, string, string, claim.Role) (experiment.Arms, error) {
 			return experiment.Arms{}, errors.New("the store is unreachable")
 		},
+		Launch: launchOverlayRead(func(context.Context, claim.Token, claim.Role, []runtime.Variant) ([]string, error) {
+			t.Error("Chains read launch overlays after its arms read failed")
+			return nil, nil
+		}),
 		Read: func(context.Context, []string) (answerchains.Settings, error) {
 			t.Error("Chains read the chains after its arms read failed")
 			return answerchains.Settings{}, nil
@@ -781,11 +786,86 @@ func TestAnArmsReadThatFailsAnswersNoChain(t *testing.T) {
 		Log: slog.New(slog.NewJSONHandler(&log, nil)),
 	}
 
-	if got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", claim.RoleImplementer); !none(got) {
+	if got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", "legion-acme-acme-7-implementer", claim.RoleImplementer); !none(got) {
 		t.Fatalf("Chains answered %s with the model roles %q, want no chain", got.FallbackChains, got.ModelRoles)
 	}
 	if line := oneLine(t, &log, claim.RoleImplementer); line["error"] != "the store is unreachable" {
 		t.Errorf("the log line %v names no arms read error", line)
+	}
+}
+
+type launchOverlayRead func(context.Context, claim.Token, claim.Role, []runtime.Variant) ([]string, error)
+
+func (read launchOverlayRead) LaunchOverlays(ctx context.Context, token claim.Token, role claim.Role, variants []runtime.Variant) ([]string, error) {
+	return read(ctx, token, role, variants)
+}
+
+func TestTheLaunchOverlayListReplacesTheConfiguredComposition(t *testing.T) {
+	t.Parallel()
+	for _, empty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("empty=%t", empty), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			dir := t.TempDir()
+			held := writeOverlay(t, dir, "held.yml", chainOverlay("vision", "openai/gpt-5")+
+				"modelRoles:\n  vision: anthropic/claude-opus-5-5\n  smol: null\n")
+			var effective []string
+			if !empty {
+				effective = []string{held}
+			}
+			var log testlog.Buffer
+			// These configured files are absent. Only the effective list may be checked or read.
+			r := f.resolver(&log, []string{filepath.Join(dir, "operator-added.yml")},
+				map[claim.Role][]string{claim.RoleImplementer: {filepath.Join(dir, "role-added.yml")}})
+			variants := []runtime.Variant{{Experiment: "models", Name: "on", ConfigFiles: []string{filepath.Join(dir, "arm-unheld.yml")}}}
+			resolved := false
+			r.Arms = func(_ context.Context, tree, issue string, role claim.Role) (experiment.Arms, error) {
+				if tree != "ACME-1" || issue != "ACME-7" || role != claim.RoleImplementer {
+					t.Errorf("arms read = %s, %s, %s, want ACME-1, ACME-7, implementer", tree, issue, role)
+				}
+				resolved = true
+				return experiment.Arms{Variants: variants}, nil
+			}
+			const token claim.Token = "legion-acme-acme-7-implementer-2"
+			r.Launch = launchOverlayRead(func(_ context.Context, got claim.Token, role claim.Role, arms []runtime.Variant) ([]string, error) {
+				if !resolved || got != token || role != claim.RoleImplementer || !reflect.DeepEqual(arms, variants) {
+					t.Errorf("launch read before arms=%t, token=%s, role=%s, variants=%+v; want resolved arms for %s on implementer", !resolved, got, role, arms, token)
+				}
+				return effective, nil
+			})
+			got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", token, claim.RoleImplementer)
+			want := f.listed(t, effective)
+			requireChains(t, got.FallbackChains, want.FallbackChains)
+			requireRoles(t, got.ModelRoles, want.ModelRoles)
+			if lines := logLines(t, &log); len(lines) != 0 {
+				t.Errorf("the effective list logged %v, want no warning", lines)
+			}
+		})
+	}
+}
+
+func TestAFailedLaunchOverlayReadAnswersNoChain(t *testing.T) {
+	t.Parallel()
+	own := writeOverlay(t, t.TempDir(), "implementer.yml", chainOverlay("default", "openai/gpt-5"))
+	var log testlog.Buffer
+	r := answerchains.Resolver{
+		RoleFiles: map[claim.Role][]string{claim.RoleImplementer: {own}},
+		Launch: launchOverlayRead(func(context.Context, claim.Token, claim.Role, []runtime.Variant) ([]string, error) {
+			return []string{own}, errors.New("the pod feed is unavailable")
+		}),
+		Read: func(context.Context, []string) (answerchains.Settings, error) {
+			t.Error("Chains started a native read after its launch overlay read failed")
+			return answerchains.Settings{}, nil
+		},
+		Log: slog.New(slog.NewJSONHandler(&log, nil)),
+	}
+	const token claim.Token = "legion-acme-acme-7-implementer-2"
+	if got := r.Chains(testwait.Context(t), "ACME-1", "ACME-7", token, claim.RoleImplementer); !none(got) {
+		t.Fatalf("Chains answered %+v, want no chains or model roles", got)
+	}
+	if line := oneLine(t, &log, claim.RoleImplementer); line["error"] != "the pod feed is unavailable" ||
+		line["issue"] != "ACME-7" || line["token"] != string(token) {
+		t.Errorf("warning = %v, want the launch lookup error, issue and exact token", line)
 	}
 }
 

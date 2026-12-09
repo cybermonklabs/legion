@@ -812,10 +812,10 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // holds no container for the role — a template of another shape, or one this daemon cannot read:
 // the daemon then cannot tell what the pod carries, and relaunch replaces the pod.
 //
-// The pod's settings overlays record (settingsOverlaysAnnotation) is read here and nowhere else,
-// once for the launch, and what the launch tells from it is on the answer for every later reader
-// (keptPod.told, launch.overlays). A record that cannot be read for the role never makes readable
-// false (keptOverlays): no pod is replaced for its record.
+// keptOverlays reads the pod's overlay record (settingsOverlaysAnnotation) once per launch.
+// LaunchOverlays uses the same reader outside a launch.
+// The launch keeps its result for later readers (keptPod.told, launch.overlays).
+// An unreadable role record never makes readable false: no pod is replaced for its record.
 func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	spec := s.Spec.PodTemplate.Spec
 	seen, readable := roleMounts(spec, l.spec.Role)
