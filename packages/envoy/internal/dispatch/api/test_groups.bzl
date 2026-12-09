@@ -138,7 +138,7 @@ GROUPS = [
         "TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument",
         "TestANewCommentsQuestionReferenceResolvesAgainstItsIssuesSpec",
         "TestANewDeliveryAttemptChangesTheCommentListsETagWithNoEventAppended",
-        "TestANewIssueAlwaysHasAnAssignee",
+        "TestANewIssueGetsItsDefaultAssignee",
         "TestANewReplysQuestionReferenceResolvesAgainstItsThreadsDocument",
         "TestANewVersionMovesTheOpenApprovalAsk",
         "TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame",

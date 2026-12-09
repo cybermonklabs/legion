@@ -87,6 +87,31 @@ func Bridge(t *testing.T) context.Context {
 	return ctx
 }
 
+// LegionCarry returns the legion-carry command a test runs as a program. Under Bazel that is the
+// prebuilt binary LEGION_CARRY_BIN names, which a target holding the legion_carry tool
+// (bazel/tools/defs.bzl) supplies; elsewhere the go on PATH builds pkg, the command's package
+// directory relative to the test's, into the test's temporary directory.
+func LegionCarry(t testing.TB, pkg string) string {
+	t.Helper()
+	if bin := os.Getenv("LEGION_CARRY_BIN"); bin != "" {
+		info, err := os.Stat(bin)
+		if err != nil {
+			t.Fatalf("LEGION_CARRY_BIN %q: %v", bin, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("LEGION_CARRY_BIN %q is not an executable file (mode %s)", bin, info.Mode())
+		}
+		return bin
+	}
+	bin := filepath.Join(t.TempDir(), "legion-carry")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, pkg)
+	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build %s: %v\n%s", pkg, err, out)
+	}
+	return bin
+}
+
 // Git runs git in dir and returns its standard output with the trailing newline removed. A
 // failure fails the test, naming the command and its standard error.
 func Git(t testing.TB, dir string, args ...string) string {
