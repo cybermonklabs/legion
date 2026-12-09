@@ -4,4 +4,4 @@ body: |-
   including under a setgid parent.
 time: 2026-12-09T05:35:59Z
 custom:
-    Issue: leak-guard-private-copy-mode
+    Issue: pr8352
