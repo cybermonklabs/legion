@@ -19,8 +19,9 @@ import (
 
 // fakeBazel records each command's arguments, working directory and declared base, no-base and
 // registry inputs (<unset> for a base variable the command's environment lacks), then publishes a
-// captured native invocation as Bazel would. A configured exit still leaves the invocation files,
-// so the producer must collect a failure.
+// captured native invocation as Bazel would: command n's build events are bep.<n>.json where the
+// case wrote one, else the native ones. A configured exit still leaves the invocation files, so
+// the producer must collect a failure.
 const fakeBazel = `#!/usr/bin/env bash
 set -eu
 state=$FAKE_BAZEL_STATE
@@ -44,7 +45,9 @@ for arg; do
     --execution_log_compact_file=*) log=${arg#*=} ;;
   esac
 done
-cp "$state/native/bep.json" "$bep"
+events=$state/native/bep.json
+[ ! -f "$state/bep.$n.json" ] || events=$state/bep.$n.json
+cp "$events" "$bep"
 cp "$state/native/execution-log.binpb.zst" "$log"
 exit "$(cat "$state/exit.$n" 2>/dev/null || echo 0)"
 `
@@ -454,6 +457,151 @@ func TestRunCollectionFailureStillRunsLaterGroups(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.results, "x86-64-race-900-0000", "manifest.json")); !os.IsNotExist(err) {
 		t.Fatal("incomplete invocation received a valid-looking manifest")
+	}
+}
+
+// annotate gives command n build events in which the TestResult of label names its annotations,
+// as Bazel 8.9.0 names them (annotationsOutput): test.outputs_manifest/ANNOTATIONS in the test's
+// testlogs directory, the one its test.log is in. It makes that file's directory and answers its
+// path, which the case writes. The native build events, which every other command publishes, name
+// no annotations.
+func (f runFixture) annotate(t *testing.T, n int, label string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.state, "native", "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []byte
+	path := ""
+	for _, line := range bytes.SplitAfter(raw, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			events = append(events, line...)
+			continue
+		}
+		var event map[string]any
+		dec := json.NewDecoder(bytes.NewReader(line))
+		dec.UseNumber()
+		if err := dec.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := event["id"].(map[string]any)
+		result, _ := id["testResult"].(map[string]any)
+		payload, _ := event["testResult"].(map[string]any)
+		if result == nil || result["label"] != label || payload == nil {
+			events = append(events, line...)
+			continue
+		}
+		outputs, _ := payload["testActionOutput"].([]any)
+		for _, output := range outputs {
+			if ref, _ := output.(map[string]any); ref["name"] == "test.log" {
+				uri, _ := ref["uri"].(string)
+				path = filepath.Join(filepath.Dir(strings.TrimPrefix(uri, "file://")), "test.outputs_manifest", "ANNOTATIONS")
+			}
+		}
+		payload["testActionOutput"] = append(outputs, map[string]any{"name": annotationsOutput, "uri": "file://" + path})
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(append(events, data...), '\n')
+	}
+	if path == "" {
+		t.Fatalf("the native build events hold no TestResult of %s with a test.log", label)
+	}
+	if err := os.WriteFile(filepath.Join(f.state, "bep."+strconv.Itoa(n)+".json"), events, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestRunRanksAFailureAboveAnIncompleteTargetAboveAPass: run reads the incomplete marker a target
+// writes in its test annotations, from no list of targets and whatever its group's status, prints
+// each incomplete target with its configuration and reason, and exits 1 where a group failed,
+// else statusIncomplete where a target is incomplete, else 0. Another test's annotation beside
+// the marker is no marker, and annotations the build events do not name are none: the testlogs
+// directory holds the same file in every case.
+func TestRunRanksAFailureAboveAnIncompleteTargetAboveAPass(t *testing.T) {
+	const label, reason = "//:pass_test", "ShellCheck read no file: this run has no base (CI_COMPARISON_KIND=none)"
+	for _, c := range []struct {
+		name string
+		// named says command 0's build events name label's annotations; failing is the command
+		// whose Bazel exits 3, or -1.
+		named   bool
+		failing int
+		want    int
+	}{
+		{"every group passes", false, -1, 0},
+		{"an incomplete target beside passing groups", true, -1, statusIncomplete},
+		{"a failed group beside an incomplete target", true, 1, 1},
+		{"an incomplete target of the failed group", true, 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRunFixture(t, nil)
+			path := f.annotate(t, 0, label)
+			if !c.named {
+				if err := os.Remove(filepath.Join(f.state, "bep.0.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path, []byte("another test's annotation\n"+incompleteMarker+" "+reason+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if c.failing >= 0 {
+				if err := os.WriteFile(filepath.Join(f.state, "exit."+strconv.Itoa(c.failing)), []byte("3\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status, stdout, stderr := f.run()
+			if status != c.want {
+				t.Fatalf("exit %d, want %d: %s%s", status, c.want, stdout, stderr)
+			}
+			var lines []string
+			for line := range strings.Lines(stdout) {
+				if strings.Contains(line, reason) {
+					lines = append(lines, line)
+				}
+			}
+			switch {
+			case !c.named && len(lines) > 0:
+				t.Errorf("run printed an incomplete target that no build event names:\n%s", strings.Join(lines, ""))
+			case c.named && (len(lines) != 1 || !strings.Contains(lines[0], "x86-64-race-900") || !strings.Contains(lines[0], label)):
+				t.Errorf("run printed %q, want one line naming x86-64-race-900, %s and its reason:\n%s", lines, label, stdout)
+			}
+			if _, err := os.Stat(filepath.Join(f.state, "args.1")); err != nil {
+				t.Errorf("the build group did not run: %v", err)
+			}
+		})
+	}
+}
+
+// TestRunCountsAnUnreadableMarkerAsACollectionFailure: annotations the build events name whose
+// copy is no file, here a directory, are a collection failure, though Bundle collected the
+// invocation whole: run exits 1, takes no incomplete target from them, and runs the later group.
+func TestRunCountsAnUnreadableMarkerAsACollectionFailure(t *testing.T) {
+	const reason = "a marker inside a directory"
+	f := newRunFixture(t, nil)
+	path := f.annotate(t, 0, "//:pass_test")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "incomplete.part"), []byte(incompleteMarker+" "+reason+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, stdout, stderr := f.run()
+	if status != 1 || !strings.Contains(stderr, "x86-64-race-900 (collection failed)") {
+		t.Fatalf("exit %d, want 1 for the race group's collection: %s%s", status, stdout, stderr)
+	}
+	if strings.Contains(stdout, reason) {
+		t.Errorf("run took an incomplete target from annotations it could not read:\n%s", stdout)
+	}
+	if _, err := bep.ReadArtifact(filepath.Join(f.results, "x86-64-race-900-0000")); err != nil {
+		t.Errorf("the race group's results do not validate, so the failure is not the marker's alone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "args.1")); err != nil {
+		t.Errorf("the build group did not run after the collection failure: %v", err)
 	}
 }
 

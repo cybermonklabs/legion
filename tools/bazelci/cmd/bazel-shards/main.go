@@ -15,6 +15,8 @@
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
 //	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
 //	                  [--root <checkout>] [--bazel <command>]
+//	                  (exits 1 where a group or its collection failed, else 3 where a target is
+//	                  incomplete, else 0)
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
 //	bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir>
@@ -269,8 +271,25 @@
 // check's configuration: intermediate commit history is an input even when final trees match. Where
 // two_builds_previous is present, run first writes its commit and sha256, one a line, into
 // packages/envoy/scripts/dispatch-previous-build-commit.txt, so the previous build's key follows
-// the commit. A group whose command fails leaves the others to run; run then names each failed
-// group and exits 1.
+// the commit. A group whose command fails leaves the others to run.
+//
+// Bazel's test result has only pass and fail, so a target that can say neither, as ShellCheck's
+// check of a plan with no base (.github/scripts/check-shellcheck.sh), passes and marks itself
+// incomplete beside its exit status, in its test annotations: a *.part file it writes into
+// TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR holding a line that starts with INCOMPLETE:, the rest of
+// the line its reason. Bazel joins the *.part files into the test's
+// test.outputs_manifest/ANNOTATIONS, which the TestResult names test.outputs_manifest__ANNOTATIONS
+// among its testActionOutput; it lies in the test's testlogs directory, so a served test's reaches
+// the runner too, as .github/actions/setup-bazel/remote-cache.sh's
+// --remote_download_regex=.*testlogs/.* downloads it. After each group's collection, whatever the
+// status of its command, run reads the copy in <results>/<token> of each annotations file the
+// group's build events name, for any target that writes one and from no list of targets, and
+// prints each incomplete target, one line each: its configuration, its label and its reason. A
+// result that names no annotations has no marker; an annotations file run cannot read, or whose
+// copy is no file, is a collection failure.
+// run then names each failed group and exits 1 where a group's command or collection failed;
+// else it exits 3 where a target is incomplete, which is no pass; else 0. A plan of CI always has
+// a base, so no CI run is incomplete.
 //
 // # tagged-tests
 //
@@ -339,8 +358,9 @@
 // file order within a kind. An empty matrix is refused. No target is queried or run.
 //
 // Exit codes: 0 done; 1 a refusal, a failure of git, the query, the download or a write, a group's
-// Bazel command that failed, or a report-skips report that failed; 2 a usage error, or an error of
-// the configuration file or the cold-seconds file.
+// Bazel command or collection that failed, or a report-skips report that failed; 2 a usage error,
+// or an error of the configuration file or the cold-seconds file; 3 run's incomplete result: no
+// group's command or collection failed, and a target marked itself incomplete.
 package main
 
 import (
@@ -372,6 +392,7 @@ type deps struct {
 
 const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> (--base <commit> | --no-base) --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
+	"                  (exits 1 where a group or its collection failed, else 3 where a target is incomplete, else 0)\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
 	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n" +
 	"       bazel-shards browser-legs --configurations <file> --workflow <file>\n"
