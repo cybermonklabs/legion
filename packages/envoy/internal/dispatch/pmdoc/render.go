@@ -25,10 +25,15 @@ import (
 // written (inlineWithEscapes), so a parser change that moves what a run reads back as moves what
 // the renderer writes of it, and raises this number too.
 //
+// Version 5 writes inline HTML on the line a hard break opens in a paragraph four columns in where
+// Go's reader would read it at the line's start as a block of HTML (indentHTMLLine). Builds at
+// version 4 wrote that HTML at the line's start before they wrote it so, so a rendering stamped 4
+// can hold either.
+//
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 4
+const RendererVersion = 5
 
 type renderer struct {
 	b                bytes.Buffer

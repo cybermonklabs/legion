@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    Dispatch's renderer version is 5. A version that an earlier build stored under renderer version
+    4 for a paragraph holding a hard break before inline HTML, such as `<div>`, could hold that HTML
+    at the start of its line, where the current writer writes it four columns in. The server served
+    that stored text while a browser held the document open and its own rendering otherwise, so one
+    document token answered two texts. Under the new number, the server renders every version stored
+    under 4 again, so each read answers one text.
+time: 2026-12-09T01:16:11Z
+custom:
+    Issue: renderer-version-after-hard-break-html
