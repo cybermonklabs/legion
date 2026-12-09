@@ -9,6 +9,7 @@ go_library(
         "identity.go",
         "membership.go",
         "person.go",
+        "principal.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/identity",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -33,6 +34,7 @@ go_test(
         "membership_database_test.go",
         "membership_test.go",
         "person_test.go",
+        "principal_test.go",
     ],
     embed = [":identity"],
     deps = [

@@ -306,8 +306,8 @@ of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-st
 envoy-refill, which build the same listener and natsd, listener-server-change and
 envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
 setup they had in envoy-go-build's job), go-envoy-test (envoy-go, whose Bazel tests start host go
-builds, the multiprocess
-and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
+builds, the multiprocess,
+verified-github and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
 ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which restores no Go family), and
@@ -2514,13 +2514,13 @@ that job's last step, the ci-ok report.
 literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over
 the `@pr` rows and then, in the same legs, Chromium over the reference rows' spec files
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
-dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
-and the visual review over every row.
+dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job,
+the verified GitHub job and the visual review over every row.
 Which lane a run gets is which caller runs: dispatch-browser-pr on a
 pull request alone, and dispatch-browser wherever its `dispatch_browser` output is true, which
 a pull request gets only under `lane:dispatch_browser`
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
-the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
+the alone, multiprocess, verified-github and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run.
 The ask-card job runs on the pull-request lane alone; the full lane's shards run its rows there.
 No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job

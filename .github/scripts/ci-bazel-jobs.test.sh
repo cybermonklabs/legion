@@ -1090,6 +1090,16 @@ STEP_TRANSITIVE_READS = [
         "dispatch-browser builds Go servers with host `go build` under the root Go workspace",
     ),
     (
+        "//packages/dispatch:e2e_verified_github",
+        "packages/envoy/cmd/listener/main.go",
+        "dispatch-browser's verified-github job builds the webhook listener with host `go build ./cmd/listener`",
+    ),
+    (
+        "//packages/dispatch:e2e_verified_github",
+        "packages/envoy/cmd/dispatch/iap_fixture_entry_test.go",
+        "dispatch-browser's verified-github job builds the signed-IAP server with host `go test -c ./cmd/dispatch`",
+    ),
+    (
         "//.github/ci/jobs:postgres_service_settings",
         ".github/scripts/fetch-depth-if-shallow.sh",
         "postgres-service-settings.sh fetches a workflow revision it lacks through ./fetch-depth-if-shallow.sh",

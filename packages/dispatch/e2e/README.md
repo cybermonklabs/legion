@@ -436,6 +436,9 @@ DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 \
   e2e/github-snippet-cache.multiprocess.e2e.ts --list
 ```
 
+CI runs the three specs in `.github/workflows/dispatch-browser.yaml`'s verified-github job on the full lane (`//packages/dispatch:e2e_verified_github`): UI and ACCOUNT in one run of this profile, then CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, each binary built by the job before either run.
+The sign-in spec stays in the multiprocess job, whose command names it alone.
+
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
 
 `e2e/tools/forced-bounded-diagnostic.sh` forces the timeout diagnostics of two bounded rows: the generic bounded child and the public leg's T5 relay hold.

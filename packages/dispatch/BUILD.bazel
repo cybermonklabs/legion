@@ -326,7 +326,8 @@ _SHARDS = 6
 # under $RUNNER_TEMP/dispatch-previous, and the retention build its retention step found on
 # DISPATCH_E2E_RETENTION_BUILD (no DISPATCH_E2E_PG_STALL_DIR: only the stall row reads it); then
 # the dashboard against two server processes, both serving this tree's dashboard; then a sign-in
-# across them. e2e/playwright.config.ts runs the two-builds spec only in a run that names a B.
+# across them. The verified GitHub specs run in :e2e_verified_github, whose CACHE run needs a bus
+# and real listener. e2e/playwright.config.ts runs the two-builds spec only in a run that names a B.
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -337,9 +338,44 @@ step_test(
         "DISPATCH_E2E_WEB_DIST_B=\"$${RUNNER_TEMP}/dispatch-previous/web\" " +
         "bun run e2e:multiprocess:run -- two-builds.multiprocess && " +
         "bun run e2e:multiprocess:run && " +
-        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts",
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts e2e/signin.multiprocess.e2e.ts",
     ],
     data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The verified GitHub job (the full lane): UI and ACCOUNT in the two-process OIDC profile, then
+# CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which gives both servers the stack's
+# JetStream and the Postgres notification relay. Its steps pass the prebuilt server, issuer, natsd,
+# webhook listener and test-only IAP server through --test_env; its data adds their Go sources.
+# Each run starts its own stack, runs Chromium with one worker and retries no row.
+step_test(
+    name = "e2e_verified_github",
+    timeout = "long",
+    command = [
+        "bash",
+        "-c",
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
+        "e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
+        "e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --list " +
+        "e2e/github-snippet-cache.multiprocess.e2e.ts && " +
+        "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_GITHUB_EVENTS=1 " +
+        "bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 " +
+        "e2e/github-snippet-cache.multiprocess.e2e.ts",
+    ],
+    data = [
+        ":e2e_data",
+        "//packages/envoy:dispatch_e2e_verified_github_go_srcs",
+    ],
     directory = "packages/dispatch",
     tags = [
         "no-sandbox",

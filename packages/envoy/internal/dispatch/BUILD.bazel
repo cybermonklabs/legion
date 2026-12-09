@@ -63,6 +63,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest:all_files",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit:all_files",
+        "//packages/envoy/internal/dispatch/githubauthority:all_files",
         "//packages/envoy/internal/dispatch/githubreads:all_files",
         "//packages/envoy/internal/dispatch/graphcensus:all_files",
         "//packages/envoy/internal/dispatch/graphcensus/censustest:all_files",

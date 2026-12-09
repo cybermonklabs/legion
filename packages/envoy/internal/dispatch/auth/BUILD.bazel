@@ -7,6 +7,7 @@ go_library(
         "app.go",
         "callback.go",
         "people.go",
+        "principal.go",
         "session.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/auth",
@@ -23,6 +24,7 @@ go_test(
     srcs = [
         "agent_token_test.go",
         "forwarded_address_context_test.go",
+        "principal_test.go",
         "session_test.go",
         "trusted_proxy_test.go",
     ],
