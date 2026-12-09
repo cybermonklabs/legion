@@ -901,7 +901,7 @@ func (w *relationWalk) foreignKeyUpdateColumns(name string, columns []string) ([
 		and not exists (select from pg_rewrite r where r.ev_class = c.oid)
 		and not exists (select from pg_trigger t where t.tgrelid = c.oid and not t.tgisinternal and (t.tgtype::int & $3::int) <> 0)
 		and not exists (select from pg_attribute a where a.attrelid = c.oid and not a.attisdropped and a.attgenerated <> '')
-		and not exists (select from unnest($2::text[]) u(name) where not exists (
+		and not exists (select from pg_catalog.unnest($2::text[]) u(name) where not exists (
 			select from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attname = u.name))
 		from pg_class c where c.oid = to_regclass($1)`, name, columns, triggerMask(updatesRows)).Scan(&precise)
 	if errors.Is(err, pgx.ErrNoRows) {

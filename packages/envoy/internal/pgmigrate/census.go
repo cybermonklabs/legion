@@ -988,7 +988,7 @@ func censusToastLocks(ctx context.Context, tx pgx.Tx, statements []statement, bo
 const toastRelationsQuery = `
 	select c.oid, c.oid::regclass::text, parent.oid::regclass::text, ` + pastFreezeAgeSQL + `
 	from pg_class parent join pg_class c on c.oid = parent.reltoastrelid
-	where parent.oid in (select to_regclass(name) from unnest($1::text[]) as names(name))
+	where parent.oid in (select to_regclass(name) from pg_catalog.unnest($1::text[]) as names(name))
 	order by parent.oid`
 
 // lockHolder is a session holding a lock on a touched table. antiWraparound says whether an

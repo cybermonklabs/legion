@@ -677,6 +677,8 @@ func TestCensusChecksToastLocksForAlterTableStorageOptions(t *testing.T) {
 		insert into schema_migrations values (1);
 		create table issues (id integer, body text);
 		insert into issues values (1, 'payload');
+		-- The census's TOAST read must not call this overload, which returns no parent names.
+		create function public.unnest(text[]) returns setof text language sql as $$ select null::text where false $$;
 	`); err != nil {
 		t.Fatal(err)
 	}

@@ -584,7 +584,7 @@ const (
 	// temporary one as pg_temp_N), and whether a routine outside pg_catalog has the function's
 	// name. No row means the name resolves to no function.
 	functionQuery = `select p.provolatile, p.pronamespace = 'pg_catalog'::regnamespace, p.prokind, p.proretset,
-		coalesce((select s.nspname = 'pg_catalog' from unnest(current_schemas(true)) with ordinality s(nspname, ord)
+		coalesce((select s.nspname = 'pg_catalog' from pg_catalog.unnest(current_schemas(true)) with ordinality s(nspname, ord)
 			where not starts_with(s.nspname, 'pg_temp_') order by s.ord limit 1), false),
 		exists (select from pg_proc o where o.proname = p.proname and o.pronamespace <> 'pg_catalog'::regnamespace)
 		from pg_proc p where p.oid = to_regprocedure($1)`
@@ -631,7 +631,7 @@ const (
 			exists (select from reached r join pg_rewrite w on w.ev_class = r.oid
 				cross join lateral regexp_matches(w.ev_action::text, ':funcid ([0-9]+)', 'g') f
 				where r.name = n.name and f[1]::oid in (select p.oid from pg_proc p where p.proname = 'set_config' and p.pronamespace = 'pg_catalog'::regnamespace))
-			from unnest($1::text[]) n(name)`
+			from pg_catalog.unnest($1::text[]) n(name)`
 )
 
 // catalogType is what Catalog read 1 finds for a type name.

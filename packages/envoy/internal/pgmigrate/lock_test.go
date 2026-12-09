@@ -1625,8 +1625,13 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 			if _, err := conn.Exec(ctx, row.fixture); err != nil {
 				t.Fatal(err)
 			}
+			// The first lock's read of the tables it takes must not call this overload, which returns
+			// no names; the expected OIDs below call pg_catalog.unnest for the same reason.
+			if _, err := conn.Exec(ctx, "create function public.unnest(text[]) returns setof text language sql as $$ select null::text where false $$"); err != nil {
+				t.Fatalf("create public.unnest(text[]): %v", err)
+			}
 			var want []uint32
-			if err := conn.QueryRow(ctx, "select array_agg(c.oid order by c.oid) from pg_class c where c.oid in (select to_regclass(u.name)::oid from unnest($1::text[]) as u(name))", row.want).Scan(&want); err != nil {
+			if err := conn.QueryRow(ctx, "select array_agg(c.oid order by c.oid) from pg_class c where c.oid in (select to_regclass(u.name)::oid from pg_catalog.unnest($1::text[]) as u(name))", row.want).Scan(&want); err != nil {
 				t.Fatal(err)
 			}
 			migration := Migration{Version: 1, Name: "0001_drop.up.sql", SQL: row.sql}
