@@ -3,6 +3,7 @@
 # and captured-document verdicts.
 # shellcheck disable=SC2030,SC2031 # Sourced modes own scratch subshells; this test's work remains unchanged.
 # shellcheck disable=SC2016 # Assertions pass jq expressions through check without shell expansion.
+# shellcheck disable=SC2329 # check runs cases by name; sourced pending-cap-check.sh calls stubs directly or through observe_read and checks kubectl through need.
 set -uo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$script_dir/../../.." && pwd)"
@@ -83,6 +84,7 @@ chmod 700 "$work/history-bin/requestseed"
 cat >"$work/history-counts.json" <<'EOF'
 {"history_rows":1000000,"history_grants":1000000,"history_enrollments":10000,"history_enrollments_used":10000,"grants_per_enrollment_min":100,"grants_per_enrollment_max":100,"additional_stack_enrollments":4,"additional_live_stack_enrollments":3,"measured_viewer_decided":100000,"other_viewer_decided":900000,"expired_grants":1000000,"revoked_grants":500000,"long_lifetime_requests":250000,"invalid_rows":0}
 EOF
+# shellcheck disable=SC2034 # Read by seed and seed_history from the sourced harness.
 history_setup() (
 	local defect="$1"
 	export HISTORY_DEFECT="$defect" HISTORY_COMMANDS="$work/history-$defect-commands.jsonl"
@@ -226,6 +228,7 @@ check 'each failed boot retains its observed status and safe startup lines after
  length==12 and all(.[];.outcome=="exited" and .exit_status==7 and .removed_lines==2 and .redacted_values==4 and
   (.output|index("dev-stack: broker exited during startup"))!=null and any(.output[];contains("open store: fixture startup reason")) and
   all(.output[];test("authorization|^\\s*export\\s";"i")|not))' "$work/boot-controls/controls/"*/stack-startup.json "$work/boot-controls/positive/stack-startup.json"
+# shellcheck disable=SC2034 # Read by make_broker_wrapper and stack_start from the sourced harness.
 boot_timeout() (
 	WORK="$work/boot-timeout"; EVIDENCE="$WORK/evidence"; BINARIES="$work/boot-binaries"; SCRIPT_DIR="$boot_stack"
 	mkdir -p "$EVIDENCE"
@@ -290,6 +293,7 @@ split_traversal_control() (
 		  next_after:(if $page==1 then "actual-first-cursor" else "" end)}' >"$1"
 		[[ "$served" != 1 || -z "$4" ]] || return 1
 		[[ "$served" != 2 || "$4" == actual-first-cursor ]] || return 1
+		# shellcheck disable=SC2034 # Read by traverse from the sourced harness.
 		case "$defect" in
 			route) HTTP=500 ;;
 			wrong-ids) jq '.pending[0].record_id="wrong"' "$1" >"$WORK/wrong.json" && mv "$WORK/wrong.json" "$1" ;;
@@ -380,7 +384,6 @@ check 'both real platforms and only real platform digests are retained' jq -e '
  .source=="https://github.com/cybermonklabs/legion"' "$work/stdout"
 capture_registry_commands() (
 	IMAGE="$pin"; EVIDENCE="$work/registry-command"; export IMAGE EVIDENCE
-	# shellcheck disable=SC2317 # Called indirectly by registry_capture through observe_read.
 	docker() {
 		[[ "$1 $2 $3 $4" == "buildx imagetools inspect $IMAGE" ]] || return 1
 		printf '%s\n' "$*" >>"$work/registry-commands.txt"
@@ -457,6 +460,7 @@ check 'operator procedures retain released source and actual traversal test in e
  .tests[0].name=="listed finds a request on page three" and .identity_source=="released source and inventory traversal tests")' "$work/environment-reader/readers.jsonl"
 check 'an external receipt can be supplied separately from deployment documents' exit_is 0 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --registry-evidence "$captured/registry" --evidence "$work/separate-registry"
 check 'an unrelated registry receipt cannot prove the serving build' exit_is 3 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --registry-evidence "$work/registry-unrelated-image" --evidence "$work/unrelated-registry"
+# shellcheck disable=SC2034 # Read by production_mode and registry_proof from the sourced harness.
 live_window() (
 	CAPTURED=""; EVIDENCE="$work/live-window"; MERGE="$sha"; INFRA_MERGE="$sha"; REGISTRY_EVIDENCE="$captured/registry"
 	mkdir -p "$EVIDENCE"
@@ -467,9 +471,7 @@ live_window() (
 		printf 'applied: production carries the merge. Its appliedCommit is %s. Its apply completed at %s.\n' "$sha" "$HEALTH_OBSERVED_AT" >"$WORK/apply-record.txt"
 	}
 	rollout_proof() { sleep 0.02; }
-	# shellcheck disable=SC2317 # Checked through need; rollout_proof is replaced above.
 	kubectl() { return 1; }
-	# shellcheck disable=SC2317 # Called indirectly by production_mode through observe_read.
 	gcloud() { printf '[]\n'; }
 	production_mode
 )

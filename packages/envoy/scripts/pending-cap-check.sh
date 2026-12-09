@@ -511,7 +511,7 @@ script_readers() (
 	eval "$definition"
 	# shellcheck disable=SC2034 # read by the actual listed function above
 	AIRLOCK_APPROVER="$AGENT_SECRETS_APPROVER"
-	# shellcheck disable=SC2317 # Called by the listed function extracted above.
+	# shellcheck disable=SC2329 # Called by the listed function extracted above.
 	account_get() { curl --fail-with-body -sS --max-time 15 -H @<(printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")") "$AGENT_SECRETS_URL$1"; }
 	got="$(listed "$target")" || return 1
 	property listed-page-three test "$got" = yes
