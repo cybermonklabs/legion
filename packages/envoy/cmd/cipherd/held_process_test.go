@@ -1,0 +1,528 @@
+//go:build heldreadsprocess
+
+package main
+
+//ci:reads packages/envoy/** heldSource fingerprints the complete effective module, including private overlay substitutions (TestCipherdHeldReadProcess)
+//ci:reads packages/envoy/scripts/dev-broker.sh packages/envoy/scripts/lib/check-stack.sh packages/envoy/scripts/lib/exec-env.sh the process proof starts the canonical development stack and its extra-broker environment launcher (TestCipherdHeldReadProcess)
+//ci:builds packages/envoy ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/cipher-helper ./cmd/cipher-devrelay heldBuildInputs builds supplied executable inputs in build mode only (TestCipherdHeldReadProcess)
+
+import (
+	"context"
+	"crypto/sha256"
+	"debug/buildinfo"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/programfile"
+)
+
+var heldPrograms = map[string]string{
+	"broker": "cipherd", "dev-oidc-issuer": "dev-oidc-issuer", "dev-airlock-stands": "dev-proxy-stands",
+	"agent-secrets": "cipher", "agent-secrets-helper": "cipher-helper", "agent-secrets-devrelay": "cipher-devrelay",
+}
+
+// Keep the writer names visible here and in the terminal contract. A selected subtest is
+// incomplete evidence, not a smaller successful matrix. No existing test is replaced.
+var heldWriterCases = []string{
+	"approve", "deny", "judge_approve", "judge_deny", "cancel", "expiry", "signin_off",
+	"zero_rows", "already_terminal", "batch_1000", "broker_moved", "broker_moved_reused_grant",
+	"judge_handover", "judge_unknown", "judge_no_hold", "judge_lapsed_hold", "judge_terminal",
+	"enrollment_end", "enrollment_lease", "enrollment_carry", "enrollment_conflict", "credential_revoke", "enrollment_dormant",
+	"adoption_changed_owner", "adoption_same_owner", "handover_same_owner", "adoption_terminal",
+	"resolved_person_pod_owner_mapped", "resolved_person_pod_owner_unmapped", "resolved_person_pod_owner_remapped",
+	"rollback_decision", "rollback_judge_handover", "rollback_adoption", "rollback_enrollment_end",
+}
+
+var heldTimerCases = []string{
+	"lost", "reconnected", "idle", "unrelated_ids", "duplicate_pending", "short_wait",
+	"before_initial_snapshot", "after_initial_snapshot", "judge_lapse", "held_deadline", "already_lapsed", "caller_cancelled",
+}
+
+func heldRequiredRows() []string {
+	rows := []string{"inputs", "cleanup"}
+	for _, name := range heldWriterCases {
+		for _, property := range []string{"started", "atomicity", "notifications", "wake", "response", "budget"} {
+			rows = append(rows, "writer/"+name+"/"+property)
+		}
+	}
+	for _, name := range heldTimerCases {
+		for _, property := range []string{"started", "response", "cadence", "budget"} {
+			rows = append(rows, "timer/"+name+"/"+property)
+		}
+	}
+	return append(rows, "secret/started", "secret/gate-entered", "secret/receiver-worker", "secret/notifications",
+		"secret/http-before-release", "secret/http-complete", "secret/worker-complete", "secret/one-listener")
+}
+
+type heldBinaryIdentity struct {
+	SHA256   string            `json:"sha256"`
+	Flags    []string          `json:"flags"`
+	Settings map[string]string `json:"build_settings"`
+}
+
+type heldInputManifest struct {
+	Label     string                        `json:"label"`
+	Root      string                        `json:"source_root"`
+	Head      string                        `json:"head"`
+	Baseline  string                        `json:"baseline"`
+	Candidate string                        `json:"candidate_source_sha256"`
+	Effective string                        `json:"effective_source_sha256"`
+	Sources   map[string]string             `json:"source_files"`
+	Overlay   map[string]string             `json:"overlay"`
+	Binaries  map[string]heldBinaryIdentity `json:"binaries"`
+	MustFail  []string                      `json:"must_fail"`
+	MustPass  []string                      `json:"must_pass"`
+}
+
+type heldEvidence struct {
+	file               *os.File
+	label, action      string
+	seen               map[string]string
+	expected, mustFail []string
+	order              int
+	head               *heldInputManifest
+	cleanupFailed      bool
+}
+
+func (e *heldEvidence) row(t *testing.T, id, verdict string, observed any) {
+	t.Helper()
+	if _, exists := e.seen[id]; exists {
+		t.Fatalf("duplicate held evidence row %s", id)
+	}
+	e.seen[id] = verdict
+	e.order++
+	line, err := json.Marshal(map[string]any{"label": e.label, "action": e.action, "row": id, "verdict": verdict,
+		"order": e.order, "at": time.Now().UTC().Format(time.RFC3339Nano), "observed": observed})
+	if err == nil {
+		_, err = e.file.Write(append(line, '\n'))
+	}
+	if err == nil {
+		err = e.file.Sync()
+	}
+	if err != nil {
+		t.Fatal("cannot persist safe held evidence")
+	}
+	if verdict != "PASS" {
+		t.Errorf("%s: %s (see safe evidence)", verdict, id)
+	}
+}
+
+func (e *heldEvidence) judge(t *testing.T, id string, ok bool, observed any) {
+	t.Helper()
+	verdict := "PASS"
+	if !ok {
+		verdict = "FAIL"
+	}
+	e.row(t, id, verdict, observed)
+}
+
+// Registered before any stack/database/provider cleanup, so the terminal row describes
+// cleanup too. An unrelated error can never become a caught causal control.
+func (e *heldEvidence) finish(t *testing.T) {
+	for _, id := range e.expected {
+		if _, exists := e.seen[id]; !exists {
+			e.row(t, id, "UNKNOWN", "required observation did not finish")
+		}
+	}
+	failed, unknown := []string{}, []string{}
+	for id, verdict := range e.seen {
+		switch verdict {
+		case "FAIL":
+			failed = append(failed, id)
+		case "UNKNOWN":
+			unknown = append(unknown, id)
+		}
+	}
+	if t.Failed() && len(failed) == 0 && len(unknown) == 0 {
+		unknown = append(unknown, "driver")
+		e.row(t, "driver", "UNKNOWN", "failure outside a required assertion")
+	}
+	slices.Sort(failed)
+	slices.Sort(unknown)
+	want := slices.Clone(e.mustFail)
+	slices.Sort(want)
+	verdict, control := "PASS", "not-applicable"
+	if len(unknown) != 0 {
+		verdict = "UNKNOWN"
+	} else if len(failed) != 0 {
+		verdict = "FAIL"
+	}
+	if e.action == "run" && e.label != "head" {
+		control = "NOT_CAUGHT"
+		if e.head != nil && len(unknown) == 0 && len(want) != 0 && slices.Equal(want, failed) {
+			control = "CAUGHT"
+		}
+	}
+	line, err := json.Marshal(map[string]any{"label": e.label, "action": e.action, "row": "summary", "verdict": verdict,
+		"required": e.expected, "failed": failed, "unknown": unknown, "control": control, "cleanup_finished": e.seen["cleanup"] == "PASS"})
+	if err == nil {
+		_, err = e.file.Write(append(line, '\n'))
+	}
+	if err == nil {
+		err = e.file.Sync()
+	}
+	if closeErr := e.file.Close(); err != nil || closeErr != nil {
+		t.Error("cannot persist terminal held evidence")
+	}
+}
+
+// TestCipherdHeldReadProcess has separate build/run phases. Run has no build fallback.
+func TestCipherdHeldReadProcess(t *testing.T) {
+	// Not parallel: real-process held responses are measured against the one-second wall-clock bound.
+	root, capture := os.Getenv("HELD_SOURCE_ROOT"), os.Getenv("HELD_CAPTURE")
+	for _, path := range []string{root, capture, os.Getenv("TMPDIR")} {
+		if !filepath.IsAbs(path) {
+			t.Fatal("HELD_SOURCE_ROOT, HELD_CAPTURE and TMPDIR must be absolute")
+		}
+	}
+	action, label := os.Getenv("HELD_ACTION"), os.Getenv("HELD_LABEL")
+	if action != "build" && action != "run" || !slices.Contains([]string{"head", "omitted-notify", "synchronous-listener", "polling-500ms"}, label) {
+		t.Fatal("set HELD_ACTION=build|run and HELD_LABEL=head|omitted-notify|synchronous-listener|polling-500ms")
+	}
+	if os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
+		t.Fatal("held controls create and retain their own exact-candidate overlays; inherited overlays are refused")
+	}
+	if err := os.MkdirAll(capture, 0o700); err != nil {
+		t.Fatal("cannot create held capture directory")
+	}
+	file, err := os.OpenFile(filepath.Join(capture, "evidence.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal("HELD_CAPTURE must have no evidence.jsonl")
+	}
+	e := &heldEvidence{file: file, label: label, action: action, seen: map[string]string{}, expected: []string{"inputs"}}
+	t.Cleanup(func() { e.finish(t) })
+	if action == "run" {
+		e.expected = heldRequiredRows()
+	}
+	baseline := testbaseline.Commit(t)
+	inputs := os.Getenv("HELD_INPUTS")
+	if action == "build" {
+		if inputs != "" {
+			t.Fatal("build does not consume HELD_INPUTS")
+		}
+		inputs = filepath.Join(capture, "inputs")
+		heldBuildInputs(t, root, inputs, baseline, label)
+	} else if !filepath.IsAbs(inputs) {
+		t.Fatal("run requires absolute HELD_INPUTS; no runtime fallback build exists")
+	}
+	var manifest heldInputManifest
+	heldReadJSON(t, filepath.Join(inputs, "manifest.json"), &manifest)
+	candidate, _ := heldSource(t, root, nil)
+	effective, sources := heldSource(t, root, manifest.Overlay)
+	sourceHead := exec.Command("git", "rev-parse", "HEAD")
+	sourceHead.Dir = root
+	actualHead, err := sourceHead.Output()
+	if err != nil || strings.TrimSpace(string(actualHead)) != manifest.Head {
+		t.Fatal("candidate HEAD differs from the retained build identity")
+	}
+	if manifest.Root != root || manifest.Baseline != baseline || manifest.Label != label || manifest.Candidate != candidate || manifest.Effective != effective {
+		t.Fatal("source/label/baseline identity differs from retained build inputs")
+	}
+	for name := range heldPrograms {
+		path := filepath.Join(inputs, "bin", name)
+		stat, err := os.Stat(path)
+		if err != nil || stat.Mode()&0o111 == 0 || heldDigest(t, path) != manifest.Binaries[name].SHA256 {
+			t.Fatal("missing or mismatched supplied executable " + name)
+		}
+	}
+	e.mustFail = manifest.MustFail
+	driver, err := os.Executable()
+	if err != nil {
+		t.Fatal("cannot identify held driver")
+	}
+	if action == "run" && label != "head" {
+		e.head = heldPassingHead(t, os.Getenv("HELD_HEAD_CAPTURE"), manifest, heldDigest(t, driver))
+	}
+	e.row(t, "inputs", "PASS", map[string]any{"manifest": manifest, "sources": sources, "driver_sha256": heldDigest(t, driver)})
+	if action == "build" {
+		t.Logf("HELD_INPUTS=%s", inputs)
+		return
+	}
+	if os.Getenv("HELD_POSTGRES_URL") == "" {
+		t.Fatal("HELD_POSTGRES_URL must name an owned disposable loopback PostgreSQL server with CREATEDB")
+	}
+	// This cleanup runs after all subtests' stack/database cleanups, before finish.
+	t.Cleanup(func() {
+		verdict := "PASS"
+		if e.cleanupFailed {
+			verdict = "UNKNOWN"
+		}
+		e.row(t, "cleanup", verdict, "every owned process, connection and whole database was torn down")
+	})
+	for _, name := range heldWriterCases {
+		t.Run(name, func(t *testing.T) { heldWriter(t, root, inputs, name, e) })
+	}
+	for _, name := range heldTimerCases {
+		t.Run(name, func(t *testing.T) { heldTimer(t, root, inputs, name, e) })
+	}
+	t.Run("blocked-secret-worker", func(t *testing.T) { heldBlockedSecret(t, root, inputs, e) })
+}
+
+func heldBuildInputs(t *testing.T, root, out, baseline, label string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(out, "bin"), 0o700); err != nil {
+		t.Fatal("cannot create private inputs")
+	}
+	candidate, _ := heldSource(t, root, nil)
+	overlay, fails := heldMutation(t, root, out, label)
+	effective, sources := heldSource(t, root, overlay)
+	cmd := exec.Command("git", "rev-parse", "HEAD")
+	cmd.Dir = root
+	head, err := cmd.Output()
+	if err != nil {
+		t.Fatal("cannot read candidate HEAD")
+	}
+	manifest := heldInputManifest{Label: label, Root: root, Head: strings.TrimSpace(string(head)), Baseline: baseline,
+		Candidate: candidate, Effective: effective, Sources: sources, Overlay: overlay,
+		Binaries: map[string]heldBinaryIdentity{}, MustFail: fails}
+	for _, row := range heldRequiredRows() {
+		if !slices.Contains(fails, row) {
+			manifest.MustPass = append(manifest.MustPass, row)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(heldPrograms)) {
+		flags := []string{"-trimpath", "-buildvcs=false"}
+		if len(overlay) != 0 {
+			flags = append(flags, "-overlay", filepath.Join(out, "overlay.json"))
+		}
+		binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "held-" + name, Dir: filepath.Join(root, "packages/envoy"),
+			Target: "./cmd/" + heldPrograms[name], Flags: flags, Env: append(heldChildEnv(t), "GOWORK=off")})
+		destination := filepath.Join(out, "bin", name)
+		from, err := os.Open(binary)
+		if err != nil {
+			t.Fatal("cannot open built executable")
+		}
+		err = programfile.Write(destination, os.O_EXCL, 0o700, from)
+		_ = from.Close()
+		if err != nil {
+			t.Fatal("cannot copy guarded executable")
+		}
+		info, err := buildinfo.ReadFile(destination)
+		if err != nil || info.Path != "github.com/sjawhar/envoy/cmd/"+heldPrograms[name] {
+			t.Fatal("supplied executable has the wrong command identity")
+		}
+		settings := map[string]string{"go_version": info.GoVersion, "command": info.Path}
+		for _, setting := range info.Settings {
+			settings[setting.Key] = setting.Value
+		}
+		manifest.Binaries[name] = heldBinaryIdentity{SHA256: heldDigest(t, destination), Flags: flags, Settings: settings}
+	}
+	if after, _ := heldSource(t, root, overlay); after != effective {
+		t.Fatal("source changed during held build")
+	}
+	heldWriteJSON(t, filepath.Join(out, "manifest.json"), manifest)
+}
+
+// Mutations exist only as retained private inputs to go build -overlay. Each anchor must
+// occur exactly once in the candidate whose complete digest the manifest records.
+func heldMutation(t *testing.T, root, out, label string) (map[string]string, []string) {
+	t.Helper()
+	var target, before, after string
+	var fails []string
+	switch label {
+	case "head":
+		return nil, nil
+	case "omitted-notify":
+		target = "internal/cipher/requests/machine_state.go"
+		before = "\tif updated.RowsAffected() != 0 {\n\t\tif err := store.NotifyRequestDecided(ctx, tx, requestID); err != nil {\n\t\t\treturn Decision{}, false, err\n\t\t}\n\t}"
+		after = "\t_ = updated // private causal control: omit decision hints"
+		for _, name := range []string{"approve", "deny", "judge_approve", "judge_deny"} {
+			fails = append(fails, "writer/"+name+"/notifications", "writer/"+name+"/wake")
+		}
+	case "synchronous-listener":
+		target = "internal/cipher/reread/reread.go"
+		before = "\thub.Handle(Channel, w.enqueue)"
+		after = "\thub.Handle(Channel, func(payload string) {\n\t\tnote, err := parse(payload)\n\t\tif err == nil && note.Sender != w.sender {\n\t\t\tw.notified(context.Background(), note)\n\t\t}\n\t})"
+		fails = []string{"secret/http-before-release"}
+	case "polling-500ms":
+		target = "internal/cipher/api/handlers_requests.go"
+		before = "requestWaitFallback   = 5 * time.Second"
+		after = "requestWaitFallback   = 500 * time.Millisecond"
+		for _, name := range []string{"idle", "unrelated_ids", "duplicate_pending", "short_wait", "judge_lapse", "held_deadline", "already_lapsed"} {
+			fails = append(fails, "timer/"+name+"/cadence", "timer/"+name+"/budget")
+		}
+		for _, name := range []string{"lost", "reconnected"} {
+			fails = append(fails, "timer/"+name+"/cadence")
+		}
+		for _, name := range []string{"zero_rows", "judge_unknown", "judge_no_hold", "judge_lapsed_hold", "enrollment_dormant",
+			"adoption_same_owner", "handover_same_owner", "resolved_person_pod_owner_mapped",
+			"rollback_decision", "rollback_judge_handover", "rollback_adoption", "rollback_enrollment_end"} {
+			fails = append(fails, "writer/"+name+"/budget")
+		}
+	}
+	original := filepath.Join(root, "packages/envoy", target)
+	raw, err := os.ReadFile(original)
+	if err != nil || strings.Count(string(raw), before) != 1 {
+		t.Fatal("UNKNOWN: exact-candidate control anchor missing or ambiguous for " + label)
+	}
+	mutant := filepath.Join(out, "mutation", filepath.Base(target))
+	if err := os.MkdirAll(filepath.Dir(mutant), 0o700); err != nil {
+		t.Fatal("cannot retain private mutation")
+	}
+	if err := os.WriteFile(mutant, []byte(strings.Replace(string(raw), before, after, 1)), 0o600); err != nil {
+		t.Fatal("cannot retain private mutation source")
+	}
+	overlay := map[string]string{original: mutant}
+	heldWriteJSON(t, filepath.Join(out, "overlay.json"), map[string]any{"Replace": overlay})
+	heldWriteJSON(t, filepath.Join(out, "mutation", "identity.json"), map[string]string{
+		"label": label, "original": original, "candidate_sha256": heldDigest(t, original), "mutant_sha256": heldDigest(t, mutant)})
+	return overlay, fails
+}
+
+func heldSource(t *testing.T, root string, replacements map[string]string) (string, map[string]string) {
+	t.Helper()
+	cmd := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "packages/envoy")
+	cmd.Dir = root
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatal("cannot enumerate held source inputs")
+	}
+	names := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+	slices.Sort(names)
+	hash := sha256.New()
+	sources := map[string]string{}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		path := filepath.Join(root, name)
+		if replacement, ok := replacements[path]; ok {
+			path = replacement
+		}
+		stat, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal("missing source input " + name)
+		}
+		var digest string
+		if stat.Mode()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				t.Fatal("cannot read source symlink")
+			}
+			sum := sha256.Sum256([]byte(target))
+			digest = hex.EncodeToString(sum[:])
+		} else {
+			digest = heldDigest(t, path)
+		}
+		_, _ = fmt.Fprintf(hash, "%s\x00%s\x00", name, digest)
+		sources[name] = digest
+	}
+	if len(sources) == 0 {
+		t.Fatal("empty source inventory")
+	}
+	return hex.EncodeToString(hash.Sum(nil)), sources
+}
+
+func heldDigest(t *testing.T, path string) string {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal("cannot open digest input")
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		t.Fatal("cannot digest input")
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func heldWriteJSON(t *testing.T, path string, value any) {
+	t.Helper()
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil || os.WriteFile(path, append(raw, '\n'), 0o600) != nil {
+		t.Fatal("cannot write safe JSON input")
+	}
+}
+
+func heldReadJSON(t *testing.T, path string, into any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(raw, into) != nil {
+		t.Fatal("unreadable held JSON input")
+	}
+}
+
+func heldChildEnv(t *testing.T) []string {
+	t.Helper()
+	env := []string{"HOME=" + t.TempDir(), "LANG=C.UTF-8", "NO_PROXY=*", "no_proxy=*"}
+	for _, name := range []string{"PATH", "TMPDIR", "GOCACHE", "GOMODCACHE", "GOTMPDIR", "GOTOOLCHAIN", "GOMAXPROCS"} {
+		if value := os.Getenv(name); value != "" {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
+}
+
+func heldPassingHead(t *testing.T, capture string, control heldInputManifest, driver string) *heldInputManifest {
+	t.Helper()
+	if !filepath.IsAbs(capture) {
+		t.Fatal("a control run requires absolute HELD_HEAD_CAPTURE with complete passing head evidence")
+	}
+	exit, err := os.ReadFile(filepath.Join(capture, "test-exit-code"))
+	if err != nil || strings.TrimSpace(string(exit)) != "0" {
+		t.Fatal("head evidence needs its externally recorded zero test-exit-code")
+	}
+	raw, err := os.ReadFile(filepath.Join(capture, "evidence.jsonl"))
+	if err != nil {
+		t.Fatal("missing head evidence")
+	}
+	seen := map[string]bool{}
+	var head heldInputManifest
+	terminal := false
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var row struct {
+			Label, Action, Row, Verdict string
+			Observed                    json.RawMessage
+		}
+		if json.Unmarshal([]byte(line), &row) != nil || row.Label != "head" || row.Action != "run" || row.Verdict != "PASS" || terminal || seen[row.Row] {
+			t.Fatal("head evidence is incomplete, duplicated or not passing")
+		}
+		seen[row.Row] = true
+		if row.Row == "inputs" {
+			var observed struct {
+				Manifest heldInputManifest `json:"manifest"`
+				Driver   string            `json:"driver_sha256"`
+			}
+			if json.Unmarshal(row.Observed, &observed) != nil {
+				t.Fatal("head inputs observation is not a manifest object")
+			}
+			head = observed.Manifest
+			if observed.Driver != driver {
+				t.Fatal("head and control must use identical driver bytes")
+			}
+		}
+		terminal = row.Row == "summary"
+	}
+	if !terminal || len(seen) != len(heldRequiredRows())+1 {
+		t.Fatal("head lacks the exact terminal held row set")
+	}
+	for _, row := range heldRequiredRows() {
+		if !seen[row] {
+			t.Fatal("head lacks required held row " + row)
+		}
+	}
+	if head.Candidate != control.Candidate || head.Effective != head.Candidate || head.Baseline != control.Baseline || head.Head != control.Head || head.Binaries["broker"].SHA256 == control.Binaries["broker"].SHA256 {
+		t.Fatal("control is not a private mutation of this exact passing candidate")
+	}
+	return &head
+}
+
+// Use the test's own context, never a production/session database context.
+func heldContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return context.WithTimeout(t.Context(), 2*time.Minute)
+}

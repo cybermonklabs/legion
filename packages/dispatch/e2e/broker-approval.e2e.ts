@@ -28,6 +28,7 @@ import {
   seedPendingRequests,
   withdrawSeededRequests,
 } from "./real-broker";
+import { settledValue } from "./settled";
 import { type BrowserContext, expect, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
@@ -506,7 +507,14 @@ pendingProcessTest(
         });
       }
       const token = await mintAgentToken("pending-process-inbox", "alice");
-      const cli = await runDispatch(["inbox"], stateDir, { token });
+      // Under the actual-process driver, the row runs the verified wrapper, candidate bundle
+      // and runtime package.json with the driver's validated PATH. An ordinary run keeps the
+      // repository entry and the Playwright worker's PATH.
+      const cli = await runDispatch(["inbox"], stateDir, {
+        token,
+        executable: pendingProcess?.dispatch_cli,
+        envPath: pendingProcess?.dispatch_cli_path,
+      });
       const cliLines = cli.stdout.split("\n");
       const cliUrls = [...cli.stdout.matchAll(/https?:\/\/[^\s]+\/approve\/[a-f0-9]+/g)]
         .map((match) => match[0])
@@ -542,16 +550,27 @@ pendingProcessTest(
       const unshownVisible = await settles(() => expect(unshown).toBeVisible());
       const current = page.locator(`#record-${first.record_id}`);
       const currentOnce = await settles(() => expect(current).toHaveCount(1));
+      // Measure the settled tuple even when it is wrong, so a control records FAIL
+      // rather than timing out before its terminal event.
+      const approvalCounts = await settledValue(
+        "the signed-in approval page's counts",
+        async () => ({
+          buttons: await buttons.count(),
+          eligible: await eligibleButtons.count(),
+          unshown: await unshown.count(),
+          current: await current.count(),
+        })
+      );
       record(
         "approval/100-151-current-once",
         buttonCount &&
           eligibleCount &&
           unshownVisible &&
           currentOnce &&
-          (await buttons.count()) === 100 &&
-          (await eligibleButtons.count()) === 100 &&
-          (await unshown.count()) === 1 &&
-          (await current.count()) === 1
+          approvalCounts.buttons === 100 &&
+          approvalCounts.eligible === 100 &&
+          approvalCounts.unshown === 1 &&
+          approvalCounts.current === 1
       );
       await page.screenshot({ path: testInfo.outputPath("approval-100-151.png"), fullPage: true });
       completed = true;

@@ -89,13 +89,21 @@ The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-de
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
 The named row `complete pending traversal preserves 251 requests` also accepts an owned actual-process stack.
-`cmd/cipherd`'s `hotreadsprocess` driver supplies `DISPATCH_E2E_PENDING_PROCESS_INPUT`, an absolute private JSON file containing its loopback control URL, bound broker/Dispatch URLs and 251 canonical request IDs/approval URLs, and `DISPATCH_E2E_PENDING_PROCESS_RESULT`, the safe terminal-result path.
+`cmd/cipherd`'s `hotreadsprocess` driver supplies `DISPATCH_E2E_PENDING_PROCESS_INPUT`, an absolute private JSON file.
+It contains the loopback control URL, bound broker/Dispatch URLs, 251 canonical request IDs/approval URLs and the verified installed command's absolute path.
+Its `dispatch_cli_path` field contains the driver's `PATH`, whose Bun identity the driver validated before startup.
+`DISPATCH_E2E_PENDING_PROCESS_RESULT` names the safe terminal-result path.
 With `DISPATCH_E2E_REUSE_SERVERS=1`, `PLAYWRIGHT_BASE_URL` and the existing external-broker inputs, that one row uses the driver's actual Dispatch, broker and issuer instead of skipping.
 `REAL_BROKER_PORT` and `DEV_OIDC_ISSUER_PORT` name those same processes.
 The driver starts only the existing fake broker transport beside them, switches fake/real transport in front of the same Dispatch reader, and preserves real broker OIDC sign-in.
 The row's scoped fixture verifies its live owner rather than resetting the driver's database.
 Ordinary harness rows keep their automatic resets and broker selection unchanged.
-The installed Envoy Inbox runs with a personal token minted for the signed-in test person, in a private temporary home outside retained browser artifacts.
+Under the driver, the named row's Inbox assertion runs that installed command through `runDispatch`'s `executable` option, with an argument list and no shell.
+The installed files are the shipped `bin/dispatch` wrapper, candidate bundle `dist/dispatch.js` and exact candidate `package.json` from `packages/pi-envoy`.
+The metadata file supplies the command's runtime host package identity, and the wrapper runs the bundle with the `bun` on `PATH`.
+The row passes `dispatch_cli_path` through `runDispatch`'s `envPath` option to restore the CLI child's validated `PATH` despite any Playwright launcher changes.
+An ordinary run of this row, and every other row, still runs the repository's `packages/envoy-client/bin/dispatch.ts` with the worker's `process.env.PATH`.
+The installed command runs with a personal token minted for the signed-in test person, in a private temporary home outside retained browser artifacts.
 The row writes a required terminal event for each IDs/URLs, Needs-you, Inbox and 100-button/151-unshown/current-record assertion.
 A setup error, skip or absent terminal assertion is not process proof.
 `packages/envoy/scripts/README.md` gives the external build-only/run-only commands and exact-candidate control matrix.

@@ -245,7 +245,8 @@ All paths below are absolute, and every install, cache, database and output belo
 `PENDING_SOURCE_ROOT` is the candidate checkout with Git metadata and the supplied baseline commit locally available.
 `BASELINE_SHA` is required and resolved by `internal/testbaseline.Commit`, never inferred from a branch.
 `PENDING_POSTGRES_URL` is a disposable PostgreSQL server with database-creation permission and the Dispatch `vector` extension available.
-The launcher creates and drops its own broker and Dispatch databases, never the input URL's database.
+The launcher creates its own broker and Dispatch databases with `strategy file_copy` and sets `jit = off` on each before either server starts.
+It drops only databases it successfully created, never the input URL's database.
 Do not use a session database credential or a production DSN.
 The runtime needs Linux `/proc`, Bash, curl, jq, psql, Python, Bun, installed workspace dependencies, built contracts/web assets and Chromium.
 No Docker, cloud credential, token-bearing Job input or production approval credential is used.
@@ -270,7 +271,11 @@ The driver supplies the owned-stack inputs to that row itself.
 Do not run the bare command above against a different stack and call it the driver's result.
 The row retains safe caller JSON and screenshots, and keeps authentication state outside its output directory.
 Only the three named screenshots and three caller-data JSON files leave the browser's private output directory.
-The installed Inbox capture projects exit status, approval URLs and the two 251-count assertions; it retains neither stdout nor stderr.
+The Inbox assertion runs the installed `dispatch` command at `PENDING_INPUTS/envoy-cli/bin/dispatch` as its own child process, never the repository's `bin/dispatch.ts`.
+That command runs with a private temporary home and state directory, a personal token minted for the signed-in test person, and only the Dispatch settings that `runDispatch` (`packages/dispatch/e2e/dispatch-cli.ts`) sets.
+It inherits no host configuration or credential.
+Bun children under the driver's and command's private homes use `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`.
+Its capture keeps the exit status, the approval URLs and the two 251-count assertions, and no stdout or stderr.
 The driver also checks Playwright's native report for exactly one executed row, no retries/skips, and only the declared measured assertion errors.
 Worker, fixture or global teardown errors make the browser proof UNKNOWN.
 Process mode disables Playwright traces because traces can contain authentication headers.
@@ -294,12 +299,29 @@ Export `TMPDIR`, `PENDING_SOURCE_ROOT`, `BASELINE_SHA` and `PENDING_POSTGRES_URL
 Build mode retains the baseline's git-archived source, source-file digests, build commands/settings and executable digests.
 It builds each program through `cmdtest`, and retains a test driver for head and each exact-candidate control.
 The supplied binary names are `broker`, `dispatch`, `dev-oidc-issuer`, `listener`, `agent-secrets`, `agent-secrets-helper`, `natsd`, `natsprobe`, `baseline-broker` and `driver`.
+Build mode also builds the installed `dispatch` command that the browser's Inbox assertion runs.
+It runs `packages/envoy-client/scripts/build-dispatch-cli.sh` from `packages/pi-envoy`, as that package's build and prepack run it, into a private build directory and with a Bun metafile.
+After that command exits, build mode retains three installed files with the protected copy helper:
+
+- The shipped wrapper `packages/pi-envoy/bin/dispatch` at `envoy-cli/bin/dispatch`.
+- The candidate bundle at `envoy-cli/dist/dispatch.js`.
+- The exact candidate `packages/pi-envoy/package.json` at `envoy-cli/package.json`, which supplies the command's runtime host package identity.
+
+Each control copies all three head artifacts, because a control's overlay changes only Go files, which the bundle does not read.
+The manifest's `dispatch_cli` record keeps all three files' paths and digests, with the wrapper and runtime metadata source paths.
+It also keeps the bundle command's argv and directory, the path, digest and `bun --revision` of the `bun` on `PATH`, the candidate source and `bun.lock` digests, and the digest of every input the metafile names, `node_modules` files included.
 Run mode requires the corresponding `PENDING_INPUTS/manifest.json`, verifies source/overlay/baseline/executable identity, and refuses any missing executable.
+Before any process starts, run mode also reads the `dispatch_cli` record and every digest it names again.
+A manifest without that complete record, a missing or changed wrapper, bundle or runtime `package.json`, a changed source file, lock or bundle input, or a different `bun` on `PATH` makes the run unjudged.
+The wrapper runs its bundle with the first `bun` on `PATH`.
+The driver writes that validated `PATH` into the private browser input as `dispatch_cli_path`.
+Only the owned row passes it through `runDispatch`'s `envPath` option, which restores the CLI child's `PATH` even if Playwright's launcher changes its worker's `PATH`.
+Ordinary E2E calls keep the worker's `process.env.PATH` and the repository entry.
 The working copy is identified by `candidate_sha256` and each control by `effective_sha256`, with every effective source-file digest retained.
 `source_parent_commit` records the checkout's Git parent, not a claim that the working copy equals that commit.
 Candidate programs are stamped `source-sha256-<effective_sha256>`; only the git-archived baseline is stamped with its actual commit.
-The source inventory includes the module, browser/client/contracts sources, guide procedures, workspace declarations and the existing held-port helpers.
-Run mode never falls back to a build.
+The source inventory includes the module, the browser, Envoy client, broker client (`packages/cipher-client`) and contracts sources, the shipped wrapper and runtime `package.json`, guide procedures, workspace declarations and the existing held-port helpers.
+Run mode never falls back to a build, an install or the repository's `dispatch` entry.
 
 Use that label's retained `bin/driver`: the driver and Dispatch must link the same client mutation.
 The commands below run both modes for every control; use a fresh `OUT` for a new build.
@@ -338,7 +360,8 @@ The field explains an UNKNOWN run and never changes its verdict.
 | `appended-mixed-prefix` | Skew: `new_then_old_complete` and `dispatch/new_then_old_complete`. Pending: none; all rows must pass. |
 
 The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete unmarked 200 answers through 100 and `409 PENDING_PAGING_REQUIRED` above 100 with neither `pending` nor `next_after` under both state selections, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
-The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed Envoy client/Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
+The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed `dispatch` command's Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
+The approval counts are read with `settledValue` until two tuples agree, including a stable wrong tuple, so the capped-legacy control records a measured FAIL rather than a setup timeout.
 Skew separately requires old-complete without a cursor, head/head/head and head/base prefix replacement through both the Go client and actual Dispatch, a full terminal 100-row page, whole-read later failure and cancellation errors on the frozen canonical corpus.
 Direct timestamp/state fixture preparation proves read semantics only; it is not evidence for an ending writer or notification.
 Each authentic seed pod logs in with a projected token bound to its own runtime ID and enrols itself under that login, as `agent-secrets enroll --pod` does, because the broker lets a pod's own token login enrol that pod alone.
@@ -1488,6 +1511,213 @@ All 11 HTTP-before-release assertions and every value/version/type/refusal guard
 The scratch judge requires a complete passing head, the same driver digest, the exact declared mutated source, different broker bytes, and the actual test exit statuses.
 Build/start failure, a missing input, an earlier timeout, `UNKNOWN`, or a different failure never catches a control.
 No process, ticker or control result is implied by compiling this driver.
+
+## Actual-process held-read driver
+
+`cmd/cipherd/held_process*_test.go::TestCipherdHeldReadProcess` is an opt-in `heldreadsprocess` build.
+It drives compiled brokers, not an in-process Machine or an HTTP replacement for a broker.
+Every scenario starts the existing `dev-broker.sh` with supplied binaries and its own whole database.
+Extra brokers reuse `lib/exec-env.sh`'s `broker_env_of` and `with_broker_env`, the launch boundary used by `dev-stack.sh` and `lib/check-stack.sh`.
+The latter's `start_extra_broker` waits for an airlock proxy port, which an AWS read-stand broker does not bind, so this driver waits for the real API bind instead.
+The first broker's listening address is read through `lib/check-stack.sh::log_records`.
+The processes share that database and public audience; each HTTP client stays pinned to its intended process.
+Only the broker-move scenarios deliberately give a writer a different audience.
+Recorded writer and receiver PIDs identify the actual `cipherd` processes, not the canonical launcher shell.
+
+The main matrix leaves `BROKER_PROJECT_ACCESS_URL` unset.
+It needs no Dispatch access API.
+The judge rows use the existing `proxyrulestest` model, metadata and judge-data providers for synthetic provider replies, with the real broker judge performing the decision and database writes.
+Those providers answer no held request, pending answer, policy decision or request transition.
+The secret provider is the existing `awstest.ReadStand`, reached by the real AWS SDK with synthetic credentials.
+Separate writer and receiver stands share one `awstest.Local` while keeping attributable gates and value-free event sequences.
+
+### Held build and run inputs
+
+Run the builds and process proof in an external builds Job, not an issue pod.
+All path inputs are absolute and live on the run's scratch disk.
+The runtime needs Linux `/proc`, Bash, jq, curl and psql.
+The build needs Go 1.27.3 and the candidate checkout's Git metadata.
+No Docker, browser installation, cloud credential, production database or transcript is needed.
+
+| Input | Contract |
+| --- | --- |
+| `HELD_ACTION` | Required `build` or `run`; run never builds a missing executable. |
+| `HELD_LABEL` | Required `head`, `omitted-notify`, `synchronous-listener` or `polling-500ms`. |
+| `HELD_SOURCE_ROOT` | The complete candidate checkout, including the uncommitted proof sources and its Git metadata. |
+| `HELD_CAPTURE` | A new capture directory for this invocation; an existing `evidence.jsonl` is refused. |
+| `HELD_INPUTS` | Run-only absolute path to a successful build invocation's retained `inputs` directory; forbidden in build mode. |
+| `HELD_POSTGRES_URL` | Run-only URL of an owned disposable loopback PostgreSQL server with `CREATEDB`, explicit `sslmode=disable` and no database override. The named database itself is not emptied or migrated; `dev-broker.sh` owns each created database. |
+| `HELD_HEAD_CAPTURE` | Required for a control run: the complete passing head run's capture, including its externally recorded zero `test-exit-code`. |
+| `BASELINE_SHA` | Explicit comparison commit, checked through `internal/testbaseline.Commit`; not inferred from a branch. |
+| `TMPDIR`, `HOME`, `GOCACHE`, `GOMODCACHE`, `GOTMPDIR` | The external run's scratch locations. `TMPDIR` must be absolute. |
+
+Use a private environment for a URL that contains a password, never a command argument, Job argument or shared input artifact.
+Never use a sessions database.
+The test's transparent database-wire observer requires a loopback, non-TLS test connection; it refuses a remote connection rather than downgrading its TLS.
+It forwards authentication privately and retains no password, parameter body or backend cancellation key.
+The normal five-second held fallback, one-second wake bound, five-minute policy refresh and production clock remain unchanged in the head.
+
+From the candidate's `packages/envoy`, with those inputs exported and `OUT` an absolute scratch output directory:
+
+```bash
+go test -tags=heldreadsprocess -c -o "$TMPDIR/held-bootstrap.test" ./cmd/cipherd
+DRIVER="$TMPDIR/held-bootstrap.test"
+HELD_ACTION=build HELD_LABEL=head HELD_CAPTURE="$OUT/held-head-build" \
+  "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=30m
+code=0
+HELD_ACTION=run HELD_LABEL=head HELD_INPUTS="$OUT/held-head-build/inputs" \
+  HELD_CAPTURE="$OUT/held-head" \
+  "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=90m || code=$?
+printf '%s\n' "$code" >"$OUT/held-head/test-exit-code"
+```
+
+Stop on a failed build; it is unknown evidence, not a caught control.
+Build mode uses `cmdtest.BuildCommand` once for each of the six names that `DEV_BROKER_BINARIES` requires: `broker`, `dev-oidc-issuer`, `dev-airlock-stands`, `agent-secrets`, `agent-secrets-helper` and `agent-secrets-devrelay`.
+Every Go-written executable copy uses `programfile.Write` and its fork-lock guard.
+The canonical shell harness copies supplied executables with `cp`, as before.
+Run mode requires all six executable files and verifies their SHA-256 values before starting anything.
+There is no runtime fallback build in the driver or its supplied-binary launcher.
+
+`inputs/manifest.json` records label, source root, HEAD, baseline, complete candidate and effective-module SHA-256 values, every source-file digest, build flags, Go build settings and binary digests.
+The effective digest substitutes the retained overlay bytes.
+Every actual child is checked against the supplied broker's command path and executable digest.
+The source root and retained inputs must remain available at their recorded absolute paths for run mode.
+Rebuild the private inputs when moving a candidate to another path or machine.
+An inherited `ENVOY_TEST_GO_OVERLAY` is refused: the label's build generates and retains its own single-file mutation instead.
+
+### Held observations and complete matrix
+
+There are 262 required run rows and one terminal `summary`.
+The driver lists the exact required IDs in that summary; a subtest-only run leaves the other rows `UNKNOWN`.
+`inputs` and `cleanup` are required.
+Each of the 34 writer cases has `started`, `atomicity`, `notifications`, `wake`, `response` and `budget` rows:
+
+| Writer group | Actual operations and retained cases |
+| --- | --- |
+| Decisions | `approve`, `deny`, `judge_approve`, `judge_deny`: the broker's own OIDC approval page or actual judge runner, never a relayed secret-decision bypass. |
+| Shared ends | `cancel`, `expiry`, `signin_off`, `zero_rows`, `already_terminal`, `batch_1000`: authenticated cancellation, actual boot sweeps, no-change/terminal operations and exactly 1000 held request IDs. |
+| Audience changes | `broker_moved`, `broker_moved_reused_grant`: authentic asks signed for the old and current audiences; the latter must retain and reuse the actual approved grant. |
+| Judge hand-over and non-wakes | `judge_handover`, `judge_unknown`, `judge_no_hold`, `judge_lapsed_hold`, `judge_terminal`: gated real model replies reach the actual judge writer. The terminal fixture is ended through the real broker before the hand-over attempt. |
+| Enrollment ends and carry | `enrollment_end`, `enrollment_lease`, `enrollment_carry`, `enrollment_conflict`, `credential_revoke`, `enrollment_dormant`: real launcher revoke, boot sweep, conflict recovery or authenticated listed-account revoke. |
+| Ownership | `adoption_changed_owner`, `adoption_same_owner`, `handover_same_owner`, `adoption_terminal`, and `resolved_person_pod_owner_mapped`, `resolved_person_pod_owner_unmapped`, `resolved_person_pod_owner_remapped`: real enrollment/revoke paths, with both changed-owner refusal and same-owner non-wakes. |
+| Rollback | `rollback_decision`, `rollback_judge_handover`, `rollback_adoption`, `rollback_enrollment_end`: the actual writer reaches COMMIT and an owned deferred constraint refuses it; request state, audit/event counts and notifications must remain unchanged. |
+
+SQL prepares only isolated fixture facts: deadlines, carry age, hold columns and the resolved-person-pod identity shape.
+Resolved-person launchers use a signed device authorization, the canonical listed-account code lookup and approval, and an actual launcher-signed session enrollment.
+The approved issuance chain remains intact; changing a token login's operator or clearing its subject does not establish that chain.
+Cancellation uses session proofs on `POST /v1/requests/{id}/cancel`; launcher-signed enrollment deletes must complete with the route's empty `204`, not a JSON `200`.
+The existing `storetest.ClonePendingRecords` expands the signed batch fixture.
+SQL does not perform an ending state transition on behalf of a writer.
+The zero-row case observes an actual process sweeper's zero-row request update, not merely a successful process start.
+Each process has its own database-wire observer, so another broker cannot satisfy its zero-row count or COMMIT gate.
+Non-writer processes use the existing `BROKER_SWEEP_SECONDS=60` setting, with their initial request sweep observed before fixtures are staged.
+Before a measured writer operation, their next sweep selectors are gated and later released; the observer drops no SQL write.
+The intended boot writer reaches its first real sweep selector before the original held GETs start.
+For the extended protocol, the gate holds Bind, before PostgreSQL starts the SELECT portal and fixes its snapshot; holding Execute alone would retain an earlier snapshot.
+Simple-query selectors are held before their Query frame is forwarded.
+Only after those GETs authenticate are deadline, lease and carry facts made eligible and that selector released.
+The intended process's own backend must then execute the zero-row update or reach the changed COMMIT gate.
+This removes peer startup from the held interval without changing the held fallback, response bounds, row budget or control failure sets.
+The sign-in-off peer also clears the inherited sign-in settings through the existing sign-in-off fixture.
+For the uncertain-judge case the database observer deliberately loses the client's connection immediately before COMMIT while retaining the original upstream transaction's lock.
+The real judge must record `applied=unknown` on another connection without clearing or waking the hold.
+The observer then closes the abandoned upstream transaction, rolling it back.
+That deliberately staged connection-loss row is distinct from a process killed by infrastructure, which is unknown evidence.
+
+For changed operations the observer holds the actual writer immediately before forwarding COMMIT.
+An independent database connection must still see the old request fields and old audit/event counts.
+A separate real LISTEN connection drains a committed marker and must see no escaped request hint.
+After release, the observer records the COMMIT bracket and its backend PID.
+The independent LISTEN records every actual committed request-ID payload and sender backend PID.
+Every ending response must finish within one second of the pre-forward commit timestamp, a lower bound on the commit itself, and agree with an independent coherent stored snapshot.
+An old owner must instead receive the exact `403 NOT_YOURS`.
+No-change and rollback cases retain their original held deadline and request-row budget.
+Each original GET has a recorded client start and first row execution, which bracket its server arrival.
+Every non-ending or rollback response, including `judge_unknown`, must complete no earlier than client start plus the original wait, and no later than first row execution plus that wait and the existing one-second completion bound.
+Active-judge hand-over remains a separate prompt-wake case.
+Zero-row and already-terminal atomicity compare coherent stored fields and audit/event counts before and after the actual operation and require no committed hint.
+Zero-row evidence includes the intended process's real zero-row update backend and completion time.
+Terminal wake observations require the original response within one second of its start and agreement with the stored terminal row; they are not constant passing rows.
+
+The 12 timer cases have `started`, `response`, `cadence` and `budget` rows:
+`lost`, `reconnected`, `idle`, `unrelated_ids`, `duplicate_pending`, `short_wait`, `before_initial_snapshot`, `after_initial_snapshot`, `judge_lapse`, `held_deadline`, `already_lapsed` and `caller_cancelled`.
+The loss cases drop the exact request notification at the real receiver socket; the reconnect case then closes that receiver's single shared LISTEN socket and observes a new backend.
+They must expose the actual committed end within five seconds without an early periodic reread.
+The snapshot races hold the real initial SQL execution or its completed result, not an in-process callback.
+The duplicate case queues twenty distinct-commit hints and uses a later real secret-worker SDK entry on the same listener to acknowledge that the callbacks preceded release of the initial result.
+After cancelling the original client, `caller_cancelled` observes beyond one five-second fallback plus the existing half-second cancellation grace.
+The receiver must count exactly one cancelled session answer within one second of cancellation and no failed session answer on its existing metrics port, and perform no later request-row or secret reads.
+
+The wire observer counts executed request-row statements, including prepared-statement reuse, initial visibility and terminal reads.
+It also counts separate secret reads against the request ID, which the status route must not make.
+Every hold retains `reads <= floor(W/5s)+2`.
+Periodic read `n` cannot precede client start plus `n*5s`; client start precedes the broker's arrival and snapshot timestamp, so this external lower bound needs no timing tolerance.
+Genuine ending snapshots, a DB-clock judge lapse, the final short deadline and the one coalesced duplicate burst are distinguished from periodic reads.
+The existing fake-clock tests still assert exact internal scheduling.
+The process judge rows stage and read `clock_timestamp()` on PostgreSQL and check the returned hold/approval fields against that clock; no local clock advance declares a database hold over.
+The six-second `judge_lapse` must expose the approval page within one second of its stored DB deadline, before the next ten-second fallback.
+Its DB-clock brackets also prove that the lapse was after the first five-second fallback; the unchanged exact-clock tests separately cover a boundary crossed during a paused status read.
+The other non-ending timer responses retain the same original-deadline bracket, so ignoring a short held deadline until the next five-second fallback fails the response row.
+
+Eight `secret/` rows prove the blocked-worker case.
+The writer first completes a real authenticated POST reread, whose normal production notifier fans out.
+Only the receiver's distinct `DescribeSecret` gate is held.
+Its entry acknowledges the actual AWS SDK request and frozen successful provider response.
+The only receiver HTTP request is the held status GET, and the stand must observe no intervening scheduled ListSecrets.
+The same held response must finish within one second of a real cancellation commit while that exact SDK gate is still held.
+After release the original response must be complete and the exact provider request must complete successfully.
+The receiver's actual `fan-out` worker log and exactly one shared LISTEN backend establish worker and process attribution.
+
+### Held exact-candidate controls
+
+Build and run all three controls against the complete passing head, with the same already-compiled driver:
+
+```bash
+for label in omitted-notify synchronous-listener polling-500ms; do
+  HELD_ACTION=build HELD_LABEL="$label" HELD_CAPTURE="$OUT/held-$label-build" \
+    "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=30m
+  code=0
+  HELD_ACTION=run HELD_LABEL="$label" HELD_INPUTS="$OUT/held-$label-build/inputs" \
+    HELD_HEAD_CAPTURE="$OUT/held-head" HELD_CAPTURE="$OUT/held-$label" \
+    "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=90m || code=$?
+  printf '%s\n' "$code" >"$OUT/held-$label/test-exit-code"
+done
+```
+
+Each label's build retains `inputs/mutation/<file>`, `inputs/mutation/identity.json`, `inputs/overlay.json` and the complete source/binary manifest.
+The private source anchor must match exactly once.
+No control edits the checkout or enters a serving build by default.
+The run verifies the complete candidate digest, exact mutated effective digest, same baseline/HEAD, same driver bytes, different broker bytes, complete passing head rows and the head's actual zero exit status.
+
+| Label | Private mutation | Exact required failures; every other required row must pass |
+| --- | --- | --- |
+| `omitted-notify` | Remove only `applyDecisionAttempt`'s decision notification; retain its actual update and commit. | The `notifications` and `wake` rows of `approve`, `deny`, `judge_approve` and `judge_deny` (8 rows). Original complete responses, atomicity, budgets and all other writers still pass. The blocked-worker case deliberately ends through cancellation, so it remains unaffected. |
+| `synchronous-listener` | Run the actual secret refresh inline in the Hub's secret callback rather than enqueueing it. | Only `secret/http-before-release`. The same request, worker and provider must all complete after release; a different failure does not catch this control. |
+| `polling-500ms` | Change only the five-second held fallback constant to 500 ms. | Both `cadence` and `budget` of `idle`, `unrelated_ids`, `duplicate_pending`, `short_wait`, `judge_lapse`, `held_deadline` and `already_lapsed`; `cadence` alone of `lost` and `reconnected`; and `budget` of `zero_rows`, `judge_unknown`, `judge_no_hold`, `judge_lapsed_hold`, `enrollment_dormant`, `adoption_same_owner`, `handover_same_owner`, `resolved_person_pod_owner_mapped` and all four rollback rows (28 rows). |
+
+`manifest.json` also lists these literal `must_fail` and `must_pass` IDs.
+The terminal summary says `control=CAUGHT` only for that exact failure set, with every other required row passing, no unknown row and cleanup complete.
+A caught control still has summary verdict `FAIL` and a nonzero test exit; that exit alone proves nothing.
+Head requires exit zero, all 262 required rows passing, and a passing terminal summary.
+For example, the head row-set check is:
+
+```bash
+test "$(cat "$OUT/held-head/test-exit-code")" = 0
+jq -e -s 'length == 263
+  and ([.[] | select(.row != "summary") | .verdict] | all(. == "PASS"))
+  and (.[-1] | .row == "summary" and .verdict == "PASS" and .cleanup_finished)' \
+  "$OUT/held-head/evidence.jsonl"
+```
+
+For a control, require its nonzero recorded exit, all 263 rows, `summary.control == "CAUGHT"` and `summary.unknown == []`.
+Missing inputs, a failed build/start, skip, unfinished row, infrastructure kill, failed cleanup or unrelated error is `UNKNOWN`, never a caught control.
+A build-only summary is not a process result.
+
+The safe capture consists of `evidence.jsonl`, the source/binary identities, retained private mutation inputs and per-scenario `*-provider.json` files from `ReadStand.Events`.
+It contains only synthetic IDs/status fields, timing brackets, statement-count deltas, digests and value-free provider events.
+Do not upload raw child output, process arguments/environments, OIDC URLs/cookies, credential files or the harness work directories.
+The driver's teardown stops its owned processes and connections, requires the canonical harness to confirm database disposal, and removes its private temporary directories before the terminal row.
+The broader check can drive the held case directly through this build/run surface; no placeholder wrapper case is required.
 
 ## aws-moto-check.sh
 

@@ -130,6 +130,19 @@ The cancellation/error grace remains half a second after that held deadline.
 A wait of W uses at most `floor(W/5s)+2` request-row statements, including its initial
 visibility snapshot and final answer; an enrollment-only owner read is not one.
 
+The opt-in `heldreadsprocess` build adds `TestCipherdHeldReadProcess`, the executable-process counterpart of the existing in-process held-read tests.
+It runs the authenticated writer matrix against separate, receiver-pinned compiled brokers on an owned disposable PostgreSQL database.
+Its database-wire observer records actual request-row executions, committed notification payloads and pre-COMMIT visibility without a serving test API.
+Each writer has an attributable database observer; boot-sweep writers finish startup at a causal sweep gate before the measured held requests begin.
+No-change and rollback rows check the original held deadline, terminal rows check an immediate coherent response, and caller cancellation checks the receiver's existing cancellation metric and absence of later reads.
+The judge-lapse row uses PostgreSQL's clock to distinguish its prompt deadline response from the next fallback.
+The receiver's secret-worker case holds an acknowledged operation at the existing AWS SDK HTTP stand while measuring the same one-second held-response bound.
+`packages/envoy/scripts/README.md`, “Actual-process held-read driver”, gives the separate build/run inputs, the complete row contract and the three private exact-candidate controls.
+The fake-clock scheduling tests remain unchanged; moving a local clock is not evidence that a database judge hold lapsed.
+The driver cancels through the session-signed `POST /v1/requests/{id}/cancel` route and treats launcher `DELETE /v1/enrollments/{id}` as a completed bodyless `204`.
+Resolved-person fixtures obtain a real approved machine-login credential before enrolling their sessions; SQL changes only the carried predecessor's pod identity shape.
+Boot sweep gates hold the selector's Bind before PostgreSQL fixes its portal snapshot, so the first released sweep observes the staged lease and carry facts.
+
 The opt-in `hotreadsprocess` driver exercises pending traversal and head/baseline compatibility through actual broker and Dispatch processes.
 It reuses `dev-stack.sh`, canonical signed-request helpers and the existing 251-row signed-in browser proof.
 `packages/envoy/scripts/README.md` documents its external build-only/run-only inputs, retained private controls and safe evidence.
