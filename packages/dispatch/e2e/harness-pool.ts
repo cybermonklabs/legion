@@ -7,7 +7,7 @@
  *  per worker, because `e2e/seed.ts` truncates the database before every row and clears that
  *  stack's fakes with it: two workers on one stack would empty each other's state mid-row. A
  *  worker picks its own out of the manifest `globalSetup` writes, through `TEST_PARALLEL_INDEX`
- *  (`e2e/harness-ports.ts`).
+ *  (`e2e/harness-stack.ts`).
  *
  *  Each stack's Postgres comes from `DISPATCH_E2E_PG_IMAGE` or `DISPATCH_E2E_PG_BIN`
  *  (`e2e/harness-postgres.ts`) and keeps its data under this run's own temporary directory, which

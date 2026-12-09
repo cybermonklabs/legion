@@ -27,7 +27,7 @@ type ProjectCounts struct {
 }
 
 // LargestIssueCounts are the INFRA-1196-shaped issue: each kind the census reads
-// (e2e/shapes/census.ts's readLargestIssue), and its open asks. Its spec holds
+// (e2e/shapes/read.ts's readLargestIssue), and its open asks. Its spec holds
 // the requirement, decision, ask (Questions), heading, paragraph and table blocks; its Verification
 // document the check blocks; its plan the plan_task blocks. Asks are its asks in every state,
 // AnsweredAsks, ResolvedAsks and OpenAsks together, its

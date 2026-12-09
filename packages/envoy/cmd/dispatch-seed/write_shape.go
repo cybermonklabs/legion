@@ -82,7 +82,7 @@ func refuseUnmigratedDatabase(ctx context.Context, databaseURL string) error {
 	return nil
 }
 
-// seedCounts fills an open, migrated, empty database with the shape counts names (shape.go), through
+// seedCounts fills an open, migrated, empty database with the shape counts names (shape_counts.go), through
 // the writers of the default data set where a row of the shape is one of theirs, settles the work
 // the writes owe and what a server's start would run on them (startSteps), and writes the
 // --subjects file when subjectsPath is not empty. At the `empty` shape it writes the harness's

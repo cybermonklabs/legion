@@ -67,7 +67,7 @@ cd "$package"
 
 # WHY ONE STACK IS ENOUGH, AND WHY NO SECOND ONE CAN ARISE. The seed below runs on the host,
 # outside any Playwright worker, so `TEST_PARALLEL_INDEX` is unset and `e2e/visual-seed.ts`
-# writes the corpus into stack 0's database alone (e2e/harness-ports.ts), and the container's
+# writes the corpus into stack 0's database alone (e2e/harness-stack.ts), and the container's
 # Playwright runs one project at a time, each of the two with a single worker of its own
 # (e2e/playwright.config.ts). A second stack would be a database nothing seeded, and a row that
 # opened it would fail nothing - a readiness locator such as the Inbox's heading is drawn by an

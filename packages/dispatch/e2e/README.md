@@ -197,8 +197,9 @@ Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
 ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
 its stack's database before every row. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
-`e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
+`e2e/harness-stack.ts` selects its record from the `DISPATCH_E2E_STACKS` manifest
 the hook wrote, for the ports and for psql's database alike.
+`e2e/harness-ports.ts` consumes the selected record's port variables.
 
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
@@ -1177,7 +1178,7 @@ parallelizing tests from this project"
 dispatcher holds a project's running jobs to (`_workerLimitPerProjectId`,
 `playwright/lib/runner/index.js`) - and the run's own `workers` stays what it was given, so
 the rest of the suite runs as wide as ever. A worker here resolves a stack as any other
-worker does (`TEST_PARALLEL_INDEX`, e2e/harness-ports.ts), so these rows run against one
+worker does (`TEST_PARALLEL_INDEX`, e2e/harness-stack.ts), so these rows run against one
 stack's harness while the other stacks stand idle.
 Each engine keeps the rows it ran. `heavy-bodies.e2e.ts` ran in `chromium`, `firefox` and
 `webkit`, for the reasons written in the paragraphs of `chromium`, `firefox` and `webkit`, and runs here in all three;

@@ -148,7 +148,7 @@ async function refuseMissingBrowsers(projects: readonly FullProject[]): Promise<
 
 /** The environment a reader of `stack` reads: this process's, with the index that selects that
  *  stack's record out of the manifest. `TEST_PARALLEL_INDEX` is the one place a reader picks its
- *  own stack (`e2e/harness-ports.ts`), so the helpers below answer for stack `i` here exactly as
+ *  own stack (`e2e/harness-stack.ts`), so the helpers below answer for stack `i` here exactly as
  *  they answer in the worker Playwright gives that index to. The manifest is in `process.env` by
  *  the time this is called - `globalSetup` writes it as soon as the pool is up - and the record
  *  at that index is the stack's own variables, since that is what was written from them. */

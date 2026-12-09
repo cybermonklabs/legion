@@ -51,7 +51,7 @@ function psqlCommand(
 
 /** The database this run's SQL writes to: a deployed server's own `PLAYWRIGHT_DATABASE_URL`, else
  *  the `DATABASE_URL` of this process's stack, which is the one the caller supplied for a run of
- *  one stack (`e2e/harness-ports.ts`). A leftover deployed URL must not override a local
+ *  one stack (`e2e/harness-stack.ts`). A leftover deployed URL must not override a local
  *  harness's DATABASE_URL, and nothing falls back to libpq's default database, because
  *  `resetDatabase` empties whatever this names. It is read when the session connects rather than
  *  at import, so a module that only imports `sql` never refuses before the harness has set it. */
