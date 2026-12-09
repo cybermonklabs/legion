@@ -3771,14 +3771,17 @@ class Document:
         meta = run.meta
         read = [job for job in run.jobs if job.artifact is not None]
         heads = sorted({job.head_sha for job in run.jobs if job.head_sha})
+        # Frozen native reports retain their labels; current artifacts can hold diagnostics alone.
         facts = [
             ["run", str(run.run_id)],
             ["attempt", str(run.attempt)],
             ["event", str(meta.get("event")) if meta.get("event") else "not read: no run.json"],
             ["head SHA", ", ".join(heads) if heads else "not read"],
             ["jobs in the attempt", str(run.total_jobs)],
-            ["jobs whose go test events were read", str(len(read))],
-            ["jobs that ran with no events read", str(sum(1 for job in run.jobs if job.ran and job.artifact is None))],
+            ["jobs with retained Go-run artifacts" if run.repo.bazel else "jobs whose go test events were read",
+             str(len(read))],
+            ["jobs that ran without retained Go-run artifacts" if run.repo.bazel else "jobs that ran with no events read",
+             str(sum(1 for job in run.jobs if job.ran and job.artifact is None))],
             ["the wrapper's checkpoint readings", str(run.recorder["readings"])],
             ["the wrapper's seconds reading them", f"{run.recorder['read_s']:.2f}"],
             ["span lines", str(run.recorder["span_lines"])],
