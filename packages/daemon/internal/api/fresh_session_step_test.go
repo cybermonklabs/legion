@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -123,16 +125,41 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 			if c := m.Claim(); c.State != supervise.StateSuspended || c.Session != "ses_keyed" {
 				t.Fatalf("key a's claim is %s recording %q, want it suspended on its session: the case's premise", c.State, c.Session)
 			}
-			moved := record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: later, StepTask: "a", StepPlace: 3, Entry: 3}
+			move := func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				run, found, err := records.OpenRunOfRole(ctx, tx, "LEGION-209", claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				if !found {
+					return fmt.Errorf("the tester of LEGION-209 has no open run to replace")
+				}
+				if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					return err
+				}
+				at, place := time.Now().UTC(), run.Ref.Place()
+				if _, err := records.StartRun(ctx, tx, run.Ref.Task(), place.TaskPlace(), record.RunStart{
+					Claim: later, StartedAt: at, Entry: record.RunEntry{Entry: 3},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+							Task: place.Task, Step: place.Place, Kind: place.Kind, Role: string(claim.RoleTester),
+							Agent: string(later), Generation: ref.Generation(), StartedAt: &at}
+					},
+				}); err != nil {
+					return err
+				}
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: later,
+					StepTask: place.Task, StepPlace: place.Place})
+			}
 			switch tc.at {
 			case "act":
 				h.supervisor.beforeMachine = func() {
-					if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPhase(ctx, tx, moved) }); err != nil {
+					if err := store.Transact(ctx, h.store.Pool(), move); err != nil {
 						t.Errorf("move the tester's step: %v", err)
 					}
 				}
 			case "fact":
-				moving.move = func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPhase(ctx, tx, moved) }
+				moving.move = move
 			}
 
 			recorder := h.request(http.MethodPost, "/legion/v1/claims/fresh-session",

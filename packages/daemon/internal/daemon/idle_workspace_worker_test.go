@@ -18,10 +18,11 @@ import (
 )
 
 // A workspace check reads through the claim that works the issue's open step, where that claim is
-// live (checkClaim, record.WorkerClaim over the view's phases rows), and through the first live
-// role's own claim otherwise. Here the tester's phases row names the agent of key a, `…-implementer`,
-// on the tester's step, beside the tester's own claim, `…-tester`, which works no step. The check
-// names the claim's role, and names the claim itself only where it is not that role's own token
+// live (checkClaim, the claim of the open run the step's role works: pods.IdleView.Runs), and
+// through the first live role's own claim otherwise. Here the tester's open run is the agent of key
+// a's, `…-implementer`, on the tester's step, beside the tester's own claim, `…-tester`, which works
+// no step. The check names the claim's role, and names the claim itself only where it is not that
+// role's own token
 // (record.IssueWorkspaceCheck.Claim): key a's claim holding the implementer's role is that role's
 // own token and is named by its role alone, and key a's claim holding the tester's role is named
 // beside it, where the tester's role alone would reach the tester's own claim. Where key a's claim
@@ -32,7 +33,7 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	keyed := mustClaimToken(t, issue, claim.RoleImplementer)
 	view := pods.IdleView{Project: "legion", Issue: issue, Tree: issue, Generation: 1,
 		StepStanding: pods.StepStanding{Phase: phase.Testing},
-		Phases:       map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed, StepTask: "keyed-task"}}}
+		Runs:         map[claim.Role]claim.Token{claim.RoleTester: keyed}}
 	view.Root.Generation = 1
 	for _, writer := range []struct {
 		name  string
@@ -89,7 +90,7 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 }
 
 // A declined workspace check tells the claim the check read through that the release waits for
-// its push (roleDecline): here the implementer's phases row names the agent of key a, `…-tester`,
+// its push (roleDecline): here the implementer's open run is the agent of key a's, `…-tester`,
 // live on the implementer's step, beside the implementer's own claim, which works no step. The
 // release's check names key a's claim (checkClaim), so its read and its decline's message go to
 // key a's claim, and the implementer's own claim is told nothing.
@@ -120,7 +121,7 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	rig.runner.notices = notices
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.Phases = map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: worker, StepTask: "keyed-task"}}
+		view.Runs = map[claim.Role]claim.Token{claim.RoleImplementer: worker}
 		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
 			{Role: claim.RoleImplementer}, {Role: claim.RoleImplementer}}}, time.Now().UTC())
 	})

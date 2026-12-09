@@ -1294,7 +1294,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	}
 }
 
-// The daemon wires phaseHolds into every claim's machine, and one path a delivery takes rewrites
+// The daemon wires stepStands into every claim's machine, and one path a delivery takes rewrites
 // the delivery: a prompt acknowledged and then refused is taken back under a new id
 // (supervise.promptFailed). That is exactly the state a late foreign turn leaves behind, which is
 // the state this drop exists for, so the workflow's own task must still be dropped after the
@@ -1308,7 +1308,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what daemon.go wires in production
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what daemon.go wires in production
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatalf("claim token: %v", err)

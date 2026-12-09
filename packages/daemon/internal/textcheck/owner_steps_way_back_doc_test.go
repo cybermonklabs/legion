@@ -29,3 +29,14 @@ func TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 		Why: "internal/store's test runs the header's block and an operator the guide's"},
 		ownerStepsWayBackSection, ownerStepsWayBackMark)
 }
+
+// The plan-roles way back also removes per-agent review history. The operator's SQL must stay
+// identical to the header's transaction, which the store's rollback test runs.
+func TestThePlanRolesWayBackIsOneTextInTheHeaderAndTheRollbackFile(t *testing.T) {
+	const version = 20261205150814
+	name := "the header of " + migrationNames(t, version)[0]
+	assertIsTheGuidesBlock(t, heldBlock{Text: headersWayBack(t, version, name), Name: name, Label: "the header",
+		Why: "internal/store's test runs the header's block and an operator the rollback page's"},
+		"Rolling back the release that keeps the roles an owner's plan defines",
+		"delete from schema_version where version = 20261205150814;")
+}

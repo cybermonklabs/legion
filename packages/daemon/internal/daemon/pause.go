@@ -298,12 +298,12 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			// the one rule the release's arm and the backstop's cancel read too), so the stop arms it
 			// only for that worker: a second claim of the role takes the role's one row before the
 			// worker otherwise, and the worker waits with no backstop.
-			worker, err := record.ReadWorkerClaim(ctx, p.records, tx, p.token, c.Issue, c.Role)
+			worker, err := roleWorkerTx(ctx, tx, p.records, p.token, c.Issue, c.Role)
 			if err != nil {
 				return made, err
 			}
 			if store.OwnsBackstop(c.Token, worker) {
-				_, gets, err := getsBackstop(ctx, p.records, tx, *issue, c)
+				_, gets, err := getsBackstop(ctx, p.records, tx, *issue, issue.Phase, c)
 				if err != nil {
 					return made, err
 				}
@@ -607,7 +607,8 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 // unusedPausePod, or only roles the pod lacks via store.PausePodHold.RolesOnly and
 // pods.IdleView.PauseRolesOnly), the release of an unused held pod (workflow.UnownedPodRelease),
 // which, for a pod-owned disk, takes the pod only after the launcher's all-heads read of its disk
-// (workspace.ReadAllWork) finds nothing that origin lacks. A failed end is logged and the hold stays.
+// (workspace.ReadAllWork) finds nothing that origin lacks. Where a start waits on such a pod, the
+// walk tells the controller (tellPauseHeldWait). A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {

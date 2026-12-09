@@ -45,8 +45,8 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
-				Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+				Title: "root", Phase: tc.phase, Generation: 1, Status: "in_progress", Rank: "U"}, tc.phase)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: tc.handoff})
 			if tc.recorded != "" {
 				pr := record.PullRequest{State: tc.recorded, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "handoff", Failing: []string{}}
@@ -96,8 +96,8 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 	seed := func(t *testing.T, implementer record.PhaseRow) *pgxpool.Pool {
 		t.Helper()
 		pool := migratedPool(t)
-		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
-			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+		seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 		seedPhase(t, pool, implementer)
 		return pool
 	}
@@ -148,9 +148,10 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 }
 
 // The notice names the topic of the implementer to tell: the claim that works the implementer's
-// step, here `…-checker`, which the implementer's row names on its step, and not a topic spelled
-// from the role, which reaches the implementer's own claim. An implementer whose row runs no step
-// is told on its own claim's topic.
+// step, here `…-checker`, which the open run of the implementer's step names, and not a topic
+// spelled from the role, which reaches the implementer's own claim. An implementer whose step's
+// open run is its own claim's, as the seed at implementing opens it (seedAt), is told on its own
+// claim's topic, whatever claim its phases row names.
 func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.T) {
 	t.Parallel()
 	const keyed = "legion-legion-legion-208-checker"
@@ -159,16 +160,27 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 		row   record.PhaseRow
 		topic string
 	}{
-		{"the claim the implementer's row names on its step", record.PhaseRow{Claim: keyed, StepTask: "a", StepPlace: 1}, keyed},
-		{"the implementer's own claim, whose row runs no step", record.PhaseRow{Claim: keyed}, "legion-legion-legion-208-implementer"},
+		{"the claim the open run of the implementer's step names", record.PhaseRow{Claim: keyed, StepTask: "a", StepPlace: 1}, keyed},
+		{"the implementer's own claim, whose open run is its own", record.PhaseRow{Claim: keyed}, "legion-legion-legion-208-implementer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
-				Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+				Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 			row := tc.row
-			row.Issue, row.Role, row.Entry, row.HandoffCommit = "LEGION-208", claim.RoleImplementer, 1, "handoff"
+			row.Issue, row.Role, row.HandoffCommit = "LEGION-208", claim.RoleImplementer, "handoff"
+			if row.StepTask == "" {
+				seedAt(t, pool, issue, phase.Implementing)
+			} else {
+				seedIssue(t, pool, issue)
+			}
 			seedPhase(t, pool, row)
+			if row.StepTask != "" {
+				seedStepRun(t, pool, "LEGION-208", 1, []claim.Role{claim.RoleImplementer}, 1, keyed)
+				standAsRows(t, pool, "LEGION-208")
+			}
+			// The implementer stands on entry 1, on the open run of its step (seedEntry).
+			seedEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, seededRaisedAt)
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
 			if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)

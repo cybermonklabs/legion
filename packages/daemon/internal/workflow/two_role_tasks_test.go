@@ -3,8 +3,8 @@ package workflow
 // The work of each task of a plan of several stands on its own when the steps that run are of
 // different roles, so every fact of a role reaches the step of one task: a stop or a failed claim
 // holds its own task alone, a task starts once its needs are done, a version adds, changes, removes
-// and starts tasks again by the state of each, a parent's wait holds the start of each task, each
-// task keeps its own counts, and a retry is told its own task's new text.
+// and starts tasks again by the state of each, a parent's wait holds the start of the one task its
+// children hold, each task keeps its own counts, and a retry is told its own task's new text.
 
 import (
 	"context"
@@ -516,33 +516,6 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 	}
 }
 
-// A failed claim of the one task of a plan of one holds that task, and its issue with it, since no
-// other task runs: task a, `implementer reviewer`, at its review. The claim of its reviewer fails:
-// a is held at its review for the failed claim, the issue stands held, and the owner's held notice
-// names no task, since the plan holds no choice of them (heldSummary): its summary is empty, as a
-// run with no plan rows says.
-//
-// The fault it catches is a held notice of a plan of one task that names the task (its control:
-// textNamesTask true for every plan with rows, so the summary reads `task a, step 2`).
-func TestAFailedClaimOfThePlansOneTaskNamesNoTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
-
-	mustTake(t, "the failure of a's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
-
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
-		t.Fatalf("%s after a's reviewer failed stands in %s (hold %+v), want held", root.Key, issue.Phase, issue.Hold)
-	}
-	if held := noticesOfKind(t, pool, root.Key, "held"); len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Summary != "" {
-		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold that names no task", root.Key, held)
-	}
-}
-
 // childrenTasks seeds LEGION-208 in implementing, its tasks a, `implementer reviewer`, and b,
 // `tester reviewer`, running at their first steps, and c, `implementer:c`, which needs both,
 // waiting, with a Dispatch child of LEGION-208 open. Each task's reviewer is an agent of its own,
@@ -602,60 +575,12 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 	}
 }
 
-// A parent of several tasks keeps the start that its open Dispatch children hold of each task on
-// that task's own row (record.PlanTask.HeldStart), and the return out of awaiting_children sends
-// each of them for its own task (awaitChildren, ReturnFromChildren). Of childrenTasks, b's tester
-// passes, which moves b on to its reviewer's step, whose start the child holds, and then a's
-// implementation moves a on to its own, whose start the child holds too, while LEGION-208 already
-// waits. While the child is open no reviewer is started. Once the child is done, the return starts
-// the reviewer of each task, each once, at reviewing. Neither task holds a start after it, and
-// LEGION-208 stands in reviewing, where both tasks stand, with no wait.
-//
-// The fault it catches is the issue's one wait holding the start of one task (its control:
-// waitsByTask false for every plan, under which a's hold writes its start over b's and the return
-// starts a's reviewer alone).
-func TestEachTaskOfTwoRolesGetsTheStartItsChildrenHeld(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := childrenTasks(t, pool)
-
-	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-
-	waiting := issueOf(t, pool, engine, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
-		t.Fatalf("%s after the moves of b and a stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
-	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
-		t.Fatalf("the reviewer's starts while the child is open = %+v, want none", starts)
-	}
-
-	returnsFromChildren(t, pool, engine, root.Key)
-
-	for _, id := range []string{"a", "b"} {
-		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, id); len(starts) != 1 || starts[0].Phase != phase.Reviewing {
-			t.Fatalf("the reviewer's starts of task %s after the return = %+v, want one of reviewing: each held start sent once", id, starts)
-		}
-	}
-	tasks := tasksOf(t, pool, engine, root.Key)
-	for _, id := range []string{"a", "b"} {
-		assertRuns(t, tasks, id, stepPlace(2))
-		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
-			t.Fatalf("task %s after the return holds the start %+v, want none: the return clears each start it sends", id, held)
-		}
-	}
-	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.ChildrenWait != nil {
-		t.Fatalf("%s after the return stands in %s holding %+v, want reviewing, where its tasks stand, holding nothing", root.Key, back.Phase, back.ChildrenWait)
-	}
-}
-
-// The return out of awaiting_children starts no task that holds no start (ReturnFromChildren over
-// record.PlanTask.HeldStart). Of childrenTasks, b's tester passes, which moves b on to its
-// reviewer's step, whose start the child holds, while a's implementer works on at a's step 1. Once
-// the child is done, the return starts b's reviewer alone: a's implementer is given no start
-// beyond the ones it had, a stays running at its step 1, and LEGION-208 stands in implementing with
-// no wait.
+// The return out of awaiting_children starts no task whose start the issue's wait does not hold
+// (ReturnFromChildren sends the issue's one held start). Of childrenTasks, b's tester passes,
+// which moves b on to its reviewer's step, whose start the child holds, while a's implementer
+// works on at a's step 1. Once the child is done, the return starts b's reviewer alone: a's
+// implementer is given no start beyond the ones it had, a stays running at its step 1, and
+// LEGION-208 stands in implementing with no wait.
 //
 // The fault it catches is a return that guesses the held starts from where each running task
 // stands (its control: the return starts every running task at its place, under which a's
@@ -683,11 +608,6 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertRuns(t, tasks, "a", stepPlace(1))
 	assertRuns(t, tasks, "b", stepPlace(2))
-	for _, id := range []string{"a", "b"} {
-		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
-			t.Fatalf("task %s after the return holds the start %+v, want none", id, held)
-		}
-	}
 	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Implementing || back.ChildrenWait != nil {
 		t.Fatalf("%s after the return stands in %s holding %+v, want implementing, where its tasks put it, holding nothing", root.Key, back.Phase, back.ChildrenWait)
 	}
@@ -751,6 +671,43 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 	if want := map[claim.Role]int{claim.RoleImplementer: 1, claim.RoleReviewer: 1}; !reflect.DeepEqual(prompted, want) {
 		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer once each: %v", prompted, want)
+	}
+}
+
+// A work-back hook on a plan of several tasks prompts a role the deployment defines where the task
+// whose return fired it has a step of that role: of tasks a, `implementer checker`, at the
+// checker's step, and b, `implementer tester`, at its test, with c needing both, the checker's fail
+// of a fires a hook on every move back that names the implementer, the checker and the tester. The
+// hook prompts a's implementer and a's checker, each prompt naming task a, and no tester: a has no
+// tester step.
+//
+// The fault it catches is a hook that reads the role of a step on the phase the step runs as, which
+// for a role the deployment defines is step and names no role, so the checker is never prompted
+// (its control: taskWorks reading phase.RoleFor over the line, under which the implementer alone is
+// prompted).
+func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := withDeployment(stepEngine(nil))
+	engine.cfg.Hooks = []Hook{{Name: "nudge", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer, "checker", claim.RoleTester}, Prompt: "Look again."}}
+	root := stepRoot(t, pool, phase.Step)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer", "checker"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerStepFailed, "")
+
+	prompts := hookPrompts(t, pool)
+	for _, prompt := range prompts {
+		if !strings.HasPrefix(prompt.Prompt, "task a: ") {
+			t.Fatalf("the hook prompt %+v names no task a: want each prompt of a's return to name task a", prompt)
+		}
+	}
+	if want := []string{"implementer", "checker"}; !sameStrings(promptRoles(prompts), want) {
+		t.Fatalf("the hook prompted %v at the fail of a's checker, want %v: a's implementer and a's checker, in the hook's order, and no tester",
+			promptRoles(prompts), want)
 	}
 }
 

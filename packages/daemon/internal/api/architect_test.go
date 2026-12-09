@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -676,28 +677,30 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 	return h, facts, statuses
 }
 
+// seedTree records root, a tree root, and each of children under it, all at planning, in one
+// transaction (recordtest.SeedAt), the root first.
 func seedTree(t *testing.T, h *harness, root string, children ...string) {
 	t.Helper()
-	records := record.NewStore()
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(context.Background(), tx, record.Issue{
-			Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Planning, Status: "in_progress",
-		}); err != nil {
-			return err
-		}
-		for _, child := range children {
-			parent := root
-			if err := records.PutIssue(context.Background(), tx, record.Issue{
-				Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent,
-				Phase: phase.Planning, Status: "in_progress",
-			}); err != nil {
+	issues := []record.Issue{{
+		Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Status: "in_progress",
+	}}
+	for _, child := range children {
+		parent := root
+		issues = append(issues, record.Issue{
+			Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent,
+			Status: "in_progress",
+		})
+	}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, issue := range issues {
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Planning); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
-	if err != nil {
-		t.Fatalf("seed tree: %v", err)
+	}); err != nil {
+		t.Fatalf("seed the tree of %s: %v", root, err)
 	}
 }
 
@@ -1023,19 +1026,19 @@ func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
 		statuses.issues[key] = dispatch.Issue{Key: key, Status: "needs_review", LastSeq: 3}
 	}
 	unrecorded := "LEGION-999"
-	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
 		for _, child := range []record.Issue{
-			{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "no parent", Phase: phase.Accepting, Status: "needs_review"},
-			{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "unrecorded parent", Parent: &unrecorded, Phase: phase.Accepting, Status: "needs_review"},
+			{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "no parent", Status: "needs_review"},
+			{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "unrecorded parent", Parent: &unrecorded, Status: "needs_review"},
 		} {
-			if err := records.PutIssue(context.Background(), tx, child); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, child, phase.Accepting); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("seed the children of LEGION-208 whose parent chain is broken: %v", err)
 	}
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
@@ -1374,17 +1377,22 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	}
 }
 
-// setIssue rewrites one recorded issue in place.
+// setIssue rewrites one recorded issue in place, standing where its Phase says after change
+// (recordtest.SeedAt).
 func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		issue, err := records.Issue(context.Background(), tx, key)
+		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
+		if issue == nil {
+			return fmt.Errorf("%s is not recorded", key)
+		}
 		change(issue)
-		return records.PutIssue(context.Background(), tx, *issue)
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Phase)
+		return err
 	})
 	if err != nil {
 		t.Fatalf("set issue %s: %v", key, err)
@@ -1826,15 +1834,20 @@ func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTas
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for _, seed := range seeds {
 			if seed.place == 0 {
 				continue
 			}
-			if err := records.MoveTask(ctx, tx, key, 1, seed.id, record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
+			task, _ := stored.TaskOf(seed.id)
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
 				return err
 			}
 			if seed.state == record.TaskHeld {
-				if err := records.HoldTask(ctx, tx, key, 1, seed.id, seed.hold); err != nil {
+				if err := records.HoldTask(ctx, tx, task.ID, seed.hold); err != nil {
 					return err
 				}
 			}
@@ -1865,19 +1878,16 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 
 // TestOwnerActsNameTheirTask is the table test of the three owner routes — POST /legion/v1/signoff,
 // POST /legion/v1/phase/backward and POST /legion/v1/phase/retry (retry and escalate) — across the
-// six task cases:
+// four task cases:
 //   - no task named with one task at the act: taken;
 //   - no task named with two tasks at the act: refused 409 TASK_REQUIRED, naming both tasks, nothing moved;
 //   - a named task not at the act (standing elsewhere or absent from the plan): refused 409
 //     TASK_NOT_AT_PHASE, naming where it stands, nothing moved;
-//   - a named task at the act: taken on that task alone, leaving the other task at the act;
-//   - a named task on a run with no plan rows, which holds no task: refused 409 TASK_NOT_AT_PHASE,
-//     saying the issue has no plan of tasks, nothing moved;
-//   - no task named on a run with no plan rows: taken on the issue, as before plans.
+//   - a named task at the act: taken on that task alone, leaving the other task at the act.
 //
 // It also covers a phase worker's move back naming its own task (taken) vs another task, or a task
-// while its agent runs no step (refused 400 TASK_NOT_GRANTS), and on a run with no plan rows naming
-// a task (refused 409 TASK_NOT_AT_PHASE, no fact recorded) or none (taken).
+// while its agent runs no step (refused 400 TASK_NOT_GRANTS). An issue at a working phase always
+// has plan rows (the workflow's derivedStanding), so no case stands one on a run with none.
 func TestOwnerActsNameTheirTask(t *testing.T) {
 	acceptingSteps := func(impl, test claim.Agent) []struct {
 		role, key string
@@ -1912,16 +1922,14 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		t.Helper()
 		h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()})
+		// The plan's rows first, so the issue is seeded standing over them (recordtest.SeedAt).
+		seedOwnerActPlan(t, h, key, seeds...)
 		h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: key, Project: testProject, Title: key, Phase: issuePhase, Hold: hold, Generation: 1, Status: "in_progress", Rank: "U"})
 		// The sign_off route reads the issue in Dispatch before the workflow judges the act
 		// (acceptStatus): Dispatch shows it at the status the record holds, so no move stands
 		// between the two, and a refusal of the judgement writes nothing there.
 		h.handoffs.issues = map[string]dispatch.Issue{key: {Key: key, Status: "in_progress", LastSeq: 1}}
-		// No seed is a run with no plan rows.
-		if len(seeds) > 0 {
-			seedOwnerActPlan(t, h, key, seeds...)
-		}
 		return h, newLiveClaim(t, h, key, claim.RoleArchitect)
 	}
 
@@ -1934,11 +1942,6 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		seedTwo   func(t *testing.T, key string) (*harness, liveClaim)
 		checkA    func(t *testing.T, h *harness, key string)
 		checkHeld func(t *testing.T, h *harness, key string, ids ...string)
-		// noPlan and noPlanHold are where the act's issue stands on a run with no plan rows, and
-		// noPlanTaken checks that issue after the act that names no task.
-		noPlan      phase.Phase
-		noPlanHold  *record.Hold
-		noPlanTaken func(t *testing.T, issue *record.Issue)
 	}
 	acts := []actSpec{
 		{
@@ -1974,12 +1977,6 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 					if got := tasks[id]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 						t.Fatalf("task %s = %+v, want still running at step 2", id, got)
 					}
-				}
-			},
-			noPlan: phase.Accepting,
-			noPlanTaken: func(t *testing.T, issue *record.Issue) {
-				if issue.Phase == phase.Accepting || issue.Hold != nil {
-					t.Fatalf("%s after sign_off stands at %s (hold %+v), want past accepting", issue.Key, issue.Phase, issue.Hold)
 				}
 			},
 		},
@@ -2018,12 +2015,6 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 					}
 				}
 			},
-			noPlan: phase.Accepting,
-			noPlanTaken: func(t *testing.T, issue *record.Issue) {
-				if issue.Phase != phase.Implementing || issue.Hold != nil {
-					t.Fatalf("%s after backward move stands at %s (hold %+v), want implementing", issue.Key, issue.Phase, issue.Hold)
-				}
-			},
 		},
 		{
 			name:    "retry_or_escalate/retry",
@@ -2058,13 +2049,6 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 					if got := tasks[id]; got.State != record.TaskHeld || got.HoldReason != "" {
 						t.Fatalf("task %s = %+v, want still held with no reason", id, got)
 					}
-				}
-			},
-			noPlan:     phase.Held,
-			noPlanHold: &record.Hold{From: phase.Reviewing},
-			noPlanTaken: func(t *testing.T, issue *record.Issue) {
-				if issue.Phase != phase.Reviewing || issue.Hold != nil {
-					t.Fatalf("%s after retry stands at %s (hold %+v), want reviewing with no hold", issue.Key, issue.Phase, issue.Hold)
 				}
 			},
 		},
@@ -2103,32 +2087,10 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 					}
 				}
 			},
-			noPlan:     phase.Held,
-			noPlanHold: &record.Hold{From: phase.Reviewing},
-			noPlanTaken: func(t *testing.T, issue *record.Issue) {
-				if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldEscalated {
-					t.Fatalf("%s after escalate stands at %s (hold %+v), want held with reason escalated", issue.Key, issue.Phase, issue.Hold)
-				}
-			},
 		},
 	}
 
 	const key = "LEGION-208"
-	noPlanWords := func(task string) string {
-		return fmt.Sprintf("%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", key, task, key)
-	}
-	// unmoved fails unless key stands at at with hold, as seeded, and the outbox holds the outbox rows
-	// of key it held before the refused call.
-	unmoved := func(t *testing.T, h *harness, at phase.Phase, hold *record.Hold, outbox int) {
-		t.Helper()
-		got := readIssue(t, h, key)
-		if got.Phase != at || (got.Hold == nil) != (hold == nil) || hold != nil && (got.Hold.From != hold.From || got.Hold.Reason != hold.Reason) {
-			t.Fatalf("%s after the refused call stands at %s (hold %+v), want %s (hold %+v)", key, got.Phase, got.Hold, at, hold)
-		}
-		if rows := outboxRowsOf(t, h, key); rows != outbox {
-			t.Fatalf("the refused call left %d outbox rows of %s, want the %d before it", rows, key, outbox)
-		}
-	}
 	for _, act := range acts {
 		t.Run(act.name+"/one task, no task named", func(t *testing.T) {
 			h, architect := act.seedOne(t, key)
@@ -2170,24 +2132,6 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			act.checkA(t, h, key)
 			act.checkHeld(t, h, key, "b")
 		})
-		t.Run(act.name+"/no plan rows, task named refused TASK_NOT_AT_PHASE", func(t *testing.T) {
-			h, architect := newActHarness(t, key, act.noPlan, act.noPlanHold)
-			outbox := outboxRowsOf(t, h, key)
-			msg := refused(t, h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "a"), nil),
-				http.StatusConflict, "TASK_NOT_AT_PHASE")
-			if want := noPlanWords("a"); msg != want {
-				t.Fatalf("TASK_NOT_AT_PHASE message = %q, want %q", msg, want)
-			}
-			unmoved(t, h, act.noPlan, act.noPlanHold, outbox)
-		})
-		t.Run(act.name+"/no plan rows, no task named taken", func(t *testing.T) {
-			h, architect := newActHarness(t, key, act.noPlan, act.noPlanHold)
-			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("%s naming no task with no plan rows = %d: %s", act.name, resp.Code, resp.Body)
-			}
-			act.noPlanTaken(t, readIssue(t, h, key))
-		})
 	}
 
 	t.Run("phase worker backward move names its own task or is refused TASK_NOT_GRANTS", func(t *testing.T) {
@@ -2209,13 +2153,24 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			t.Helper()
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps()})
-			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
 			seedOwnerActPlan(t, h, key,
 				ownerActTaskSeed{id: "a", steps: testingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
 				ownerActTaskSeed{id: "b", steps: testingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
 				ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer-2"), needs: []string{"a", "b"}, state: record.TaskWaiting})
-			return h, facts, newLiveClaim(t, h, key, claim.RoleTester)
+			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
+			tester := newLiveClaim(t, h, key, claim.RoleTester)
+			// Each tester's step started, and its start wrote its run under the claim the step runs
+			// on (record.StepRunClaim, record.PlaceAgents): a's under the tester's own claim, and
+			// b's, whose step names tester-2, under tester-2's own numbered claim. So the tester's
+			// own claim runs a's step alone (record.Store.RunOfClaim).
+			second, err := claim.AgentToken(testProject, key, "tester-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ranStep(t, h, key, "a", 2, tester.token, true)
+			ranStep(t, h, key, "b", 2, second, true)
+			return h, facts, tester
 		}
 
 		t.Run("worker of a naming b is refused TASK_NOT_GRANTS", func(t *testing.T) {
@@ -2284,50 +2239,14 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 				t.Fatalf("TASK_NOT_GRANTS message = %q, want %q", msg, want)
 			}
 		})
-
-		seedWorkerNoPlan := func(t *testing.T) (*harness, *factRecorder, liveClaim) {
-			t.Helper()
-			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()})
-			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
-			return h, facts, newLiveClaim(t, h, key, claim.RoleTester)
-		}
-
-		t.Run("worker on a run with no plan rows naming a is refused TASK_NOT_AT_PHASE", func(t *testing.T) {
-			h, facts, tester := seedWorkerNoPlan(t)
-			outbox := outboxRowsOf(t, h, key)
-			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
-				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed", "task": "a",
-			}, nil)
-			if got := facts.recorded(); len(got) != 0 {
-				t.Errorf("the refused backward move applied %#v, want no fact recorded", got)
-			}
-			if msg := refused(t, resp, http.StatusConflict, "TASK_NOT_AT_PHASE"); msg != noPlanWords("a") {
-				t.Fatalf("TASK_NOT_AT_PHASE message = %q, want %q", msg, noPlanWords("a"))
-			}
-			unmoved(t, h, phase.Testing, nil, outbox)
-		})
-
-		t.Run("worker on a run with no plan rows naming no task moves the issue", func(t *testing.T) {
-			h, _, tester := seedWorkerNoPlan(t)
-			resp := h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{
-				"grantId": tester.grant(t), "to": "implementing", "reason": "tests failed",
-			}, nil)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("worker backward move naming no task with no plan rows = %d: %s", resp.Code, resp.Body)
-			}
-			if got := readIssue(t, h, key); got.Phase != phase.Implementing {
-				t.Fatalf("%s after the worker's backward move stands at %s, want implementing", key, got.Phase)
-			}
-		})
 	})
 
 	t.Run("merger backward move from merging without task moves the task to implementing", func(t *testing.T) {
 		h, _ := newActHarness(t, key, phase.Merging, nil,
 			ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskRunning, place: 1})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+			records := record.NewStore()
+			return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
 		}); err != nil {
 			t.Fatalf("move task a to merge: %v", err)
 		}

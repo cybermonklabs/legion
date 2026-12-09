@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1578,9 +1579,9 @@ type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
 	Claim claim.Token
-	// Task is the task of the issue's plan the completion is of: the task of the step the claim
-	// runs (record.Issue.StepOfClaimAgent), else of the step the latest phases row naming the
-	// claim runs, else the task that merges (api's completingTask); "" for an issue with no plan
+	// Task is the task of the issue's plan the completion is of: the task of the run of the issue
+	// the claim runs (record.Store.RunOfClaim: its open run, else its latest run at the issue's
+	// generation), else the task that merges (api's completingTask); "" for an issue with no plan
 	// rows, whose completion is of the issue itself. The workflow reads the completion on the scope
 	// of that task (workflow's completionScope).
 	Task string
@@ -1636,8 +1637,10 @@ type HandoffComplete struct {
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
 	// ServingEntry, or the held task's on the route's fallback): the one value the route's entry
 	// fence reads. The workflow judges it again on the role's phases row under the fact's lock,
-	// with the same rule (EntryFence). 0 where the claim serves no entry, which is judged by
-	// neither.
+	// with the same rule (EntryFence), and holds a review step's commit to it: only a
+	// completion of the entry that stands, on a row that holds that entry's task, moves the step's
+	// reviewed commit. 0 where the claim serves no entry, which is judged by neither and moves no
+	// commit.
 	Entry int64
 }
 
@@ -1659,6 +1662,12 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
+	// its place in the task, 1 for its first. A move that names one goes to that place, judged as
+	// a failed step's returnTo is (workflow's returnStep), and its To must be the phase that step
+	// runs as. 0 names none, and the move goes to the one earlier place of its task that runs as
+	// To.
+	ReturnTo int
 	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
 	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
 	// move, the task of the step its claim's agent runs (api's taskOfAgent). "" for an issue with
@@ -1847,8 +1856,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange; MergeMovedFromRunningTask; or StartedBeforePlans for an issue that ran before
-// Legion took plans),
+// (plan.RunningChange; MergeMovedFromRunningTask; StartedBeforePlans for an issue that ran before
+// Legion took plans; or HeldPlanChanged for a plan in force that is no longer the one Held read),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -1859,14 +1868,72 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // the store, so a version refused while its task ran is judged again when the owner gives it after
 // stop_task, and so is a version a first step passed over since it was taken. The id is still
 // marked, and a refusal still left unspent, for a release before, which decides by the id alone.
+//
+// Held is the plan in force at Generation as the route read it before the fact (HeldPlan). A
+// later version is compared with the plan in force (workflow's heldPlan), and the part, the parent
+// and the owner of each of its tasks are its document's alone, which no row of the record stores.
+// The workflow compares under the fact lock, in a transaction that performs no I/O of its own
+// (record's readChildWaits states the rule), so the route reads them first, and the workflow
+// refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
+//
+// No release encodes a PlanGiven or reads one another release made: the route makes it and
+// applies it at once, in its own process (ApplyFact records its id alone), so Held changes
+// no fact a release before reads.
 type PlanGiven struct {
 	Issue      string
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
+	Held       HeldPlan
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
+
+// HeldPlan is the plan in force of a PlanGiven's issue at its generation as register_plan read it
+// before the fact (api's registerPlan): the version in force, the issue_plans row of that
+// generation (record.StoredPlan.Version), by its document and its number, and, where the version
+// given is a later version of that document, each of its tasks as that version's blocks give them
+// (plan.FromBlocks) and no row stores them (HeldBlock). The zero HeldPlan is the read of no version
+// that names a document: no plan in force, or version 0 of the project's default steps, whose
+// tasks have no part, no parent and no owner.
+type HeldPlan struct {
+	ArtifactID string
+	Version    int
+	Tasks      []HeldBlock
+}
+
+// HeldBlock is one task of the plan in force as its document gives it and no row stores it: its
+// id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
+// and its owner (plan.Task.Owner).
+type HeldBlock struct {
+	ID, PartOf, ParentRef, Owner string
+}
+
+// HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
+// (plan.FromBlocks), as a PlanGiven carries it.
+func HeldPlanOf(read plan.Plan) HeldPlan {
+	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
+	for i, task := range read.Tasks {
+		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+	}
+	return held
+}
+
+// Reads says whether h is a read of version, the plan in force as the fact's transaction reads it:
+// the same version of the same document. A version that names no document, version 0 of the
+// project's default steps, has no part, parent or owner to read, so every read is a read of it.
+func (h HeldPlan) Reads(version record.PlanVersion) bool {
+	return version.ArtifactID == "" || h.ArtifactID == version.ArtifactID && h.Version == version.Version
+}
+
+// TaskOf is the task of h whose id is id, and whether h holds one.
+func (h HeldPlan) TaskOf(id string) (HeldBlock, bool) {
+	at := slices.IndexFunc(h.Tasks, func(task HeldBlock) bool { return task.ID == id })
+	if at < 0 {
+		return HeldBlock{}, false
+	}
+	return h.Tasks[at], true
+}
 
 // TaskStopped is the owner's stop_task of one task of a recorded issue (api's stopTask), by the
 // claim of the architect whose grant asked for it, at Generation, the issue's generation the route
@@ -2047,10 +2114,11 @@ type ClaimFailed struct {
 	Issue string
 	Role  claim.Role
 	// Claim is the claim that failed, where it is not Role's own token (NamedClaim). Two claims of
-	// one issue can hold one role (record.WorkerClaim), so the role does not name the claim: only the failure of the claim that
-	// works the role's step holds the issue, and only the failure of a look's claim ends that look
-	// (workflow's claimFailed). A fact that names none stands for Role's own token
-	// (record.ClaimOrOwn), as a fact from a daemon before the claim was carried does.
+	// one issue can hold one role (a numbered agent of it beside its own), so the role does not name
+	// the claim: only the failure of the claim that works the role's step (its run's, record.Run)
+	// holds the issue, and only the failure of a look's claim ends that look (workflow's
+	// claimFailed). A fact that names none stands for Role's own token (record.ClaimOrOwn), as a
+	// fact from a daemon before the claim was carried does.
 	Claim        claim.Token
 	Reason       string
 	Death        string
@@ -2248,10 +2316,11 @@ type ClaimReady struct {
 	Issue string
 	Role  claim.Role
 	// Claim is the claim that became ready, where it is not Role's own token (NamedClaim), which
-	// each source takes from the claim itself. Two claims of one issue can hold one role (record.WorkerClaim), so the
-	// role does not name the claim: only the ready of the claim that works the role's step asks
-	// that step's merge forward again, holds its worker and gives it its phase's task (workflow's
-	// claimReady). A fact that names none stands for Role's own token (record.ClaimOrOwn).
+	// each source takes from the claim itself. Two claims of one issue can hold one role (a numbered
+	// agent of it beside its own), so the role does not name the claim: only the ready of the claim
+	// that works the role's step (its run's, record.Run) asks that step's merge forward again,
+	// holds its worker and gives it its phase's task (workflow's claimReady). A fact that names none
+	// stands for Role's own token (record.ClaimOrOwn).
 	Claim  claim.Token
 	Launch uint64
 	// Paced is the second source alone saying that the catch-up this ready writes stands in place
@@ -2518,9 +2587,10 @@ func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 // claims, never from an event, and its handler decides in the fact's own transaction
 // (internal/daemon's tellSilentPhaseWorkers says why, workerSilentEventID what its id is). Claim
 // is the claim the sweep read, its token whether or not it is Role's own: two claims of one issue
-// can hold one role (record.WorkerClaim), and the handler judges only the one that works the role's step, so a fact of
-// the other is passed over. The fact is no row, so the token rides it whole, and the role's own
-// claim never reads as a fact that names none, which the handler takes as the step's worker's.
+// can hold one role (a numbered agent of it beside its own), and the handler judges only the one
+// that works the role's step (its run's, record.Run), so a fact of the other is passed over. The
+// fact is no row, so the token rides it whole, and the role's own claim never reads as a fact that
+// names none, which the handler takes as the step's worker's.
 //
 // Waiting marks the wait notice: a fact the sweep mints for a claim of an issue the daemon
 // records as waiting on another issue (record.Issue.ReleasedForWaitAt) once its last step is
@@ -2684,6 +2754,23 @@ func TaskNotStopped(issue string, group record.Assignment) *Refusal {
 func StartedBeforePlans(issue string) plan.Refusal {
 	return plan.Refusal{Reason: fmt.Sprintf(
 		"%s started its work before Legion took plans, so it runs the steps it started with to their end. This plan changed nothing.", issue)}
+}
+
+// HeldPlanChanged is the reason a later version of issue's plan is refused where the plan in force
+// as the fact's transaction reads it, now, is a version of a document that is not the one
+// register_plan read before the fact, read (HeldPlan.Reads): another version was taken, or the
+// version read was set aside, between that read and the fact, so the version given would be
+// compared with the part, the parent and the owner of tasks that are no longer in force. It names
+// no task. The route reads the plan in force again at the next give, so the same registration
+// given again is compared with the plan in force then.
+func HeldPlanChanged(issue string, read HeldPlan, now record.PlanVersion) plan.Refusal {
+	was := "no version of a document"
+	if read.ArtifactID != "" {
+		was = fmt.Sprintf("version %d of document %s", read.Version, read.ArtifactID)
+	}
+	return plan.Refusal{Reason: fmt.Sprintf(
+		"the plan in force of %s changed while register_plan read it: it read %s, and the plan in force is version %d of document %s now. Give the plan again. This plan changed nothing.",
+		issue, was, now.Version, now.ArtifactID)}
 }
 
 // PlanStaleGeneration is the 409 PLAN_STALE_GENERATION refusal of a plan given at generation given
@@ -2950,12 +3037,12 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 }
 
 // StepWorkerFence is the 409 HANDOFF_NOT_THE_STEPS_WORKER refusal of a completion from token, a
-// claim of role on issue, whose step another claim, worker, works (record.StepWorkerAt; "" where
-// the role runs no step), and nil when the completion goes on. Two judges ask it, as they ask
-// EntryFence: the completion route, before it records the pull request GitHub shows (api's
-// answerCompletion), whose refusal wrote nothing, and the workflow's handoff in the fact's
-// transaction, for a step that moved since. A refusal there leaves that pull request recorded,
-// which is GitHub's state and nothing of the completion's.
+// claim of role on issue, whose step another claim, worker, works (the claim of the step's open
+// run, workflow's StepWorker; "" where the role runs no step), and nil when the completion goes
+// on. Two judges ask it, as they ask EntryFence: the completion route, before it records the pull
+// request GitHub shows (api's answerCompletion), whose refusal wrote nothing, and the workflow's
+// handoff in the fact's transaction, for a step that moved since. A refusal there leaves that pull
+// request recorded, which is GitHub's state and nothing of the completion's.
 func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *Refusal {
 	if worker == "" || token == "" || token == worker {
 		return nil
@@ -2966,26 +3053,33 @@ func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *
 }
 
 // NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
-// whose plan holds no task the completion is of: role's agent runs no step of any task of it, and
-// neither a phases row naming the claim nor the task that merges gives it one. Two judges answer
-// it: the completion route before the fact (api's completingTask), and the workflow's handoff on
-// its own read (workflow's completionScope). The completion completes no phase, whatever phase
-// issue stands in, so the words say that rather than NotCurrentPhase's, which would name a phase
-// the role may well work.
+// whose plan holds no task the completion is of: the run its claim runs, or last ran, at the
+// issue's generation (record.Store.RunOfClaim) is of no task of the plan, or the claim runs none
+// there and the task that merges does not stand in for one. Two judges answer it: the completion
+// route before the fact (api's completingTask), for which the task that merges stands in wherever
+// the plan holds one, and the workflow's handoff on its own read (workflow's completionScope), for
+// which it stands in for the role's own claim alone. The completion completes no phase, whatever
+// phase issue stands in, so the words say that rather than NotCurrentPhase's, which would name a
+// phase the role may well work.
 func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
 }
 
 // EntryFence is the one rule a phase completion's entry is held to, and the refusal it answers,
-// nil when the completion goes on. Two judges ask it, each on its own read of the role's phases
-// row: the completion route on its read, before the fact (api's answerCompletion), which is the
-// early refusal, and the workflow's handoff on the row the fact's own transaction reads (workflow's
-// Engine.handoff), which refuses a completion of an entry raised between the two reads. entry is
-// the entry the claim's worker is on (HandoffComplete.Entry), current the entry the role's phases
-// row names (record.PhaseRow.Entry), and movedBack whether the move that raised it was a move back
-// (record.PhaseRow.EntryMovedBack); issue is the record as the same read holds it, pr the pull
-// request it holds, and pending the claim's queued task, which only the route reads.
+// nil when the completion goes on. Two judges ask it, each on its own read of the run whose start
+// raised the entry the role stands on: the completion route on its read, before the fact (api's
+// answerCompletion, through completionPosition.roleEntry), which is the early refusal, and the
+// workflow's handoff on the run the fact's own transaction reads (workflow's Engine.handoff,
+// through entryRunOn), which refuses a completion of an entry raised between the two reads. entry
+// is the entry the claim's worker is on (HandoffComplete.Entry), current the entry that run's
+// start raised (record.RunEntry.Entry; for the architect, which runs no step, its own phases row's
+// entry, record.ArchitectRow), and movedBack whether the move that raised it was a move back
+// (record.RunEntry.MovedBack); issue is the record as the same read holds it, its running steps
+// among it, at the phase the completion's task stands at as that judge reads it (the workflow's
+// scope of the task, TaskScope.at; the route's position of it), never the copy of the issue's
+// phase the record keeps, pr the pull request it holds, and pending the claim's queued task, which
+// only the route reads.
 //
 // Like a completion of a run that is over (HANDOFF_STALE_GENERATION), a completion of a phase
 // entry the issue's phase has moved past is refused, and for the reason the run alone cannot
@@ -3004,10 +3098,11 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // for a task its owner or a failed step stopped, refuses it as the report of the step the stop
 // ended (workflow's lateReport).
 //
-// Where the two differ, the rule first asks whether the role works the phase the issue stands in,
-// a running step of the role standing there (record.Issue.RunsAt), because the entry it
-// compares is the role's own row's, which stays where the role's last phase
-// left it. A claim can still serve an earlier entry after the issue has left the role's phase: a
+// Where the two differ, the rule first asks whether the role works at, the phase the task stands
+// at, a running step of the role standing there (record.Issue.RunsAt), because the entry it
+// compares is the role's entry now where the task gives the role no place there
+// (record.EntryRunAt, RoleEntryRun), which stays where the role's last phase left it. A claim can
+// still serve an earlier entry after the issue has left the role's phase: a
 // taken completion always moves the phase on, so a behind completion taken here leaves its claim
 // serving the entry it was behind on, and an issue can leave the phase again before a turn that
 // outlived an earlier entry reports. A completion from such a claim — the taken one sent again
@@ -3015,7 +3110,7 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // record, or one of an entry before the one the role was handed and left unreported — meets this
 // rule in another role's phase, where StaleEntry's words would tell the worker that the task of
 // the entry the phase is on is owed to it and comes by itself. That task is queued for the phase
-// the issue has left, and is dropped rather than sent (supervise's phaseHolds), so a worker that
+// the issue has left, and is dropped rather than sent (supervise's stepStands), so a worker that
 // obeyed would wait for a task nobody sends. Such a completion is answered
 // HANDOFF_NOT_CURRENT_PHASE instead (NotCurrentPhase), the code every worker's prompt names for a
 // completion of a phase it no longer works, and is recorded nowhere: the row keeps the run it
@@ -3029,21 +3124,20 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // that entry's task, so no delivery can carry an entry the row does not already name, and a row's
 // entry only rises. An entry behind the row's is refused (StaleEntry) unless BehindEntryClause
 // takes it.
-func EntryFence(issue record.Issue, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+func EntryFence(issue record.Issue, at phase.Phase, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
 	if !record.EntriesDiffer(entry, current) {
 		return nil
 	}
-	p := issue.Phase
-	if !issue.RunsAt(p, role) {
-		return NotCurrentPhase(role, p, issue.Key)
+	if !issue.RunsAt(at, role) {
+		return NotCurrentPhase(role, at, issue.Key)
 	}
 	if entry > current {
-		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, p, current, entry)}
+		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, at, current, entry)}
 	}
-	// The role works p, so the record p ends with, if any, is this role's (phase.Handoff).
-	_, _, recordBacked := phase.Handoff(p)
+	// The role works at, so the record at ends with, if any, is this role's (phase.Handoff).
+	_, _, recordBacked := phase.Handoff(at)
 	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
-		return StaleEntry(issue.Key, role, p, current, entry, pending, clause)
+		return StaleEntry(issue.Key, role, at, current, entry, pending, clause)
 	}
 	return nil
 }
@@ -3083,9 +3177,9 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // record names the phase it is of, and the refusals below the fence hold the completion to it —
 // the record is this issue's, of the phase's word, at the version reported (api's handoffRecord,
 // HANDOFF_RECORD_MISMATCH), and is not the one the role named for its previous phase (the
-// workflow's HANDOFF_NOT_NEW). Retro and merging end with no record at all, so a completion of
-// theirs carries nothing that says which entry's work it is, whatever its commit reads, and it is
-// refused. Its clause says that and names no head, because no head such a completion reported
+// workflow's HANDOFF_NOT_NEW). Retro, merging and step end with no record at all, so a completion
+// of theirs carries nothing that says which entry's work it is, whatever its commit reads, and it
+// is refused. Its clause says that and names no head, because no head such a completion reported
 // on could have taken it — a clause naming the two heads would answer a worker refused at the very
 // head the record holds with the one reading under which a completion is taken. The move that
 // raised the entry is left unsaid there too: the missing record refuses that completion whatever

@@ -127,6 +127,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [step-records.sh](docs/step-records.md)
 
+## [plan-roles.sh](docs/plan-roles.md)
+
 ## [step-records-read.sh](docs/step-records-read.md)
 
 ## [plan-ratings.sh](docs/plan-ratings.md)
@@ -154,6 +156,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [delivery-rank.sh](docs/delivery-rank.md)
 
 ## [experiment.sh](docs/experiment.md)
+
+## [roles.sh](docs/roles.md)
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 

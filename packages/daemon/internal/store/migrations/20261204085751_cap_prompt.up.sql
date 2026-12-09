@@ -18,16 +18,16 @@
 -- (select version from schema_version order by version desc). A rollback runs the way back of
 -- each migration that the store recorded and that release does not hold, newest release first,
 -- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
--- Run 20261206053940_sign_off_wake first only when the rollback runs that recorded migration's way back.
--- Next run 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim,
+-- First run 20261205150818_merge_forward_own, then 20261205150814_plan_roles, then
+-- 20261206053940_sign_off_wake, then 20261207052802_status_write_ids,
+-- then 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim,
 -- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
 -- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since, then this
 -- cap-prompt way back.
 -- Run this one before 20261204000500_stacked_merge_snapshots and the older ways back, and so
--- before 20261203030347_outbox_kinds, which drops outbox_kinds. The three precede those older ways back because their
--- release reached main later, not because of their stamps. It deletes the queued cap_prompt rows
--- first, since the
+-- before 20261203030347_outbox_kinds, which drops outbox_kinds. Follow the guide's release order
+-- rather than sorting migration stamps. It deletes the queued cap_prompt rows first, since the
 -- foreign key from outbox.kind refuses the delete of a kind a row still carries, then the kind's
 -- row of outbox_kinds, and this migration's schema_version row, so the roll forward inserts the
 -- kind again. A prompt deleted so reaches no agent; the cap's message on the issue names each

@@ -1058,8 +1058,7 @@ func testPostPauseReviewerRound(t *testing.T, conflict bool) {
 		if issue == nil {
 			return fmt.Errorf("the record holds no issue %s", podUpdateIssue)
 		}
-		issue.Phase = phase.Reviewing
-		if err := rig.records.PutIssue(ctx, tx, *issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, rig.records, *issue, phase.Reviewing); err != nil {
 			return err
 		}
 		pr := record.PullRequest{State: record.PullRequestOpen, Issue: podUpdateIssue, Repo: podUpdateRepo,

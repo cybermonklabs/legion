@@ -22,7 +22,7 @@ Its runtime's section below is kept for reference until someone removes it (LEGI
 
 ## Worker image
 
-Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger
+Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, and each role of the deployment's `roles`
 — runs from one image, `ghcr.io/cybermonklabs/legion-worker` (public), on Oh My Pi or, for a phase worker `worker_backends` puts on `claude`, on Claude Code.
 It carries:
 
@@ -453,7 +453,7 @@ Each item below names an option and its measurement, then the verdict on it.
   that is the withheld `operator-setup` capability (`packages/daemon/internal/capabilities/capabilities.go`, decision dispatch://LEGION-200) under the test in `skills/legion-worker/references/withheld-capability.md`, "What the withheld capability is, and what it is not", and it is fragile for exactly the client this change exists for.
   The same unpacking inside a test harness's own environment passes that test and is a different verdict — and it would not have got a role `psql` either way
 
-- `runtime.kubernetes.setup`, the operator-set command run before each role's agent starts — it runs on every start of every role
+- `runtime.kubernetes.setup`, the operator-set command run before each role's agent starts — it runs on every start of every role, so once for each role the issue starts and again at each relaunch
 
   **rejected**: it buys nothing the image does not, since it is still an unprivileged container
 
@@ -485,7 +485,7 @@ Then:
   — every issue starts on an empty cluster.
   The volume is a disk `emptyDir`, or, where the deployment sets `runtime.kubernetes.test_postgres_disk`, a disk of its own ("A disk of its own" below).
   The `emptyDir` carries no `sizeLimit`, as the role homes volume beside it does not:
-  what bounds it is the pod's own ephemeral-storage limit, and a runaway test that fills the node's disk through it is evicted with all six roles.
+  what bounds it is the pod's own ephemeral-storage limit, and a runaway test that fills the node's disk through it is evicted with every role of the issue.
   The WAL settings below bound the server's steady state, not a test writing rows.
 
 - The **server's log** is `server.log` in that directory.
@@ -1570,7 +1570,7 @@ Under `postgres` the image probe's container is told `OMP_SESSION_SQL_DSN_FILE` 
 under `cloudsql-iam` the probe's pod mounts no session key and is told no pointer at all (`sessionDSNPointer`, `manifest.go`).
 
 A resumed Oh My Pi session runs the model its launch names, not the one it last used.
-Every launch of a pod's Oh My Pi names one with `--model`: `@default` (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
+Every launch of a pod's Oh My Pi names one with `--model`: the role's own model, the `model` of a role of `roles` or of a role an issue's plan defines, or `@default` where the role names none (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
 The Oh My Pi `.omp-pin` names restores a session's saved model only for a launch that names none (`TestAResumeNamingItsModelOutlivesADroppedSavedModel`, `internal/runtime/sandbox/model_omp_test.go`, measures both on that build).
 Only such a launch is refused, in `--mode rpc`, when the profile no longer has that model (`Could not restore model <provider>/<model>`, exit 1).
 So a change to the pods' model route (`runtime.kubernetes.pod`, `provider_keys`) that drops a model a session last used fails none of its resumes.
@@ -1979,8 +1979,8 @@ The daemon never probes a host Oh My Pi for this: pods run the image's build, no
 
 Under the Go coordinator, `runtime: kubernetes` runs every issue as one Agent Sandbox:
 an `agents.x-k8s.io` `Sandbox` (kubernetes-sigs/agent-sandbox, LEGION-206) named for the issue, `legion-<project>-<issue>`, whose one pod runs under gVisor on the cluster's general nodes, or in a GKE Sandbox microVM where `runtime.kubernetes.sandbox` puts the issue there ([Pods in microVMs](#pods-in-microvms)).
-The pod holds one init container, `workspace-init`, and one container, `roles`, whose PID 1 is one `legion launcher`, a supervisor with no workflow policy that runs every workflow role
-— `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`:
+The pod holds one init container, `workspace-init`, and one container, `roles`, whose PID 1 is one `legion launcher`, a supervisor with no workflow policy that runs every role of the issue
+— each of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, and each role of the deployment's `roles`:
 it holds one connection to the daemon's worker stream per role, each authenticated with that role's own token, and starts or stops that role's `legion worker-shim` and Oh My Pi when the daemon tells it to, each role's generation in Linux namespaces of its own.
 Every role of the issue shares the issue's checkout, the pod's own disk it sits on, the temporary directory every role's agent is told (`TMPDIR=/legion/scratch/tmp`, one directory of the issue's scratch, below) and the pod's network, and every one of their sessions is a row in the session database rather than a file any of them holds;
 each role keeps its own home, config home, `/tmp`, `/var/tmp`, `/run/lock` and `/dev/shm` mounts, state directory, agent-secrets key, GitHub App credential and launch credentials.
@@ -2857,7 +2857,7 @@ The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
 every role the pod was built with keeps working in it, so a role the deployment defines later is no drift of a pod whose issue runs no start or claim of that role, and the pod keeps working until its release.
 The drift breaks nothing, but a start waits on it:
 only where a claim of the issue is on a role the pod was built without, or a start of such a role waits on its row (`roleWaitsForItsPod`), does the round open at once (`waitingStartDrift`, `rolesDrift`).
-A launch of such a claim with no start row, a resume, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
+A launch of such a claim with no start row, an operator's spawn, a resume, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
 it is charged nothing and tried again every minute, the claim keeps the pod it waits on, and the round reads the pod's drift through that claim for its own role.
 That pod is kept in memory only, so after a restart the first sweep can end such a round as one over drift that drains before the claim's next try records the pod again;
 the sweep after that try opens the round again.
@@ -2868,17 +2868,18 @@ A decline of the pod on record — that keep, the idle release's own decline, or
 a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
 A start's wait begins, by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
 a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
-While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (the idle release's rule for its own decline).
-The sweep alone decides the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, of a pod a round is open over and of a pod a pause's hold keeps, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
+While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (the idle release's rule for its own decline), and the sweep tells the project's controller once what each waiting role, a start's or a claim's, waits on and what ends the wait (a `pod-wait-held` notice, `tellWaitHeld`).
+The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, of a pod a round is open over and of a pod a pause's hold keeps, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
 Where no claim records the pod, no round is open over it and no pause's hold keeps it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice):
 under no idle release, or where the decline of the pod on record holds it against the idle release, by that release's own rule over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`).
 That rule keeps the pod after a read that found work that origin does not hold, until a claim of the issue, a stopped or a retired claim included, starts or runs a turn after that read, or the pod moves, whatever read failed after it;
 after a read that failed, it keeps the pod while that decline stands, an hour at most (`pods.DeclineUnreadRetry`), and not at all where the issue's Sandbox keeps a volume for its next pod, which that release keeps.
 A read or a write of that telling that fails is logged and leaves the wait untold: the row stays a start that waits for its pod, its wait keeps its date, and its next try asks again.
+A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is told to the controller once for the issue too (`tellLimitHeldWait`).
 The resume of a project's pause ends the pause's hold of the pod only where a role of the pod is live (`endLiveHolds`).
 A hold whose pauses owe a launch only to roles the pod was built without stays standing so the unowned release or the update round still reads every head of the disk (`workspace.ReadAllWork`) before replacing or releasing the pod.
 After its pause ends, such a standing hold reads as unused from the latest pause's end wherever nothing else needs the pod — no standing pause, no held outbox row, no claim that records a process, and no claim or owed launch of a role the pod has (`PausePodHold.RolesOnly`, `pods.IdleView.PauseRolesOnly`, `podLacksAllRoles`, `podHolds.lacked`).
-A hold that still stands after its pause ended, over a pod that something still needs (`unusedPausePod`), holds the round back too.
+A hold that still stands after its pause ended, over a pod that something still needs (`unusedPausePod`), holds the round back too, and the sweep tells the controller of each waiting role once (`tellPauseHeldWait`), reading the pod by the issue where no claim records it, so the start's fence tells nothing of that wait.
 A hold over a pod that reads as unused holds nothing back, for the sweep, the unowned release and the start's fence alike (`podHolds.held`): where no claim records the pod, the fence tells the wait by the rule above.
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
@@ -3131,14 +3132,19 @@ The commits already stamped keep their line: it is in their messages, which noth
 
 **The phase entry (daemon API contract 94).**
 A release at contract 94 holds the work a role is owed as numbers of the record rather than as one token carried on one outbox row.
-`phases` carries `entry`, `entry_task` and `entry_raised_at` — the entry the role of the issue's current phase stands on, the work of that entry, and when the transition raised it — and `claims` carries `given_entry` and `served_entry`, the entry of the last task the claim was queued and the entry its worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
-An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` from those columns where `phase.RoleFor` names a role for the issue's current phase (`internal/projection/project.go`), and the daemon sends the entry's own work to every role whose claim stands below the entry its `phases` row names, on each admission pass and on a sweep of its own each minute.
+Worker entries live on their stored runs in `step_starts`; the architect's entry remains on its `phases` row. Each keeps its entry number, task and raise time. `claims` carries `given_entry` and `served_entry`, the last queued entry and the entry the worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
+An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` for the role of its current phase (`record.Issue.RunWorkerAt` in `internal/record/step_starts.go`). The daemon sends the entry's own work to every role whose claim stands below its entry, on each admission pass and a sweep each minute.
 Both keys are absent together for an issue in a phase no role works — `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0 (`internal/api/state.go`), so an issue whose role the daemon holds no claim row of carries `phaseEntry` alone.
-A root at `admitted` carried neither key at contract 94, when `phase.RoleFor` named no role for that phase;
-from contract 146 that phase is the architect's, so such a root carries its architect's two numbers by the same rules, and the two times the next paragraph names by its own.
+A root at `admitted` carried neither key at contract 94, when that phase had no working role.
+From contract 146 that phase is the architect's, so such a root carries its architect's two numbers by the same rules, and the two times the next paragraph names by its own.
 A caller from a pod whose claims record a contract below 94 is served the issues without either key (`withoutPhaseEntries` in `internal/api/shaping.go`).
 Store migration 20261111225552_phase_entry adds the six columns, fills them from the assignment token the release before it minted at each phase change (a role that release had handed work stands at entry 1, with the task of the start row its issue still owes it), stamps that entry into the payload of each of those start rows, and drops the three columns that token was held in:
 `phases.assignment`, `claims.serving_assignment` and `pending_task_deliveries.assignment`.
+From store migration 20261207052831_step_runs on, a phase worker's entry is its run's (`step_starts.entry`, `entry_task` and `given_task`, with the run's start moment as the moment the entry was raised), and every reader of it reads the run: the `phases` entry columns of a worker's row keep what the release before wrote, and the architect, which runs no step, keeps its entry on its own `phases` row.
+From that migration on, `record.Issue.RunWorkerAt` selects the first running step at the issue's phase with an open run, in task id order.
+If none has an open run, it selects the first running step there.
+It uses the selected step's role.
+With no running step there, it uses the architect at `admitted` and `record.TodaysRole` elsewhere.
 
 **A root's architect in the phase entry (daemon API contract 146).**
 A release at contract 146 gives a root's own architect a `phases` row, and each start that hands that architect work it was not on raises the row's entry and writes the entry's task, as a phase worker's start does.
@@ -3878,6 +3884,7 @@ Where the floor rises above the contract its pod was made under first, the updat
 A plugin-contract change for a Claude Code role in a pod is answered by a new image, never by an install, and `legion config check`, which prints the line under `runtime: kubernetes` alone, says so after its plugin line, naming each role this deployment runs on Claude Code:
 `Claude Code runs <roles>, whose plugin is the worker image's: a plugin-contract
 change for such a role is answered by a new image, not by an install.`
+A role the plan in force of an issue defines runs on Oh My Pi on that issue whatever `worker_backends` names for a role of the deployment of its name: it loads both plugins, and a stale-plugin relaunch of its claim installs both, as for any other Oh My Pi role.
 
 The pair the install uses is `runtime.kubernetes.plugins: { pi_legion: <exact version | absolute
 tarball path | http(s) URL>, pi_envoy: <same> }` (both keys together;
@@ -4082,7 +4089,7 @@ On an issue pod, the caches its cache trimmer holds are the only part of `/legio
 The size rides in the pod's own ephemeral claim template, evaluated when the kubelet creates the claim, so every pod created after that apply gets 50 GiB and a pod already running keeps the size it started with.
 A kept volume's size is in its Sandbox's claim template, which cannot change, so a change of `issue_volume` gives each kept pod's issue a new, empty volume at the first launch after that pod ends, its idle release for one ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 The disk size is one of the keys of the `legion.dev/pod-shape` record a Sandbox carries ([The disk dies with its pod](#the-disk-dies-with-its-pod)), and it is drift that drains: a running issue pod keeps the size it started with until its idle release, and the issue's next pod gets the new size, while the controller's pod, which no round covers, takes it at its next launch that installs no plugin.
-That fits by the arithmetic alone: the shared layout's worst case for an issue that works all six roles is about 8.5 GiB
+That fits by the arithmetic alone: the shared layout's worst case for an issue that works every one of its roles is about 8.5 GiB
 — one temporary directory, one cache home, one data home, one bun install cache and one Go pair
 — against live volumes measured at 2.1 to 2.7 GiB of their 20 (01:45Z on 2026-10-21).
 A larger figure is on record and is not a production one:
@@ -4108,7 +4115,7 @@ The child leaves two paths as the container holds them, the two a role's namespa
 A removal unlinks a name that is not a directory as the name it is and never recurses through it (`replaced`, `packages/daemon/internal/launcher/roleinit.go`).
 Since both namespaces are built from that one list, which holds directories alone, a directory added to it for a role's is covered for the deleter in the same edit.
 So a link a removal did follow would reach only what the role that left it could already delete itself, by its own path, as the same uid.
-That is the bound and the whole of it: the six roles of a pod share one uid and `/legion` is wholly visible to that child, so containment takes nothing away from what a role can delete of its own volume, and what it removes is the reach across the role-isolation boundary into what the container holds for the roles and no role holds itself — another role's private, state and agent-secrets directories under the roles directory (not its state home under `/legion/scratch/state`, which is on the volume), its launcher token, the shared configuration home, the home each role starts from, and whatever the container keeps at the paths where a role has its own.
+That is the bound and the whole of it: the roles of a pod share one uid and `/legion` is wholly visible to that child, so containment takes nothing away from what a role can delete of its own volume, and what it removes is the reach across the role-isolation boundary into what the container holds for the roles and no role holds itself — another role's private, state and agent-secrets directories under the roles directory (not its state home under `/legion/scratch/state`, which is on the volume), its launcher token, the shared configuration home, the home each role starts from, and whatever the container keeps at the paths where a role has its own.
 A sweep whose child will not start deletes nothing and says why in the pod's log.
 `runtime.kubernetes.volume_trim` sets all five values, and `enabled: false` hands the pod's launcher no settings, on which its trimmer reads and deletes nothing.
 A change to them reaches a running pod at its next connection to the daemon, which every daemon restart gives it, and no pod is replaced for it: a pod told `enabled: false` stops sweeping and keeps its trimmer, which takes up an answer that carries settings again within ten seconds, its poll of the settings in force, and reads the volume one `interval_seconds` after that — the same for a daemon rolled back to a release that does not know this work and the roll-forward after it.
@@ -4369,7 +4376,13 @@ runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<s
 ```
 
 A name no agent can take collides with no slot and gets no warning: `gh-cache` where no role is `cache`, or `state-implementer-1`, since an agent's number starts at 2.
+`register_plan` refuses, with `409 PLAN_REFUSED`, each plan that defines a role whose agent, named for the role, would hold a volume of such a name in its slot, such as a role `cache` beside a volume `gh-cache` (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.`).
 Rename each volume that the warning names: give it a name of another form in `volumes`, and in each `volume_mounts` entry whose `volume` names it.
+
+A slot's name must also end in a letter or a digit, since it ends the slot's volume names and annotation keys, and Kubernetes refuses a volume name or an annotation key that ends in a hyphen.
+The role grammar takes such a name, so the daemon refuses at boot, and `legion config check` refuses too, a role of `roles` whose name ends in a hyphen: `runtime.kubernetes role <role> cannot name a physical slot: its volume names and annotation keys must end in a letter or digit` (`CheckPod`).
+`register_plan` refuses, with `409 PLAN_REFUSED`, each plan that gives a role an agent of such a name (`the role <role> has the agent <agent>, whose name Kubernetes cannot use for a physical slot: its volume names and annotation keys must end in a letter or digit.`).
+The tmux runtime takes both names.
 
 A `secret` or `config_map` volume may set `default_mode`, the mode of every file it projects, in octal digits after a leading `0` or `0o`, from 0 to 0777:
 `secret: {name: <Secret>, items: [{key: <key>, path: key}], default_mode: 0440}`.
@@ -4392,7 +4405,7 @@ the Hawk model gateway, keyed by a projected ServiceAccount token, with a `model
 the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](#operator-configuration)), and the Stage 4a proof runs on the example with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
-A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod, and Claude Code reads its route from its own environment:
+A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod (a role the plan in force of an issue defines runs on Oh My Pi on that issue, whatever `worker_backends` names for its name), and Claude Code reads its route from its own environment:
 `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for a gateway.
 Legion adds no key and no settings file for it.
 The credential goes in `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`), which the shim exports into the agent's environment and nowhere else;
@@ -5755,13 +5768,13 @@ a decision on a satisfied row is moot and the row reads present), and `open` oth
 A name that is not one of the five is refused at load naming them; a blank reason too.
 
 A live row is measured by each claimed session while it runs.
-The Legion extension measures the six inside Oh My Pi (`packages/pi-legion/src/capability-report.ts`) on the 5 s interval that session already runs, under the rule in `packages/pi-legion/src/capability-schedule.ts`: at a tick at which it is idle and no measurement of its own is running, first at the sixth tick for the architect and one tick later for each following role of `LEGION_ROLES` (the merger's is the eleventh, 55 s), so one pod's six roles start their attempts on different ticks;
+The Legion extension measures the six inside Oh My Pi (`packages/pi-legion/src/capability-report.ts`) on the 5 s interval that session already runs, under the rule in `packages/pi-legion/src/capability-schedule.ts`: at a tick at which it is idle and no measurement of its own is running, first at the sixth tick for the architect and one tick later for each following role of `LEGION_ROLES` (the merger's is the eleventh, 55 s), and at the twelfth (60 s) for a role of the deployment, which is outside `LEGION_ROLES`, so the six roles of `LEGION_ROLES` in one pod start their attempts on different ticks and the roles of the deployment in it share their first tick;
 each role counts those ticks from its own interval, which starts at its own boot, and a role busy at its due tick measures at its first idle tick instead, so the offset spreads the first attempts rather than keeping two roles' measurements from ever overlapping;
 it sends each report on a `claims/ready` of its own (`capabilities`:
 `measuredAt`, `elapsedMs` and `rows[{name, ok, detail}]`), each check within 8 s and the whole report within 10 s, the budgets unchanged.
 A measurement whose rows are not all present, a report the daemon refuses and a call that fails are each followed by another attempt five ticks later, for at most three measurements in the life of the process;
 a session whose accepted report had every row present measures no more, and a report measured while a turn starts is held and sent at the next idle tick.
-So a role's rows read `unchecked` from its ready until its first idle measurement (30 s to 55 s for a role that is not prompted, and until the first idle tick after its turn for one that is), where before this change a check that lost the boot race read `open` for the session's life (INFRA-927).
+So a role's rows read `unchecked` from its ready until its first idle measurement (30 s to 55 s for a role of `LEGION_ROLES` that is not prompted, 60 s for a role of the deployment that is not prompted, and until the first idle tick after its turn for one that is), where before this change a check that lost the boot race read `open` for the session's life (INFRA-927).
 A check that fails, throws or runs past its budget is a failing row carrying the reason, never a stopped session, and the daemon normalises what arrives (a live row the session left out reads `not
 reported by this session`, a name the table has no live row for is dropped, a detail is one line with every credential it quotes redacted, cut at 1024 bytes) and never refuses a ready for what it reports.
 The state route answers without authentication, so the extension cleans each detail the same way before it sends it, and the daemon cleans a report it reads back from the store at boot too.
@@ -5845,8 +5858,8 @@ Each Sandbox carries `legion.dev/project`, `legion.dev/tree` and `legion.dev/iss
 one Sandbox per issue, shared by every role that works it, owning its pod and the role Secrets and no volume, except the kept volume of a microVM pod ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 A microVM issue pod's template carries one label more, `legion.dev/sandbox: microvm`, which the Sandbox and its Secrets do not carry ([Pods in microVMs](#pods-in-microvms)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
-`roles`, which runs every workflow role (`claim.Roles`: architect, planner, implementer, tester,
-reviewer, merger):
+`roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
+implementer, tester, reviewer, merger) and each role of the deployment's `roles`:
 
 1. `workspace-init` mounts the provisioning Secret read-only, its in-memory `TMPDIR`, the issue
    volume at `/legion`, and the config home.
@@ -5922,7 +5935,7 @@ reviewer, merger):
 2. The `roles` container's PID 1 is one `legion launcher` in multi-role mode:
    `/opt/legion/bin/legion launcher --connect tcp://<advertise_host, or bind with none
    set>:<worker_stream_port> --sandbox <name> --roles-dir /var/run/legion/roles --role architect
-   --role planner --role implementer --role tester --role reviewer --role merger --stop-grace <d>`, the pod's uid from `POD_UID` (the downward API).
+   --role planner --role implementer --role tester --role reviewer --role merger --stop-grace <d>`, with one `--role <role>` more after `--role merger` for each role of the deployment's `roles`, sorted by name, and the pod's uid from `POD_UID` (the downward API).
    A microVM issue pod's command adds `--microvm`, and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, `--metadata-workload-pool <pool> --metadata-identity-provider <provider>` after it, all before `--stop-grace` ([Pods in microVMs](#pods-in-microvms)).
    It holds one authenticated worker-stream connection per role, each with that role's own launcher token, read from `/var/run/legion/roles/<role>/launcher/LAUNCHER_TOKEN`, and starts and stops each role's `legion worker-shim` (Oh My Pi) child on the daemon's command, never a worker process of its own.
    Its log has one line for each connection the daemon accepted, `launcher: connected to the
@@ -6062,7 +6075,7 @@ The bundle holds one directory per owner the role's App is installed on, one mor
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.
-Every directory's token is the role's own App's: the implement App's for the implementer and the merger, the review App's for every other role.
+Every directory's token is the App's the role acts as on the issue: the implement App's for the implementer, the merger and a role of the issue's plan of the type implementation, the App its `github_app` names for a role of the deployment that the issue's plan does not define, and the review App's for every other role, `acceptance` and each other role of a plan among them.
 Each one is the installation lease of the owner its directory is named for, minted at the role's own permissions — the implement App's write set, the review App's review set — cut to what that owner's installation is granted (below).
 No directory holds a reading lease of another owner, and each token reaches every repository its own installation holds.
 A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches on an owner whose directory the bundle holds, as far as that owner's installation grants: a token is read-only where it grants reads alone, and an owner the bundle leaves out is minted no new token, so any token it held expires within the hour.
@@ -6089,7 +6102,7 @@ the copy holds a `.legion-config-home-complete` file once whole, and one without
 A git `core.fsmonitor` or a jj alias one role writes in its own `~/.config` so never runs in a sibling's git or jj;
 a jj setting it plants in the issue clone's `.jj/repo/config.toml`, or a git setting in the clone's `.git/config` other than the two the git pins below hold, does.
 A pod's gh projection names the directories of its creation, so the directory of an account the role Apps are installed on after that reaches the issue's next pod.
-It names the directories every role of the pod holds, which is what each role's Secret is read against: the six roles run as two Apps, each App's installations answering for themselves, so a directory one App's bundles hold and the other's do not stays in the holding role's Secret, unprojected, and reaches a pod only once both Apps mint it.
+It names the directories every role of the pod holds, which is what each role's Secret is read against: the roles of the pod run as two Apps, each App's installations answering for themselves, so a directory one App's bundles hold and the other's do not stays in the holding role's Secret, unprojected, and reaches a pod only once both Apps mint it.
 So a role in an issue pod reaches only the owners both Apps are installed on, whatever its own App reaches (`ghDirsShared`, `packages/daemon/internal/runtime/sandbox/relaunch.go`).
 An account both role Apps are installed on since the pod's creation replaces no pod: a pod projecting no directory of an owner every role's bundle now holds carries no token of that owner, but every repository it already works keeps its token, so the missing owner is drift that drains.
 It opens no update round, and the issue's next pod, made after the pod's idle release, projects the new owner's directory ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
@@ -6098,7 +6111,7 @@ The daemon keeps one record per project of what its mints found refused, and the
 A repository added under an owner the pod already projects is no drift either: the pod keeps running until something else replaces it.
 Until then it works that repository through that owner's directory, whose token reaches every repository that owner's installation holds, the new one included.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.
-An account that installs the implement App gets a directory with that App's write token in the Secret of every implementer and merger, from the next bundle the daemon builds, and an install of the review App gives every other role's Secret that App's token the same way and the controller's its read-only one.
+An account that installs the implement App gets a directory with that App's write token in the Secret of every role that acts as that App (above), from the next bundle the daemon builds, and an install of the review App gives the Secret of every role that acts as the review App that App's token the same way and the controller's its read-only one.
 The account's name joins the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 An issue pod keeps running without the account's directory once both role Apps are installed on the account, as said above, and until that pod ends, at its idle release for one, the new directory is in its roles' Secrets and in no pod.
 The controller's pod runs the review App alone and no round covers it: after the review App's install it is replaced at its next launch.
@@ -6374,7 +6387,7 @@ Both are empty on a new disk, which every fresh pod gets unless its volume is ke
 `/opt/go/go.env` names the image's own copy of this repository's modules first in `GOPROXY` ([Worker image](#worker-image)).
 Both hold content addressed by its hash, and the roles of one issue may fill them at once:
 of the build cache `go help cache` says "The cache is safe for concurrent invocations of the go command", and what reaches the module cache is a module zip or `go.mod` the go command has verified against a known hash (`go help module-auth`) into a directory it then makes read-only, which only `go build -modcacherw` leaves writable.
-A pair is 751 MiB of build cache and 375 MiB of module cache for this repository, so six roles with a pair each would hold five redundant copies, about 5.5 GiB of a 50 GiB volume spent on nothing.
+A pair is 751 MiB of build cache and 375 MiB of module cache for this repository, so roles with a pair each would hold a redundant copy for each role but one, five for Legion's six roles, about 5.5 GiB of a 50 GiB volume spent on nothing.
 It was proven live in an issue pod: two `go build ./...` at once against one empty shared pair both exited 0 in 227 s, filling 751 MiB of build cache and 375 MiB of module cache
 — two concurrent builds of one module leave one build's worth of content in the shared pair, which is why sharing is both safe and cheap
 — and the cache that race left rebuilt and tested clean.
@@ -6408,7 +6421,7 @@ the script runs the install twice, so two waits take two thirds of the deadline 
 That remainder holds at every configuration but the smallest, where the floor takes over:
 under a three-second deadline two floored waits of a second consume it, deliberately, since being serialised and then retired is no worse than racing
 — an unserialised cold fill fails the launch anyway.
-Above that floor the bound is also long enough for the last of six roles to queue behind five serialised installs of the pair, 24 seconds each at the defaults
+Above that floor the bound is also long enough for the last of Legion's six roles to queue behind five serialised installs of the pair, 24 seconds each at the defaults
 — the half of the bound a smaller divisor would break, which `TestTheInstallLockWaitIsABoundInProportionToTheRegistrationDeadline` holds against the installs rather than against the derivation.
 A wait that times out exits 1, so it takes the retry and then the script's named failure
 — that one bump's launch fails the way it did before the lock existed, rather than hanging.
@@ -6431,10 +6444,10 @@ The volume's directories carry the set-group-ID bit, which the kubelet sets with
 so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
 It changes nothing else: not `TMPDIR`'s access bits, owner or group, not its parent, and not the other directories of the scratch.
 What puts them off the container's own filesystem is the ephemeral-storage bound:
-on GKE Autopilot an issue pod is admitted with at most 10Gi for all six roles together (Warden caps a pod's main containers' summed ephemeral-storage requests at 10Gi and clamps each container's limit to its request;
+on GKE Autopilot an issue pod is admitted with at most 10Gi for all of its roles together (Warden caps a pod's main containers' summed ephemeral-storage requests at 10Gi and clamps each container's limit to its request;
 [Issue sizing](#issue-sizing-one-reservation-per-pod)), while ordinary work measurably needs more:
 this repository's Go build cache 751 MiB and its Go module cache 375 MiB (the measurement above), a Playwright Chromium about 400 MB, a Postgres with a data directory about 300 MB, and a cold bun install cache 1.4 GB.
-A pod past its ephemeral-storage limit is evicted whole by the kubelet, and all six roles of an issue run in its one container, so one role's overrun takes every role of that issue down with it
+A pod past its ephemeral-storage limit is evicted whole by the kubelet, and every role of an issue runs in its one container, so one role's overrun takes every role of that issue down with it
 — which is what those caches did on GKE Autopilot.
 The disk is the pod's alone and dies with it, so what a pod downloads and builds serves that pod's roles and no later one, except on a kept volume, where it serves each later pod of the issue ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 The role's `$HOME` stays off the disk: it is an overlay of the image's own content (`~/.omp`, its profile's plugins, natives and agent directory), which every pod must keep reading, with the role's writes on the pod's `role-homes` disk `emptyDir`, so a recipe that writes somewhere else under the home directory is still bounded by the pod's ephemeral-storage limit.
@@ -6454,7 +6467,7 @@ once its Oh My Pi has written its first frame
 — its extensions loaded, its RPC loop serving
 — the shim builds the workspace's CodeGraph index in the background (`codegraph init`, or `codegraph index` to repair one an earlier build left partial or one another CLI version built, as `codegraph status --json` decides from `index.state` and from `index.builtWithVersion` against the CLI's own `version`).
 Nothing waits on it: not the launch, not the role's registration, not a prompt.
-Six role shims share one workspace, so the warm-up holds a lease at `.codegraph/legion-warm.lock` for its run
+The role shims of an issue, one for each of its roles, share one workspace, so the warm-up holds a lease at `.codegraph/legion-warm.lock` for its run
 — an exclusive create whose holder refreshes its mtime every 10 s, taken over once it is 60 s stale, the takeover itself under a second exclusive create beside it so two shims that both read one stale lease never both build
 — and a shim that finds the lease held leaves the build to its holder.
 When a build finishes, the shim's warm-up logs one line in the `roles` container's log, prefixed `<role>: `, `codegraph warm-up for <workspace> built the index: codegraph init took
@@ -7209,7 +7222,7 @@ A name the API server generates is not one any declaration chose: it exists from
 `kubectl apply` refuses `generateName` before it sends anything (`error: from <prefix>: cannot use generate name with apply`), which is why the sequence creates its Job with `kubectl create` and applies only its Service.
 
 A name a role reuses is a name something else is using, as was measured here before the server named the run.
-A bare `postgres`, or even `infra-71-postgres`, is shared by six roles of one issue under one identity, and every step after the Job's acts on whatever holds that name:
+A bare `postgres`, or even `infra-71-postgres`, is shared by every role of one issue under one identity, and every step after the Job's acts on whatever holds that name:
 both waits select its pod, the reachability check reaches its database, and the trap's `kubectl delete job` takes it and its Service away mid-test.
 And a role that re-ran the sequence after any failure met a worse version of the same thing, because a pod keeps its `job-name` label while it terminates:
 measured here, the second run's `--for=create` returned 0 in **1 s on the previous run's dying pod**, and the Ready wait reported `condition met` for one pod and `NotFound` for the other while the workload that would actually serve was still `Pending`.
@@ -7732,11 +7745,11 @@ for the sum of a pod's main containers and 10Gi for each init container, and it 
 container's limit to its request.
 The init container carries the pod's reservation and adds nothing against that cap, so a GKE
 deployment sets `issue: {ephemeral_storage: 10Gi, ephemeral_storage_request: 10Gi}`:
-the issue pod's whole 10Gi, shared by its six roles.
+the issue pod's whole 10Gi, shared by its roles.
 
 ### The memory guard in an issue pod
 
-An issue pod's six roles share one memory limit, and under gVisor the host kernel sees the pod's sandbox and not the processes in it:
+An issue pod's roles share one memory limit, and under gVisor the host kernel sees the pod's sandbox and not the processes in it:
 a container that passes its limit is stopped whole, `OOMKilled`, and every role's turn ends with it ([Liveness rules](#liveness-rules)).
 The memory guard in the pod's launcher, where the deployment runs it (it is on by default), acts before that point.
 When the pod's anonymous memory reaches a share of the limit, the guard ends with `SIGKILL`, of the processes that are neither Legion's own nor an agent's own, the process that grew the most over its last few reads, else the largest one it has read at most once in its last two readings near the limit, else the one that grew the most since the guard's first kill while the reading stays near the limit, else the largest, a fork that still runs its parent's program counted by what it holds over its parent, and, from halfway between that share and the limit, every process that grew over its last few reads and, where one it may end is not new to its stay near the limit, every one that grew since the guard's first kill in that stay, every one that started during that stay and is no fork with memory of its own, and every one new to that stay with memory of its own, each a kill of its own, and the daemon tells the role of each process it ends why, on the role's own topic.
@@ -8464,7 +8477,7 @@ a role's process starts only when no other role of that pod is loading its sessi
 - **The order:**
   the first start to reach a pod that holds nothing starts at once, whatever its role and whatever raised it;
   the starts that wait behind a load go with the earliest whose start a request raised (a task, a message, an operator's start) first, then the others in the order their starts were asked for;
-  where no request raised any of them, as after a roles container restart or a pod an update round replaced, the role working the issue's current phase goes first (none does in the architect's own phases, admitted and accepting), then the others in the order architect, planner, implementer, tester, reviewer, merger.
+  where no request raised any of them, as after a roles container restart or a pod an update round replaced, the role working the issue's current phase goes first (none does in the architect's own phases, admitted and accepting), then the others in the order architect, planner, implementer, tester, reviewer, merger, then each role of `roles` in the order its start was asked for.
 
 The rule holds under `runtime: kubernetes` for every role of an issue pod, whatever starts it: a fresh session, a resume, an operator's start, a start the wake pacing exempts, and with or without a wake pace.
 The controller's own pod is not an issue pod and never waits.
@@ -8632,7 +8645,7 @@ The supervisor decides each role's end on the reading, as above, and tells a dea
 
 The update round is how a change that a running issue pod's roles cannot work under reaches that pod without taking the disk out from under it (INFRA-484).
 Every launch records the configuration its pod was built from on the pod template, as the `legion.dev/pod-shape` annotation (`podShape` in `internal/runtime/sandbox/drift.go`, written where the template is built):
-the image every container runs, the pod kind's one reservation, the operator's `runtime.kubernetes.pod` volumes and mounts, and the size of the pod's disk.
+the image every container runs, the pod kind's one reservation, the operator's `runtime.kubernetes.pod` volumes and mounts, the size of the pod's disk, and, for an issue pod, the roles of the deployment it runs (`roles`, by name, written only where the deployment defines one).
 A microVM pod's record, an issue pod's or the controller's, also holds the sandbox it runs in, with `keep_volume` where an issue pod's is on, and a gVisor pod's holds none ([Pods in microVMs](#pods-in-microvms)).
 The orphan sweep compares that record with what the runtime would build now, and adds the facets of the live pod whose worker can still be reached
 — the operator's volume and mount holding the role's overlays, the secrets broker's enrollment, the exchange identity, the session store and the gh projection — with the leak check digest the pod records, the ServiceAccount it runs as and the daemon contract it was made under (`PodDrift`).
@@ -8656,7 +8669,7 @@ A pod whose drift holds only kinds that drain and that no start waits on opens n
 it keeps working on its old image and settings until one of the other ends above, its idle release above all, and the issue's next pod is built from the configuration then ([Idle release](#idle-release)).
 A pod with a kind that breaks, or that a start waits on, opens a round at once, under the two limits below, and the round's reasons, and the log line that opens it, name every kind the pod has drifted on, the kinds that drain among them.
 A round that only a waiting start or claim opens records no reason with the breaking mark, so its read of the workspace keeps a pod that holds work that origin does not hold, as the round the controller asks for does.
-While that keep, or another decline of the pod on record, stands and its read came after the oldest wait on the pod began — no claim of the issue has started or run a turn since the read, the read did not fail an hour or more ago (`pods.DeclineUnreadRetry`), and the pod has not moved (`podKeepStands`, `pods.IdleDecline.Stands`) — the sweeps open no round over the pod for that wait; once it ends the next sweep opens the round again.
+While that keep, or another decline of the pod on record, stands and its read came after the oldest wait on the pod began — no claim of the issue has started or run a turn since the read, the read did not fail an hour or more ago (`pods.DeclineUnreadRetry`), and the pod has not moved (`podKeepStands`, `pods.IdleDecline.Stands`) — the sweeps open no round over the pod for that wait, and the project's controller is told once of each waiting role; once it ends the next sweep opens the round again.
 A decline read before every wait on the pod began holds no round back.
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
 A round that only a claim's wait opened can end at that first reading as one over drift that drains: the claim keeps the pod it waits on in memory only, so the restarted daemon reads no wait until the claim's next try is refused; the sweep after that try opens the round again.
@@ -8976,7 +8989,7 @@ A role launched while that pod is live, built with that role, and nothing above 
 no init container runs, the daemon mints no provisioning token, and the role finds the workspace as the roles before it left it, unpushed work included (`relaunch`, `internal/runtime/sandbox/relaunch.go`, which provisions only inside the branch that replaces the pod;
 `TestRoleStartsShareOneIssuePodAndDoNotReinitializeIt`).
 A role of the deployment that the live pod was built without, or an agent the issue's plan names whose slot the pod was built without, starts in no pod: its start waits on its row (its last error begins `the start waits for its issue's pod: `, and the row's `awaits_pod_since` records the wait) until the pod's update round or its release replaces the pod, and a launch the supervisor makes itself (a resume, a retry or a delivery) is refused `the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it`, naming the pod and what it was built without (the slot of the claim's agent, the role of its step, or both), as a wait for the pod's round that is charged nothing and tried again every minute.
-In an issue's ordinary run that is five of its six roles: the first launch creates the pod and the other five start into it.
+In an issue's ordinary run that is every role but the first: the first launch creates the pod and the others start into it.
 So only a new or replacement pod provisions afresh, and an agent resumed into a pod created after the one it last worked in finds a workspace newer than its session's last write;
 it is told so before its next turn, by `LEGION_WORKSPACE_RECREATED` and the message its plugin saves from it ([Selecting the store](#selecting-the-store)).
 An agent's unpushed work is lost with the pod at every end above but one, and never at a role start into a live pod, which is why a phase pushes what it has done.
@@ -10173,7 +10186,7 @@ The worker image's jj is 0.46; on the tmux runtime, which runs the host's jj thr
 
 The rules above concern the provisioning token alone.
 Since LEGION-631 each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)):
-an implement role (the implementer, the merger) holds the implement App's tokens, and a review role (the architect, planner, tester, reviewer) the review App's.
+an implement role (the implementer, the merger, and each role of `roles` whose `github_app` is `implement`) holds the implement App's tokens, and a review role (the architect, planner, tester, reviewer, and each other role of `roles`) the review App's.
 Every directory of the bundle holds that owner's installation lease at the role's own permissions: the implement App's write set, or the review App's review set.
 No directory holds a reading lease of another owner.
 The provisioning token is the implement App's token on the issue owner's installation narrowed to reading.
@@ -10466,7 +10479,7 @@ Four prerequisites and caveats the configuration cannot check for you:
 ### Operator configuration
 
 The Go coordinator's.
-Legion holds no provider or route, and no model but the `model` a role of `roles` names.
+Legion holds no provider or route, and names a model only where `legion.yaml` or an issue's plan names one (`models`, `roles.<name>.model`, a role block's `model`).
 Everything a pod's Oh My Pi needs to reach a model is the operator's, and the daemon hands the same pieces to every pod it runs:
 each issue's pod (every role of it alike) and the image probe's.
 
@@ -10593,7 +10606,7 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;
   the [operator route README](../deploy/kubernetes/operator-route/README.md) shows the line and what the command does.
 
-- **The model of each of Legion's six roles** is the operator's:
+- **Each role's model** is the operator's, but for a role whose settings or plan name a model (`models`, below):
   the `models.yml` and `overlay.yml` they keep in a directory of their own (for example `~/.local/state/legion-model-config`), which `deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>` writes into the ConfigMap `legion-operator-route` in namespace `legion`, with a server-side apply under its own field manager that forces conflicts:
   it takes the two keys over from any tool that wrote them before and names that tool's field manager on stderr.
   A tool that still declares the ConfigMap acts at its own next apply:
@@ -10604,13 +10617,43 @@ each issue's pod (every role of it alike) and the image probe's.
   Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's own roles runs on `modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of `overlay.yml` moves one Legion role alone.
   To give one Legion role a model of its own (the reviewer on another model family than the implementer, say), name under that role in `role_config_files` an overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the operator's overlays, so its `default` outranks theirs for that role alone.
   The file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod's idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (`role_config_files` and "Rolling it out", below).
-  A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.
+  `modelRoles.default` is the model of every Legion role that names none of its own, whose launch names `--model @default`.
+  A role whose `roles.<name>.model` in `legion.yaml` or whose plan's role block names a `model` runs on that model (`--model <model>`), in place of the `default` line.
   Where the deployment's `plan_guidance` file names the models that its recent issues' reviewer and implementer ran on, measure them again once issues have run on a role's new model, and write that sentence again: Legion reads no model from that file.
   The example overlay also turns `retry.modelFallback` on (a failed model call is retried on another model;
   which model is the repository's `retry.fallbackChains` to name):
   the probe pod reads the effective value under the operator's configuration (`omp config get retry.modelFallback`) onto its OK line's `model-fallback` mark (`unread` when it could not read it:
   the probe pod's log says why), and the daemon reports the `model-fallback` capability open while a deployment's copy turns it off or the probe could not read it
   — a report, not a refusal; a `capabilities.decided.model-fallback: "<reason>"` line in `legion.yaml` records a decision to keep it off ([The deployment's capability report](#the-deployments-capability-report)).
+
+- **`models`**, a top-level `legion.yaml` key, lists the models a role of an owner's plan may name, in the order the owner is told them: `models: [<model>, …]`.
+  The listed models are `models`, then each model a role of `roles` names that `models` lacks, so a role of the deployment's model is listed whether or not `models` names it.
+  Every architect is told them in its `Legion addressing` line, right after the sentence every launch is told and before the design gate steps and the production check (`The models of this deployment, which a role of your plan can name: <m1>, <m2>.`, or `This deployment lists no model, so a role of your plan names none and starts on the default model.`).
+  `legion config check` prints them on one line right after the project lines (`models: <m1>, <m2>`, or `models: none` where none is named).
+  The served settings carry them as `settings.models`, absent where none is named.
+  The daemon reads them when it boots, so a change to `models` takes effect when the daemon restarts.
+
+  - The loader refuses a value that is not a list (`models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got <v>`).
+    `<v>` is a quoted scalar, `a scalar that holds a token's run`, `a mapping`, `an alias` or `null`.
+    Thus `models:`, `models: ~` and `models: null` are refused; only an absent key or `models: []` lists no models of its own.
+    It refuses a non-string entry (`models[<i>] must be a model's name`) and an empty entry (`models[<i>] is empty`).
+    For white space, a leading `-`, or a control or format character, the diagnostic starts `models[<i>] is "<m>", which …`.
+    Where the value holds a token-shaped run, it starts `models[<i>] is a name that holds a token's run, which …`, without printing the value.
+    A duplicate is `models names <m> twice`, or `models[<i>] names the model models[<first>] names` for a token-shaped value.
+    Indices start at 0.
+    Boot and `legion config check` apply the same refusals.
+    No such value is taken with a warning first: the release before refuses the key itself, and a load that left a bad entry out would list fewer models, so its boot would stop the tasks below.
+
+  `register_plan` refuses a plan that defines a role whose `model` is not listed (`… the deployment does not list; it lists <m1>, <m2>.`, or `… it lists none.`).
+  A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models stops, at the daemon's next boot, each task whose remaining steps name a role of the issue's plan on that model, running or waiting:
+  the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is held `task-stopped`, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
+  A root that waits on a person before its first step is stopped when it moves into a step of such a role.
+  A parent that waits in `awaiting_children` is stopped when its return out of `awaiting_children` moves its task onto a step of such a role, or at its later move onto one.
+  A task of an issue that stands out of the workflow at the boot, in `triage`, `icebox` or `backlog`, is stopped when it moves onto a step of such a role once the issue is back in the workflow.
+  The owner's next version of the plan, on a listed model, starts the task again, as listing the model again and setting the root back to `todo` does.
+  A rollback past the release that adds `models` removes the key from `legion.yaml` first: the release before refuses it at load (`unknown key models`; [Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
+  Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
+  A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
 
 - **The pace of the wakes the daemon causes** is the operator's, as two top-level `legion.yaml` keys:
   `worker_wakes_per_minute` (8 by default) and `worker_wake_burst` (1 by default), a token bucket over the role processes the daemon starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`), as [The daemon's Kubernetes request rate](#the-daemons-kubernetes-request-rate) is one over its requests to the API server.
@@ -10705,7 +10748,7 @@ each issue's pod (every role of it alike) and the image probe's.
   pi-envoy reads the switch when it loads, so the change reaches the pods created after it, and a pod that already runs keeps its gate.
 
 - **`role_config_files`** gives one role Oh My Pi overlays no other role gets:
-  a top-level `legion.yaml` key mapping a role (an issue role, or `controller` under `controller: daemon`) to absolute paths of overlays in the operator's mounts.
+  a top-level `legion.yaml` key mapping a role (an issue role, a role of `roles`, or `controller` under `controller: daemon`) to absolute paths of overlays in the operator's mounts.
   A deployment that wants a model fallback chain only for the roles whose output a machine checks keeps `retry.modelFallback` off in the operator's `overlay.yml` and puts the chain in an overlay of its own, in a ConfigMap of its own (`apply.sh` writes only `legion-operator-route`'s two keys) ([Starting fresh when a session is lost or wedged](#starting-fresh-when-a-session-is-lost-or-wedged)):
 
   ```yaml
@@ -10904,7 +10947,7 @@ each issue's pod (every role of it alike) and the image probe's.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the same arm, or `issue`, which draws for each issue of the project on its own.
 
   - `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may name only Legion's six.
-    Where the block names none, every issue role loads them.
+    Where the block names none, every issue role loads them, each role of `roles` included.
     A launch of a role the list leaves out loads none of this experiment's overlays or instructions while its unit keeps the arm it drew (the operator's and the role's own overlays, and other experiments' arms that reach it, still apply), so an experiment can leave the roles that judge the work (the reviewer, the tester, the architect who accepts it) out of what it changes.
 
   `variants` are the arms it compares, and a mode other than `off` needs at least two of them, since a draw among one arm measures nothing.
@@ -11309,7 +11352,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The image probe runs every provider key command the agents' models need, at every boot.
   A command that fails is "no working credentials", whether the cause is a revoked token or a network blip:
   the gate cannot tell the two apart, and passing on a failed key is the fallback the gate exists to stop.
-  Nothing restarts the Go daemon on its own: it runs off the cluster, and whoever started it starts it again.
+  The daemon then exits, and whatever started it starts it again: its Deployment in the cluster, or the operator for a daemon off the cluster.
 
 #### The Dispatch identity the broker can issue
 

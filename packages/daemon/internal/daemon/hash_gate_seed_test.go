@@ -587,7 +587,7 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		}
 		pool, w := catchUpRig(t, &awaitingDispatch{issue: dispatch.Issue{Key: root, LastSeq: 20}, events: events}, 1)
 		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-			if err := records.PutIssue(ctx, tx, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 1, Artifact: seedDoc, Since: record.EventMark{Seq: 10}})); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 1, Artifact: seedDoc, Since: record.EventMark{Seq: 10}}), phase.AwaitingPerson); err != nil {
 				return err
 			}
 			if err := openTreeTx(ctx, tx, "CAPTURE", root); err != nil {

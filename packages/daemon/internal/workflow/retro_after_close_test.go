@@ -60,19 +60,19 @@ func newRetroRig(t *testing.T) *retroRig {
 // at moves the rig's clock to d past retroOpened.
 func (r *retroRig) at(d time.Duration) { r.clock.now = retroOpened.Add(d) }
 
-// root seeds the tree's root LEGION-208 standing at at, generation 1, its open pull request #42 and
-// its tree lifecycle under the workflow (stepRoot).
+// root seeds the tree's root LEGION-208 standing at at (seedAt), generation 1, its open pull
+// request #42 and its tree lifecycle under the workflow (stepRoot).
 func (r *retroRig) root(t *testing.T, at phase.Phase) {
 	t.Helper()
-	stepRoot(t, r.pool, at)
+	seedAt(t, r.pool, stepRoot(t, r.pool, at), at)
 }
 
-// member seeds key, a member of LEGION-208's tree beneath parent, standing at at, generation 3,
-// titled by its key, and its open pull request numbered pr (none for 0).
+// member seeds key, a member of LEGION-208's tree beneath parent, standing at at (seedAt),
+// generation 3, titled by its key, and its open pull request numbered pr (none for 0).
 func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr int) {
 	t.Helper()
-	seedIssue(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: key, Parent: &parent, Phase: at, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	seedAt(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: key, Parent: &parent, Phase: at, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, at)
 	if pr != 0 {
 		seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pr,
 			Branch: "legion/" + key, HeadSHA: "head-" + key, Failing: []string{}})
@@ -195,7 +195,8 @@ func (r *retroRig) expireLinger(t *testing.T) {
 
 // readmits is admission's re-admission of key at a person's todo, in the order admit's readmit
 // takes it, in the fact of the todo: the record of key's next generation is written first, a root
-// of its own at admitted and todo with no linger (a child moves out of its tree into the tree its
+// of its own at admitted (its own state, record.IssueAdmitted, on a generation with no plan rows)
+// and todo with no linger (a child moves out of its tree into the tree its
 // own key names, recording the tree it left), and key's open retro after its close then ends
 // (EndOpenRetro), whose step row's end the fact's settle writes. The rest of readmit — the old
 // tree's suspends of a child's roles, the carry of a child's run, the clear of the tree's facts —
@@ -212,7 +213,7 @@ func (r *retroRig) readmits(t *testing.T, key string) {
 			readmitted.HandedOverFrom, readmitted.TakenBack = readmitted.Tree, false
 		}
 		readmitted.Tree, readmitted.HandedOver, readmitted.Ancestry = key, true, nil
-		readmitted.Phase, readmitted.Hold, readmitted.Awaiting, readmitted.ChildrenWait = phase.Admitted, nil, nil, nil
+		readmitted.OwnState, readmitted.Awaiting, readmitted.ChildrenWait = record.IssueAdmitted, nil, nil
 		readmitted.Generation++
 		readmitted.Status, readmitted.DispatchStatus, readmitted.LingerUntil = "todo", "todo", nil
 		if err := r.engine.WriteIssue(ctx, tx, readmitted); err != nil {
@@ -454,6 +455,18 @@ func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
 	return got
 }
 
+// nameClaimOnRoleRuns names token the claim of every run of key's steps that role works, as the
+// starts of a keyed agent on that role's steps write them (startStep): the role's runs are the runs
+// at the places its plan names it (pods.RunRoleSQL, record.Run.Role).
+func nameClaimOnRoleRuns(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token string) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update step_starts set claim = $1 where issue = $2 and kind = 'step' and `+
+		pods.RunRoleSQL("step_starts")+` = $3`, token, key, string(role))
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("name %s on the runs of %s's %s: %d rows, %v; want the role's runs", token, key, role, tag.RowsAffected(), err)
+	}
+}
+
 // runRetroOf is issue's row of run generation, and whether run_retros holds one.
 func runRetroOf(t *testing.T, pool *pgxpool.Pool, issue string, generation uint64) (runRetroRow, bool) {
 	t.Helper()
@@ -547,7 +560,7 @@ func assertRetroOwed(t *testing.T, pool *pgxpool.Pool, key string, run uint64, m
 }
 
 // The start of the retro after a close carries the agent of the run's last implementation step
-// (retro.go, stepAgent): the identity a workflow start names its step's worker by. A run with an
+// (retro.go, retroAgentID): the identity a workflow start names its step's worker by. A run with an
 // implementation step of its own, a root run to implementing then a person's done, names it; a
 // parent that never ran a phase of its own names none, which is why the agent is not asserted in
 // the shared assertOneRetroStart. The fault, the control: the enqueue naming no agent.
@@ -645,9 +658,11 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 	}
 	assertSpared(t, r.pool, "LEGION-209", mark, claim.RoleImplementer)
 	assertRunRetroOpen(t, r.pool, "LEGION-209", 3, treeRoleToken(t, "LEGION-209", claim.RoleImplementer), started.Add(RetroAfterCloseBound), mark)
+	// The implementer's entry of its retro is its retro run's (record.RunEntry): the start of the
+	// retro raised it on that run, and no write of this release changes the phases row's entry.
 	var entry int64
-	if err := r.pool.QueryRow(t.Context(), `select entry from phases where issue = 'LEGION-209' and role = 'implementer'`).Scan(&entry); err != nil {
-		t.Fatalf("read the implementer's phases row of the child: %v", err)
+	if err := r.pool.QueryRow(t.Context(), `select entry from step_starts where issue = 'LEGION-209' and kind = 'retro' and run = 'open'`).Scan(&entry); err != nil {
+		t.Fatalf("read the open retro run of the child: %v", err)
 	}
 	if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); entry == 0 || row.entry != entry {
 		t.Fatalf("the run_retros row of the child names entry %d, want the implementer's retro entry %d: the running retro's completion is taken on it",
@@ -1182,12 +1197,13 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 }
 
 // The retro after a close is run by the claim of the worker on the implementer's step
-// (record.StepWorkerAt), the claim the close spares and the run's record names (retroAtClose), as
-// retroHoldsRole reads it: here the implementer's phases row names the planner's claim on its
-// step, an agent that started as the planner, so that claim's is the retro's step start, the run's
-// record, and the claim the retro's start names (record.SuperviseRequest.Claim), since a start
-// naming none reads back as the implementer's own token. The control is the implementer's row on
-// no step, whose own claim runs the retro, and whose start names no claim.
+// (issueRoleLastWorker: the claim of its latest run, which the close ended), the claim the close
+// spares and the run's record names (retroAtClose), as retroHoldsRole reads it: here the runs of
+// the implementer's step ran under the planner's claim, an agent that started as the planner, so
+// that claim's is the retro's step start, the run's record, and the claim the retro's start names
+// (record.SuperviseRequest.Claim), since a start naming none reads back as the implementer's own
+// token. The control is the implementer's own claim on those runs, which runs the retro, and whose
+// start names no claim.
 func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1208,6 +1224,7 @@ func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 				if _, err := r.pool.Exec(t.Context(), `update phases set claim = $1 where issue = 'LEGION-209' and role = 'implementer'`, agent); err != nil {
 					t.Fatalf("name the planner's claim on the implementer's step: %v", err)
 				}
+				nameClaimOnRoleRuns(t, r.pool, "LEGION-209", claim.RoleImplementer, agent)
 			}
 			mark := r.mark(t)
 			r.person(t, "LEGION-209", "done")

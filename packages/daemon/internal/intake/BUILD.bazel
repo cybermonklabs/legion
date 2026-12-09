@@ -141,6 +141,7 @@ go_test(
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",

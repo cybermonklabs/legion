@@ -236,8 +236,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	if back.Phase != phase.Testing || back.ChildrenWait != nil {
 		t.Fatalf("%s after its child is done = phase %s, wait %+v; want testing, the return of a held acceptance, with no wait", parent, back.Phase, back.ChildrenWait)
 	}
-	if row := spPhaseRow(t, pool, parent, claim.RoleTester); row.Entry != 1 || !row.EntryMovedBack || row.EntryFrom != phase.AwaitingChildren {
-		t.Fatalf("the tester's row of %s = %+v, want entry 1 raised as a move back out of awaiting_children", parent, row)
+	if run := entryRun(t, pool, parent, claim.RoleTester); run.Entry.Entry != 1 || !run.Entry.MovedBack || run.Entry.From != phase.AwaitingChildren {
+		t.Fatalf("the tester's run of %s = %+v, want entry 1 raised as a move back out of awaiting_children", parent, run.Entry)
 	}
 	if got := pnSlotted(t, pool); !slices.Equal(got, []string{parent}) {
 		t.Fatalf("slots = %v, want %s's alone: the returned parent stands ahead of %s and %s", got, parent, above, never)

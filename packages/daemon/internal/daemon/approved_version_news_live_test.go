@@ -41,8 +41,9 @@
 // (Engine.StartPromotedWorker, which raises that role's entry). No claim is written by hand: the
 // booted daemon's outbox runs each start, creates the claim and queues its task at the entry the
 // start carries. The boot checks the result in SETUP (standAtTheirEntries): a claim that does not
-// stand at an entry of 1 or more of its role's phases row, given that entry, fails the run, and
-// the FAIL line names the claim and both numbers.
+// stand at an entry of 1 or more of its role (claimEntries: a phase worker's run's, the
+// architect's row's), given that entry, fails the run, and the FAIL line names the claim and both
+// numbers.
 //
 // One state the start path cannot reach here is the holder row of the told record (the
 // design_news_told table), where the schema holds it. The start's raise writes that row from its

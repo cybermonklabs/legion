@@ -96,6 +96,7 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",

@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The role's one backstop belongs to the claim that works its step (record.WorkerClaim): a release
+// The role's one backstop belongs to the claim that works its step (roleWorkerTx): a release
 // of a pod whose implementer role holds two released claims — the role's own and a numbered agent
-// `…-implementer-2` that works the step, its phases row names it — arms one backstop, for the
+// `…-implementer-2` that works the step — arms one backstop, for the
 // worker alone (armBackstops reads the worker, so the second released claim arms none). A suspend
 // of the role's own claim takes its release over and keeps the backstop, since the own claim is not
 // the worker (takeOverRelease, store's CancelPodBackstopsOf); a suspend of the numbered agent, the
@@ -35,10 +35,11 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 		c.Token, c.ServedEntry, c.GivenEntry = token, 1, 1
 		r.putClaim(c)
 	}
-	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
+	// The implementer's actual run holds entry 1 and belongs to the numbered agent.
+	held := seedEntryRun(t, r.pool, pauseIssue, claim.RoleImplementer, record.RunEntry{Entry: 1}, time.Now().UTC())
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
-			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+		_, err := restartRun(ctx, tx, r.pauses.records, held, numbered, held.Entry, time.Time{})
+		return err
 	}); err != nil {
 		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
 	}
@@ -73,7 +74,7 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 
 // A due backstop of a role whose step a numbered agent works wakes that agent (`…-implementer-2`),
 // the step's worker, not the role's first released claim: podBackstopDue reads the worker
-// (record.WorkerClaim, store's ReleasedClaimOfToken), so the start its wake queues names the
+// (record.Store.OpenRuns, store's ReleasedClaimOfToken), so the start its wake queues names the
 // numbered agent. The pod holds two released claims of the implementer role; the release armed the
 // backstop for the numbered agent, and its fire brings that claim back. The control is the plant
 // that reads the role's first released claim by token, which wakes the role's own claim.
@@ -94,9 +95,10 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 			t.Fatalf("store the released claim %s: %v", token, err)
 		}
 	}
+	held := seedEntryRun(t, pool, pauseIssue, claim.RoleImplementer, record.RunEntry{Entry: 1}, time.Now().UTC())
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
-			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+		_, err := restartRun(ctx, tx, record.NewStore(), held, numbered, held.Entry, time.Time{})
+		return err
 	}); err != nil {
 		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
 	}

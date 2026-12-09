@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,11 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The places of today's fixed phases where a step runs (workflow's placeOnWalk), which a start
+// The places in the default steps where a step runs (workflow's placeOnWalk), which a start
 // records its agent under.
 var (
 	implementingPlace = record.StepPlace{Task: "default", Kind: "step", Place: 2}
@@ -76,15 +78,38 @@ func (r *awaitRig) made() []streamWait {
 }
 
 // runs records agent's start of the step at place on issue as the daemon's start writes it
-// (workflow's startStep: one more start counted, with the agent and the moment), so the record
-// names agent the agent of that step's open run.
+// (workflow's startStep: the open run of its own place ended first, as the start's settle ends it,
+// then a run inserted at the place's next count, with the claim and the moment), on the stored task
+// of the issue's own generation, so the record names agent the claim of that step's open run,
+// whichever claim the issue's seed opened it under (recordtest.SeedAt).
 func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agent claim.Token) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(context.Background(), r.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().RaiseStepStarts(context.Background(), tx, issue, place, func(starts int64) record.StepRecord {
-			return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), StartedAt: &at}
-		})
+		records := record.NewStore()
+		recorded, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if recorded == nil {
+			return fmt.Errorf("%s is not recorded", issue)
+		}
+		open, err := records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if run.Ref.Place() != place {
+				continue
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				return err
+			}
+		}
+		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, recorded.Generation, place.Task), record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: agent, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: recorded.Generation, StartedAt: &at}
+			}})
 		return err
 	}); err != nil {
 		t.Fatalf("start the step of %s at %+v under %s: %v", issue, place, agent, err)
@@ -257,7 +282,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
 			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
 			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return stopTask(r.h, architect.grant(t), "LEGION-208", "a")
+				return stopTask(r.h, architect.grant(t), "LEGION-208", plan.DefaultTask)
 			}}}
 		}},
 		"POST /legion/v1/operator/claims":                        {none: noRequester},

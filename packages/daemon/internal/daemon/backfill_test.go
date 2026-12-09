@@ -44,7 +44,7 @@ func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			for _, key := range []string{"LEGION-7", "LEGION-9", "LEGION-12"} {
 				if _, err := tx.Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-					values ($1, $1, 'LEGION', $1, 'planning', 1, 'in_progress', 'A', 1)`, key); err != nil {
+					values ($1, $1, 'LEGION', $1, 'admitted', 1, 'in_progress', 'A', 1)`, key); err != nil {
 					return err
 				}
 			}

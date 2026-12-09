@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -75,17 +76,13 @@ func hookCount(hook Hook, counts map[string]int) int {
 }
 
 // fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
-// the hook names that a firing of s's task reaches (hookReaches), in the hook's own order with
+// the hook names that a firing of s's task reaches (taskWorks), in the hook's own order with
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. Each prompt names the claim of the worker on its role's step of s's task as the move's
-// transaction reads it (scopeWorkerNamed: the claim role's row of that task names), where that
-// claim is not the role's own token, so a numbered agent hears the words written for its round
-// (record.WorkerClaim); a row naming none goes to the role's own
-// claim (the daemon's hookPrompt, record.ClaimOrOwn). A firing that reaches none of the roles it
-// names, which only a task of a plan of several with no step of any of them meets, writes nothing:
-// no role was prompted, so there is no firing to record.
+// issue. Each prompt reaches the latest run of that role's place at the task's generation, or
+// the agent the step will start on. A plan-defined role overrides the deployment's name and takes
+// none of its hook settings (plan.Overrides). A firing that reaches no role writes nothing.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -105,17 +102,42 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		pull = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
 	}
 	prompted := make([]string, 0, len(hook.Roles))
+	var runs []record.Run
+	runsRead := false
 	for _, role := range hook.Roles {
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !hookReaches(s, role) {
+		if !taskWorks(s.walk, role) || plan.Overrides(string(role), s.walk.planRole(string(role)) != nil) {
 			continue
 		}
 		prompted = append(prompted, string(role))
-		worker, err := e.scopeWorkerNamed(ctx, tx, s, role, nil)
-		if err != nil {
-			return err
+		if recordsSteps(s.issue) && !runsRead {
+			var err error
+			if runs, err = e.store.Runs(ctx, tx, []string{s.issue.Key}); err != nil {
+				return err
+			}
+			runsRead = true
+		}
+		var worker claim.Token
+		if recordsSteps(s.issue) {
+			var run record.Run
+			if place, placed := s.walk.runPlace(role); placed {
+				run, _ = record.RunOfStep(runs, s.issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
+			}
+			var err error
+			worker, err = entryWorker(s, role, run)
+			if err != nil {
+				return err
+			}
+			project, err := claim.ProjectToken(s.issue.Project)
+			if err != nil {
+				return err
+			}
+			worker, err = record.SuperviseClaimNamed(project, s.issue.Key, role, worker)
+			if err != nil {
+				return err
+			}
 		}
 		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: from, To: to,
 			Count: count, Counts: counts, PullRequest: pull, Prompt: taskLabel(s.walk) + hook.Prompt}); err != nil {
@@ -134,16 +156,10 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		hook.Name, count, from, to, strings.Join(prompted, ", ")) + taskSentence(s.walk)})
 }
 
-// hookReaches says whether a work-back hook that s's task's returns fired prompts role. Where the
-// hook reaches s's task alone (hookReachesTaskAlone: a plan of several tasks), it prompts a role
-// that works a phase of the task's line (taskWorks) and no other, since the role's latest step can
-// be another task's; everywhere else it prompts each role it names.
-func hookReaches(s TaskScope, role claim.Role) bool {
-	return !hookReachesTaskAlone(s) || taskWorks(s.walk, role)
-}
-
-// taskWorks says whether role works a phase of w's line, its retro and its merge among them where
-// the line holds them (phase.RoleFor).
+// taskWorks reads the roles of the task's steps and its own retro and merge.
 func taskWorks(w Walk, role claim.Role) bool {
-	return slices.ContainsFunc(w.Line, func(p phase.Phase) bool { return phase.RoleFor(p) == role })
+	if slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return record.PlaceRole(record.PlaceStep, step) == role }) {
+		return true
+	}
+	return w.Merges && (role == record.TodaysRole(phase.Retro) || role == record.PlaceRole(record.PlaceMerge, record.PlanStep{}))
 }

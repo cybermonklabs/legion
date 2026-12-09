@@ -223,9 +223,9 @@ func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing
 func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(context.Background(), tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: key, Project: "LEGION", Title: key, Phase: phase.Planning, Generation: 1,
-			Status: "todo", DispatchStatus: "todo", HandedOver: true, Rank: "U"}); err != nil {
+			Status: "todo", DispatchStatus: "todo", HandedOver: true, Rank: "U"}, phase.Planning); err != nil {
 			return err
 		}
 		project, err := claim.ProjectToken("LEGION")

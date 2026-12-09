@@ -269,13 +269,13 @@ func TestAReportNamingACheckAnEndedChangeAnsweredIsADefectOfItsOwn(t *testing.T)
 	}
 }
 
-// changeMerges stands issue's open change in merging on pull request number at head, its merger
-// done, and merges it at merge.
+// changeMerges stands issue's open change in merging (seedAt) on pull request number at head, its
+// merger done, and merges it at merge.
 func (r *waitRig) changeMerges(key string, number int, merge, head string) {
 	r.t.Helper()
 	issue := r.issue(key)
 	issue.Phase, issue.Status, issue.DispatchStatus = phase.Merging, "retro", "retro"
-	seedIssue(r.t, r.pool, issue)
+	seedAt(r.t, r.pool, issue, phase.Merging)
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: "change-merger", HandoffCommit: head})
 	r.pullRequestMerges(key, number, merge, head)
 }
@@ -289,12 +289,12 @@ func (r *waitRig) pullRequestMerges(key string, number int, merge, head string) 
 	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: number, MergeSHA: merge, HeadSHA: head, MergedAt: r.now})
 }
 
-// standIn stands issue's record in at with status, everything else as it was.
+// standIn stands issue's record in at (seedAt) with status, everything else as it was.
 func (r *waitRig) standIn(key string, at phase.Phase, status string) {
 	r.t.Helper()
 	issue := r.issue(key)
 	issue.Phase, issue.Status = at, status
-	seedIssue(r.t, r.pool, issue)
+	seedAt(r.t, r.pool, issue, at)
 }
 
 // mergedChild is a rig whose root works in implementing and whose child merged and waits in
@@ -459,12 +459,14 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 // and its clear leaves the implementer one row. The implementer keeps a phases row for each place
 // of the task it ran, its step's and its retro's at place 0 (record.RoleRowAt), and the change's
 // clear takes the step from each row it clears (record.Store.ClearChangeGeneration), so it folds
-// the two first into the row with the highest entry, the retro's, whose number the role's next
-// entry rises above, and clears its report. A child's own architect is folded the same way. A
-// tree root's architect runs on the tree's run, which the change leaves, so each of its rows
-// stands as it was, with its step and its entry's task. Without the fold the clear fails on the
-// key of phases, and the read that starts the change fails with it; a fold over every row of the
-// root folds its architect's rows too.
+// the two first into its row now, the row of the step whose run raised its highest entry, the
+// retro's (entry 4, on the retro's run, record.RoleRowNow), and clears its report; the row keeps
+// the record it last named, which tells the two apart, and the role's entry stays 4 on its run, the
+// number its next entry rises above. A child's own architect is folded the same way, by the entry
+// its own rows hold. A tree root's architect runs on the tree's run, which the change leaves, so
+// each of its rows stands as it was, with its step and its entry's task. Without the fold the clear
+// fails on the key of phases, and the read that starts the change fails with it; a fold over every
+// row of the root folds its architect's rows too.
 func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 	t.Parallel()
 	type kept struct {
@@ -473,15 +475,25 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		place     int
 		entry     int64
 		entryTask string
+		last      string
 		completed bool
 	}
 	seeded := []record.PhaseRow{
-		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne, Entry: 2, EntryTask: "Implement the change."},
-		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo, Entry: 4, EntryTask: "Write the retro."},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne, LastHandoff: "implement-t"},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo, LastHandoff: "retro-t"},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 3, Entry: 3, EntryTask: "Accept the first step."},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 5, Entry: 5, EntryTask: "Accept the last step."},
 	}
-	implementer := kept{claim.RoleImplementer, "", 0, 4, "", false}
+	// The implementer's runs of task t: its step's raised entry 2, its retro's entry 4 (the retro's
+	// run is the implementer's at any task, record.PlaceRole).
+	runs := []struct {
+		place record.StepPlace
+		entry record.RunEntry
+	}{
+		{record.StepPlace{Task: "t", Kind: record.PlaceStep, Place: 1}, record.RunEntry{Entry: 2, Task: "Implement the change."}},
+		{record.StepPlace{Task: "t", Kind: record.PlaceRetro}, record.RunEntry{Entry: 4, Task: "Write the retro."}},
+	}
+	implementer := kept{claim.RoleImplementer, "", 0, 0, "", "retro-t", false}
 	for _, tc := range []struct {
 		name   string
 		issue  string
@@ -490,17 +502,27 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		want   []kept
 	}{
 		{name: "a child", issue: waitChild, merged: mergedChild, merge: waitChildMerge,
-			want: []kept{{claim.RoleArchitect, "", 0, 5, "", false}, implementer}},
+			want: []kept{{claim.RoleArchitect, "", 0, 5, "", "", false}, implementer}},
 		{name: "a tree root", issue: waitRoot, merged: mergedRoot, merge: waitRootMerge,
-			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", false}, implementer}},
+			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", "", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", "", false}, implementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			tc.merged(t, rig)
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				return record.NewStore().DeletePlan(t.Context(), tx, tc.issue, waitGeneration)
+			})
+			seedTasks(t, rig.pool, tc.issue, waitGeneration,
+				planTask{id: "t", steps: []string{"implementer", "tester", "acceptance:owner", "reviewer", "acceptance:owner"},
+					agents: []claim.Agent{"implementer", "tester", "owner", "reviewer", "owner"},
+					state:  record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}})
 			for _, row := range seeded {
 				row.Issue = tc.issue
 				seedPhase(t, rig.pool, row)
+			}
+			for _, run := range runs {
+				seedRunAt(t, rig.pool, tc.issue, waitGeneration, run.place, "implementer", run.entry, stepClock, false)
 			}
 
 			rig.read(tc.issue, answerOf(tc.issue, nil, failing("c-after", tc.merge)))
@@ -515,24 +537,29 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 			var got []kept
 			for _, row := range rows {
 				if row.Role == claim.RoleImplementer || row.Role == claim.RoleArchitect {
-					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.Completed()})
+					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.LastHandoff, row.Completed()})
 				}
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("the implementer's and the architect's rows of %s after its next change = %+v, want %+v", tc.issue, got, tc.want)
+			}
+			if entry := entryOf(t, rig.pool, tc.issue, claim.RoleImplementer); entry.Entry.Entry != 4 {
+				t.Fatalf("the implementer of %s stands on entry %d after its next change, want 4, its retro's run's", tc.issue, entry.Entry.Entry)
 			}
 		})
 	}
 }
 
 // memberRows is everything of key a root's next change must leave: the record, its phase rows, its
-// pull request, its gate and its claims, each row as JSON.
+// runs, which hold its workers' entries (record.RunEntry), its pull request, its gate and its
+// claims, each row as JSON.
 func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
 	t.Helper()
 	rows := map[string][]string{}
 	for table, query := range map[string]string{
 		"issues":        "select to_jsonb(t)::text from issues t where key = $1",
 		"phases":        "select to_jsonb(t)::text from phases t where issue = $1 order by role, step_task, step_place",
+		"step_starts":   "select to_jsonb(t)::text from step_starts t where issue = $1 order by generation, task, kind, place, starts",
 		"pull_requests": "select to_jsonb(t)::text from pull_requests t where issue = $1",
 		"design_gates":  "select to_jsonb(t)::text from design_gates t where issue = $1 order by step",
 		"claims":        "select to_jsonb(t)::text from claims t where issue = $1 order by role",
@@ -543,8 +570,8 @@ func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
 }
 
 // A root's next change touches no other member of its tree: a child at work in implementing, with
-// its phase rows, its pull request, its gate and its claim, and a child that left the tree done,
-// each stand as they stood.
+// its phase rows, its implementer's entry on its run, its pull request, its gate and its claim, and
+// a child that left the tree done, each stand as they stood.
 func TestANextChangeOfARootLeavesEachOtherMemberAsItIs(t *testing.T) {
 	t.Parallel()
 	const done = "LEGION-210"
@@ -552,7 +579,8 @@ func TestANextChangeOfARootLeavesEachOtherMemberAsItIs(t *testing.T) {
 	rig.seedRoot(phase.Merging, "retro")
 	rig.seedChild(waitChild, phase.Implementing, "in_progress")
 	rig.seedChild(done, phase.Done, "done")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitChild, Role: claim.RoleImplementer, Claim: "child-implementer", EntryTask: "implement it", Entry: 1})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitChild, Role: claim.RoleImplementer, Claim: "child-implementer"})
+	seedEntry(t, rig.pool, waitChild, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement it"}, rig.now)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
 		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	approvedGate(t, rig, waitChild)
@@ -681,14 +709,17 @@ func TestTheExperimentsSecondGroupRunsTheDefaultStepsOnItsNextChange(t *testing.
 	}
 }
 
-// mergerClaim is the claim of the root's merger, as its start names it.
-const mergerClaim = "root-merger"
+// mergerClaim is the claim of the root's merger, as its start names it: the merger role's own token
+// in the root's project (the claim each seeded run of the merge names, seedAt).
+const mergerClaim claim.Token = "legion-legion-legion-208-merger"
 
 // owedMerger stands the root's merger at work on its merge: started on its entry, its completion
-// not landed.
+// not landed. Its row holds its claim and no handoff, and its entry is its merge's run's
+// (seedEntry): the run the seed at merging opened starts again on entry 1 with its task.
 func owedMerger(t *testing.T, rig *waitRig) {
 	t.Helper()
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: mergerClaim, EntryTask: "Merge pull request #42.", Entry: 1})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: mergerClaim})
+	seedEntry(t, rig.pool, waitRoot, claim.RoleMerger, record.RunEntry{Entry: 1, Task: "Merge pull request #42."}, rig.now)
 }
 
 // A defect the implementer reports in retro starts nothing there, nor at the merge, nor at the
@@ -697,15 +728,16 @@ func TestADefectReportedInTheRetroStartsNothingBeforeTheMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	implementer := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer})
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: mergerClaim})
-	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim",
+	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: implementer,
 		Text: "The retry never stops.", Head: headOne}); result.Refusal != nil || result.Defect == nil {
 		t.Fatalf("the report in retro = %+v, want it recorded", result)
 	}
 	rig.noChange(waitRoot, waitGeneration)
 
-	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: waitGeneration,
+	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer, Generation: waitGeneration,
 		Summary: "retro done", Commit: headOne}); result.Refusal != nil {
 		t.Fatalf("the retro's completion = %+v, want it taken", result.Refusal)
 	}
@@ -794,7 +826,7 @@ func TestTheMergersCompletionLandsBeforeTheNextChange(t *testing.T) {
 		// The completion is recorded on the merger's row, and the change it starts clears that
 		// row's handoff in the same transaction (record.Store.ClearChangeGeneration), which keeps
 		// the moment it completed: that moment is the completion the daemon took.
-		row := issuePhaseRow(t, rig, waitRoot, claim.RoleMerger)
+		row := rowNowOf(t, rig.pool, waitRoot, claim.RoleMerger)
 		if row.CompletedAt.IsZero() {
 			t.Fatalf("the merger's row after its completion = %+v, want the moment it completed", row)
 		}
@@ -883,18 +915,6 @@ func TestAMergeWithNoMergedAtWaitsForTheMergersCompletion(t *testing.T) {
 	rig.ranOut(waitRoot, "close_read")
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
-}
-
-// issuePhaseRow is role's phases row of key.
-func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) record.PhaseRow {
-	t.Helper()
-	var row record.PhaseRow
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		rows, err := record.NewStore().Phases(t.Context(), tx, key)
-		row = record.PhaseRowOf(rows, role)
-		return err
-	})
-	return row
 }
 
 // A defect reported in retro, then the retro's return to implementing for a cause that stays: the
@@ -1204,7 +1224,7 @@ func TestAChangeEndsWithNoPullRequestWhenTheMergeItFollowsComesBack(t *testing.T
 	rig.started(waitRoot, changeGeneration, 1)
 	var cleared *record.PullRequest
 	seedRecord(t, rig.pool, func(tx pgx.Tx) (err error) {
-		cleared, err = record.NewStore().PullRequestRow(t.Context(), tx, waitRoot)
+		cleared, err = record.NewStore().PullRequestRowOnBranch(t.Context(), tx, waitRoot, claim.IssueBranch(waitRoot))
 		return err
 	})
 	if cleared != nil {
@@ -1260,11 +1280,10 @@ func TestAChangeHeldForItsChildrenEndsWithNoPullRequest(t *testing.T) {
 	mergedRoot(t, rig)
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
-	if _, err := rig.pool.Exec(t.Context(), `update issues set phase = 'awaiting_children', children_wait_start = 'planning',
-		children_wait_task = 'T1', children_wait_reason = 'children', children_wait_since = now(),
-		children_wait_children = array['LEGION-999'] where key = $1`, waitRoot); err != nil {
-		t.Fatalf("hold %s's change for its children: %v", waitRoot, err)
-	}
+	held := rig.issue(waitRoot)
+	held.Phase = phase.AwaitingChildren
+	held.SetChildrenWait(&record.ChildrenWait{Start: phase.Planning, Task: "T1", Reason: "children", Since: rig.now, Children: []string{"LEGION-999"}})
+	seedAt(t, rig.pool, held, phase.AwaitingChildren)
 
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 
@@ -1531,7 +1550,7 @@ func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 
 	root := rig.started(waitRoot, changeGeneration, 1)
-	row := issuePhaseRow(t, rig, waitRoot, claim.RoleArchitect)
+	row := record.ArchitectRow(issuePhases(t, rig.pool, waitRoot))
 	if row.Entry != entry || row.EntryTask == "" {
 		t.Fatalf("the tree's architect's row after the change = %+v, want its entry %d kept", row, entry)
 	}

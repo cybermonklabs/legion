@@ -170,11 +170,11 @@ func (r *subArchitectLive) seed() {
 	r.board.show(r.tree, "in_progress")
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.tree, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.tree, Project: r.cfg.Project,
 			Title: r.tree, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A",
 			LastDispatchSeq: r.seq, HandedOver: true,
-		}); err != nil {
+		}, phase.Planning); err != nil {
 			return err
 		}
 		if err := r.admit(ctx, tx, r.tree); err != nil {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -35,9 +36,18 @@ func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backen
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: backend, Log: log,
+		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
 	}).Handler
 	return h
+}
+
+// byRole is backend as Options.Backend reads it: a role's harness whatever the claim's issue. Nil
+// stays nil, the Oh My Pi of every role.
+func byRole(backend func(claim.Role) runtime.Backend) func(context.Context, string, claim.Role) (runtime.Backend, error) {
+	if backend == nil {
+		return nil
+	}
+	return func(_ context.Context, _ string, role claim.Role) (runtime.Backend, error) { return backend(role), nil }
 }
 
 // compactDoor is one of the two ways a compaction is asked for: `legion claims compact`, which
@@ -643,7 +653,8 @@ func TestACompactionIsRefusedForAClaimWhoseLaunchIsInFlight(t *testing.T) {
 }
 
 // A role the deployment runs on Claude Code has no Oh My Pi session to compact, and the daemon
-// knows which role runs on which harness from its own configuration (Options.Backend).
+// reads which harness a claim runs on as its launch does (Options.Backend): the role the plan of
+// the claim's issue defines runs on Oh My Pi, and every other role on what `worker_backends` names.
 func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
@@ -669,7 +680,8 @@ func TestACompactionIsRefusedForAClaudeCodeClaim(t *testing.T) {
 }
 
 // `controller` is no role the controller's own tool may name, as it is none for a fresh session:
-// the roles are the six a claim can be on, and the project's controller is none of them.
+// the roles a claim can be on are Legion's six and each role of the deployment, and the project's
+// controller is none of them.
 func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 	h := compactHarness(t, nil)
 	grant := controllerGrant(t, h)
@@ -678,7 +690,7 @@ func TestTheControllersCompactRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
 			"the project's controller is none of them, and the controller does not compact its own session")
 }
 

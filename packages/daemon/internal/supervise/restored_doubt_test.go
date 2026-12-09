@@ -1000,7 +1000,7 @@ func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
 	t.Run("dropped for its phase before any send", func(t *testing.T) {
 		h := newHarness(t)
 		var left atomic.Bool
-		h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return !left.Load(), nil }
+		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return !left.Load(), nil }
 		h.reach(StateReady)
 		doubt := restartedInDoubt(h, RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
 		before := len(h.prompts())
@@ -2523,7 +2523,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 	stopInDoubt := func(t *testing.T, holds *atomic.Bool) (*harness, string) {
 		t.Helper()
 		h := newBareHarness(t)
-		h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
+		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
 		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
@@ -2579,7 +2579,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		var holds atomic.Bool
 		holds.Store(true)
 		h := newBareHarness(t)
-		h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
+		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
 		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}

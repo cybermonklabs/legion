@@ -11,13 +11,13 @@ import (
 )
 
 // The working copy line of a start names the directory the engine's WorkspaceDir gives the name of
-// the start's working copy for the role the line is for: at a composing the worker of the issue's
-// phase (RoleFor), which is the architect at admitted, and at a send the role of the process the
-// task goes to. The name is the issue's key for the issue's own branch, and the task's
-// <KEY>.<part> for a task's branch of its own, for the reviewer too. Which directory a role gets
-// for a name is the daemon's rule (engineWorkspaceDir, which the daemon's workspace_dir_test.go
-// tests), so the stand-in here writes the role and the name it is asked into the directory it
-// answers, and records each question workflow asks it.
+// the start's working copy for the role the line is for: at a composing the worker of the phase it
+// starts in (record.Issue.RunWorkerAt), which is the architect at admitted, and at a send the role
+// of the process the task goes to. The name is the issue's key for the issue's own branch, and the
+// task's <KEY>.<part> for a task's branch of its own, for the reviewer too. Which directory a role
+// gets for a name is the daemon's rule (engineWorkspaceDir, which the daemon's
+// workspace_dir_test.go tests), so the stand-in here writes the role and the name it is asked into
+// the directory it answers, and records each question workflow asks it.
 func TestWorkingCopyNamesTheDirectoryOfThePhasesWorker(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
@@ -69,7 +69,7 @@ func TestWorkingCopyNamesTheDirectoryOfThePhasesWorker(t *testing.T) {
 		{"legion/LEGION-208.b", "LEGION-208.b", "Working copy: branch legion/LEGION-208.b, directory /reviewer/LEGION-208.b."},
 		{"legion/LEGION-208.b.2", "LEGION-208.b.2", "Working copy: branch legion/LEGION-208.b.2, directory /reviewer/LEGION-208.b.2."},
 	} {
-		got, err := taskWorkingCopy(reviewing, tc.branch, dir)
+		got, err := taskWorkingCopy(reviewing, phase.Reviewing, tc.branch, dir)
 		if err != nil {
 			t.Fatalf("taskWorkingCopy(%q): %v", tc.branch, err)
 		}

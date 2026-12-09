@@ -34,19 +34,19 @@ var (
 	taskRowsFirstRead = time.Date(2026, 10, 16, 11, 59, 0, 0, time.UTC)
 )
 
-// taskRowsIssue seeds LEGION-209, implementing under openTree's root, whose plan at generation 1
-// holds task c; task b, which needs c; and task a, which needs b, so a is the task that merges and
-// b is not. Each took its branch at its start, in that order: c legion/LEGION-209, b
-// legion/LEGION-209.b, a legion/LEGION-209.a; c and b are done, and a stands at its merge. a's
-// pull request is #41 and b's #42, each open with the merge forward and the first conflicting read
-// given (none for nil).
+// taskRowsIssue seeds LEGION-209 under openTree's root, whose plan at generation 1 holds task c;
+// task b, which needs c; and task a, which needs b, so a is the task that merges and b is not.
+// Each took its branch at its start, in that order: c legion/LEGION-209, b legion/LEGION-209.b, a
+// legion/LEGION-209.a; c and b are done, and a stands at its merge, so the issue stands in merging
+// (standAsRows). a's pull request is #41 and b's #42, each open with the merge forward and the
+// first conflicting read given (none for nil).
 func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 	t.Helper()
 	ctx := t.Context()
 	openTree(t, pool)
 	parent := "LEGION-208"
 	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
-		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "V", LastDispatchSeq: 1})
 	records := record.NewStore()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: "artifact-LEGION-209", Source: record.PlanSourceOwner,
@@ -68,12 +68,13 @@ func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 			place record.TaskPlace
 			state record.TaskState
 		}{"c": {state: record.TaskDone}, "b": {state: record.TaskDone}, "a": {place: record.TaskPlace{Kind: record.PlaceMerge}, state: record.TaskRunning}} {
-			if err := records.MoveTask(ctx, tx, "LEGION-209", 1, task, at.place, at.state); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, task), at.place, at.state); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+	standAsRows(t, pool, "LEGION-209")
 	for _, row := range []struct {
 		number int
 		branch string
@@ -92,10 +93,10 @@ type taskRow struct {
 	conflict *record.ConflictRead
 }
 
-// askOf is a merge forward of head asked of the implementer in implementing, landed at landed ("" for
-// not landed).
+// askOf is a merge forward of head asked of the implementer while the issue stands in merging,
+// where the merger is held for it, landed at landed ("" for not landed).
 func askOf(head, landed string) *record.MergeForward {
-	return &record.MergeForward{Head: head, Base: "main", Phase: phase.Implementing, Why: record.ConflictCheckNotGreen, AskedAt: taskRowsAskedAt,
+	return &record.MergeForward{Head: head, Base: "main", Phase: phase.Merging, Why: record.ConflictCheckNotGreen, AskedAt: taskRowsAskedAt,
 		Landed: landed}
 }
 
@@ -104,7 +105,8 @@ func taskPullRequestOf(t *testing.T, pool *pgxpool.Pool, task string) record.Pul
 	t.Helper()
 	var pr *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		pr, err = record.NewStore().PullRequestOfTask(t.Context(), tx, "LEGION-209", task)
+		records := record.NewStore()
+		pr, err = records.PullRequestOfTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-209", 1, task))
 		return err
 	})
 	if pr == nil {
@@ -177,7 +179,7 @@ func TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: taskRowsHead, Base: "main",
-		Phase: phase.Implementing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+		Phase: phase.Merging, PullRequest: 42, Why: record.ConflictCheckNotGreen}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return recordAskEnd(t.Context(), engine.store, tx, "LEGION-209", ask, true, 3)
 	})

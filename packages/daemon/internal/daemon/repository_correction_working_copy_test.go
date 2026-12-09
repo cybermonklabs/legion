@@ -69,10 +69,13 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		// The plan first, then the issue standing in implementing on it (seedIssueAt), its task
+		// running at its implementer's step.
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
-		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
+		_, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("seed %s with its plan: %v", issue.Key, err)
 	}

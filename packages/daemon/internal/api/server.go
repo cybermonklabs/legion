@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -111,9 +112,10 @@ type Options struct {
 	// named them: what register_gate resolves a registration's step against, and what the
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
-	// Deployment is the roles a step of this deployment names, each with its type: Legion's own
-	// and each role the deployment defines. register_plan judges a plan against it. A server given
-	// none takes Legion's own (plan.BuiltinRoles).
+	// Deployment is what this deployment gives a plan (config.Config.Deployment): the roles a step
+	// names, Legion's own and each role the deployment defines, each with its type, its model and
+	// its harness, and the models the deployment lists. register_plan judges a plan against it. A
+	// server given none takes Legion's own (plan.BuiltinRoles).
 	Deployment plan.Deployment
 	// WatchedWorkflows are the project's `watched_workflows` (config.Project.WatchedWorkflows), in
 	// the order the file names them: what the controller's registration answers both launch forms
@@ -133,19 +135,23 @@ type Options struct {
 	PluginRelaunchable bool
 	// NoPluginInstall is supervise.Deps.NoPluginInstall as the API sees it: whether this claim's
 	// launch installs no plugin at all, which only the daemon knows, since a role's backend and
-	// the runtime it launches into are its configuration (internal/daemon's noPluginInstall — a
-	// Claude Code role's plugin in a pod is its image's own claude-envoy). Nothing of this
+	// the runtime it launches into are its own (internal/daemon's noPluginInstall: the plan of the
+	// claim's issue decides the backend of a role it defines, Oh My Pi, and `worker_backends` every
+	// other role's — a Claude Code role's plugin in a pod is its image's own claude-envoy). Nothing of this
 	// daemon relaunches such a claim for its contract and its registration stands, so the routes
 	// serve it on the contract it speaks (staleClaim). Nil is a daemon whose every claim a
-	// relaunch can carry.
-	NoPluginInstall func(c supervise.Claim) bool
-	// Backend is the harness one role's claims run on (config.Config.BackendFor, the daemon's
-	// own reading of `worker_backends` against runtime.Backends). A role's harness is the
-	// daemon's configuration and nothing the claim itself records, so the one route that has to
-	// know is handed it here: a compaction is an Oh My Pi command, and a Claude Code claim has
-	// no Oh My Pi session to compact (compact). Nil answers Oh My Pi for every role, which is
-	// what a deployment that configures no `worker_backends` runs.
-	Backend func(role claim.Role) runtime.Backend
+	// relaunch can carry. ctx is the request's own: under Kubernetes the answer reads the plan of
+	// the claim's issue from the daemon's store, and a read that fails is the error, which says
+	// nothing of the claim (staleClaim logs it and refuses nothing on it).
+	NoPluginInstall func(ctx context.Context, c supervise.Claim) (bool, error)
+	// Backend is the harness a role's claim of an issue runs on (the daemon's roleBackends: a role
+	// the issue's plan defines runs on Oh My Pi, every other role on what `worker_backends` names
+	// against runtime.Backends). A role's harness is the daemon's configuration and the issue's
+	// plan, nothing the claim itself records, so the one route that has to know is handed it here:
+	// a compaction is an Oh My Pi command, and a Claude Code claim has no Oh My Pi session to
+	// compact (compact). Nil answers Oh My Pi for every role, which is what a deployment that
+	// configures no `worker_backends` runs.
+	Backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
 	// holds addr, and false for an address no pod of the project holds (the Sandbox runtime's
 	// PodAt). GET /legion/v1/state authenticates nobody, so this is how it knows which claims'
@@ -417,9 +423,9 @@ type server struct {
 	controllerLaunched bool
 	// pluginRelaunchable is Options.PluginRelaunchable, noPluginInstall Options.NoPluginInstall.
 	pluginRelaunchable bool
-	noPluginInstall    func(c supervise.Claim) bool
-	// backend is Options.Backend: the harness one role's claims run on.
-	backend func(role claim.Role) runtime.Backend
+	noPluginInstall    func(ctx context.Context, c supervise.Claim) (bool, error)
+	// backend is Options.Backend: the harness a claim of one role on one issue runs on.
+	backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 	// controllerMu orders a capability mint against a registration and a controller grant, so a
 	// grant the replaced registration authorised is never recorded after the mint revoked them.
 	controllerMu sync.Mutex
@@ -515,7 +521,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
 	}
 	if opts.Deployment.Roles == nil {
-		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
 	served := opts.Served
 	if served == nil {
@@ -963,21 +969,48 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // whole-project body is built from makes that equality hold by construction, and a test holds a
 // later change to it.
 //
+// A caller that names a claim (`?claim=<token>`) is answered one key more, the one key of the
+// record the whole-project body never holds, since it names no claim: `completionPhase`, the
+// phase of the run that claim runs, or last ran, at the issue's generation (record.Store.RunPhase,
+// Issue.CompletionPhase), read in the snapshot the state is read in, and absent where that claim
+// runs no run there. The `legion` tool reads it before a handoff_complete, the claim its own. The
+// claim is named by its token in the query rather than by a grant: the route authenticates
+// nobody, a grant is minted by a write and a pane reads the record before it mints the grant of
+// its completion, and a claim's token is no secret, which the whole-project body names for every
+// claim; what the key tells of a claim, the phase of its run, the record's own runs and phases
+// tell anyone who reads the state.
+//
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
 // (`packages/pi-shared/src/legion-phase-ops.ts`), so a role reads the same words whichever side
 // found the record missing.
 func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
-	state, claims, ok := s.projectState(w, r)
+	key := r.PathValue("key")
+	var completion phase.Phase
+	var completes func(ctx context.Context, tx pgx.Tx, state State) error
+	if asking := claim.Token(r.URL.Query().Get("claim")); asking != "" {
+		completes = func(ctx context.Context, tx pgx.Tx, state State) error {
+			issue, recorded := state.Issues[key]
+			if !recorded {
+				return nil
+			}
+			at, ran, err := s.records.RunPhase(ctx, tx, key, issue.Generation, asking)
+			if ran {
+				completion = at
+			}
+			return err
+		}
+	}
+	state, claims, ok := s.projectState(w, r, completes)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
 	issue, recorded := state.Issues[key]
 	if !recorded {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
+	issue.CompletionPhase = completion
 	s.writeAnswerFrom(w, r, AnswerIssueRecord, http.StatusOK, issue, claims)
 }
 

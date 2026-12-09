@@ -105,9 +105,10 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// deployed is plan.deploymentApps, set once openWorkflow returns, which identity and
-	// knownIdentity read each role's App over (appauth.AppRoleFor).
-	deployed appauth.DeploymentApps
+	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
+	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
+	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
+	roleApps appauth.RoleApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -1609,9 +1610,12 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
-// owner gives no plan runs, and its own project's declared experiments are what each issue the
-// engine records is drawn for. hookPrompts are the words boot read for the hooks that name a file
-// (readBoot), which engineHooks puts in the place of each such hook's path.
+// owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
+// a step and each role of `roles`, each with its type, its model and its harness, and the listed
+// models) is the engine's, a stored step takes the type plan.RolesOf gives its role (the plan's
+// own role's, else the deployment's), and its own project's declared experiments are what each
+// issue the engine records is drawn for. hookPrompts are the words boot read for the hooks that
+// name a file (readBoot), which engineHooks puts in the place of each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
@@ -1619,6 +1623,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
+		Deployment:          cfg.Deployment(),
 		ReviewAppLogin:      reviewAppLogin,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
@@ -1791,22 +1796,21 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	return nil
 }
 
-// phaseHolds answers supervise's Deps.PhaseHolds from the issue record: a task carries the phase
-// and the run (generation) it was queued for, so once the issue is in another phase, or on another
-// run, a delivery still queued for that one is finished work and is dropped rather than sent. The
-// phase is compared, not the role that works it: one role runs several phases — the implementer
+// stepStands answers supervise's Deps.StepStands from the record, in one read-only transaction: a
+// task carries the phase and the run (generation) it was queued for, and it is still the work of
+// its claim while the claim runs an open run of the issue at that phase and run whose task is
+// neither held nor stopped (stepStandsIn, over record.Store.StepStands). Once that run ended — its
+// task moved to another step, or a stop ended it — or its task is held, or the issue is on another
+// run, a delivery still queued for it is finished work and is dropped rather than sent. The step
+// is read by the run, never by the issue's phase: one role runs several phases — the implementer
 // runs implementing and retro, and the role the project's `production_check` named at the open
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
-// not the work of the third. The run is compared because a re-admission can restart the issue in the phase
-// it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
-// it the operator's resume would send the run that is over's task into the new run, ahead of the
-// new run's own. A task of no run (generation 0) is held to its phase alone. A task that carries a
-// phase entry (Delivery.Entry) is held to it as well: one of an entry below the one its role's
-// phases row stands at now is work a later entry has superseded, so it is dropped, which closes the
-// window between the outbox's start fence and the delivery.
+// not the work of the third; two tasks can stand at different steps at once, and each run keeps
+// its own stored role. A delivery carrying a generation or entry is fenced against the issue's
+// generation and the role's current stored-run entry (roleEntryTx).
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
-// by hand through the API is not dropped for the phase its issue is in: the operator asked for
+// by hand through the API is not dropped for the step its issue stands at: the operator asked for
 // it, was answered 200, and dropping it would make the work silently not happen. An architect's
 // task belongs to no phase and names none for the same reason. This predicate is not the only
 // way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
@@ -1818,65 +1822,59 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
-// issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
-// test that wires this answer without a daemon calls too.
-//
-// One task holds although its issue has left its phase: a task of the retro phase of run g while
-// the retro after the close of run g that was running at the close is open (record.RunRetro, its
-// Entry set), read with the issue in the same read. The close keeps that retro's turn and sends it
-// no task of its own (workflow's retroAtClose, P4 of dispatch://INFRA-5602), so this task is the
-// retro's whole work: one the claim holds and no turn has taken yet, its claim booting after a
-// resume, queued behind a turn of the agent's own or in a send's backoff, and one a provider error
-// took back from the turn that had it, which goes again on the ladder. Dropped, it would leave the
-// retro to end at its bound with no rating; held, its turn's completion is the retro's report
-// (api's servedRetroRun, on the record's entry). A retro the close started instead (Entry 0) is
-// sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
-// handed the retro twice.
+// issue key need not be an issue key at all.
 //
 // A marked merger (supervise.Claim.SignOffMarked) is held to its work's entry too, read in the same
-// transaction (signOffEntryHolds): a task or a launch of merging it holds while the issue has moved
-// back out of merging and entered it again, signed off or not, is of no work its mark was written
-// for, so it is judged left at its admission and at the release of a parked launch.
-func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	var issue *record.Issue
-	var retro *record.RunRetro
-	var rows []record.PhaseRow
-	signOffHolds := true
+// transaction (signOffEntryHolds). A task or launch of an earlier entry no longer holds after
+// the task moves back out of merging and enters it again.
+func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	stands := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
 			return err
 		}
-		if d.Phase == phase.Retro && d.Generation > 0 && !record.PhaseHolds(issue, d.Phase, d.Generation) {
-			if retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation); err != nil {
-				return err
-			}
+		generation := d.Generation
+		switch {
+		case generation == 0:
+			generation = issue.Generation
+		case generation != issue.Generation:
+			stands = false
+			return nil
+		}
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil || !stands {
+			return err
 		}
 		if d.Entry > 0 && d.Phase != "" {
-			rows, err = w.records.Phases(ctx, tx, c.Issue)
+			entry, _, err := roleEntryTx(ctx, tx, w.records, c.Issue, c.Role)
+			if err != nil {
+				return err
+			}
+			stands = entryHolds(d.Entry, entry)
 		}
-		if err == nil && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
-			signOffHolds, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
+		if stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
+			stands, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
 		}
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read %s for the phase of its task: %w", c.Issue, err)
+		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
-	if retro != nil && retro.Open() && retro.Entry > 0 {
-		return true, nil
+	return stands, nil
+}
+
+// stepStandsIn checks whether the claim's open run still stands on an active task at phase at,
+// preserving a closing retro's active turn when its entry is set.
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+	if at == phase.Retro {
+		retro, err := records.RunRetro(ctx, tx, issue, generation)
+		if err != nil {
+			return false, err
+		}
+		if retro != nil && retro.Open() {
+			return retro.Entry > 0, nil
+		}
 	}
-	if !record.PhaseHolds(issue, d.Phase, d.Generation) || !signOffHolds {
-		return false, nil
-	}
-	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
-	// fence judges a start of that entry by (entryHolds), under the same guard the fence reads it at
-	// (the outbox's start): only a task that carries an entry and names a phase is held to it, where
-	// the phases rows read above name the role's entry now. It closes the window between that fence's
-	// read and the delivery: a move that raises the entry between them leaves the task dropped.
-	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
-		return false, nil
-	}
-	return true, nil
+	return records.StepStands(ctx, tx, issue, generation, token, at)
 }
 
 // signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the
@@ -1884,12 +1882,11 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 // (supervise.Claim.SignOffMarkEntry). A move back out of merging and each later entry into it
 // leave it.
 func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {
-	rows, err := records.Phases(ctx, tx, issue.Key)
+	now, merger, err := roleEntryTx(ctx, tx, records, issue.Key, claim.RoleMerger)
 	if err != nil {
 		return false, err
 	}
-	merger := record.PhaseRowOf(rows, claim.RoleMerger)
-	return entry != 0 && merger.Entry == entry && merger.Given.Entry == entry && merger.Given.Generation == issue.Generation, nil
+	return entry != 0 && now == entry && merger.Entry.Given != "" && merger.Ref.Generation() == issue.Generation, nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
@@ -1911,7 +1908,7 @@ func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look superv
 // retroWakeHolds answers supervise's Deps.RetroWakeHolds from the record: whether the tree root
 // key, whose architect's claim holds the task of a retro's wake, still takes that wake
 // (workflow.RetroWakeStands, the rule the outbox's start of the wake is fenced on too), at this
-// daemon's clock. A root the record does not hold holds the task, as phaseHolds holds a task of an
+// daemon's clock. A root the record does not hold holds the task, as stepStands holds a task of an
 // issue it does not record.
 func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool, error) {
 	stands := true
@@ -1939,7 +1936,7 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 // retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
 // report or its bound ended has nothing left to ask either. A run of which the record holds no
 // retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
-// the record does not hold holds the task, as phaseHolds holds a task of an issue it does not
+// the record does not hold holds the task, as stepStands holds a task of an issue it does not
 // record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	open := true
@@ -2659,25 +2656,33 @@ func deploymentApps(roles []config.Role) appauth.DeploymentApps {
 	return apps
 }
 
-// identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the
-// deployment's roles), from the lease the token source mints for the owner whose installation
-// holds the repository the role works (the identity is fetched once per App and cached). A role
-// that neither Legion nor the deployment defines is given no App by AppRoleFor, and its identity
-// is that error.
+// identity is the bot a role's commits are authored by on issue: its App's (appauth.RoleApps.Of:
+// Legion's roles, the deployment's, and a role of the issue's plan by its type), as identityAs
+// mints it. A role that none of Legion, the deployment and the issue's plan defines is given no
+// App, and its identity is that error. It is the identity of a working copy's adoption
+// (adoptIdentity), which holds no resolution of the claim's role; a launch resolved its role's App
+// already and asks identityAs.
+func (w *workflowRuntime) identity(ctx context.Context, issue string, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
+	app, err := w.roleApps.Of(ctx, issue, role)
+	if err != nil {
+		return runtime.GitIdentity{}, err
+	}
+	return w.identityAs(ctx, app, role, recorded)
+}
+
+// identityAs is the bot of app, the App role acts as, from the lease the token source mints for
+// the owner whose installation holds the repository the role works (the identity is fetched once
+// per App and cached).
 //
 // recorded is the repository the issue's record names, and the mint is made for the owner GitHub
 // serves it under now (repositories.serving): the record keeps the name it was written under
 // until the one-time rename pass writes the pair's `to` over it (renamePass), while after a
 // transfer the installation that covers the repository is the owner it moved to's. Taking the
-// repository rather than an owner is what keeps that rule here, in
-// the one place both callers reach — a launch's spec (specs.SpawnSpec) and a working copy's
-// adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
-// every launch of a tree open at the transfer.
-func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
-	app, err := appauth.AppRoleFor(role, w.deployed)
-	if err != nil {
-		return runtime.GitIdentity{}, err
-	}
+// repository rather than an owner is what keeps that rule here, in the one place both callers
+// reach — a launch's spec (specs.SpawnSpec) and a working copy's adoption (identity,
+// adoptIdentity) — so neither can mint on an owner the repository has left and fail every launch
+// of a tree open at the transfer.
+func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
@@ -2686,20 +2691,17 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 	return lease.Identity, nil
 }
 
-// knownIdentity is the bot identity role's App commits as where the token source already holds
-// it (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and
-// no call to GitHub; false before that App's first lease, and for a token source that answers no
+// knownIdentity is the bot identity app commits as where the token source already holds it
+// (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and no
+// call to GitHub; false before that App's first lease, and for a token source that answers no
 // such read, a test's fake among them. A bot identity is the App's own and no owner's, so it
-// needs no repository. A launch's table of every role's identity reads it for the roles of the
-// other App than the claim's own (specs.knownIdentity), so it costs that App no mint while the
-// daemon knows its identity. A role that acts as no App (appauth.ErrRoleNotDefined) has none.
-func (w *workflowRuntime) knownIdentity(role claim.Role) (runtime.GitIdentity, bool) {
+// needs no repository. A launch's table of every role's identity reads it for the other App than
+// the one the claim's role acts as on its issue (specs.knownIdentity), so it costs that App no
+// mint while the daemon knows its identity. The caller names the App, since the App of a role of
+// an issue's plan is that issue's (appauth.RoleApps.Of).
+func (w *workflowRuntime) knownIdentity(app appauth.AppRole) (runtime.GitIdentity, bool) {
 	known, ok := w.tokens.(appauth.KnownIdentities)
 	if !ok {
-		return runtime.GitIdentity{}, false
-	}
-	app, err := appauth.AppRoleFor(role, w.deployed)
-	if err != nil {
 		return runtime.GitIdentity{}, false
 	}
 	return known.KnownIdentity(app)
@@ -2907,19 +2909,17 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 // openRuns is, for each of issues that holds one, the run of a step that started and has not
 // ended whose start wrote the latest moment, read in one read-only transaction: what the silence
 // sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error) {
-	open := make(map[string]record.IssueStepRun, len(issues))
+func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
+	open := make(map[string]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		runs, err := w.records.StepRuns(ctx, tx, issues)
+		runs, err := w.records.OpenRuns(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
 		for _, run := range runs {
-			if run.Run != record.RunOpen {
-				continue
-			}
-			if kept, ok := open[run.Issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[run.Issue] = run
+			issue := run.Ref.Issue()
+			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
+				open[issue] = run
 			}
 		}
 		return nil
@@ -2997,7 +2997,8 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // The idle view's record half — what the record holds of each claim's role, which the reminder
 // hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
 // read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
-// store cannot import record (store.IdleRecords).
+// store cannot import record (store.IdleRecords). The issue it reads is the one the view read,
+// with its running steps (record.IssueStanding of its pods.StepStanding), so no read is added.
 func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	release, ok := idleRelease(supervision.cfg)
 	if !ok {
@@ -3010,14 +3011,14 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	}
 	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
 	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, record.IssueStanding(issue, standing), claims)
+		return record.FillIdleClaims(ctx, w.records, tx, issue, standing, claims)
 	})
 	// The cancel and the arm of a role's backstop read the claim that works its step in Go, since
 	// the backstop each acts on is OwnsBackstop's one rule over that worker, and the store cannot
 	// import record either, so the daemon hands in the same reader the daemon's own arm uses
-	// (store.WorkerClaimReader, record.ReadWorkerClaim).
+	// (store.WorkerClaimReader, roleWorkerTx, which reads the role's open run).
 	w.idleStore.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
-		return record.ReadWorkerClaim(ctx, w.records, tx, project, issue, role)
+		return roleWorkerTx(ctx, tx, w.records, project, issue, role)
 	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
@@ -4098,7 +4099,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	// Only the controller's notice names the claim, and only where it is not the role's own token
 	// (record.Notice.Claim, intake.NamedClaim): the claim is the key of admission's check for a
-	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue (record.WorkerClaim).
+	// waiting notice (record.NoticePerClaim), since two claims can hold one role of an issue (record.Run.Claim).
 	told := record.ControllerNotice(notice)
 	told.Claim = intake.NamedClaim(c)
 	go func() {

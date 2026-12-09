@@ -2,17 +2,36 @@ package store
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // signOffWakeVersion is the migration that adds the owed sign-off and the merger's mark of it.
 const signOffWakeVersion = 20261206053940
+
+// migrateSignOffWake holds the legacy-schema rollback proof to the migration set that release
+// carried, as migrateStepRuns does for its own release.
+func migrateSignOffWake(t *testing.T, st *Store) (int, error) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	through := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version > signOffWakeVersion })
+	if through < 0 {
+		through = len(all)
+	}
+	return st.migrate(t.Context(), all[:through])
+}
 
 // signOffSeed writes, in SQL, the records an issue's run left before the migration.
 type signOffSeed struct {
@@ -49,12 +68,22 @@ func (s signOffSeed) plan(key string, generation int, state, holdReason, kind st
 }
 
 // start is the row of key's starts of task at kind and place: the latest start's run and moment,
-// and the role and generation its record names.
+// and the role and generation its record names. As main's startNamedStep and keepStart write it,
+// an acceptance runs under its architect's claim, and the other starts under their role's claim.
 func (s signOffSeed) start(key, task, kind string, place int, run, role string, generation int, at any) {
 	s.t.Helper()
+	worker := claim.Role(role)
+	if role == "acceptance" {
+		worker = claim.RoleArchitect
+	}
+	agent, err := claim.NewToken("legion", key, worker)
+	if err != nil {
+		s.t.Fatal(err)
+	}
 	s.exec(`insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-		values ($1, $2, $3, $4, 1, '', $5, $6::timestamptz, jsonb_build_object('role', $7::text, 'generation', $8::bigint))`,
-		key, task, kind, place, run, at, role, generation)
+		values ($1, $2, $3, $4, 1, $9, $5, $6::timestamptz,
+			jsonb_build_object('role', $7::text, 'generation', $8::bigint, 'agent', $9::text))`,
+		key, task, kind, place, run, at, role, generation, string(agent))
 }
 
 // entry is role's phases row of key at task and place, whose entry a move from from raised, back
@@ -69,16 +98,33 @@ func (s signOffSeed) entry(key, role, task string, place int, from string, moved
 // signOffsOwed is each owed sign-off, "<issue> <generation>", in issue order.
 func signOffsOwed(t *testing.T, st *Store) []string {
 	t.Helper()
-	return rowsAsText(t, st, `select issue || ' ' || sign_off_generation::text from step_starts
-		where sign_off_generation is not null and sign_off_unproved is null order by issue`)
+	return signOffRows(t, st, false)
 }
 
 // signOffsUnproved is each sign-off the backfill could prove neither owed nor used,
 // "<issue> <generation>", in issue order.
 func signOffsUnproved(t *testing.T, st *Store) []string {
 	t.Helper()
-	return rowsAsText(t, st, `select issue || ' ' || sign_off_generation::text from step_starts
-		where sign_off_unproved is not null and sign_off_unproved <> '' order by issue`)
+	return signOffRows(t, st, true)
+}
+
+// signOffRows reads the same obligations before or after the step-run migration moves them.
+func signOffRows(t *testing.T, st *Store, unproved bool) []string {
+	t.Helper()
+	var separate bool
+	if err := st.Pool().QueryRow(t.Context(), `select to_regclass('step_sign_offs') is not null`).Scan(&separate); err != nil {
+		t.Fatal(err)
+	}
+	source, generation, reason := "step_starts", "sign_off_generation", "sign_off_unproved"
+	if separate {
+		source, generation, reason = "step_sign_offs", "generation", "unproved"
+	}
+	condition := reason + " is null"
+	if unproved {
+		condition = reason + " is not null and " + reason + " <> ''"
+	}
+	return rowsAsText(t, st, `select issue || ' ' || `+generation+`::text from `+source+
+		` where `+generation+` is not null and `+condition+` order by issue`)
 }
 
 // After a rollback to a release before step_starts, whose roll forward runs again before this
@@ -211,6 +257,11 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	if _, err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if got := rowsAsText(t, st, `select concat_ws(' ', generation, quote_literal(role), claim,
+		record->>'role', record->>'generation') from step_starts where issue = 'LEGION-306'`); !slices.Equal(got,
+		[]string{"1 '' legion-legion-legion-306-architect acceptance 1"}) {
+		t.Fatalf("the earlier acceptance whose plan is gone migrated as %v; want its recorded generation and architect's claim with no guessed role", got)
+	}
 	want := []string{"LEGION-301 1", "LEGION-302 1", "LEGION-305 2", "LEGION-308 1", "LEGION-310 1", "LEGION-311 1",
 		"LEGION-312 1", "LEGION-314 1", "LEGION-317 1"}
 	if got := signOffsOwed(t, st); !slices.Equal(got, want) {
@@ -221,8 +272,9 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	if got := signOffsUnproved(t, st); !slices.Equal(got, unproved) {
 		t.Fatalf("the backfill could not prove the sign-offs %v; want %v", got, unproved)
 	}
-	if got := rowsAsText(t, st, `select starts::text || ' ' || run from step_starts where issue = 'LEGION-322'`); !slices.Equal(got, []string{"0 ended"}) {
-		t.Fatalf("the backfill wrote the acceptance of LEGION-322 as %v; want one row at the count 0, ended", got)
+	if got := rowsAsText(t, st, `select generation::text || ' ' || unproved from step_sign_offs where issue = 'LEGION-322'`); !slices.Equal(got,
+		[]string{"1 the store counted no run of the acceptance"}) {
+		t.Fatalf("the missing acceptance of LEGION-322 keeps the obligations %v; want its unproved obligation at generation 1", got)
 	}
 
 	t.Run("after a rollback to a release before step_starts", func(t *testing.T) {
@@ -298,7 +350,7 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-legion-208-merger', 'legion', 'LEGION-208', 'LEGION-208', 'merger', 1,
 		'session', '/session.jsonl', 'queued', 0, 0, 0, 0)`)
-	if _, err := st.Migrate(ctx); err != nil {
+	if _, err := migrateSignOffWake(t, st); err != nil {
 		t.Fatal(err)
 	}
 	read := func(query string) bool {
@@ -377,7 +429,7 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 	s.entry("LEGION-402", "implementer", "", 0, "accepting", false, 1)
 	s.entry("LEGION-401", "implementer", "", 0, "merging", true, 1)
 
-	applied, err := st.Migrate(ctx)
+	applied, err := migrateSignOffWake(t, st)
 	if err != nil {
 		t.Fatalf("the roll forward: %v", err)
 	}
@@ -395,5 +447,77 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 	}
 	if got := rowsAsText(t, st, `select payload::text from outbox where kind = 'supervise' order by id`); len(got) != 3 {
 		t.Fatalf("the roll forward left the supervise rows %v, want the 3 the way back left", got)
+	}
+}
+
+// Reapplying sign-off wake over the stored-run schema reads its actual entries, never the stale
+// worker phase-row copies, and creates no empty-claim placeholder in step_starts.
+func TestSignOffWakeReappliesOverStoredRunsWithoutPlaceholderRuns(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := t.Context(), record.NewStore()
+	for _, tc := range []struct {
+		key  string
+		from phase.Phase
+		back bool
+	}{
+		{"LEGION-501", phase.Accepting, false},
+		{"LEGION-502", phase.Merging, true},
+		{"LEGION-503", phase.Held, false},
+	} {
+		inTx(t, st, func(tx pgx.Tx) error {
+			issue := record.Issue{Key: tc.key, Tree: tc.key, Project: "LEGION", Title: tc.key, Generation: 1,
+				Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Retro); err != nil {
+				return err
+			}
+			if tc.from != phase.Accepting {
+				at := time.Now().UTC()
+				run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, tc.key, 1, "default"),
+					record.TaskPlace{Kind: record.PlaceMerge}, record.RunStart{
+						Claim: claim.Token("legion-legion-" + strings.ToLower(tc.key) + "-merger"), StartedAt: at,
+						Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: "merge-" + tc.key, Task: "default", Kind: record.PlaceMerge,
+								Role: "merger", Generation: 1, StartedAt: &at}
+						},
+					})
+				if err != nil {
+					return err
+				}
+				if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+					return err
+				}
+			}
+			_, err := recordtest.SeedEntry(ctx, tx, records, tc.key, claim.RoleImplementer,
+				record.RunEntry{Entry: 1, Task: "Run the retro.", Given: "Run the retro.", From: tc.from, MovedBack: tc.back}, time.Now().UTC())
+			return err
+		})
+	}
+	wayBack, err := migrations.WayBack(signOffWakeVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st, wayBack)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("reapply over stored runs = %d migrations, %v; want sign-off wake alone", applied, err)
+	}
+	if got := signOffsOwed(t, st); !slices.Equal(got, []string{"LEGION-501 1"}) {
+		t.Fatalf("owed sign-offs = %v, want LEGION-501 alone", got)
+	}
+	if got := signOffsUnproved(t, st); !slices.Equal(got, []string{"LEGION-503 1"}) {
+		t.Fatalf("unproved sign-offs = %v, want LEGION-503 alone", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) error {
+		task := storedTaskID(t, tx, records, "LEGION-501", 1, "default")
+		for _, want := range []record.SignOffTaken{{Owed: true}, {}} {
+			got, err := records.TakeSignOff(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 5})
+			if err != nil || got != want {
+				t.Fatalf("take proved sign-off = %+v, %v; want %+v", got, err, want)
+			}
+		}
+		return nil
+	})
+	if got := rowsAsText(t, st, `select issue from step_starts where claim = '' and issue in ('LEGION-501', 'LEGION-502', 'LEGION-503')`); len(got) != 0 {
+		t.Fatalf("the backfill created placeholder runs: %v", got)
 	}
 }

@@ -704,9 +704,10 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	}
 }
 
-// Every role of the daemon is inside the rule, read from claim.Roles so that a role added to the
-// daemon fails this test until somebody decides where it stands. Five of them are reached as the
-// role of the phase their issue stands in (workflow.RoleFor, record.AtWork); the architect is
+// Every role of Legion's is inside the rule, read from claim.Roles so that a role added to Legion
+// fails this test until somebody decides where it stands. A deployment role is reached through its
+// running step (step_role_test.go). Five of Legion's are reached as the role of their phase
+// (record.TodaysRole, record.AtWork); the architect is
 // reached by a reading of its own, which is wider at admitted and narrower everywhere else
 // (workflow.ArchitectAtWork):
 //

@@ -100,9 +100,9 @@ func (r checkRig) closeChild() {
 func rootCheckRig(t *testing.T) checkRig {
 	t.Helper()
 	rig := newCheckRig(t)
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U", LastDispatchSeq: 1}, phase.Merging)
 	parent := "LEGION-208"
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
 	rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
@@ -158,7 +158,7 @@ func TestAPendingReportSuspendsTheTesterAfterTheLooksStart(t *testing.T) {
 
 // A pass closes a child's check as recorded and ends the tester's part in it: its claim is
 // closed (issue_close) and the child's Sandbox deleted with the pod it ran in (an IssueSuspend),
-// since its five other claims retired at the close. A fail closes it as a defect the same way.
+// since every other claim of it retired at the close. A fail closes it as a defect the same way.
 func TestAPassOrFailOfAChildsCheckClosesItAndDeletesItsSandbox(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -437,9 +437,9 @@ func TestTheTestersFailedClaimEndsItsLook(t *testing.T) {
 func TestACheckRecordingTheImplementerStartsTheImplementerAndTakesItsReport(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	parent := "LEGION-208"
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Done, Generation: 7, Status: "done", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Done, Generation: 7, Status: "done", Rank: "V", LastDispatchSeq: 2}, phase.Done)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", MergeSHA: "merge-43", Failing: []string{}})
 	opened := checkOpened
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -507,7 +507,7 @@ func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
-	if _, err := rig.pool.Exec(context.Background(), "update issues set phase = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
+	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
 		t.Fatal(err)
 	}
 	before := len(superviseRowsOf(t, rig.pool, "LEGION-208", "suspend"))
@@ -809,7 +809,7 @@ func TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain(t *testing.T) {
 				rig := childCheckRig(t)
 				reenterChild(t, rig)
 				parent := "LEGION-209"
-				seedIssue(t, rig.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "grandchild", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1})
+				seedAt(t, rig.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "grandchild", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
 				return rig
 			},
 			merge: func(t *testing.T, rig checkRig) { mergeRerun(t, rig, rig.clock.now.Add(time.Hour)) },
@@ -819,7 +819,7 @@ func TestAnEarlierRunsCheckClosesAtTheMergeOfTheRunThatRanAgain(t *testing.T) {
 			setup: func(t *testing.T) checkRig {
 				rig := readmittedRootRig(t)
 				parent := "LEGION-208"
-				seedIssue(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+				seedAt(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 				return rig
 			},
 			merge: func(t *testing.T, rig checkRig) { mergeRunOf(t, rig, "LEGION-208", 45, rig.clock.now.Add(time.Hour)) },
@@ -1054,7 +1054,7 @@ func TestAnIssueThatRanAgainAndLeftWithNoMergeClosesItsCheck(t *testing.T) {
 				// admit's readmit, as it leaves the tree: the root at its next generation in
 				// admitted, its linger ended, and the merged pull requests of the whole tree deleted
 				// with the generation (record.Store.ClearTreeGeneration); the done child keeps its own.
-				if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', status = 'todo',
+				if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo',
 					dispatch_status = 'todo', linger_until = null, last_dispatch_seq = 3 where key = 'LEGION-208'`); err != nil {
 					t.Fatal(err)
 				}
@@ -1341,9 +1341,9 @@ func mergeRerun(t *testing.T, rig checkRig, at time.Time) {
 func mergeRunOf(t *testing.T, rig checkRig, issue string, number int, at time.Time) {
 	t.Helper()
 	rig.clock.now = at
-	if _, err := rig.pool.Exec(context.Background(), "update issues set phase = 'merging', status = 'retro' where key = $1", issue); err != nil {
-		t.Fatal(err)
-	}
+	running := issueRecord(t, rig.pool, issue)
+	running.Status = "retro"
+	seedAt(t, rig.pool, *running, phase.Merging)
 	head, merge := fmt.Sprintf("head-%d", number), fmt.Sprintf("merge-%d", number)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: "sjawhar/legion", Number: number, Branch: "legion/" + issue, HeadSHA: head, Failing: []string{}})
 	rig.apply("rerun-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: number, MergeSHA: merge})
@@ -1363,7 +1363,7 @@ func mergeRunOf(t *testing.T, rig checkRig, issue string, number int, at time.Ti
 func readmittedRootRig(t *testing.T) checkRig {
 	t.Helper()
 	rig := newCheckRig(t)
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U", LastDispatchSeq: 1}, phase.Merging)
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: "head"})
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
@@ -1371,7 +1371,7 @@ func readmittedRootRig(t *testing.T) checkRig {
 	if check := productionCheck(t, rig.pool, "LEGION-208"); check == nil || !check.Open() || check.OpenedGeneration != 7 {
 		t.Fatalf("the root's check after its merge = %+v, want it open at generation 7", check)
 	}
-	if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', status = 'todo',
+	if _, err := rig.pool.Exec(context.Background(), `update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo',
 		dispatch_status = 'todo', linger_until = null, last_dispatch_seq = 2 where key = 'LEGION-208'`); err != nil {
 		t.Fatal(err)
 	}
@@ -1467,15 +1467,15 @@ func checkCloseLines(journal, issue string) []string {
 func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-301", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-301", Project: "LEGION", Title: "alone", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "A"})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-301", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-301", Project: "LEGION", Title: "alone", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "A"}, phase.Merging)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-301", Repo: "sjawhar/legion", Number: 1, Branch: "legion/LEGION-301", HeadSHA: "h1", Failing: []string{}})
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-302", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-302", Project: "LEGION", Title: "parent", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-302", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-302", Project: "LEGION", Title: "parent", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}, phase.Merging)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-302", Repo: "sjawhar/legion", Number: 2, Branch: "legion/LEGION-302", HeadSHA: "h2", MergeSHA: "m2", Failing: []string{}})
 	parent := "LEGION-302"
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-303", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-302", Project: "LEGION", Title: "running child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "C", LastDispatchSeq: 1})
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-304", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-304", Project: "LEGION", Title: "held", Phase: phase.Held, Hold: &record.Hold{From: phase.Merging}, Generation: 1, Status: "retro", Rank: "D"})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-303", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-302", Project: "LEGION", Title: "running child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "C", LastDispatchSeq: 1}, phase.Implementing)
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-304", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-304", Project: "LEGION", Title: "held", Phase: phase.Held, Hold: &record.Hold{From: phase.Merging}, Generation: 1, Status: "retro", Rank: "D"}, phase.Held)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-304", Repo: "sjawhar/legion", Number: 4, Branch: "legion/LEGION-304", HeadSHA: "h4", Failing: []string{}})
-	seedIssue(t, rig.pool, record.Issue{Key: "LEGION-305", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-305", Project: "LEGION", Title: "open", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "E"})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-305", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-305", Project: "LEGION", Title: "open", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "E"}, phase.Merging)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-305", Repo: "sjawhar/legion", Number: 5, Branch: "legion/LEGION-305", HeadSHA: "h5", Failing: []string{}})
 
 	rig.apply("boot", intake.DaemonBooted{Boot: 1})

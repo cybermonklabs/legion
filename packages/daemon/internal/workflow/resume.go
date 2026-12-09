@@ -38,7 +38,7 @@ import (
 // what brings the pod back is the next wake for its role, not a daemon restart, so a boot that
 // started it would raise a pod nothing asked for. Two other boot steps can start a released claim.
 // Admission's pass at the boot sends the work of an entry to a released claim that stands behind
-// the entry its phases row names (admit's owedEntryRoles), as each of its passes does. And the
+// the entry its run names (admit's owedEntryRoles), as each of its passes does. And the
 // cutover's repair (cutoverMergerRepair), a fact of its own that the boot applies once per project,
 // before its consumers start, owes a start to each merger the `awaiting_merge` cutover left
 // released with no wake to come.
@@ -48,7 +48,7 @@ import (
 // starts each of them whose claim a ByRule source suspended. Each is given the start
 // admission gives a re-admitted tree's mid-phase child, built where every start of a phase worker
 // is built (Engine.started) and so written through the outbox's start like every other
-// (StartOrOwe), and what that start carries is decided by the entry the role's phases row names,
+// (StartOrOwe), and what that start carries is decided by the entry the role's run names,
 // read here as the ready of such a claim reads it (catch_up.go's readyWorkerTask) and admission
 // reads it for the same decision (admit's owedEntryRoles). A claim behind that entry is sent the
 // work of that entry at that entry (startSuspendedOwner: OwedEntry, sendOwedEntry), which is the
@@ -63,9 +63,10 @@ import (
 // already covers (StartFor) gets no second.
 //
 // The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
-// a step of a role the deployment no longer defines still has to run (stopLostRoles) comes next,
-// so the resume finds each of those issues held, or waiting where no role works, on a person or
-// on its children, and starts no lost role. The owners' read
+// that still has to run a step no role may start, of a role neither the deployment nor the plan in
+// force defines or of a role the plan defines on a model the deployment no longer lists
+// (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
+// role works, on a person or on its children, and starts no such role. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -85,33 +86,33 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 		return intake.Result{}, err
 	}
 	for _, owner := range owners.suspended {
-		issue, held := owner.scope.issue, owner.run.Claim
-		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, issue.Phase) {
+		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
+		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {
 			continue
 		}
-		row, err := e.phaseRowOn(ctx, tx, issue, owner.scope.walk, owner.role)
+		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		behind, err := e.startSuspendedOwner(ctx, tx, owner, row)
+		behind, err := e.startSuspendedOwner(ctx, tx, owner, entry)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		if behind {
-			e.logOnCommit(ctx, "workflow: the boot starts a suspended claim behind the entry its phases row names on that entry's work",
-				"issue", issue.Key, "role", owner.role, "phase", issue.Phase, "entry", row.Entry, "suspendedBy", held.SuspendedBy)
+			e.logOnCommit(ctx, "workflow: the boot starts a suspended claim behind the entry its run names on that entry's work",
+				"issue", issue.Key, "role", owner.role, "phase", at, "entry", entry.Entry.Entry, "suspendedBy", held.SuspendedBy)
 			continue
 		}
 		e.logOnCommit(ctx, "workflow: the boot starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
-			"phase", issue.Phase, "suspendedBy", held.SuspendedBy)
+			"phase", at, "suspendedBy", held.SuspendedBy)
 	}
 	return intake.Result{}, nil
 }
 
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands
 // suspended (suspendedPhaseOwners), with what a start of it is weighed against and built from:
-// the scope of the owner's step's task (scopeOfStepOn), whose copy of the issue is the issue every
-// reader of the owner reads, and on which the start the boot gives the claim is built; its tree
+// the scope of the owner's step's task (scopeOfStepOn), which stands where that task stands and
+// which every reader of the owner reads, and on which the start the boot gives the claim is built; its tree
 // root, which StartFor and OwedEntry read; the role that works the phase; that role's claim token;
 // and the role's queued rows and claim at the issue's generation, whose Claim is never nil.
 type suspendedOwner struct {
@@ -205,26 +206,51 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, on the scope of its step's task at the
-		// phase the step runs as, with the claim and the row of that step (openStepWorkers), so a
-		// suspended agent on a step of another task or another role is found under its own claim,
-		// and one claim that works two steps is answered once, for the first. The rows and the plan
-		// are read only for an issue that holds a suspended claim of the role of one of those steps,
-		// and each owner's run is the one read of that claim (suspendedRuns).
-		runs, err := e.suspendedRuns(ctx, tx, issue)
+		// phase the step runs as (scopeOfStepOn), under the claim of that step's open run
+		// (StepWorker, over one read of the issue's open runs; a step whose run is not open is its
+		// role's own claim's), so a suspended agent on a step of another task or another role is
+		// found under its own claim, and one claim that works two steps is answered once, for the
+		// first. The open runs and the plan are read only for an issue that holds a suspended claim
+		// of the role of one of those steps, and each owner's run is the one read of that claim
+		// (suspendedRuns).
+		suspended, err := e.suspendedRuns(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		if len(runs) == 0 {
+		if len(suspended) == 0 {
 			continue
 		}
-		workers, err := e.openStepWorkers(ctx, tx, issue)
+		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		for _, worker := range workers {
-			if run, suspended := runs[worker.Token]; suspended {
-				owners.suspended = append(owners.suspended, suspendedOwner{scope: worker.Scope, root: root, role: worker.Step.Role, token: worker.Token, run: run})
+		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return phaseOwners{}, err
+		}
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return phaseOwners{}, err
+		}
+		var answered []claim.Token
+		for _, step := range OpenStepsOf(issue) {
+			token, err := StepWorker(project, issue.Key, step, runs)
+			if err != nil {
+				return phaseOwners{}, err
 			}
+			if slices.Contains(answered, token) {
+				continue
+			}
+			answered = append(answered, token)
+			run, ok := suspended[token]
+			if !ok {
+				continue
+			}
+			scope, err := scopeOfStepOn(issue, stored, step)
+			if err != nil {
+				return phaseOwners{}, err
+			}
+			owners.suspended = append(owners.suspended, suspendedOwner{scope: scope, root: root, role: step.Role, token: token, run: run})
 		}
 	}
 	return owners, nil
@@ -234,7 +260,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 // one of its open steps (OpenStepsOf) whose claim stands suspended, by token, read in one batch of
 // their runs (record.Store.RoleRuns). Only a stored claim stands suspended, so an issue with none
 // here has no suspended owner, and the boot's read of the owners (suspendedPhaseOwners) reads no
-// rows and no plan of it.
+// open runs and no plan of it.
 func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]record.RoleRun, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -265,11 +291,12 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // startSuspendedOwner owes owner the start the boot gives a claim the daemon itself suspended,
-// built from the entry row names, and says whether the claim stands behind that entry. A claim
-// behind it (OwedEntry, which reads the owner's root for a tree close) is sent the work of that
-// entry at that entry (sendOwedEntry). A claim level with it is sent the phase's resume task
-// (ResumeTask) at entry 0: that start hands the role the work it is already on rather than a
-// new entry, so it moves no phases row either. The boot's resume by rule (booted) and the
+// built from the entry the run entry names, the run of the owner's entry where its step's task
+// stands (entryRunOn), and says whether the claim stands behind that entry. A claim behind it
+// (OwedEntry, which reads the owner's root for a tree close) is sent the work of that entry at that
+// entry (sendOwedEntry). A claim level with it is sent the phase's resume task (ResumeTask) at
+// entry 0: that start hands the role the work it is already on rather than a new entry, so it
+// raises no entry either. The boot's resume by rule (booted) and the
 // cutover's repair of a merger the `awaiting_merge` cutover left released (oweCutoverMerger) both
 // build their start here, so the two are built alike. Neither hands it a claim under a suspension
 // that holds: such a suspension stays until a resume lifts it.
@@ -285,9 +312,9 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 // fact of the issue, and the work each sends is work the record already owes the role, so neither
 // marks a movement of the issue. sendOwedEntry sets the mark itself on the start it writes, and
 // the resume task's start sets it here.
-func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, row record.PhaseRow) (behind bool, err error) {
-	if OwedEntry(owner.run, owner.root, row.Entry) {
-		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, row, nil, startMarks{ruleResume: true})
+func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, entry record.Run) (behind bool, err error) {
+	if OwedEntry(owner.run, owner.root, entry.Entry.Entry) {
+		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, entry, nil, startMarks{ruleResume: true})
 	}
 	resume, err := e.ResumeTask(ctx, tx, owner.scope)
 	if err != nil {

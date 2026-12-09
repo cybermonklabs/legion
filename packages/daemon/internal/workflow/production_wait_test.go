@@ -124,7 +124,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit " + waitRootMerge + ".",
-		"Check c-live, when after_merge: record its result at the commit of the build the live system runs, which holds merge commit " + waitRootMerge + ".",
+		"Check c-live, when after_merge: record its result at the commit dispatch results names as its program's deploy, which must hold merge commit " + waitRootMerge + ".",
 	} {
 		if !strings.Contains(starts[0].Task, want) {
 			t.Fatalf("the look's task = %q, want it to say %q", starts[0].Task, want)
@@ -524,7 +524,7 @@ func TestALookIsDeferredWhileARerunOfTheIssueRuns(t *testing.T) {
 	rig.report(waitRoot, 1, "pending", "production runs yesterday's build", &wake)
 	root := rig.issue(waitRoot)
 	root.Phase, root.Status, root.Generation = phase.Implementing, "in_progress", waitGeneration+1
-	seedIssue(t, rig.pool, root)
+	seedAt(t, rig.pool, root, phase.Implementing)
 	rig.now = wake
 	check := rig.check(waitRoot)
 	rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: check.OpenedAt, WakeAt: wake, Reason: "production runs yesterday's build"})
@@ -699,8 +699,8 @@ func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	until := rig.now.Add(time.Hour)
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
 	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))

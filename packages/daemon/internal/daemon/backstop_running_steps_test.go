@@ -46,6 +46,18 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 				Agent: claim.Agent("reviewer-" + task)})
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				return err
+			}
+		}
+		if err := records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return err
+		}
 		return records.PutPlan(ctx, tx, v, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", issue.Key, err)

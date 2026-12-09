@@ -117,7 +117,7 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	w.handlers = []intake.Handler{blockers.NewMirror(w.records, "LEGION"), w.engine, w.admission}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, anchor := range []record.Issue{anchorOn(anchorWidgets, "acme/widgets"), anchorOn(anchorTools, "zeta/tools")} {
-			if err := records.Store.PutIssue(ctx, tx, anchor); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records.Store, anchor, anchor.Phase); err != nil {
 				return err
 			}
 			if err := openTreeTx(ctx, tx, "LEGION", anchor.Key); err != nil {
@@ -222,12 +222,8 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *test
 	t.Parallel()
 	ctx := context.Background()
 	w, _, _, stream := repositoryRig(t, map[string]bool{})
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Done,
-			Generation: 1, Status: "done", Rank: "A", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "orbit/gadgets"})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Done,
+		Generation: 1, Status: "done", Rank: "A", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "orbit/gadgets"})
 	if err := w.republishHeard(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +269,7 @@ func TestGitHubIntakeHearsEachRepositoryAsGitHubSpellsIt(t *testing.T) {
 			{Key: "LEGION-301", Repo: "orbit/gadgets", DefaultBranch: "main", GitHubRepo: "Orbit/Gadgets"},
 		} {
 			issue.Tree, issue.Project, issue.Title, issue.Phase, issue.Generation, issue.Status, issue.Rank = issue.Key, "LEGION", issue.Key, phase.Planning, 1, "in_progress", "A"
-			if err := w.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, w.records, issue, phase.Planning); err != nil {
 				return err
 			}
 			if err := w.records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: index, AdmittedAt: time.Now()}); err != nil {
@@ -2333,7 +2329,7 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 		dispatchProject: "LEGION", repositories: newRepositories("LEGION", ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets"))), log: quietLogger()}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []record.Issue{anchorOn("LEGION-1", "acme/widgets"), doneOn("LEGION-2", "LEGION", "orbit/gadgets", "main")} {
-			if err := w.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, w.records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -2454,16 +2450,13 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 	t.Run("job 6 reads the live records again at the commit of a tree's close", func(t *testing.T) {
 		// refreshLive: the close of zeta/tools' tree takes the repository out of the cache set at
 		// its commit, so the sweep stamps its cache and retires it after retain_hours.
-		ctx := context.Background()
 		w, _, _, _ := repositoryRigWith(t, &installations{})
 		if got := repositoryNames(w.cacheRepositories()); !slices.Equal(got, []string{"acme/widgets", "zeta/tools"}) {
 			t.Fatalf("the cache set at boot = %v, want both anchors' repositories", got)
 		}
 		closed := anchorOn(anchorTools, "zeta/tools")
 		closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.records.PutIssue(ctx, tx, closed) }); err != nil {
-			t.Fatal(err)
-		}
+		putOutboxIssue(t, w.pool, w.records, closed)
 		testwait.Eventually(t, "zeta/tools out of the cache set once its tree closed", func() bool {
 			return slices.Equal(repositoryNames(w.cacheRepositories()), []string{"acme/widgets"})
 		})

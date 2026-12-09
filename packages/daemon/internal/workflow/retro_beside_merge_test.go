@@ -162,12 +162,12 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 }
 
 // The retro beside the merge is run by the claim of the worker on the implementer's step
-// (retroAgent, record.StepWorkerAt), as the retro after a close is
-// (TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep), so the run's record names the claim
-// retroHoldsRole and stopIssueAfterRetro read of that role: here the implementer's phases row names
-// the planner's claim on its step, an agent that started as the planner, so the sign-off's retro
-// names that claim on its run's record and on its step start. The control is the implementer's row
-// on no step, whose own claim runs the retro.
+// (retroAgent, issueRoleLastWorker: the claim of its latest run, over by the sign-off), as the retro
+// after a close is (TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep), so the run's record names
+// the claim retroHoldsRole and stopIssueAfterRetro read of that role: here the runs of the
+// implementer's step ran under the planner's claim, an agent that started as the planner, so the
+// sign-off's retro names that claim on its run's record and on its step start. The control is the
+// implementer's own claim on those runs, which runs the retro.
 func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -186,10 +186,7 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			agent := treeRoleToken(t, key, claim.RoleImplementer)
 			if tc.one {
 				agent = treeRoleToken(t, key, claim.RolePlanner)
-				if tag, err := r.pool.Exec(t.Context(), `update phases set claim = $1 where issue = $2 and role = 'implementer'`,
-					agent, key); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("name the planner's claim on the implementer's step: %d rows, %v; want the implementer's one row", tag.RowsAffected(), err)
-				}
+				nameClaimOnRoleRuns(t, r.pool, key, claim.RoleImplementer, agent)
 			}
 			mark := lastOutboxID(t, r.pool)
 			if result := signsOff(t, r.pool, r.engine, key); result.Refusal != nil {
@@ -879,7 +876,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 		if err != nil {
 			return err
 		}
-		reached, err := r.engine.workerClaim(ctx, tx, *stored, claim.RoleMerger)
+		reached, err := issueRoleWorker(ctx, r.engine.store, tx, *stored, claim.RoleMerger)
 		if err != nil {
 			return err
 		}

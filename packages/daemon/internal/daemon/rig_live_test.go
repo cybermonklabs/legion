@@ -424,11 +424,11 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range seeds {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: s.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.issue,
 				Project: r.cfg.Project, Title: "the rig's issue " + s.issue, Phase: s.phase, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, s.phase); err != nil {
 				return err
 			}
 		}
@@ -509,9 +509,9 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		rt, err := build(ctx, listener, address, apps, repository, st, cached)
+		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached)
 		if err != nil {
 			return nil, err
 		}

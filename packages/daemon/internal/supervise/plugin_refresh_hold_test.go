@@ -21,7 +21,10 @@ package supervise
 // staleRefusesClaim (its NoPluginInstall branch, its PluginRelaunchable term), which holds a
 // task that must go now.
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // A stale claim with no wake parked over it yet — the gate has admitted it nothing, which at a
 // fleet's worth of claims is most of them for most of a wave — holds the task it is handed, and
@@ -99,9 +102,19 @@ func TestAClaudeCodeRolesClaimInAPodIsSentItsTaskOnAnEarlierContract(t *testing.
 	sent := len(h.prompts())
 	h.m.deps.PluginContract = refreshContract
 	h.m.deps.PluginRelaunchable = true
-	h.m.deps.NoPluginInstall = func(Claim) bool { return true }
+	var read context.Context
+	h.m.deps.NoPluginInstall = func(ctx context.Context, _ Claim) (bool, error) {
+		read = ctx
+		if _, bounded := ctx.Deadline(); !bounded {
+			t.Error("the task's database-backed install read has no deadline")
+		}
+		return true, nil
+	}
 
 	h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
+	if read == nil || read.Err() != context.Canceled {
+		t.Fatalf("the task's install read kept its bound after returning: %v", read)
+	}
 
 	if got := h.wantPrompts(sent + 1)[sent]; got.Message != next {
 		t.Fatalf("the prompt to the claim no install reaches is %+v, want the task %q at once: nothing will ever relaunch it",

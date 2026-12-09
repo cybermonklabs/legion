@@ -441,7 +441,7 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
 //   - otherwise an agent's news goes by a news-only start (record.SuperviseRequest.News), queued
 //     on the member's issue for the role of its running step. The start goes to the claim that
-//     works that step (record.PhaseHolder, record.WorkerClaim), named on the row if it is not the
+//     works that step (record.PhaseHolder, record.Run.Claim), named on the row if it is not the
 //     role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
 //     for that claim, if its worker has an untaken task (record.HoldsUntakenTask), or if a
 //     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, behind the
@@ -581,10 +581,11 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 }
 
 // startNews is what a start carries of news of the approved design (newsForStart): the task it
-// delivers — the start's own text, a blank line, then the news — the news itself as the delivery
+// delivers — the start's own text, a blank line, then the news, and the daemon's sentences of a
+// review round last where the task ends with them (renderNews) — the news itself as the delivery
 // carries it (record.DeliveryNews, encoded; nil where nothing is attached), whether the news says
-// anything a task of its own is worth (newsAtSend.says), and whether the task ends with the
-// daemon's two sentences of a reviewer's review round (roundNamed, which the delivery carries as
+// anything a task of its own is worth (newsAtSend.says), and whether the task is named with those
+// sentences as the workflow names it (roundNamed, which the delivery carries as
 // supervise.RequestDeliver.RoundNamed).
 type startNews struct {
 	task       string
@@ -604,15 +605,20 @@ type startNews struct {
 // with its review history unread carries that history's reason and time
 // (record.DeliveryNewsItem.HistoryUnread), so every later send of the task tells it as attached,
 // whatever a reconcile does before then (carriedChange). The task is the start's own text
-// (record.DeliveryNews.Task), a blank line, then the news; a start that carries nothing delivers
-// its own text.
+// (record.DeliveryNews.Task), a blank line, then the news, with the daemon's sentences of a review
+// round after the news where the task ends with them (renderNews); a start that carries nothing
+// delivers its own text.
 //
-// A start of the reviewer queued for news alone carries no task, so the workflow's queue named
-// no round on it. Where it carries news, its task is named here, in the same read: the daemon's
-// two sentences of the round, read from the phase the issue stands in and the reviewer's row
-// (workflow.ReviewerTask), which the news goes before and which the delivery then carries as
-// named, so the claim's send adds no second pair (supervise's Delivery.message). A record that
-// holds no reviewed commit or no entry's task names `none` for it, as the queue does.
+// A start of the reviewer or of a role the deployment or the issue's plan defines
+// (workflow.NamesTheRound) queued for news alone carries no task, so the workflow's queue named no
+// round on it. Where it carries news, its task is named here, in the same read: the daemon's
+// sentences of the round, read from the phase the issue stands in, the role's row and the type the
+// plan in force gives that row's step (workflow.RoundTask), which the news goes before and which
+// the delivery then carries as named, so the claim's send adds no second pair (supervise's
+// Delivery.message). As the queue does, the reviewer is told `none` where the record holds no
+// reviewed commit or no entry's task, and a role the deployment or the plan defines is told no
+// `none`: where its row holds no commit, and no other agent's review step on the task read one, it
+// gets no commit sentence, and a step of a type other than review gets none.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}
@@ -628,8 +634,8 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 		if carried.Empty() {
 			return nil
 		}
-		if payload.News && payload.Role == claim.RoleReviewer && !roundNamed {
-			if carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, carried.Task); err != nil {
+		if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
+			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, payload.Role, carried.Task, nil); err != nil {
 				return err
 			}
 			roundNamed = true

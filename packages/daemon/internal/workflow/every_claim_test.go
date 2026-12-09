@@ -24,8 +24,8 @@ import (
 // is not the role's own token, which reaches a claim that comes up after the walk. A walk that
 // leaves out the claim the production check's own close reaches, which names that check's role,
 // leaves it out by name and by role: the leave hands it the claim of the worker on the role's step
-// (Engine.workerClaim), here `…-implementer`. The test proves which rows are queued and what each
-// reads back as, the claim the executor acts on.
+// (RoleWorker, the claim of its open run), here `…-implementer`. The test proves which rows are
+// queued and what each reads back as, the claim the executor acts on.
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -49,10 +49,13 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 		if err := store.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		return store.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1})
+		return store.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2})
 	}); err != nil {
 		t.Fatalf("write the tester's phases row: %v", err)
 	}
+	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
+	// The tester's run of its step raised entry 1 (record.RunEntry).
+	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: 1}, stepClock)
 	walk := func(op record.SuperviseOp, except ...claim.Token) []everyClaimRow {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `delete from outbox where issue = $1`, issue.Key); err != nil {
@@ -114,10 +117,10 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 }
 
 // A role whose step's worker is no stored claim gets one row for that worker, a claim that comes
-// up after the walk: here the tester's phases row names the claim of key a's agent, `…-a`, which
-// holds no stored claim yet. The row names it, since it is not the tester's own token, and reads
-// back as it (record.SuperviseRequest.ClaimOf). A row naming none would reach the tester's own
-// token, which works no step, and leave the agent's claim running once it comes up.
+// up after the walk: here the open run of the tester's step is under the claim of key a's agent,
+// `…-a`, which holds no stored claim yet. The row names it, since it is not the tester's own token,
+// and reads back as it (record.SuperviseRequest.ClaimOf). A row naming none would reach the
+// tester's own token, which works no step, and leave the agent's claim running once it comes up.
 func TestEveryClaimNamesTheWorkerOfARoleThatNoStoredClaimIs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -127,13 +130,13 @@ func TestEveryClaimNamesTheWorkerOfARoleThatNoStoredClaimIs(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}
 	const agent claim.Token = "legion-legion-legion-208-a"
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.PutIssue(ctx, tx, issue) }); err != nil {
+		t.Fatalf("write %s: %v", issue.Key, err)
+	}
+	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
+	// The tester's run of its step raised entry 1 (record.RunEntry), under the run's claim.
+	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: 1}, stepClock)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := store.PutIssue(ctx, tx, issue); err != nil {
-			return err
-		}
-		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2, Entry: 1}); err != nil {
-			return err
-		}
 		return engine.everyClaim(ctx, tx, issue, "issue_close", "the issue is done")
 	}); err != nil {
 		t.Fatalf("walk every claim of %s: %v", issue.Key, err)

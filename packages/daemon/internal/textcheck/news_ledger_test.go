@@ -72,9 +72,7 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 // and not by its name alone. The test files are parsed for the test names the list points at.
 func TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent(t *testing.T) {
 	t.Parallel()
-	checkReaderInventory(t, newsLedgerReaders, false, func(_ readerSite, info *types.Info, node ast.Node) bool {
-		return usesNewsLedger(info, node)
-	}, inventoryWording{
+	checkReaderInventory(t, newsLedgerReaders, usesNewsLedger, inventoryWording{
 		missing:  "%s's %s reads or writes the news record in this test's table and not in the source: remove the entry, or name the function that does now",
 		count:    "%s's %s reads or writes the news record %d times, want the %d this test's table pins: decide whose record each new call names",
 		noTest:   "%s's %s names no behaviour test: name the test that holds whose record it reads or writes",

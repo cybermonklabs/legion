@@ -2454,6 +2454,17 @@ func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutCompletionPhase is the issue with no `completionPhase`, the one key
+// completionPhaseContract added to the issue record. It is a phase with `omitempty`, so "" takes
+// the key off, and the band reports a move only for an issue that carries one, which only the
+// record route writes, for a caller that names its claim. Issue is a value, so the state the
+// source answered is left as it was.
+func withoutCompletionPhase(issue Issue) (Issue, bool) {
+	moved := issue.CompletionPhase != ""
+	issue.CompletionPhase = ""
+	return issue, moved
+}
+
 // withoutResumePauses is records with no resume carrying `pause`, the one key pauseContract added
 // to the release records. The key is `omitempty` and absent from a wake no pause held, so records
 // whose resumes carry none are returned as they are, with no copy made. Otherwise the resumes are

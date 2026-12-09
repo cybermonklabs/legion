@@ -27,8 +27,8 @@ func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					pool := seedConflictIssue(t, at, PhaseStatus(at), record.PullRequest{})
-					worker := RoleFor(at)
-					entry := entryRow(t, pool, worker)
+					worker := record.TodaysRole(at)
+					entry, run := entryRow(t, pool, worker), entryRunOf(t, pool, worker)
 					var reads []string
 					applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)
 					if !reflect.DeepEqual(reads, []string{"LEGION-208"}) {
@@ -43,6 +43,7 @@ func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
 					if got := entryRow(t, pool, worker); !reflect.DeepEqual(got, entry) {
 						t.Errorf("worker entry changed from %+v to %+v", entry, got)
 					}
+					entryStands(t, pool, worker, run, "the conflict")
 				})
 			}
 		})
@@ -59,7 +60,7 @@ func TestReviewStartsWithARecordedConflict(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("phase after the tester passes = %s, want reviewing", got)
 	}
-	entry := entryRow(t, pool, claim.RoleReviewer)
+	entry, run := entryRow(t, pool, claim.RoleReviewer), entryRunOf(t, pool, claim.RoleReviewer)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), conflictingRead(&record.BaseRules{Required: []string{"ci"}}))
 	if got := mergeForwardMessages(t, pool); len(got) != 0 {
 		t.Errorf("conflict read after entry into reviewing sent %+v, want no merge request or reviewer hold", got)
@@ -67,6 +68,7 @@ func TestReviewStartsWithARecordedConflict(t *testing.T) {
 	if got := entryRow(t, pool, claim.RoleReviewer); !reflect.DeepEqual(got, entry) {
 		t.Errorf("reviewer entry changed from %+v to %+v", entry, got)
 	}
+	entryStands(t, pool, claim.RoleReviewer, run, "the conflict read after the entry into reviewing")
 }
 
 func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
@@ -197,7 +199,7 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 				}
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), conflictWithCI)
 				pr := recordedPR(t, pool, key)
-				if ask, owed := record.OwedMergeForward(pr, phase.Reviewing); !owed || ask.Why != record.ConflictCheckNotGreen {
+				if ask, owed := record.OwedMergeForward(pr, storedIssue(t, pool, key), phase.Reviewing); !owed || ask.Why != record.ConflictCheckNotGreen {
 					t.Errorf("merge request after the deciding read = %+v, owed = %t", ask, owed)
 				}
 				if got := capNotices(t, pool, "review-stuck"); got != 0 {

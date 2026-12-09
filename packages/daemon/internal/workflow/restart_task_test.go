@@ -76,7 +76,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		engine, logged := loggedEngine()
 		root := stoppedAtTesting(t, pool, engine)
 		stopped := taskOf(t, pool, engine, root.Key)
-		entry := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry
+		entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry
 		writes, statuses, prompts := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)), len(hookPrompts(t, pool))
 		logged.Reset()
 
@@ -103,14 +103,14 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		if got := len(hookPrompts(t, pool)); got != prompts {
 			t.Fatalf("the todo fired %d hook prompts, want none", got-prompts)
 		}
-		row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer)
-		if row.Entry != entry+1 || !row.EntryMovedBack || !strings.Contains(row.EntryTask, restartedBy) {
-			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
-				row.Entry, row.EntryMovedBack, row.EntryTask, entry+1, restartedBy)
+		run := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer)
+		if run.Entry.Entry != entry+1 || !run.Entry.MovedBack || !strings.Contains(run.Entry.Task, restartedBy) {
+			t.Fatalf("the implementer's run has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
+				run.Entry.Entry, run.Entry.MovedBack, run.Entry.Task, entry+1, restartedBy)
 		}
 		starts := superviseRowsOf(t, pool, root.Key, "start")
-		if start := starts[len(starts)-1]; start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Entry != row.Entry || start.Task != row.EntryTask {
-			t.Fatalf("the last start = %+v, want the implementer's start of implementing at entry %d with its row's task", start, row.Entry)
+		if start := starts[len(starts)-1]; start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Entry != run.Entry.Entry || start.Task != run.Entry.Task {
+			t.Fatalf("the last start = %+v, want the implementer's start of implementing at entry %d with its run's task", start, run.Entry.Entry)
 		}
 		// The implementer's step of the plan `implementer tester` is step 1 of task a, which the
 		// gate's opening started once: the restart is that place's second run.
@@ -204,7 +204,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			if task.State != tc.state || task.StoppedReason != tc.reason || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 				t.Fatalf("task a after the move to %s is %s (%q) at %+v, want %s at step 2 with the reason %q", tc.status, task.State, task.StoppedReason, task.Place, tc.state, tc.reason)
 			}
-			entry := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry
+			entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry
 			writes, statuses := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key))
 			starts := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
 			todo := personsTodo(root.Key)
@@ -220,7 +220,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
 				t.Fatalf("task a after the todo = %+v, want %+v as it stood", after, task)
 			}
-			if got := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry; got != entry {
+			if got := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry; got != entry {
 				t.Fatalf("the implementer's entry is %d after the todo, want %d", got, entry)
 			}
 			if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != starts {
@@ -232,19 +232,19 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		})
 	}
 
-	t.Run("the twin: a root with no plan rows that a failed claim holds is released as today", func(t *testing.T) {
+	t.Run("the twin: a root on today's plan that a failed claim holds is released as today", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Held)
 		root.Hold = &record.Hold{From: phase.Implementing}
-		seedIssue(t, pool, root)
+		seedAt(t, pool, root, phase.Held)
 
 		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
 			t.Fatalf("the todo was refused: %+v", result.Refusal)
 		}
 
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
-			t.Fatalf("%s with no plan rows after the todo stands in %s with hold %+v, want implementing with no hold", root.Key, issue.Phase, issue.Hold)
+			t.Fatalf("%s on today's plan after the todo stands in %s with hold %+v, want implementing with no hold", root.Key, issue.Phase, issue.Hold)
 		}
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 		if len(starts) != 1 || starts[0].Phase != phase.Implementing || !strings.Contains(starts[0].Task, "Reason: the issue was set to todo while its phase was held.") {
@@ -288,7 +288,7 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // Walk.endingRole), the step's own role.
 //
 // The fault it catches is a restart that starts no worker where the first step's phase names no
-// role (its control: startAtFirstStep reading the role of the phase alone, phase.RoleFor(first),
+// role (its control: startAtFirstStep reading the role of the phase alone, record.TodaysRole(first),
 // which is none at step, so the restart starts nothing, the one start of the critic is the gate's,
 // at entry 1 with no restart reason, and the test fails).
 func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {
@@ -371,7 +371,7 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // approved while it was held would reach the holder of the phase entered with no change set
 // recorded, which that start cannot carry. The three releases are the restart of a stopped task
 // at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
-// (retryPhase), here a person's todo on a root with no plan rows that a failed claim holds; and
+// (retryPhase), here a person's todo on a root on today's plan that a failed claim holds; and
 // the start of a parent's retro once nothing beneath it has work still to happen (StartHeldRetro,
 // record.WorkBeneath), for a parent walking `implementer reviewer`. Each is crossed with its
 // control, a holder that took the approved version, which is owed nothing and queues no
@@ -396,7 +396,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				t.Helper()
 				root := stepRoot(t, pool, phase.Held)
 				root.Hold = &record.Hold{From: phase.Implementing}
-				seedIssue(t, pool, root)
+				seedAt(t, pool, root, phase.Held)
 				return root
 			},
 			release: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -416,7 +416,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				root := stepRoot(t, pool, phase.Admitted)
 				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 				walksTodaysLine(t, pool, root.Key, root.Generation)
 				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})

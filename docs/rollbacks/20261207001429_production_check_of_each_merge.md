@@ -1,8 +1,11 @@
-20261207001429_production_check_of_each_merge, of dispatch://INFRA-4116, fills `openedAt` into each queued `check_bound` row, keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`; the phase-entry block touches none of these; a rollback past it runs [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge), its own section, after the ways back of 20261206053940_sign_off_wake, 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent, whose releases reached main later, where the rollback runs them, and before the way back of every other older migration.
+20261207001429_production_check_of_each_merge, of dispatch://INFRA-4116, fills `openedAt` into each queued `check_bound` row, keys `production_checks` by `(issue, opened_at)` and adds `production_checks.task`; the phase-entry block touches none of these; a rollback past it runs [Rolling back the release that keeps a production check for each merge](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge), its own section, after the step-run way back and then the ways back of 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent, whose releases reached main later, where the rollback runs them, and before the way back of every other older migration.
+Run [the sign-off-wake way back](20261206053940_sign_off_wake.md) immediately after the step-run way back and before `20261203182606_release_suspends_claims`.
 
 ## Rolling back the release that keeps a production check for each merge
 
 Stop every daemon on the database before running this block.
+First run [the step-run way back](20261207052831_step_runs.md#rolling-back-the-release-that-stores-one-row-for-each-run-of-a-step), then [the sign-off-wake way back](20261206053940_sign_off_wake.md), then the release claims', pod resume claim's and step suspension's ways back, before this block.
+Run each only where the store recorded it and the destination release does not hold it.
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 Save the list of issues and generations from the first query before the block deletes older checks.
 After rollback, set each listed issue whose checks did not all pass to `todo` in Dispatch.

@@ -685,7 +685,7 @@ func linger(t *testing.T, pool *pgxpool.Pool, key string) {
 		}
 		until := fixedNow.Add(time.Hour)
 		stored.Phase, stored.Status, stored.LingerUntil = phase.Done, "done", &until
-		if err := records.PutIssue(ctx, tx, *stored); err != nil {
+		if err := seedPut(ctx, tx, records, *stored); err != nil {
 			t.Fatalf("sign %s off: %v", key, err)
 		}
 		if err := records.ReleaseSlot(ctx, tx, key); err != nil {

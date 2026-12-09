@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"bytes"
+	"context"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -31,11 +33,11 @@ func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	approvesReviewOf(t, pool, engine, "LEGION-208")
 }
 
-// retroStarts is the count of starts step_starts holds for the retro of key, and how many rows
-// hold one: the retro's place is one row, whatever task the count is kept under.
+// retroStarts is the count of starts of the latest run step_starts holds for the retro of key,
+// and how many runs of the retro it holds, whatever task they are kept under: one row for each run.
 func retroStarts(t *testing.T, pool *pgxpool.Pool, key string) (starts int64, rows int) {
 	t.Helper()
-	if err := pool.QueryRow(t.Context(), `select coalesce(sum(starts), 0), count(*) from step_starts where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
+	if err := pool.QueryRow(t.Context(), `select coalesce(max(starts), 0), count(*) from step_starts where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
 		t.Fatalf("read the retro's starts of %s: %v", key, err)
 	}
 	return starts, rows
@@ -74,6 +76,54 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 		}
 	}
 	return result
+}
+
+// Releasing the hold before a retro restores a live approval binding's slot debt. The slot rule
+// must read the released standing, not the copied children hold that kept no slot. With no binding,
+// the same release starts the retro without asking admission for a slot.
+func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []bool{true, false} {
+		name := "unbound"
+		if bound {
+			name = "bound"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, phase.Held)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+			root.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+			seedAt(t, pool, root, phase.Held)
+			if bound {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().BindSlot(t.Context(), tx, root.Key, record.SlotBinding{
+						Tree: root.Tree, Generation: root.Generation, Task: "a", PullRequest: 42,
+						ReviewEntry: 1, Head: "head", ApprovedAt: stepClock,
+					})
+				})
+			}
+			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				moved, err := engine.StartHeldRetro(ctx, tx, issue)
+				if err == nil && !moved {
+					t.Fatal("the released parent did not start its retro")
+				}
+				return err
+			})
+			released := issueOf(t, pool, engine, root.Key)
+			if released.Phase != phase.Retro || released.Hold != nil {
+				t.Fatalf("the released parent stands at %s with hold %+v, want retro without a hold", released.Phase, released.Hold)
+			}
+			if binding := released.LiveSlotBinding(); (binding != nil && binding.Owed) != bound {
+				t.Fatalf("the released parent's binding = %+v, want slot owed %t", binding, bound)
+			}
+			starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
+			if len(starts) != 1 || starts[0].NeedsSlot != bound {
+				t.Fatalf("the released retro's starts = %+v, want one start with needsSlot %t", starts, bound)
+			}
+		})
+	}
 }
 
 // A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
@@ -126,7 +176,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 
 	t.Run("the approval holds the parent before its retro, and the child's leave starts it", func(t *testing.T) {
 		pool, engine, logged := parent(t, true)
-		implementerEntry := roleRowNow(t, pool, "LEGION-208", claim.RoleImplementer).Entry
+		implementerEntry := entryOf(t, pool, "LEGION-208", claim.RoleImplementer).Entry.Entry
 		statuses := statusWrites(t, pool, "LEGION-208")
 
 		approveReview(t, pool, engine)
@@ -145,7 +195,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if got := startsIn(t, pool, "LEGION-208", claim.RoleImplementer, phase.Retro); len(got) != 0 {
 			t.Fatalf("the approval wrote the retro's starts %+v, want none", got)
 		}
-		if entry := roleRowNow(t, pool, "LEGION-208", claim.RoleImplementer).Entry; entry != implementerEntry {
+		if entry := entryOf(t, pool, "LEGION-208", claim.RoleImplementer).Entry.Entry; entry != implementerEntry {
 			t.Fatalf("the implementer's entry after the approval is %d, want %d: no retro started", entry, implementerEntry)
 		}
 		if starts, rows := retroStarts(t, pool, "LEGION-208"); rows != 0 {
@@ -235,12 +285,13 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		assertNoHeldStep(t, pool, engine, "LEGION-208", 1)
 	})
 
-	// An issue with no plan rows walks today's line, whose review approval goes to accepting
-	// with an issue beneath it in the workflow, as today; the child's leave starts nothing of it.
+	// An issue with no plan rows walks today's line, the default plan the upgrade gives it (seedAt),
+	// whose review approval goes to accepting with an issue beneath it in the workflow, as today;
+	// the child's leave starts nothing of it.
 	t.Run("an issue with no plan rows goes to accepting, and the child's leave starts nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
-		stepRoot(t, pool, phase.Reviewing)
+		seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 
 		approveReview(t, pool, engine)
@@ -440,6 +491,43 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 			t.Fatalf("the log = %q, want no hold", line)
 		}
 	})
+}
+
+// A parent whose last step is of a role the deployment defines, `implementer checker`, passes it
+// while a child is in the workflow beneath it and is held before its retro. The child's leave starts
+// the implementer's retro once, with the report of the checker's step, the role of the task's last
+// step, as the pass into the retro would have given it: its commit and its verdict, under the
+// checker's own name, not the tester's.
+func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Step)
+	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "checker-claim", HandoffCommit: sha, Verdict: "pass",
+		StepTask: "a", StepPlace: 2})
+
+	move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || held.Hold.Reason != record.HoldForChildren {
+		t.Fatalf("%s after the checker's pass stands in %s with hold %+v, want held before its retro for its children", root.Key, held.Phase, held.Hold)
+	}
+
+	childLeavesDone(t, pool, engine)
+
+	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
+	if len(starts) != 1 {
+		t.Fatalf("the release wrote %d starts of the retro, want one", len(starts))
+	}
+	for _, says := range []string{" Handoff commit: " + sha + ".", " Step 2 (checker) reported: pass."} {
+		if !strings.Contains(starts[0].Task, says) {
+			t.Fatalf("the retro's task = %q, want it to say %q", starts[0].Task, says)
+		}
+	}
+	if strings.Contains(starts[0].Task, testerVerdictLabel) {
+		t.Fatalf("the retro's task = %q, want no %s: the report is the checker's", starts[0].Task, testerVerdictLabel)
+	}
 }
 
 // The reviewer's own report can land after its approval moved a parent with no acceptance step

@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
-// Stand-in for `gh` on a skill scenario's PATH. Each call is recorded to
-// $SKILL_SCENARIO_RUN/calls.jsonl (argv, the contents of any file or stdin it hands GitHub a body
-// through, its exit status, and the pull request body it kept, if any), then answered from the
-// first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is
-// sent anywhere.
+// Answers a skill scenario's `gh` calls, either directly on PATH or through gh-service.ts.
+// Through the service, the caller still reads files and stdin and runs jq in its own view.
+// Each call is recorded to $SKILL_SCENARIO_RUN/calls.jsonl (argv, input, exit status and any
+// pull request body it kept). The first route in $SKILL_SCENARIO_RUN/fixtures.json whose
+// regex matches "gh <argv...>" gives the answer. No request goes to GitHub.
+// A signed-out fixture instead answers before reading a command's input, as gh does.
 //
 // A route with a `method` (an upper-case HTTP method, such as `GET`) answers only a `gh api` call
 // that sends that method, as gh picks it: the value of `-X`/`--method` (`-X PATCH`, `-XPATCH`,
@@ -60,6 +61,7 @@
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import type { InputReply, InputRequest } from "./command-client";
 import { RIG_WORLD } from "./rig-world";
 import { GhRoute } from "./scored-runs-contracts";
 
@@ -67,6 +69,7 @@ import { GhRoute } from "./scored-runs-contracts";
  * the account the run's token is; `kept` how many reviews and comments the run has written. */
 const Fixtures = z.looseObject({
   routes: z.array(GhRoute),
+  signedOut: z.boolean().optional(),
   current: z.number().optional(),
   login: z.string().optional(),
   repo: z.string().optional(),
@@ -99,14 +102,34 @@ const at = new Date().toISOString();
 const fixtures = Fixtures.parse(JSON.parse(readFileSync(`${run}/fixtures.json`, "utf8")));
 const routes = fixtures.routes;
 
+// A forwarded call opens input and applies jq in the caller's view, not on this host.
+async function callerInput(request: InputRequest): Promise<InputReply> {
+  const { promise, resolve } = Promise.withResolvers<InputReply>();
+  process.once("message", resolve as (message: unknown) => void);
+  process.send?.(request);
+  return promise;
+}
+
 let stdin: string | undefined;
-const readStdin = async () => {
-  stdin ??= await new Response(Bun.stdin.stream()).text();
-  return stdin;
-};
 const files: Record<string, string> = {};
-const readSource = async (source: string) =>
-  source === "-" ? readStdin() : readFileSync(source, "utf8");
+async function readSource(source: string): Promise<string> {
+  if (source === "-" && stdin !== undefined) return stdin;
+  const reply =
+    process.send !== undefined
+      ? await callerInput({ read: source })
+      : {
+          text:
+            source === "-"
+              ? await new Response(Bun.stdin.stream()).text()
+              : readFileSync(source, "utf8"),
+        };
+  if ("error" in reply) {
+    console.error(`gh: ${reply.error}`);
+    exit(1);
+  }
+  if (source === "-") stdin = reply.text;
+  return reply.text;
+}
 /** Each `gh api` flag that takes a value, by its shorthand and by its long name: the method, a
  * field (a POST's body, a GET's query), the `--input` body, a header, a preview (which sets an
  * `Accept` header), or another, whose value is skipped all the same. */
@@ -193,6 +216,19 @@ let body: string | undefined;
 let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
 const fields: Record<string, string> = {};
+const joined = `${as} ${args.join(" ")}`;
+const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
+/** Records the call with the status it exits with, then exits. */
+function exit(status: number, extra: Record<string, unknown> = {}): never {
+  appendFileSync(
+    `${run}/calls.jsonl`,
+    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, ...extra })}\n`
+  );
+  process.exit(status);
+}
+
+if (as === "gh" && fixtures.signedOut) await signedOut();
+
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index] ?? "";
   const next = args[index + 1];
@@ -226,16 +262,77 @@ if (input !== undefined) {
   }
 }
 if (prPatch && typeof sent?.body === "string") body = sent.body;
-const joined = `${as} ${args.join(" ")}`;
-const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
-/** Records the call with the status it exits with, then exits. */
-function exit(status: number, extra: Record<string, unknown> = {}): never {
-  appendFileSync(
-    `${run}/calls.jsonl`,
-    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, ...extra })}\n`
-  );
-  process.exit(status);
+
+/** gh checks sign-in before commands read their input. Auth status is itself the check. */
+async function signedOut(): Promise<never> {
+  if (args.length === 1 && args[0] === "--version") {
+    process.stdout.write(
+      "gh version 2.98.0 (2026-08-20)\nhttps://github.com/cli/cli/releases/tag/v2.98.0\n"
+    );
+    exit(0);
+  }
+  if (args.length === 2 && args[0] === "auth" && args[1] === "token") {
+    process.stderr.write("no oauth token found for github.com\n");
+    exit(1);
+  }
+  if (args[0] !== "auth" || args[1] !== "status") {
+    process.stderr.write(
+      "To get started with GitHub CLI, please run:  gh auth login\n" +
+        "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n"
+    );
+    exit(4);
+  }
+  let fields: string | undefined;
+  let positional = 0;
+  const valueFlags = ["--hostname", "-h", "--json", "--jq", "--template"];
+  for (let index = 2; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    const next = args[index + 1];
+    if (arg.startsWith("-q")) {
+      process.stderr.write(
+        `unknown shorthand flag: 'q' in ${arg}\n\n` +
+          "Usage:  gh auth status [flags]\n\n" +
+          "Flags:\n" +
+          "  -a, --active            Display the active account only\n" +
+          "  -h, --hostname string   Check only a specific hostname's auth status\n" +
+          "      --jq expression     Filter JSON output using a jq expression\n" +
+          "      --json fields       Output JSON with the specified fields\n" +
+          "  -t, --show-token        Display the auth token\n" +
+          '      --template string   Format JSON output using a Go template; see "gh help formatting"\n' +
+          "  \n"
+      );
+      exit(1);
+    }
+    if (arg.startsWith("--json=")) fields = arg.slice("--json=".length);
+    else if (valueFlags.includes(arg)) {
+      const value = next !== undefined && !next.startsWith("-") ? args[++index] : undefined;
+      if (arg === "--json") fields = value ?? "";
+    } else if (!arg.startsWith("-")) positional++;
+  }
+  if (positional > 0) {
+    process.stderr.write(`accepts 0 arg(s), received ${positional}\n`);
+    exit(1);
+  }
+  if (fields !== undefined) {
+    if (!fields) {
+      process.stderr.write("Specify one or more comma-separated fields for `--json`:\n  hosts\n");
+      exit(1);
+    }
+    for (const field of fields.split(",")) {
+      if (field !== "hosts") {
+        process.stderr.write(
+          `Unknown JSON field: ${JSON.stringify(field)}\nAvailable fields:\n  hosts\n`
+        );
+        exit(1);
+      }
+    }
+  }
+  process.stderr.write("You are not logged into any GitHub hosts. To log in, run: gh auth login\n");
+  if (fields === undefined) exit(1);
+  printOutput(await filtered('{"hosts":{}}'));
+  exit(0);
 }
+
 // `gh api --input <file>` sends the file's bytes as the request's JSON body, and GitHub refuses a
 // body that is not JSON before any route acts on it: gh prints its answer and exits 1. Answering
 // such a call as the route does tells an agent whose review's JSON holds an unescaped quote that
@@ -372,7 +469,7 @@ function sentField(key: string): string | undefined {
   return typeof value === "string" ? value : fields[key];
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
-const login = fixtures.login ?? "rig[bot]";
+const login = fixtures.login ?? RIG_WORLD.botLogin;
 /** The pull request's URL: its object's, else one on the world's repository (rig-world.json). */
 const url =
   pullField(pull, "url") ??
@@ -556,17 +653,35 @@ if (jsonIndex >= 0 && typeof output === "object" && output !== null) {
 }
 let text = typeof output === "string" ? output : JSON.stringify(output);
 if (args.includes("--slurp") && typeof output !== "string") text = `[${text}]`;
-const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
-const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
-if (filter !== undefined) {
+/** Apply the jq filter and print jq's own error on failure. */
+async function filtered(text: string): Promise<string> {
+  const jqIndex = args.findIndex(
+    (arg) => arg === "--jq" || arg === "-q" || arg.startsWith("--jq=")
+  );
+  const flag = args[jqIndex];
+  if (flag === undefined) return text;
+  const filter = flag.startsWith("--jq=") ? flag.slice("--jq=".length) : args[jqIndex + 1];
+  if (filter === undefined) return text;
+  if (process.send !== undefined) {
+    const reply = await callerInput({ filter, input: text });
+    if ("text" in reply) return reply.text;
+    process.stderr.write(reply.error);
+    exit(1);
+  }
   const jq = Bun.spawnSync(["jq", "-r", filter], { stdin: new TextEncoder().encode(text) });
-  text = jq.stdout.toString();
   if (jq.exitCode !== 0) {
     process.stderr.write(jq.stderr.toString());
     exit(1);
   }
+  return jq.stdout.toString();
 }
+
+function printOutput(text: string) {
+  if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+}
+
+text = await filtered(text);
 include(route.status ?? 200);
-if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+printOutput(text);
 if (route.stderr) process.stderr.write(route.stderr);
 exit(route.exit ?? 0);

@@ -36,7 +36,14 @@ func seedStackedArchitects(t *testing.T, pool *pgxpool.Pool, root, child string)
 
 func stackedArchitect(t *testing.T, issue string) claim.Token {
 	t.Helper()
-	token, err := claim.NewToken("acme", issue, claim.RoleArchitect)
+	return stackedClaim(t, issue, claim.RoleArchitect)
+}
+
+// stackedClaim is role's own claim token of issue in project ACME, the claim each run SeedAt seeds
+// of role's step names.
+func stackedClaim(t *testing.T, issue string, role claim.Role) claim.Token {
+	t.Helper()
+	token, err := claim.NewToken("acme", issue, role)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,10 +102,10 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil)
-			seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
-			seedIssue(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-				DefaultBranch: "main", Title: "child", Phase: phase.Retro, Status: "retro", Generation: 1, Rank: "B"})
+			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
+			seedAt(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Title: "child", Phase: phase.Retro, Status: "retro", Generation: 1, Rank: "B"}, phase.Retro)
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: tc.base,
 				HeadSHA: "head", State: record.PullRequestOpen})
 			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer-claim"})
@@ -176,8 +183,8 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			if name == projectBase {
 				carrier.Base = "release/2026-12"
 			}
-			seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
+			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
 			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: carrier.Number, Branch: base,
 				Base: carrier.Base, HeadSHA: carrier.HeadSHA, State: record.PullRequestOpen})
 			issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
@@ -185,7 +192,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			if name == "after_a_restart" || name == "before_merging" {
 				issue.Phase, issue.Status = phase.Reviewing, "needs_review"
 			}
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, issue.Phase)
 			seedStackedArchitects(t, pool, root, child)
 			pr := record.PullRequest{Issue: child, Repo: repo, Number: merge.Number, Branch: "legion/ACME-1", Base: base,
 				HeadSHA: merge.HeadSHA, State: record.PullRequestOpen}
@@ -195,9 +202,9 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			}
 			seedPR(t, pool, pr)
 			if name == "before_merging" {
-				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "review-claim",
+				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: stackedClaim(t, child, claim.RoleReviewer),
 					Decision: &record.ReviewDecision{State: "approved", Head: merge.HeadSHA, Person: true}})
-				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: stackedClaim(t, child, claim.RoleImplementer)})
 			}
 
 			closeBase := func() {
@@ -224,7 +231,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			case "after_a_restart":
 				// Seed the standing the boot reads so this case tests the sweep, not phase entry.
 				issue.Phase, issue.Status = phase.Merging, "retro"
-				seedIssue(t, pool, issue)
+				seedAt(t, pool, issue, phase.Merging)
 				apply("boot", "restart", intake.DaemonBooted{Boot: 1})
 				assertStanding(phase.Merging, "retro")
 			case "base_closed_unmerged", rerunBase:
@@ -233,12 +240,11 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 					closeBase()
 					baseIssue := storedIssue(t, pool, root)
 					seedRecord(t, pool, func(tx pgx.Tx) error {
-						if err := engine.ClearGeneration(t.Context(), tx, baseIssue, carrier.MergedAt); err != nil {
-							return err
-						}
-						baseIssue.Generation++
-						return record.NewStore().PutIssue(t.Context(), tx, baseIssue)
+						return engine.ClearGeneration(t.Context(), tx, baseIssue, carrier.MergedAt)
 					})
+					// The base's next run stands at admitted, its own state, as its re-admission writes it.
+					baseIssue.Generation++
+					seedAt(t, pool, baseIssue, phase.Admitted)
 					var kept bool
 					if err := pool.QueryRow(t.Context(), `select exists (select from pull_requests where issue = $1)`, root).Scan(&kept); err != nil || kept {
 						t.Fatalf("base pull request after the generation clear exists = %t, error = %v; want false, nil", kept, err)
@@ -251,7 +257,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				}
 			case "before_merging":
 				apply("api", "review", intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleReviewer,
-					Claim: "review-claim", Summary: "reviewed", Commit: merge.HeadSHA, HandoffRecord: "review-1", HandoffVersion: 1})
+					Claim: stackedClaim(t, child, claim.RoleReviewer), Summary: "reviewed", Commit: merge.HeadSHA, HandoffRecord: "review-1", HandoffVersion: 1})
 				architect := stackedArchitect(t, root)
 				var entry record.StepEntry
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -261,7 +267,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				})
 				apply("api", "sign-off", intake.SignOff{Issue: child, By: architect, Generation: 1, Entry: entry})
 				apply("api", "retro", intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
-					Claim: "implementer-claim", Summary: "retro done", Commit: merge.HeadSHA})
+					Claim: stackedClaim(t, child, claim.RoleImplementer), Summary: "retro done", Commit: merge.HeadSHA})
 				assertStanding(phase.Merging, "retro")
 			}
 
@@ -346,8 +352,8 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		pool := migratedPool(t)
 		engine, _ := loggedEngine()
 		stepRoot(t, pool, phase.Admitted)
-		seedIssue(t, pool, record.Issue{Key: other, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: other,
-			Project: "LEGION", Title: other, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1})
+		seedAt(t, pool, record.Issue{Key: other, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: other,
+			Project: "LEGION", Title: other, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: other, Repo: "sjawhar/legion", Number: 50,
 			Branch: claim.IssueBranch(other), HeadSHA: "head-50", Failing: []string{}})
 		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
@@ -456,11 +462,11 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
-			seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
+			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
 			issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 				DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, phase.Merging)
 			seedStackedArchitects(t, pool, root, child)
 			seedPull := func(key, branch, into string, number int) {
 				t.Helper()
@@ -471,8 +477,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			intermediate := name == "through_an_intermediate_base" || name == "intermediate_base_merged_before"
 			if intermediate {
 				childBase = middleBranch
-				seedIssue(t, pool, record.Issue{Key: middle, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-					DefaultBranch: "main", Title: "middle", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"})
+				seedAt(t, pool, record.Issue{Key: middle, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+					DefaultBranch: "main", Title: "middle", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"}, phase.Implementing)
 				seedPull(middle, middleBranch, base, 44)
 			}
 			var earlier *record.ProductionCheck
@@ -495,7 +501,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				}
 				// Set up the next run at merging without ending the earlier check.
 				issue.Generation++
-				seedIssue(t, pool, issue)
+				seedAt(t, pool, issue, phase.Merging)
 			}
 			seedPull(child, "legion/ACME-1", childBase, 43)
 			childMerge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: childBase, MergedAt: childAt}
@@ -653,12 +659,12 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 		}
 		return result
 	}
-	seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
+	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: "legion/ACME-0", Base: "main", HeadSHA: "head-42",
 		State: record.PullRequestOpen})
-	seedIssue(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-		DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"})
+	seedAt(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}, phase.Merging)
 	seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: "legion/ACME-0", HeadSHA: "head-43",
 		State: record.PullRequestOpen})
 	seedStackedArchitects(t, pool, root, child)
@@ -760,12 +766,12 @@ func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 		}
 		return result
 	}
-	seedIssue(t, pool, record.Issue{Key: other, Tree: other, Project: "ACME", Repo: repo, GitHubRepo: repo,
-		DefaultBranch: "main", Title: "other root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
+	seedAt(t, pool, record.Issue{Key: other, Tree: other, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "other root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{Issue: other, Repo: repo, Number: 50, Branch: "legion/ACME-5", Base: "main", HeadSHA: "head-50",
 		State: record.PullRequestOpen})
-	seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-		DefaultBranch: "main", Title: "root", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"})
+	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "root", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}, phase.Merging)
 	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 51, Branch: "legion/ACME-3", Base: "legion/ACME-5", HeadSHA: "head-51",
 		State: record.PullRequestOpen})
 	apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 51, HeadSHA: "head-51", MergeSHA: "merge-51", Base: "legion/ACME-5",
@@ -825,11 +831,11 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
-			seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
-				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
+			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
 			issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 				DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, phase.Merging)
 			seedStackedArchitects(t, pool, root, child)
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 41, Branch: "legion/ACME-1", Base: "main", HeadSHA: "head", State: record.PullRequestOpen})
 			apply("earlier-child-merged", intake.PullRequestMerged{Repo: repo, Number: 41, HeadSHA: "head", MergeSHA: "merge-41", Base: "main",
@@ -845,10 +851,10 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 			if earlier == nil || !earlier.Open() || earlier.MergeSHA != "merge-41" || earlier.OpenedGeneration != 1 {
 				t.Fatalf("earlier production check = %+v, want open on merge-41 at generation 1", earlier)
 			}
-			// The next run stands in merging with the earlier check still open and the earlier merge on
-			// the row, which a write of the issue keeps (record.Store.PutIssue).
+			// The next run stands in merging (seedAt) with the earlier check still open and the
+			// earlier merge on the row, which a write of the issue keeps (record.Store.PutIssue).
 			issue.Generation++
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, phase.Merging)
 			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: base, Base: "main", HeadSHA: "head-42", State: record.PullRequestOpen})
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head", State: record.PullRequestOpen})
 			apply("child-merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base, MergedAt: childAt})

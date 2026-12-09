@@ -1,15 +1,13 @@
 package store
 
 import (
-	"context"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -32,11 +30,8 @@ func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 		{"LEGION-209", "LEGION", phase.Done},
 		{"OTHER-208", "OTHER", phase.Testing},
 	} {
-		if err := Transact(t.Context(), s.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: fixture.key, Project: fixture.project, Tree: fixture.key, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "check", Phase: fixture.phase, Generation: 1, Status: "in_progress"})
-		}); err != nil {
-			t.Fatal(err)
-		}
+		recordtest.Seed(t, s.Pool(), record.Issue{Key: fixture.key, Project: fixture.project, Tree: fixture.key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+			DefaultBranch: "main", Title: "check", Generation: 1, Status: "in_progress"}, fixture.phase)
 		c := tmuxClaim(claim.Token("claim-" + fixture.key))
 		c.Issue, c.Tree, c.Project = fixture.key, fixture.key, fixture.project
 		c.ServingCheckLook = supervise.CheckLook{Look: 2, OpenedAt: time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)}

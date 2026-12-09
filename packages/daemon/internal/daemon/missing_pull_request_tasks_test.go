@@ -16,14 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // seedTasks records CAPTURE-1 in implementing with a plan of the tasks ids, each of an
 // implementer's step and a reviewer's, started in id order, so the first takes the issue's branch
 // legion/CAPTURE-1 and the second legion/CAPTURE-1.b (record.Store.AssignTaskBranch). The task
-// reviewing stands at its review and each other task at its implementer's step, and the
-// implementer's phases row runs the last of those (record.PhaseRow.StepTask), which completed at
-// the commit handoff-<task>. Each of prs is recorded.
+// reviewing stands at its review and each other task at its implementer's step, with a stored
+// run under that step's claim. The last implementing task's own phases row completed at
+// handoff-<task>. Each of prs is recorded.
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
 	ctx := context.Background()
@@ -39,11 +40,11 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent("reviewer" + suffix)})
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
-			Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+		stored, err := records.Plan(ctx, tx, "CAPTURE-1", 1)
+		if err != nil {
 			return err
 		}
 		implementing := ""
@@ -57,17 +58,62 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 			if _, err := records.AssignTaskBranch(ctx, tx, "CAPTURE-1", 1, id); err != nil {
 				return err
 			}
-			if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, id, record.TaskPlace{Kind: record.PlaceStep, Position: at}, record.TaskRunning); err != nil {
+			task, found := stored.TaskOf(id)
+			if !found {
+				t.Fatalf("read task %s of CAPTURE-1 at generation 1: the plan holds no such task", id)
+			}
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: at}, record.TaskRunning); err != nil {
 				return err
 			}
+		}
+		// The issue stands in implementing over the tasks just placed (seedIssueAt): a task at an
+		// implementer's step runs the least finished work.
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
+			Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
+			return err
 		}
 		for _, pr := range prs {
 			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 				return err
 			}
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim",
-			HandoffCommit: "handoff-" + implementing, Summary: "implemented", StepTask: implementing, StepPlace: 1})
+		var completed record.Run
+		for _, id := range ids {
+			position := 1
+			if id == reviewing {
+				position = 2
+			}
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+			run, found, err := records.LatestRun(ctx, tx, "CAPTURE-1", place.StepPlace(id))
+			if err != nil {
+				return err
+			}
+			if !found {
+				step, _ := record.StepAt(stored.Steps[id], place)
+				role := record.PlaceRole(record.PlaceStep, step)
+				token, err := record.StepRunClaim("CAPTURE", "CAPTURE-1", role, step, true)
+				if err != nil {
+					return err
+				}
+				at := v.GivenAt
+				task, _ := stored.TaskOf(id)
+				run, err = records.StartRun(ctx, tx, task.ID, place, record.RunStart{Claim: token, StartedAt: at,
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+							Task: id, Kind: place.Kind, Step: position, Role: string(role), Type: string(step.Type),
+							Agent: string(token), Generation: 1, StartedAt: &at}
+					}})
+				if err != nil {
+					return err
+				}
+			}
+			if id == implementing {
+				completed = run
+			}
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: completed.Claim,
+			HandoffCommit: "handoff-" + implementing, Summary: "implemented", StepTask: implementing, StepPlace: 1,
+			CompletedAt: time.Now().UTC()})
 	}); err != nil {
 		t.Fatalf("seed CAPTURE-1 and its tasks %v: %v", ids, err)
 	}
@@ -274,15 +320,16 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			seedTasks(t, pool, tc.ids, tc.reviewing, tc.prs...)
 			records := record.NewStore()
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.HoldTask(ctx, tx, "CAPTURE-1", 1, tc.task, record.HoldEscalated); err != nil || !tc.issueHeld {
+				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldEscalated); err != nil || !tc.issueHeld {
 					return err
 				}
 				issue, err := records.Issue(ctx, tx, "CAPTURE-1")
 				if err != nil {
 					return err
 				}
-				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
-				return records.PutIssue(ctx, tx, *issue)
+				issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+				_, err = seedIssueAt(ctx, tx, records, *issue, phase.Held)
+				return err
 			}); err != nil {
 				t.Fatalf("hold task %s: %v", tc.task, err)
 			}
@@ -301,15 +348,14 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 }
 
 // The read of an issue's pull request judges, of a plan of any count of tasks, the task a
-// completion names, else the task of the step its implementer's phases row runs
-// (record.PhaseRow.StepTask) where the plan holds that task, else, for a row raised before the
-// plan, which names no step, or a row of a task a later version took off the plan, the task that
-// merges (record.StoredPlan.MergingTask); and the issue's own work, the zero task, where the issue
-// has no plan rows. A named task the plan does not hold judges none, and so does a row naming no
-// task of a plan in which no task merges.
+// completion names, else the task of the implementer's run (implementerTask) where the plan holds
+// that task, else, for an implementer that ran no step, or ran one of a task a later version took
+// off the plan, the task that merges (record.StoredPlan.MergingTask); and the issue's own work, the
+// zero task, where the issue has no plan rows. A named task the plan does not hold judges none, and
+// so does an implementer that ran no task of a plan in which no task merges.
 //
 // The fault it catches is a plan of one task judged by its count of tasks rather than by the task
-// named, and a row raised before a plan, or a row of a task the plan no longer holds, judging none,
+// named, and an implementer that ran no step, or ran a task the plan no longer holds, judging none,
 // so the read of such an issue - an issue of one task among them - reads no pull request (its
 // control: the read with no fallback to the task that merges).
 func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *testing.T) {
@@ -318,26 +364,69 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 	chain := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a"}, {Task: "b", Needs: []string{"a"}}}}
 	apart := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a"}, {Task: "b"}}}
 	for _, tc := range []struct {
-		name             string
-		stored           *record.StoredPlan
-		row, named, want string
-		judged           bool
+		name                     string
+		stored                   *record.StoredPlan
+		implementer, named, want string
+		judged                   bool
 	}{
 		{"no plan rows: the issue's own work", nil, "", "", "", true},
 		{"one task, named", one, "a", "a", "a", true},
-		{"one task, the row raised before the plan", one, "", "", "a", true},
-		{"one task, the row of a task the plan no longer holds", one, "z", "", "a", true},
+		{"one task, an implementer that ran no step", one, "", "", "a", true},
+		{"one task, an implementer of a task the plan no longer holds", one, "z", "", "a", true},
 		{"one task, a task the plan does not hold named", one, "a", "z", "", false},
 		{"two tasks, named", chain, "a", "b", "b", true},
-		{"two tasks, the implementer's row", chain, "a", "", "a", true},
-		{"two tasks, the row raised before the plan: the task that merges", chain, "", "", "b", true},
-		{"two tasks, the row of a task the plan no longer holds: the task that merges", chain, "z", "", "b", true},
-		{"two tasks that no task needs, the row raised before the plan: none merges", apart, "", "", "", false},
+		{"two tasks, the implementer's task", chain, "a", "", "a", true},
+		{"two tasks, an implementer that ran no step: the task that merges", chain, "", "", "b", true},
+		{"two tasks, an implementer of a task the plan no longer holds: the task that merges", chain, "z", "", "b", true},
+		{"two tasks that no task needs, an implementer that ran no step: none merges", apart, "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			task, judged := judgedTask(tc.stored, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: tc.row}, tc.named)
+			task, judged := judgedTask(tc.stored, tc.implementer, tc.named)
 			if task.Task != tc.want || judged != tc.judged {
 				t.Fatalf("the read judges task %q (%t), want %q (%t)", task.Task, judged, tc.want, tc.judged)
+			}
+		})
+	}
+}
+
+// Startup selection and the missing-PR notice both read the stored task's standing. A stale
+// copied issue hold must suppress neither the branch lookup nor the architect's notice.
+// Negative control: restore the copied-phase filter in handedOffSQL, or make implementing read
+// Issue.RunningAt again. Respectively the branch-list or notice assertion below receives none.
+func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, branch, commit string
+		ids                  []string
+		reviewing            string
+	}{
+		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1", commit: "handoff-a"},
+		{name: "upgraded default task", branch: "legion/CAPTURE-1", commit: "handoff"},
+		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", branch: "legion/CAPTURE-1.b", commit: "handoff-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			if tc.ids == nil {
+				seedUnrecorded(t, pool, tc.commit)
+			} else {
+				seedTasks(t, pool, tc.ids, tc.reviewing)
+			}
+			if _, err := pool.Exec(context.Background(), `update issues set phase = 'held', held_from = 'admitted',
+				hold_reason = 'escalated' where key = 'CAPTURE-1'`); err != nil {
+				t.Fatalf("leave the copied standing stale: %v", err)
+			}
+			server, listed := listingStandIn(t)
+			w := readRuntime(pool, server.URL, quietLogger())
+
+			w.readIssuesAtStart(context.Background())
+
+			if got := listed(); len(got) != 1 || got[0] != "acme:"+tc.branch {
+				t.Fatalf("the start listed %v, want only the stored task's branch %s once", got, tc.branch)
+			}
+			reasons := noticeReasons(t, pool, "pull-request-missing")
+			if len(reasons) != 1 || !strings.Contains(reasons[0], tc.branch) || !strings.Contains(reasons[0], tc.commit) {
+				t.Fatalf("the start told missing pull request %q, want the stored task's branch %s and commit %s", reasons, tc.branch, tc.commit)
 			}
 		})
 	}

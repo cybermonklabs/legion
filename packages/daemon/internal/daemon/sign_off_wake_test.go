@@ -722,7 +722,7 @@ func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 // a pause's start that marks the claim whatever work the issue stands on launches the merger first,
 // with the reason "sign-off".
 //
-// The machine judges that work again, from the record as the daemon wires it (phaseHolds), where
+// The machine judges that work again, from the record as the daemon wires it (stepStands), where
 // the launch's park ends. The pause's start runs while the work holds and marks the claim, and its
 // launch waits first in the pacing; then the issue leaves merging, or leaves and enters it again
 // unsigned, which moves the merger's entry on. At the launch's turn the machine finds that work
@@ -774,7 +774,7 @@ func TestAPauseStartOfTheMergerKeepsTheFirstQueueOnlyForTheWorkItCarriesOn(t *te
 			t.Parallel()
 			r := newSignOffWakeRig(t)
 			pauses := r.pausable()
-			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			displaced := r.displacedRelaunches(20)
 			key := r.signedOffIntoMerging()
 			merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)

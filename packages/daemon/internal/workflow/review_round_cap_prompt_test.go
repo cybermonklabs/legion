@@ -3,6 +3,7 @@ package workflow
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,12 +17,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// capPromptedOnDefault is the sentence the cap's message adds on a run of the default steps with no
-// plan rows: the three agents the review round cap prompted, with no task named, as the message's
-// task sentence names none on such a run (capPrompted, taskSentence). Each agent's prompt still
-// names its task (defaultCapPrompt).
-const capPromptedOnDefault = " Legion prompted the implementer, the tester and the reviewer to agree on one list" +
-	" of every finding still open, which the implementer records on the issue and closes with one final patch."
+// capReached is the fixed start of the cap's message at value, with counted rounds counted and
+// conflicts conflict rounds not counted (recordRound): the start a reader of a fleet counts the cap
+// by, which carries the counts the round read, and which the architect's pr-blocked notice carries
+// too. What the message says after it, the agents it prompted and the task it names, is prose a
+// release may change; the prompts themselves are held to their recipients and their words
+// (assertCapPrompts).
+func capReached(value, counted, conflicts int) string {
+	return "Issue reached review_round_cap=" + strconv.Itoa(value) + ": " + strconv.Itoa(counted) + " rounds counted, " +
+		strconv.Itoa(conflicts) + " conflict rounds not counted."
+}
+
+// capOpens says whether messages, the cap's messages capPosts reads, are one for each of starts, in
+// order, each opening with its start (capReached).
+func capOpens(messages []string, starts ...string) bool {
+	if len(messages) != len(starts) {
+		return false
+	}
+	for i, start := range starts {
+		if !strings.HasPrefix(messages[i], start) {
+			return false
+		}
+	}
+	return true
+}
 
 // capTopicOf is how the review round cap's prompt names role of key: the role, and the role topic of
 // its worker's claim.
@@ -42,7 +61,7 @@ func capPromptWords(key, task, topics, writer string) string {
 		" each with its file, its line and what closes it." +
 		" Then " + writer + " records that list on " + key + " and closes it with one final patch, and every other agent reads that patch against the list." +
 		" An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round." +
-		" This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes."
+		" This prompt moves no phase and holds no step: the round ends as every review round ends."
 }
 
 // defaultCapPrompt is the prompt the review round cap of 3 sends each agent of key's task default,
@@ -88,17 +107,16 @@ func assertCapPrompts(t *testing.T, pool *pgxpool.Pool, key string, want []recor
 	}
 }
 
-// writers is the transactions that wrote the rows query reads, each named once: a row's xmin, which
-// the insert of the row gives it, and each later update anew.
-func writers(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []string {
+// textRows is each row query answers on pool, with args, as text, in the query's order.
+func textRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), query, args...)
 	if err != nil {
-		t.Fatalf("read the writers of %q: %v", query, err)
+		t.Fatalf("%s: %v", query, err)
 	}
 	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("scan the writers of %q: %v", query, err)
+		t.Fatalf("%s: %v", query, err)
 	}
 	return named
 }
@@ -111,11 +129,11 @@ func writers(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []stri
 // On the default steps the agents are the implementer, the tester and the reviewer: the planner's
 // step is of the type planning, and the owner's acceptance, of the type review, is the owner's,
 // which the notice tells. Each prompt names the issue, the task, the count and the three role
-// topics, and asks for one list of every open finding and one final patch. The cap's message, which
-// the notice carries, names the agents it prompted. The prompt moves nothing: the issue goes to
-// implementing, and no step is held. The outbox holds no cap prompt but the three, and no role
-// message, so none goes to the architect, whose word is the pr-blocked notice. The fourth request
-// for changes prompts nobody and tells the architect nothing.
+// topics, and asks for one list of every open finding and one final patch. The cap's message opens
+// with the counts it read, which the architect's notice carries. The prompt moves nothing: the
+// issue goes to implementing, and no step is held. The outbox holds no cap prompt but the three,
+// and no role message, so none goes to the architect, whose word is the pr-blocked notice. The
+// fourth request for changes prompts nobody and tells the architect nothing.
 //
 // A round with an open merge request at the head is a conflict round, and prompts nobody, though
 // the rounds behind it are one short of the cap; the counted round after it reaches the cap and
@@ -149,20 +167,22 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			t.Fatalf("the outbox holds %d cap prompts and %d role messages, want the %d prompts and no other message to a role: the architect's word is the pr-blocked notice",
 				all, messages, len(prompts))
 		}
-		prompted := writers(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = $2", "LEGION-208", string(record.OutboxKindCapPrompt))
-		told := writers(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'pr-blocked'", "LEGION-208")
-		moved := writers(t, pool, "select xmin::text from issues where key = $1", "LEGION-208")
+		prompted := textRows(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = $2", "LEGION-208", string(record.OutboxKindCapPrompt))
+		told := textRows(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'pr-blocked'", "LEGION-208")
+		moved := textRows(t, pool, "select xmin::text from issues where key = $1", "LEGION-208")
 		if len(prompted) != 1 || len(told) != 1 || len(moved) != 1 || prompted[0] != moved[0] || told[0] != moved[0] {
 			t.Fatalf("the prompts were written by transactions %v, the pr-blocked notice by %v and the move into implementing by %v, want one transaction for all three: the prompt goes in the move's own transaction",
 				prompted, told, moved)
 		}
 
-		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
-		if messages, blocked := capPosts(t, pool); len(messages) != 1 || messages[0] != want || blocked != 1 {
-			t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
+		reached := capReached(3, 3, 0)
+		posted, blocked := capPosts(t, pool)
+		if !capOpens(posted, reached) || blocked != 1 {
+			t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening %q and one notice", posted, blocked, reached)
 		}
-		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != want {
-			t.Fatalf("the pr-blocked notices = %+v, want the architect's one, carrying %q", notices, want)
+		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
+			!strings.Contains(notices[0].Reason, reached) {
+			t.Fatalf("the pr-blocked notices = %+v, want the architect's one, carrying %q", notices, reached)
 		}
 		issue := storedIssue(t, pool, "LEGION-208")
 		if issue.Phase != phase.Implementing || issue.Hold != nil {
@@ -177,9 +197,9 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 		reviewerRequestsChanges(t, pool, engine, "4", headOne)
 		assertCapPrompts(t, pool, "LEGION-208", prompts)
-		if messages, blocked := capPosts(t, pool); len(messages) != 1 || messages[0] != want || blocked != 1 {
+		if messages, blocked := capPosts(t, pool); !slices.Equal(messages, posted) || blocked != 1 {
 			t.Fatalf("after the fourth request for changes the cap posted %q and %d pr-blocked notices, want still the one message %q and the one notice: the cap prompts and tells once for each value it holds",
-				messages, blocked, want)
+				messages, blocked, posted)
 		}
 		if rounds := implementerRounds(t, pool); rounds != 4 {
 			t.Fatalf("the implementer's row counts %d review rounds after the fourth request, want 4", rounds)
@@ -191,7 +211,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		engine := workBackEngine(3)
 		seedWorkBackIssue(t, pool, conflictedHead)
 		// Two counted rounds stand behind the issue, so one more counted round reaches the cap.
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Rounds: 2})
+		seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: 2})
 
 		marksConflicting(t, pool, engine, conflictedHead)
 		asksMergeAfterTechnicalReview(t, pool, engine, "1", conflictedHead)
@@ -207,9 +227,9 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		mergesForward(t, pool, engine, conflictedHead, mergedHead, time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
 		reviewerRequestsChanges(t, pool, engine, "2", mergedHead)
 		assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapPrompt(t, "LEGION-208"), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
-		want := "Issue reached review_round_cap=3: 3 rounds counted, 1 conflict rounds not counted." + capPromptedOnDefault
-		if messages, blocked := capPosts(t, pool); len(messages) != 1 || messages[0] != want || blocked != 1 {
-			t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
+		reached := capReached(3, 3, 1)
+		if messages, blocked := capPosts(t, pool); !capOpens(messages, reached) || blocked != 1 {
+			t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want one message opening %q and one notice", messages, blocked, reached)
 		}
 	})
 

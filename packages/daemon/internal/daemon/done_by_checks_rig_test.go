@@ -334,8 +334,8 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 			if err != nil || seeded == nil {
 				return fmt.Errorf("read the seeded %s: %v", r.key, err)
 			}
-			seeded.Title, seeded.Phase, seeded.Status, seeded.DispatchStatus = issue.title, phase.Reviewing, "needs_review", "needs_review"
-			if err := r.records.PutIssue(ctx, tx, *seeded); err != nil {
+			seeded.Title, seeded.Status, seeded.DispatchStatus = issue.title, "needs_review", "needs_review"
+			if _, err := seedIssueAt(ctx, tx, r.records, *seeded, phase.Reviewing); err != nil {
 				return err
 			}
 		}

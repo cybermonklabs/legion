@@ -254,7 +254,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	leftDuringItsWait := func(t *testing.T) (*harness, *Machine, StartWork, time.Time) {
 		t.Helper()
 		holds := true
-		h := pacedHarness(t, wakeRate, phaseHoldsAnswering(&holds, nil))
+		h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 		merger := h.machineFor(mergerClaim(mergerToken, StateQueued))
 		work := StartWork{Phase: phase.Merging, Generation: 1}
 		h.must(RequestSpawn{Claim: h.token})

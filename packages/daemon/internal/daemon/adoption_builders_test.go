@@ -66,7 +66,7 @@ const (
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
 // as daemon.go wires it but for the background read: the App identity and the turn answer
-// (adoptingWithNoBackgroundRead), the phase check (Deps.PhaseHolds), the root architect's two
+// (adoptingWithNoBackgroundRead), the step check (Deps.StepStands), the root architect's two
 // answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
 // reports (workflowRuntime.terminal).
 type adoptionRig struct {
@@ -103,7 +103,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	answers := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine, admission}, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = answers.phaseHolds
+	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
 	adoptingWithNoBackgroundRead(sup)

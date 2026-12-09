@@ -16,8 +16,8 @@ import (
 // numberedStepIssue seeds LEGION-208 standing at the implementer's step of a plan `implementer
 // tester reviewer` whose step 1 a numbered agent of the role, `implementer-2`, works (its plan step
 // is named for that agent), and answers the issue and the numbered agent's claim token. The step's
-// own claim (record.PlaceClaim, claim.AgentOfRole) is the numbered agent's, `…-implementer-2`, which
-// differs from the role's own token `…-implementer`.
+// own claim (record.StepRunClaim, record.PlaceAgents) is the numbered agent's,
+// `…-implementer-2`, which differs from the role's own token `…-implementer`.
 func numberedStepIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -33,11 +33,11 @@ func numberedStepIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record
 }
 
 // The start of a step a numbered agent of the role works names that step's own claim, the numbered
-// agent's `…-implementer-2` (stepRunsOn, record.PlaceClaim), not the role's own
+// agent's `…-implementer-2` (record.StepRunClaim, record.PlaceAgents), not the role's own
 // `…-implementer`: startAgent reads the planned non-owner step's token for a step whose agent is not
 // the role's own.
-// The control, startAgent back to stepClaim(issue, issue.Key, issue.WorkerAt(at)) for every step,
-// names the role's own token and fails here.
+// The control, record.StepRunClaim returning claim.NewToken for every step, names the role's own
+// token and fails here.
 func TestTheStartOfANumberedStepNamesItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -61,10 +61,11 @@ func TestTheStartOfANumberedStepNamesItsOwnClaim(t *testing.T) {
 }
 
 // The boot's open of a run of the implementer's step no start counted reads the agent and the
-// moment its start would have named: the numbered agent's claim `…-implementer-2` the phases row
-// names (record.WorkerClaim over the row's claim) and the moment that row's entry was raised.
-// The control, upgradedStart's read back to claim.NewToken(project, issue.Key, worker), names the
-// role's own token and fails here.
+// moment its start would have named: the numbered agent's claim `…-implementer-2` the step's start
+// runs on (placeClaim, record.StepRunClaim over the plan step's agent) and the moment the release
+// before raised that step's entry on its phases row (releaseBeforeEntry). The control,
+// upgradedStart's read back to claim.NewToken(project, issue.Key, worker), names the role's own
+// token and fails here.
 func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -74,8 +75,8 @@ func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 		t.Fatalf("UNKNOWN: the numbered claim %s equals the role's own token, so this test cannot tell the two reads apart", numbered)
 	}
 	raised := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: numbered,
-		StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: raised})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1})
+	releaseBeforeEntry(t, pool, issue.Key, claim.RoleImplementer, 1, raised)
 
 	var gotClaim claim.Token
 	var gotAt time.Time
@@ -84,7 +85,11 @@ func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		gotClaim, gotAt, err = engine.upgradedStart(ctx, tx, s, phase.Implementing)
+		step, ok := standingStep(s)
+		if !ok {
+			t.Fatalf("%s stands in no step, want the implementer's step 1: the case's own premise", issue.Key)
+		}
+		gotClaim, gotAt, err = engine.upgradedStart(ctx, tx, s, step)
 		return err
 	})
 	if gotClaim != numbered {
@@ -95,10 +100,9 @@ func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 	}
 }
 
-// movedWorkerIssue seeds LEGION-208 standing at the implementer's step 1 of a plan whose step 1 is
-// the role's own implementer, with the implementer's row carrying a numbered agent's claim an
-// earlier version ran (`…-implementer-2`). Entering the step moves the step's worker from that
-// claim to the role's own (record.WorkerClaim), so the row's claim is cleared.
+// movedWorkerIssue seeds LEGION-208 at the implementer's step 1, whose plan now names the role's
+// own agent, with an open run still naming its numbered agent. Entering the step ends that run
+// and opens the next under the role's own claim (record.StepRunClaim, issueRoleWorker).
 func movedWorkerIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -109,20 +113,17 @@ func movedWorkerIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.
 			Type: roles[string(claim.RoleImplementer)].Type, Agent: "implementer"},
 		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type},
 	})
-	forgeTaskPlace(t, pool, root.Key, root.Generation, stepPlace(1))
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: numbered,
-		StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: stepClock})
+	seedAt(t, pool, root, phase.Implementing)
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+		numbered, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"}, stepClock, true)
 	return issueOf(t, pool, engine, root.Key), numbered
 }
 
-// An entry that moves the step's worker between two claims (here from a numbered agent's claim an
-// earlier version left to the role's own that works the step now, record.WorkerClaim) calls
-// PublishRoleHolders with the issue, so the entry republishes the issue's role holders and
-// Dispatch's fold reaches the claim that works the step now: the publication a claim write queues on
-// a holder change (store's roleHolder) does not see a works_step the phases write alone moved. The
-// fake here runs inside enter's transaction and records the call alone; the real path's queue and
-// its commit wake are checked in daemon/role_holder_publish_test.go. The control, enter's call to
-// PublishRoleHolders removed, records none.
+// Entering a step whose open run names a numbered agent replaces that run with one on the role's
+// own claim and republishes the issue's role holders once. The run changes works_step without a
+// claim write, so store's roleHolder publication alone would miss the change. The fake records
+// enter's PublishRoleHolders call inside its transaction; daemon/role_holder_publish_test.go
+// checks the real queue and commit wake. Removing enter's publication is the negative control.
 func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -133,55 +134,80 @@ func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) 
 		return nil
 	}
 	issue, numbered := movedWorkerIssue(t, pool, engine)
-	if own := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)); numbered == own {
+	own := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer))
+	if numbered == own {
 		t.Fatalf("UNKNOWN: the numbered claim %s equals the role's own token, so no worker move happens", numbered)
 	}
+	var before, after claim.Token
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		_, _, err = engine.enter(ctx, tx, &s, claim.RoleImplementer, "implement", "", false, nil)
+		before, err = issueRoleWorker(ctx, engine.store, tx, issue, claim.RoleImplementer)
+		if err != nil {
+			return err
+		}
+		if _, _, err = engine.enter(ctx, tx, &s, claim.RoleImplementer, "implement", "", false, nil); err != nil {
+			return err
+		}
+		after, err = issueRoleWorker(ctx, engine.store, tx, issue, claim.RoleImplementer)
 		return err
 	})
+	if before != numbered || after != own {
+		t.Fatalf("the implementer's worker moved from %q to %q, want the numbered claim %q to the role's own %q", before, after, numbered, own)
+	}
 	if len(calls) != 1 || calls[0] != issue.Key {
 		t.Fatalf("enter called PublishRoleHolders with %v, want [%s] once: an entry that moves the step's worker republishes its role holders", calls, issue.Key)
 	}
 }
 
-// Merging runs no plan step, so entering it takes entryClaim's unplanned branch (stepOf finds no
-// step): the entry names the merger's row the role's own and clears a claim an earlier version left
-// on it, so no read of the merger's worker reaches that stale claim (record.WorkerClaim). The
-// control, the `if w.Stored` clearing removed, keeps the stale claim on the row.
-func TestEnteringMergingClearsALeftoverClaimOnTheRow(t *testing.T) {
+// Entering merging uses the merger's own claim, even with a numbered merger's run left open from
+// the previous generation. Both the current and last-worker readers must reach the new merge
+// run, while the old run keeps its numbered claim as history. The negative control makes enter
+// reuse its before claim instead of the claim record.StepRunClaim chose for the new start.
+func TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Merging)
 	numbered := walkSecondAgent(t, root.Key, claim.RoleMerger)
-	roles := record.BuiltinDeployment.Roles
-	seedPlanSteps(t, pool, root.Key, root.Generation, []record.PlanStep{
-		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: roles[string(claim.RoleImplementer)].Type},
-		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type},
-	})
+	own := claim.Token(treeRoleToken(t, root.Key, claim.RoleMerger))
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	seedAt(t, pool, root, phase.Merging)
+	stale := seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge},
+		numbered, record.RunEntry{Entry: 1, Task: "merge", Given: "merge"}, stepClock, true)
+	root.Generation++
+	seedIssue(t, pool, root)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	forgeTaskPlace(t, pool, root.Key, root.Generation, record.TaskPlace{Kind: record.PlaceMerge})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: numbered,
-		Entry: 1, EntryTask: "merge", EntryRaisedAt: stepClock})
-	issue := issueOf(t, pool, engine, root.Key)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		s, err := engine.standingScope(ctx, tx, issue)
+	standAsRows(t, pool, root.Key)
+	var current, last claim.Token
+	var old record.Run
+	var found bool
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		s, err := engine.standingScope(ctx, tx, root)
 		if err != nil {
 			return err
 		}
-		_, _, err = engine.enter(ctx, tx, &s, claim.RoleMerger, "merge", "", false, nil)
+		if _, _, err = engine.enter(ctx, tx, &s, claim.RoleMerger, "merge", "", false, nil); err != nil {
+			return err
+		}
+		current, err = issueRoleWorker(ctx, engine.store, tx, root, claim.RoleMerger)
+		if err != nil {
+			return err
+		}
+		last, err = issueRoleLastWorker(ctx, engine.store, tx, root, claim.RoleMerger)
+		if err != nil {
+			return err
+		}
+		old, found, err = engine.store.Run(ctx, tx, stale.Ref)
 		return err
 	})
-	var got string
-	if err := pool.QueryRow(context.Background(), `select claim from phases where issue = $1 and role = $2`,
-		root.Key, string(claim.RoleMerger)).Scan(&got); err != nil {
-		t.Fatalf("read the merger's row of %s: %v", root.Key, err)
+	if current != own || last != own {
+		t.Fatalf("the merger's current and last workers = %q and %q, want its own claim %q, not the stale numbered claim %q", current, last, own, numbered)
 	}
-	if got != "" {
-		t.Fatalf("the merger's row names %q after entry, want none: merging runs no plan step, so the entry clears the claim an earlier version left", got)
+	if !found || old.Mark != record.RunEnded || old.Claim != numbered {
+		t.Fatalf("the previous generation's merger run = %+v (found %t), want it ended with its numbered claim %q kept", old, found, numbered)
 	}
 }

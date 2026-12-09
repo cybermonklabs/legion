@@ -37,8 +37,8 @@ func PlanID(issue string, generation uint64) string {
 // Legion takes (planGiven): Dispatch replaces all four fields for a version above the one it
 // holds. Both read w with its plan rows: the start's first step writes them (planFirstStep), and a
 // version taken is one. A run with no plan rows walks today's line, so its node is the task
-// default of todaysSteps, which needs none: a hand-over's carry of an orphan that ran before plans
-// (WritePlan).
+// default of today's steps (record.TodaysSteps), which needs none: a hand-over's carry of an orphan
+// that ran before plans (WritePlan).
 func planNode(issue record.Issue, w Walk) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
 	needs := append([]string{}, w.Needs...)
@@ -215,25 +215,27 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // plan the group passed over, at this first step, among them). The default steps cannot be refused
 // as an owner's version is: an agent whose name a key holds is given a name of its own instead, the
 // role with the first free number (record.NameAgents). Each start runs its step on the claim the
-// step runs as (PlanStep.RunsAsAgent, record.PlaceClaim), which the design news follows
-// (record.PlaceAgents, record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
+// step runs as (record.StepRunClaim), which the design news follows
+// (record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
 // step is named for its role.
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
-	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
+	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment.Roles, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
 	return version, []record.PlanTask{task}, steps
 }
 
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
-// place from 1, with its agent key and the type its role has in d, the engine's deployment
-// (Config.Deployment), so a role the deployment defines is stored with its own type.
-func planSteps(d plan.Deployment, issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
+// place from 1, with its agent key and the type its role has in roles, the roles the plan's steps
+// can name as plan.RolesOf answers them over the engine's deployment (Config.Deployment): Legion's,
+// the deployment's and the plan's own, so a role the deployment or the plan defines is stored with
+// its own type.
+func planSteps(roles map[string]plan.RoleDef, issue string, generation uint64, task string, steps []plan.Step) []record.PlanStep {
 	rows := make([]record.PlanStep, len(steps))
 	for i, step := range steps {
 		rows[i] = record.PlanStep{Issue: issue, Generation: generation, Task: task, Position: i + 1, Role: step.Role,
-			Type: d.Roles[step.Role].Type, AgentKey: step.Key}
+			Type: roles[step.Role].Type, AgentKey: step.Key}
 	}
 	return rows
 }
@@ -390,8 +392,8 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in
 // the transaction of the completion that ended the retro: a step record row whose id is the id of
-// the retro's latest run (StepID, from the count of its starts, which the retro's end left as it
-// was), at the retro's place of the task's walk (stepAt: its task's retro for a run with plan rows,
+// the retro's latest run (StepID, from the count of starts that began it, record.Store.LatestRun),
+// at the retro's place of the task's walk (stepAt: its task's retro for a run with plan rows,
 // the task default's for one with none), carrying every identity field the run's start and end
 // carry, the agent its start named among them, so the write makes the record where neither has
 // landed yet, and the rating and its reason. It carries no moment and no result, which are the
@@ -404,7 +406,7 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if !recorded {
 		return nil
 	}
-	start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
+	latest, _, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return err
 	}
@@ -412,23 +414,25 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if err != nil {
 		return err
 	}
-	write := stepWrite(issue, drawn, step.place, step.role, step.typ, start.Agent, start.Starts)
+	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(latest.Claim), latest.Ref.Starts())
 	write.PlanRating = &rating
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
-// planHold says whether issue is held by its plan rather than by a failure: its owner stopped its
-// task (record.HoldTaskStopped), or, as a parent whose last step is not the owner's acceptance, it
-// waits in place of its retro while a hold on its acceptance holds it (record.HoldForChildren). No
-// path that resumes the work of a held issue resumes such a hold: a later version of the plan or a
-// person's todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task
-// stopped before its first step), and the parent's retro starts once nothing holds it
-// (StartHeldRetro).
-// stored says whether the issue's run has plan rows: no plan holds a run that has none, so a hold
-// of either reason on such a run, which the roll-forward of a way back that left its reason finds,
-// is a plain hold that a retry releases.
-func planHold(issue record.Issue, stored bool) bool {
-	return stored && (record.HeldFor(issue, record.HoldTaskStopped) || record.HeldForChildren(issue))
+// planHold says whether s's task is held by its plan rather than by a failure: its owner stopped
+// it (record.HoldTaskStopped), or, as the task of a parent whose last step is not the owner's
+// acceptance, it waits in place of its retro while a hold on its acceptance holds it
+// (record.HoldForChildren), each read on the task's own standing (TaskScope.heldFor). No path that
+// resumes the work of a held task resumes such a hold: a later version of the plan or a person's
+// todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task stopped
+// before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
+// run with no plan rows holds no task, so no plan holds it.
+func planHold(s TaskScope) bool {
+	if !s.walk.Stored {
+		return false
+	}
+	at, hold := s.standing()
+	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
 }
 
 // planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
@@ -439,11 +443,11 @@ func planHold(issue record.Issue, stored bool) bool {
 // for its children why it still waits (heldParentWait's refusal).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	issue, w := s.issue, s.walk
-	if !planHold(issue, w.Stored) {
+	if !planHold(s) {
 		return nil, nil
 	}
-	if record.HeldForChildren(issue) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue)
+	if s.heldFor(record.HoldForChildren) {
+		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
 		if err != nil {
 			return nil, err
 		}
@@ -479,17 +483,16 @@ const (
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check. row is the role's row
 // where s's task stands, as the caller read it.
-func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
-	issue := s.issue
-	left, err := e.leftItsPhase(ctx, tx, issue, row, fact.Role, fact.Claim)
+func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
+	left, err := e.leftItsPhase(ctx, tx, s, row, entry, fact.Role, fact.Claim)
 	if err != nil {
 		return noRunReported, err
 	}
 	switch {
 	case left:
 		return leftPhaseReported, nil
-	case record.HeldFor(issue, record.HoldTaskStopped) && record.PlacedAt(issue) == reported:
-		if !planHold(issue, s.walk.Stored) {
+	case s.heldFor(record.HoldTaskStopped) && s.placedAt() == reported:
+		if !planHold(s) {
 			return noRunReported, nil
 		}
 		return stoppedStepReported, nil
@@ -508,8 +511,8 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
 // handoff record (spendLateHandoff). row is the role's row where s's task stands, as the caller
-// read it.
-func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
+// read it, and entry the run of the role's entry there (entryRunIn).
+func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	issue, w := s.issue, s.walk
 	if past != stoppedStepReported || !w.Stored {
 		return nil
@@ -517,7 +520,7 @@ func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, fact intake.Handof
 	// The report is of the role's own step, so of two steps that run as step, only the one the stop
 	// ended (the task keeps its place at its stop) is late.
 	at, ok := w.placeOfRole(fact.Role)
-	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, fact.Claim) {
+	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, entry, fact.Claim) {
 		return nil
 	}
 	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")

@@ -27,7 +27,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -232,17 +234,13 @@ func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
 	seedIssueOn(t, h, key, at, "acme/widgets")
 }
 
-// seedIssueOn records key as a root at the given phase on repo, the repository its record names.
+// seedIssueOn records key as a root at the given phase on repo, the repository its record names
+// (recordtest.SeedAt).
 func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
 	t.Helper()
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Phase: at, Generation: 1, Status: "in_progress",
-		})
-	})
-	if err != nil {
-		t.Fatalf("seed %s at %s: %v", key, at, err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Generation: 1, Status: "in_progress",
+	}, at)
 }
 
 // seedPullRequest records acme/widgets#42 as key's open pull request at head.
@@ -362,7 +360,7 @@ func handoffRecord(t *testing.T, h *harness, key string) (phase.Phase, *record.P
 			return err
 		}
 		at = issue.Phase
-		pr, err = records.PullRequest(context.Background(), tx, key)
+		pr, err = records.PullRequestOnBranch(context.Background(), tx, key, claim.IssueBranch(key))
 		return err
 	}); err != nil {
 		t.Fatalf("read the records of %s: %v", key, err)
@@ -927,6 +925,10 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
+			// The reviewer's run of reviewing, step 4 of the default plan, which its request for
+			// changes ended when it moved the task back to its implementer's step: the run the
+			// late completion is of (record.Store.RunPhase).
+			ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
 			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 			named := tc.record(h, reviewer)
 			recorder := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", HandoffID: named, HandoffVersion: 1})
@@ -968,12 +970,11 @@ func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAcceptin
 	assertIssuePhase(t, h, phase.Accepting)
 }
 
-// markPhaseStarted adds the durable start without replacing a fixture's review decision.
+// markPhaseStarted adds the durable start without replacing a fixture's review decision: role's
+// entry 1 on the run of its step (seedEntryRun), which leaves its phases row as it stands.
 func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 	t.Helper()
-	if _, err := h.store.Pool().Exec(t.Context(), "update phases set entry = 1, entry_task = 'review this change' where issue = $1 and role = $2", issue, string(role)); err != nil {
-		t.Fatal(err)
-	}
+	seedEntryRun(t, h, issue, role, record.RunEntry{Entry: 1, Task: "review this change"})
 }
 
 // A completion of a phase its role has left that names no record — its commit alone, as the
@@ -1495,7 +1496,7 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 // The commit is a phase completion's field, read once the grant is redeemed and the record says
 // the call is one: an expired grant is refused before the missing commit is, a phase completion
 // without a commit is still refused for it, and an implementer's verdict on a phase completion is
-// still a tester's field.
+// still a field of the tester's and of a role of the deployment's alone.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)
@@ -2269,8 +2270,9 @@ func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
 }
 
 // The fallback is only as wide as the state it was written for: the task the claim holds has to
-// be the issue's own current generation and its own current phase. A claim holding no task, one
-// of a run the issue has left, or one of another phase is still refused HANDOFF_NO_RUN with
+// be the issue's own current generation and its own current phase, and at step the running step's
+// role's (record.Issue.StepIsOf). A claim holding no task, one of a run the issue has left, one of
+// another phase, or one of a step its role does not run is still refused HANDOFF_NO_RUN with
 // nothing recorded, and the refusal says what the claim holds — naming the run or the phase of
 // the task when it holds one — that nothing was recorded, and what the worker does next, which is
 // what skills/legion-worker/SKILL.md tells it for this code: never the work again, never a second

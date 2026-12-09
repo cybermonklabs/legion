@@ -11,27 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// In merging the merge is the merger's, so the daemon asks the merger to merge the base forward,
-// and in every phase before it the implementer (cybermonklabs/legion#4979). The ask the record keeps
-// names the role asked; an ask a daemon before that change wrote names none, and it asked the
-// implementer in every phase, so such an ask reads as the implementer's, merging included.
+// The ask the record keeps names the role asked, and reads back as that role's. An ask that names
+// no role, which a daemon that asked the implementer in every phase stored, reads as the
+// implementer's, merging included.
 func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
-	for _, tc := range []struct {
-		at   phase.Phase
-		want claim.Role
-	}{
-		{phase.Implementing, claim.RoleImplementer},
-		{phase.Testing, claim.RoleImplementer},
-		{phase.Reviewing, claim.RoleImplementer},
-		{phase.Accepting, claim.RoleImplementer},
-		{phase.Retro, claim.RoleImplementer},
-		{phase.Merging, claim.RoleMerger},
-	} {
-		if got := MergeForwardAsker(tc.at); got != tc.want {
-			t.Errorf("MergeForwardAsker(%s) = %s, want %s", tc.at, got, tc.want)
-		}
-	}
-
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z"}`), &before); err != nil {
 		t.Fatalf("decode an ask a daemon before the merger's asks wrote: %v", err)
@@ -56,7 +39,7 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	merger := MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging,
 		PullRequest: 42, Why: ConflictMergeNext}
-	said := merger.Message("LEGION-208", "sjawhar/legion")
+	said := merger.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
 	for _, want := range []string{
 		"LEGION-208: pull request sjawhar/legion#42 at head c0de conflicts with its base branch main",
 		"The issue stays in merging.",
@@ -73,13 +56,14 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	}
 	implementer := merger
 	implementer.Role = claim.RoleImplementer
-	if said := implementer.Message("LEGION-208", "sjawhar/legion"); strings.Contains(said, "yours to resolve") || strings.Contains(said, "new review") {
+	if said := implementer.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"}); strings.Contains(said, "yours to resolve") || strings.Contains(said, "new review") {
 		t.Fatalf("the implementer's ask in merging reads %q, want none of the merger's sentences", said)
 	}
 }
 
-// The hold tells the worker of the phase the issue stays in that the implementer merges the base
-// forward in the issue workspace. Every worker but the reviewer works that workspace, and is told
+// The hold tells the worker of the phase the issue stays in that the agent of the task's
+// implementation step merges the base forward in the issue workspace. Every worker but the
+// reviewer works that workspace, and is told
 // it shares it, to stop writing it, and to keep its session and its turn's jobs. The reviewer works
 // in a clone of its own, so its hold says its $LEGION_WORKSPACE is that clone, which the merge does
 // not change, that it is started again in a clone at the new head before it is told that head, and
@@ -89,9 +73,9 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 	reviewer := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 		PullRequest: 42, Why: ConflictCheckNotGreen}
-	said := reviewer.Message("LEGION-208", "sjawhar/legion")
+	said := reviewer.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
 	for _, want := range []string{
-		"The implementer is asked to merge main forward in the issue workspace.",
+		"The agent of the task's implementation step is asked to merge main forward in the issue workspace.",
 		"Your $LEGION_WORKSPACE is your own clone of the issue, not that workspace, and the merge does not change it.",
 		"Before the daemon tells you the new head, it starts your process again in a clone at that head.",
 		"The issue stays in reviewing. Stop your review now.",
@@ -109,9 +93,9 @@ func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 	}
 	tester := reviewer
 	tester.Role, tester.Phase = claim.RoleTester, phase.Testing
-	said = tester.Message("LEGION-208", "sjawhar/legion")
+	said = tester.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
 	for _, want := range []string{
-		"The implementer is asked to merge main forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.",
+		"The agent of the task's implementation step is asked to merge main forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.",
 		"The issue stays in testing. Stop writing the workspace now.",
 		"Keep your session and the jobs of your turn.",
 	} {
@@ -175,7 +159,7 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the row of %s, %s, does not decode: %v", tc.name, row.Payload, err)
 			}
-			said := read.(MergeForwardMessage).Message("LEGION-208", "sjawhar/legion")
+			said := read.(MergeForwardMessage).Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
 			if !strings.Contains(said, "conflicts") {
 				t.Errorf("%s reads %q, want it to say that the head conflicts with its base", tc.name, said)
 			}
@@ -204,7 +188,7 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 	if _, err := NewOutboxRow("LEGION-208", unnamed, time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatalf("a row of required-check-not-green that names no check is refused: %v", err)
 	}
-	said := unnamed.Message("LEGION-208", "sjawhar/legion")
+	said := unnamed.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
 	if !strings.Contains(said, "conflicts") {
 		t.Errorf("the ask with no checks reads %q, want it to say that the head conflicts with its base", said)
 	}

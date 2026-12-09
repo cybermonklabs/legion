@@ -55,8 +55,10 @@ const report = paneHandoffReport(
 );
 
 try {
-  // This driver reads no daemon record, so it names no pull request.
-  console.log(JSON.stringify(await report(phase as LegionPhase, role as LegionRole, undefined)));
+  // This driver reads no daemon record, so it names no pull request and no completion phase: the
+  // phase is the one given, which the role works (findHandoffReport's reading of a daemon that
+  // names none).
+  console.log(JSON.stringify(await report({ phase: phase as LegionPhase }, role as LegionRole)));
 } catch (error) {
   console.error(`completion-head: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);

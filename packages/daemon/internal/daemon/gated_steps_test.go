@@ -213,10 +213,10 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 			{key: done, shown: record.DoneStatus, pairs: []record.DesignGateDocument{spec}},
 			{key: ungated, shown: "in_progress"},
 		} {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: seed.key, Tree: seed.key,
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: seed.shown,
-				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}); err != nil {
+				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}, phase.Implementing); err != nil {
 				return err
 			}
 			for _, pair := range seed.pairs {

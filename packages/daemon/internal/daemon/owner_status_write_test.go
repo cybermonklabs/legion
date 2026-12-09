@@ -386,8 +386,8 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 				if err != nil {
 					return err
 				}
-				child.Phase, child.Status = phase.Testing, "testing"
-				if err := r.records.PutIssue(ctx, tx, *child); err != nil {
+				child.Status = "testing"
+				if _, err := seedIssueAt(ctx, tx, r.records, *child, phase.Testing); err != nil {
 					return err
 				}
 				queued, err := record.NewOutboxRow(ownerMoveChild, record.OrdinaryStatusWrite("testing", "in_progress", ""), time.Now())

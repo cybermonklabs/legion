@@ -138,19 +138,15 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	const working, writing, holding = "LEGION-830", "LEGION-831", "LEGION-832"
 
 	// The tree whose work is under way: a root a hand-over carried in, standing in the phase that
-	// came with it, with its implementer at the entry the phase entry migration settled it on and
-	// holding the task of that entry. A carried root is one the sweep's architect reach serves,
-	// so what keeps its architect quiet is the fill and not the reach.
+	// came with it, with its implementer on the run of its step at the entry the phase entry
+	// migration settled it on, which the step runs migration carried onto that run, holding the
+	// task of that entry. A carried root is one the sweep's architect reach serves, so what keeps
+	// its architect quiet is the fill and not the reach.
 	underWay := upgradedRoot(working, supervise.StateIdle)
 	underWay.stands, underWay.carried = phase.Implementing, true
 	seedArchitectWakeRoot(t, pool, underWay)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: working,
-			Role: claim.RoleImplementer, Claim: "legion-" + working + "-implementer", Entry: seededEntry,
-			EntryTask: seededEntryTask(working), EntryRaisedAt: fixedNow}); err != nil {
-			t.Fatalf("record the implementer's phases row of %s: %v", working, err)
-		}
-	})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: working, Role: claim.RoleImplementer, Claim: "legion-" + working + "-implementer"},
+		seededEntry, seededEntryTask(working), fixedNow)
 	worker := putWorkerClaim(t, pool, working, working, claim.RoleImplementer, architectUpgradeGeneration,
 		supervise.StateWorking, "")
 	markGivenEntry(t, pool, worker, seededEntry)
@@ -814,6 +810,13 @@ func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *te
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(ctx, tx, held); err != nil {
 			t.Fatalf("record the reviewer's row of %s holding the commit its review read: %v", key, err)
+		}
+		// PutPhase writes no phase worker's entry, which is its run's, so the row's entry columns,
+		// which this migration's way back and roll-forward rewrite, are written as the release that
+		// ran this migration wrote them.
+		if _, err := tx.Exec(ctx, `update phases set entry = $3, entry_task = $4 where issue = $1 and role = $2`,
+			key, string(claim.RoleReviewer), held.Entry, held.EntryTask); err != nil {
+			t.Fatalf("record the reviewer's entry %d on its row of %s: %v", held.Entry, key, err)
 		}
 	})
 	if got := phaseRow(t, pool, key, claim.RoleReviewer).ReviewedHead; got != reviewed {

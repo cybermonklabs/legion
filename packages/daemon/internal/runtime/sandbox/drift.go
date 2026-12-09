@@ -932,7 +932,8 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 }
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the issue's live pod drifts from the slots
-// its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents). It
+// its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents),
+// and a read of the App of each agent's first step whose name no role has (agentSlots). It
 // reads the live pod's own spec once (livePodOf), as PodLacks does, so it and the launch's wait
 // judge one pod, and binds its answer to the pod the round reads: it answers nothing where the
 // issue has no live pod or where that pod's uid is not podUID, so a replacement between the round's
@@ -950,12 +951,12 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: read the agents of its issue's plan: %w", issue, err)
 	}
-	return r.slotsDrift(agents, pod), nil
+	return r.slotsDrift(ctx, issue, agents, pod)
 }
 
 // slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
-// plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
-// (agentSlots), and the live pod was built without a slot of that name (builtRoles over
+// plan in force of issue names agents (Store.PlanAgents) one of whose names no role of the runtime
+// has (agentSlots), and the live pod was built without a slot of that name (builtRoles over
 // lackedRoles, the one source every reader of what the pod holds reads, PodLacks among them),
 // `slots <the pod's>, now <the slots a launch of the issue binds now>`, of the kind of a pod built
 // before a role of the deployment (runtime.DriftRoles), which drains and opens a round at once
@@ -967,22 +968,27 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // launcher of this layout wrote, which binds none. Where the plan names no agent beside the
 // runtime's roles, as a plan of roles alone does, it reads nothing of the pod. Its slots are the
 // ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
-// names no App, which no build gives a slot, is no reason either: a round over it would build the
-// same pod again, and the next sweep would open another.
-func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod) runtime.DriftReasons {
+// names no App on issue, which no build gives a slot, is no reason either: a round over it would
+// build the same pod again, and the next sweep would open another. A read of the plan that fails
+// there is returned, as PodSlotsDrift returns its own.
+func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim.Agent]claim.Role, pod *corev1.Pod) (runtime.DriftReasons, error) {
+	agentSlots, err := r.agentSlots(ctx, issue, r.issueRoles, agents)
+	if err != nil {
+		return nil, err
+	}
 	var slots []claim.Role
-	for _, agent := range r.agentSlots(r.issueRoles, agents) {
+	for _, agent := range agentSlots {
 		slots = append(slots, launcherOf(agent))
 	}
 	if len(slots) == 0 {
-		return nil
+		return nil, nil
 	}
 	built := builtRoles(pod.Spec)
 	if len(lackedRoles(built, slots)) == 0 {
-		return nil
+		return nil, nil
 	}
 	now := append(slices.Clone(r.issueRoles), slots...)
-	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}
+	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}, nil
 }
 
 // PodLacks satisfies runtime.IssuePodRoles: what the issue's live pod was built without of a launch

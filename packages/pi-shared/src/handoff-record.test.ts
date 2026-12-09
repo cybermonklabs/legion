@@ -146,15 +146,13 @@ test("a record naming no head, or one of another shape, leaves those three witho
 });
 
 test("every other completion reports the commit the workspace stands on, and reads no record", async () => {
-  // Retro and the merger's READY write no record. The architect leaves no phase, so it reports @-
-  // wherever its issue stands, in another role's file-backed phase too.
+  // Retro and the merger's READY write no record, and neither does the architect's admitted or
+  // accepting. Each role here works the issue's phase, so no daemon need name it.
   for (const [phase, role] of [
     ["retro", "implementer"],
     ["merging", "merger"],
     ["admitted", "architect"],
     ["accepting", "architect"],
-    ["implementing", "architect"],
-    ["reviewing", "architect"],
   ] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
@@ -166,16 +164,41 @@ test("every other completion reports the commit the workspace stands on, and rea
   }
 });
 
+// A role of the deployment completes the step it works, `step`, which ends with no handoff record,
+// so it reports the commit its workspace stands on wherever its issue stands.
+test("a role of the deployment reports the commit the workspace stands on, and reads no record", async () => {
+  for (const [phase, role] of [
+    ["step", "checker"],
+    ["step", "code-checker"],
+    ["testing", "checker"],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch();
+    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+      commit: STANDING,
+    });
+    expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
+    expect(reads).toEqual([]);
+  }
+});
+
 test("a reviewer whose review moved its issue on reports its own newest review record and the head it names", async () => {
   // A request for changes moves the issue to implementing at once, an approval to its task's next
   // step once the pull request is mergeable (accepting, in the default steps, which this test
-  // reads), and the reviewer completes after it: the daemon records that completion on reviewing,
-  // the phase the reviewer left, and reads its review record back.
+  // reads), and the reviewer completes after it: the daemon names reviewing, the phase of the
+  // reviewer's run, which it records that completion on, and reads its review record back.
   for (const phase of ["implementing", "accepting"] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
     await expect(
-      findHandoffReport({ phase, role: "reviewer", env, jj, latestHandoff })
+      findHandoffReport({
+        phase,
+        completionPhase: "reviewing",
+        role: "reviewer",
+        env,
+        jj,
+        latestHandoff,
+      })
     ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
     expect(reads).toEqual(["LEGION-208 review"]);
     expect(calls).toEqual([]);
@@ -186,7 +209,14 @@ test("a tester whose issue moved on to reviewing reports its own newest test rec
   const { jj, calls } = fakeJj();
   const { latestHandoff, reads } = recordingDispatch();
   await expect(
-    findHandoffReport({ phase: "reviewing", role: "tester", env, jj, latestHandoff })
+    findHandoffReport({
+      phase: "reviewing",
+      completionPhase: "testing",
+      role: "tester",
+      env,
+      jj,
+      latestHandoff,
+    })
   ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
   expect(reads).toEqual(["LEGION-208 test"]);
   expect(calls).toEqual([]);
@@ -207,187 +237,13 @@ const RECORDS: Readonly<Record<HandoffWord, { id: string; version: number; head:
   review: { id: "review-record", version: 3, head: "d4".repeat(20) },
 };
 
-/** What a completion sends beside its summary: the newest record of a phase's word (its id, its
- * version and the head its body names), `@-` (the commit the workspace stands on, and no record),
- * or nothing at all, thrown with words that say why (a part of them). */
-type Sends = { readonly record: HandoffWord } | "@-" | { readonly thrown: string };
-
-/** What the completion reads of the shared workspace: nothing, `@-` alone, or `@-` and then
- * whether `legion/<issue>@origin` carries it, the implementer's workspace check. */
-type WorkspaceReads = "nothing" | "@-" | "@- and origin";
-
-/** What the daemon answers the completion sent, from a finished role (the table's doc comment). */
-type DaemonAnswer =
-  | "200"
-  | "409 HANDOFF_NOT_CURRENT_PHASE"
-  | "409 HANDOFF_RECORD_REQUIRED"
-  | "409 ACCEPTANCE_IS_SIGN_OFF"
-  | "409 CHECK_LOOK_NOT_SERVED"
-  | "404 ISSUE_NOT_FOUND"
-  | "no request";
-
-interface CompletionRow {
-  readonly sends: Sends;
-  readonly reads: WorkspaceReads;
-  readonly daemon: DaemonAnswer;
-}
-
-const row = (sends: Sends, reads: WorkspaceReads, daemon: DaemonAnswer): CompletionRow => ({
-  sends,
-  reads,
-  daemon,
-});
+/** What the daemon answers a completion, documented beside a row that sends it (LEFT_WITHOUT_HEAD's
+ * doc comment). */
+type DaemonAnswer = "409 HANDOFF_NOT_CURRENT_PHASE" | "409 HANDOFF_RECORD_REQUIRED";
 
 /** The part of the push refusal the implementer's round meets in implementing, where its workspace
  * stands on a commit `legion/LEGION-208@origin` does not carry. */
 const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
-
-/**
- * Every role's completion while the issue stands in each phase it can stand in, with the shared
- * workspace standing on `SIBLING` and Dispatch holding a record of every file-backed word.
- *
- * `sends` and `reads` are what `findHandoffReport` does, and the test holds it to them. `daemon`
- * documents the contract and is not asserted here: what the daemon answers that completion from a
- * finished role, one whose completion of the phase it is of was already taken, read from
- * `packages/daemon/internal`. `phase.Of(role, at)` is the phase a completion is of
- * (`completedPhase` mirrors it). Where it is `at`, the role works the issue's phase
- * (`phase.RoleFor(at)`), and the engine takes a completion naming a new record, or for retro and
- * merging a commit: 200. Otherwise workflow's `leftItsPhase` records a left phase's completion
- * only while the role's phases row holds no completion of it and some role works the issue's
- * phase, so a finished role's is answered `409 HANDOFF_NOT_CURRENT_PHASE`, and so is every one
- * while no role works the issue's phase (admitted, awaiting_person, awaiting_children, held, and
- * integrating, which the Go daemon has no phase for). The completion route refuses a call
- * without a check opening with `409 CHECK_LOOK_NOT_SERVED` in `done` if the session works no
- * retro after the close, or in `verifying` if the claim serves a look, even with a commit.
- * The rows below serve neither looks nor retros after a close. The route returns
- * `404 ISSUE_NOT_FOUND` for an unrecorded issue. The engine refuses an architect's completion
- * with `409 ACCEPTANCE_IS_SIGN_OFF`, since the architect accepts with sign_off.
- * A row that sends nothing makes no request.
- */
-const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, CompletionRow>>>> = {
-  planner: {
-    admitted: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row({ record: "plan" }, "nothing", "200"),
-    implementing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    testing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    reviewing: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    step: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    merging: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    verifying: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row({ record: "plan" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row({ record: "plan" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row({ record: "plan" }, "nothing", "404 ISSUE_NOT_FOUND"),
-  },
-  implementer: {
-    admitted: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    implementing: row({ thrown: PUSH_IT }, "@- and origin", "no request"),
-    testing: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    reviewing: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    step: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row("@-", "@-", "200"),
-    merging: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    // Past its retro, in merging and after the merge in verifying, the implementer's completion is
-    // of the retro it left (`phase.Of`, `phase.LeftBy`), so it sends `@-` as the retro does.
-    verifying: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row({ record: "implement" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row({ record: "implement" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row({ record: "implement" }, "nothing", "404 ISSUE_NOT_FOUND"),
-  },
-  tester: {
-    admitted: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    implementing: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    testing: row({ record: "test" }, "nothing", "200"),
-    reviewing: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    step: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    merging: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    verifying: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row({ record: "test" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row({ record: "test" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row({ record: "test" }, "nothing", "404 ISSUE_NOT_FOUND"),
-  },
-  reviewer: {
-    admitted: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    implementing: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    testing: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    reviewing: row({ record: "review" }, "nothing", "200"),
-    step: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    merging: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    verifying: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row({ record: "review" }, "nothing", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row({ record: "review" }, "nothing", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row({ record: "review" }, "nothing", "404 ISSUE_NOT_FOUND"),
-  },
-  merger: {
-    admitted: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_person: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    awaiting_children: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    planning: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    implementing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    testing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    reviewing: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    step: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    accepting: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    retro: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    merging: row("@-", "@-", "200"),
-    verifying: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    integrating: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    done: row("@-", "@-", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row("@-", "@-", "409 HANDOFF_NOT_CURRENT_PHASE"),
-    unrecorded: row("@-", "@-", "404 ISSUE_NOT_FOUND"),
-  },
-  architect: {
-    admitted: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    awaiting_person: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    awaiting_children: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    planning: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    implementing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    testing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    reviewing: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    step: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    accepting: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    retro: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    merging: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    verifying: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    integrating: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    done: row("@-", "@-", "409 CHECK_LOOK_NOT_SERVED"),
-    held: row("@-", "@-", "409 ACCEPTANCE_IS_SIGN_OFF"),
-    unrecorded: row("@-", "@-", "404 ISSUE_NOT_FOUND"),
-  },
-};
-
-/** The role that works each phase, as the daemon's `phase.RoleFor` answers; a phase absent here is
- * one no role works. */
-const WORKER: Readonly<Partial<Record<LegionPhase, LegionRole>>> = {
-  planning: "planner",
-  implementing: "implementer",
-  testing: "tester",
-  reviewing: "reviewer",
-  accepting: "architect",
-  retro: "implementer",
-  merging: "merger",
-};
 
 /** The shared workspace once the issue has moved on: it stands on `SIBLING`, which
  * `legion/LEGION-208@origin` does not carry. `asked` names each read, `@-` or `origin`. */
@@ -432,93 +288,187 @@ function standingBesideRecord(report: HandoffReport | Error): boolean {
   return !(report instanceof Error) && report.handoffId !== undefined && report.commit === SIBLING;
 }
 
-test("every role in every phase: a phase the issue has left runs no workspace check, and reads its head from its record", async () => {
+/** The phases a daemon names as the phase a completion is of (`completionPhase`): the phase of a
+ * run's place on its task's line. */
+const COMPLETION_PHASES = [
+  "planning",
+  "implementing",
+  "testing",
+  "reviewing",
+  "accepting",
+  "retro",
+  "merging",
+  "step",
+] as const;
+
+/** The word and the writer of each file-backed phase's record, as the daemon's `phase.Handoff`
+ * names them. */
+const WRITTEN: Readonly<Partial<Record<LegionPhase, { word: HandoffWord; role: LegionRole }>>> = {
+  planning: { word: "plan", role: "planner" },
+  implementing: { word: "implement", role: "implementer" },
+  testing: { word: "test", role: "tester" },
+  reviewing: { word: "review", role: "reviewer" },
+};
+
+// Every role, a role of the deployment among them, completing each phase a daemon can name for its
+// claim while the issue stands in each phase it can stand in, with the shared workspace standing
+// on `SIBLING` and Dispatch holding a record of every file-backed word. The phase the daemon names
+// decides what is sent, and the issue's phase only whether that is the issue's own phase: a phase
+// whose record the role does not write sends `@-` and reads no record; the role's own record of a
+// phase the issue has left is sent as it stands, with the head it names and no workspace read (the
+// module doc's left-phase rule); and of the issue's own phase only the implementer's round in
+// implementing runs the workspace check, which `SIBLING` fails.
+test("every completion phase the daemon names, wherever the issue stands: a phase the issue has left runs no workspace check, and reads its head from its record", async () => {
   const wrong: string[] = [];
   let rows = 0;
-  for (const role of LEGION_ROLES) {
-    for (const phase of LEGION_PHASES) {
-      rows += 1;
-      const want = COMPLETIONS[role][phase];
-      const { sends } = want;
-      const at = `the ${role} at ${phase}`;
-      // The module doc's left-phase rule, read off the table: a role whose phase the issue has
-      // left runs no workspace check, and a left phase with a record reports that record and
-      // reads nothing of the workspace. Dispatch holds a record naming a head for every word here,
-      // so neither shape the rule sends `@-` alone for is a row of this table (LEFT_WITHOUT_HEAD
-      // below holds them): `@-` is sent for a left phase only where that phase writes no record
-      // (the merger's merging, the implementer's retro).
-      if (WORKER[phase] !== role) {
-        if (want.reads === "@- and origin") wrong.push(`${at} runs the workspace check`);
-        if (typeof sends === "object" && "record" in sends && want.reads !== "nothing") {
-          wrong.push(`${at} sends its ${sends.record} record and reads ${want.reads}`);
+  for (const role of [...LEGION_ROLES, "checker"]) {
+    for (const completionPhase of COMPLETION_PHASES) {
+      for (const phase of LEGION_PHASES) {
+        rows += 1;
+        const at = `the ${role} completing ${completionPhase} at ${phase}`;
+        const { jj, asked } = siblingWorkspace();
+        const dispatch = everyRecord();
+        const report = await findHandoffReport({
+          phase,
+          completionPhase,
+          role,
+          env,
+          jj,
+          latestHandoff: dispatch.latestHandoff,
+        }).catch((error: Error) => error);
+        const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
+        const reads = asked.length === 0 ? "nothing" : asked.join(" and ");
+        if (
+          completionPhase !== phase &&
+          (reads === "@- and origin" || standingBesideRecord(report))
+        ) {
+          wrong.push(`${at} breaks the left-phase rule: it sent ${sent}, reading ${reads}`);
         }
-      }
-      const { jj, asked } = siblingWorkspace();
-      const dispatch = everyRecord();
-      const report = await findHandoffReport({
-        phase,
-        role,
-        env,
-        jj,
-        latestHandoff: dispatch.latestHandoff,
-      }).catch((error: Error) => error);
-      const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
-      // The rule read off what was sent: no row sends the workspace's `@-` beside a left phase's
-      // record.
-      if (WORKER[phase] !== role && standingBesideRecord(report)) {
-        wrong.push(`${at} sends the workspace's @- beside its record: ${sent}`);
-      }
-      const reads = asked.length === 0 ? "nothing" : asked.join(" and ");
-      let wanted: string;
-      let right: boolean;
-      if (sends === "@-") {
-        wanted = sentLine({ commit: SIBLING });
-        right = sent === wanted && dispatch.reads.length === 0;
-      } else if ("record" in sends) {
-        const { id, version, head } = RECORDS[sends.record];
-        wanted = sentLine({ commit: head, handoffId: id, handoffVersion: version });
-        right = sent === wanted && dispatch.reads.join() === `LEGION-208 ${sends.record}`;
-      } else {
-        wanted = `nothing: …${sends.thrown}…`;
-        right = sent.startsWith("nothing: ") && sent.includes(sends.thrown);
-      }
-      if (!right || reads !== want.reads) {
-        wrong.push(
-          `${at} sent ${sent}, reading ${reads} of the workspace and [${dispatch.reads.join(", ")}] of Dispatch; want ${wanted}, reading ${want.reads}`
-        );
+        const written = WRITTEN[completionPhase];
+        let wanted = sentLine({ commit: SIBLING });
+        let wantedReads = "@-";
+        let wantedDispatch = "";
+        if (written !== undefined && written.role === role) {
+          wantedDispatch = `LEGION-208 ${written.word}`;
+          if (completionPhase === phase && role === "implementer") {
+            wanted = `nothing: …${PUSH_IT}…`;
+            wantedReads = "@- and origin";
+          } else {
+            const { id, version, head } = RECORDS[written.word];
+            wanted = sentLine({ commit: head, handoffId: id, handoffVersion: version });
+            wantedReads = "nothing";
+          }
+        }
+        const right =
+          report instanceof Error
+            ? wanted.startsWith("nothing: ") && sent.includes(PUSH_IT)
+            : sent === wanted;
+        if (!right || reads !== wantedReads || dispatch.reads.join() !== wantedDispatch) {
+          wrong.push(
+            `${at} sent ${sent}, reading ${reads} of the workspace and [${dispatch.reads.join(", ")}] of Dispatch; want ${wanted}, reading ${wantedReads} and [${wantedDispatch}]`
+          );
+        }
       }
     }
   }
-  expect(rows).toBe(LEGION_ROLES.length * LEGION_PHASES.length);
+  expect(rows).toBe((LEGION_ROLES.length + 1) * COMPLETION_PHASES.length * LEGION_PHASES.length);
   expect(wrong).toEqual([]);
 });
 
-// A role of the deployment works step alone (`phase.LeftBy`), so its completion is of step
-// wherever the issue stands (`completedPhase`), and step ends with no handoff (`phase.Handoff`):
-// it sends the commit the workspace stands on, and reads no record of Dispatch, though Dispatch
-// holds one of every word.
-test("a role of the deployment sends @- wherever the issue stands, and reads no record", async () => {
-  const wrong: string[] = [];
-  const wanted = sentLine({ commit: SIBLING });
-  for (const phase of LEGION_PHASES) {
-    const { jj, asked } = siblingWorkspace();
-    const dispatch = everyRecord();
-    const report = await findHandoffReport({
-      phase,
-      role: "checker",
+// The daemon names the phase of the run the claim runs or last ran, which neither the role nor the
+// issue's phase decides. An implementer whose last run is another task's implementing step, while
+// the issue stands in merging for the task that merges, reports that implement record, where the
+// role and merging alone gave its retro and `@-`; and one whose run is the retro of the task that
+// merges, while the issue stands in testing for another task, reports `@-` and reads no record,
+// where the role and testing alone gave its implement record.
+test("the pane reports the record of the phase the daemon names for the claim, not one the role and the issue's phase give", async () => {
+  const implementing = siblingWorkspace();
+  const records = everyRecord();
+  await expect(
+    findHandoffReport({
+      phase: "merging",
+      completionPhase: "implementing",
+      role: "implementer",
       env,
-      jj,
-      latestHandoff: dispatch.latestHandoff,
-    }).catch((error: Error) => error);
-    const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
-    const reads = asked.length === 0 ? "nothing" : asked.join(" and ");
-    if (sent !== wanted || reads !== "@-" || dispatch.reads.length > 0) {
-      wrong.push(
-        `the checker at ${phase} sent ${sent}, reading ${reads} of the workspace and [${dispatch.reads.join(", ")}] of Dispatch; want ${wanted}, reading @-`
-      );
-    }
+      jj: implementing.jj,
+      latestHandoff: records.latestHandoff,
+    })
+  ).resolves.toEqual({
+    commit: RECORDS.implement.head,
+    handoffId: RECORDS.implement.id,
+    handoffVersion: RECORDS.implement.version,
+  });
+  expect(records.reads).toEqual(["LEGION-208 implement"]);
+  expect(implementing.asked).toEqual([]);
+
+  const retro = siblingWorkspace();
+  const none = everyRecord();
+  await expect(
+    findHandoffReport({
+      phase: "testing",
+      completionPhase: "retro",
+      role: "implementer",
+      env,
+      jj: retro.jj,
+      latestHandoff: none.latestHandoff,
+    })
+  ).resolves.toEqual({ commit: SIBLING });
+  expect(none.reads).toEqual([]);
+  expect(retro.asked).toEqual(["@-"]);
+});
+
+// A daemon before the completion-phase entry names no completionPhase. The pane then takes the
+// issue's phase where the role works it, which that daemon reads the completion against: the
+// tester's own record in testing, `@-` for the implementer's retro, and `@-` for a role of the
+// deployment at the step the record names it for (`stepRole`). Any other completion is refused
+// naming the daemon's upgrade before Dispatch or the workspace is read: the tester's once the
+// issue moved on to reviewing, a role of the deployment at a step the record names another role
+// for, and the merger's on a done issue.
+test("against a daemon that names no completion phase, the issue's phase stands where the role works it, and any other completion is refused naming the upgrade", async () => {
+  const tester = fakeJj();
+  const testRecord = recordingDispatch();
+  await expect(
+    findHandoffReport({
+      phase: "testing",
+      role: "tester",
+      env,
+      jj: tester.jj,
+      latestHandoff: testRecord.latestHandoff,
+    })
+  ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
+  expect(testRecord.reads).toEqual(["LEGION-208 test"]);
+  expect(tester.calls).toEqual([]);
+
+  for (const [phase, role, stepRole] of [
+    ["retro", "implementer", undefined],
+    ["step", "checker", "checker"],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch();
+    await expect(
+      findHandoffReport({ phase, role, stepRole, env, jj, latestHandoff })
+    ).resolves.toEqual({ commit: STANDING });
+    expect(reads).toEqual([]);
+    expect(calls).toEqual([READ_STANDING]);
   }
-  expect(wrong).toEqual([]);
+
+  for (const [phase, role, stepRole] of [
+    ["reviewing", "tester", undefined],
+    ["step", "checker", "auditor"],
+    ["done", "merger", undefined],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch();
+    await expect(
+      findHandoffReport({ phase, role, stepRole, env, jj, latestHandoff })
+    ).rejects.toThrow(
+      new Error(
+        `handoff_complete cannot tell which phase the ${role}'s completion is of: the daemon's record names no completionPhase for this claim, and the issue stands in ${phase}, which the ${role} does not work. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none only for a claim that runs no run at the issue's generation, which has no phase of it to complete`
+      )
+    );
+    expect(reads).toEqual([]);
+    expect(calls).toEqual([]);
+  }
 });
 
 /** What Dispatch holds of the implement phase the implementer left, in the two shapes the
@@ -538,16 +488,16 @@ interface LeftWithoutHeadRow {
 }
 
 /**
- * The implementer's completion of the implement phase it left, in each shape the left-phase rule
- * sends `@-` alone for, with the shared workspace standing on `SIBLING`. It is a second table
- * beside COMPLETIONS, whose role-by-phase key holds one Dispatch for every cell (a record naming a
- * head for every word), so it cannot hold these. Each shape has a row for an implementer that left
- * implementing before it completed and one whose completion of implementing was taken; a record
- * naming no head is one written before records carried `head`, or one that is not JSON at all.
- * Every row sends `@-` and no record, reading `@-` alone of the workspace. `daemon` documents the
- * contract, as COMPLETIONS' does, and is not asserted here: the workflow records a left phase's
- * completion only for a role whose row holds no completion of it (`leftItsPhase`), so it refuses
- * the unfinished implementer's, which it would record and which names no record,
+ * The implementer's completion of the implement phase it left, the phase the daemon names for its
+ * claim (`completionPhase`), in each shape the left-phase rule sends `@-` alone for, with the
+ * shared workspace standing on `SIBLING`. The grid of every completion phase holds one Dispatch for
+ * every cell (a record naming a head for every word), so it cannot hold these. Each shape has a row
+ * for an implementer that left implementing before it completed and one whose completion of
+ * implementing was taken; a record naming no head is one written before records carried `head`,
+ * or one that is not JSON at all. Every row sends `@-` and no record, reading `@-` alone of the
+ * workspace. `daemon` documents the contract and is not asserted here: the workflow records a left
+ * phase's completion only for a role whose row holds no completion of it (`leftItsPhase`), so it
+ * refuses the unfinished implementer's, which it would record and which names no record,
  * `409 HANDOFF_RECORD_REQUIRED`, and answers the finished one's `409 HANDOFF_NOT_CURRENT_PHASE`;
  * neither is recorded. internal/api's handoff_test.go holds the route to both
  * (TestHandoffCompleteRefusesAnImplementersLeftCompletionNamingNoRecord).
@@ -607,6 +557,7 @@ test("an implementer whose left implement phase has no record, or a record namin
     });
     const report = await findHandoffReport({
       phase,
+      completionPhase: "implementing",
       role: "implementer",
       env,
       jj,
@@ -655,13 +606,21 @@ test("no record of the phase the role works, or a Dispatch that does not answer,
       findHandoffReport({ phase: "testing", role: "tester", env, jj, latestHandoff })
     ).rejects.toThrow(new Error(message));
   }
-  // A phase the role left is refused the same way when Dispatch does not answer, or refuses the
-  // read: only a record Dispatch says is not there is the daemon's to answer (the test below).
+  // A phase the claim's run has left is refused the same way when Dispatch does not answer, or
+  // refuses the read: only a record Dispatch says is not there is the daemon's to answer (the test
+  // below).
   for (const [answer, message] of refusals.slice(1)) {
     const { jj, calls } = fakeJj();
     const { latestHandoff } = fakeLatestHandoff(answer);
     await expect(
-      findHandoffReport({ phase: "held", role: "tester", env, jj, latestHandoff })
+      findHandoffReport({
+        phase: "held",
+        completionPhase: "testing",
+        role: "tester",
+        env,
+        jj,
+        latestHandoff,
+      })
     ).rejects.toThrow(new Error(message));
     expect(calls).toEqual([]);
   }
@@ -670,18 +629,21 @@ test("no record of the phase the role works, or a Dispatch that does not answer,
 test("a phase the role left with no record reports @- and no record, for the daemon to answer", async () => {
   // A role on a held or an admitted issue can meet one: the daemon answers such a completion
   // HANDOFF_NOT_CURRENT_PHASE, or HANDOFF_RECORD_REQUIRED where it would record it, so the tool
-  // does not tell the worker to write a record first. Only `@-` is read, and never the branch.
-  for (const [phase, role, word] of [
-    ["held", "tester", "test"],
-    ["admitted", "planner", "plan"],
-    ["testing", "implementer", "implement"],
-    ["implementing", "reviewer", "review"],
+  // does not tell the worker to write a record first. Only `@-` is read, and never the branch. The
+  // daemon names the phase each claim's run has left.
+  for (const [phase, completionPhase, role, word] of [
+    ["held", "testing", "tester", "test"],
+    ["admitted", "planning", "planner", "plan"],
+    ["testing", "implementing", "implementer", "implement"],
+    ["implementing", "reviewing", "reviewer", "review"],
   ] as const) {
     const { jj, calls } = fakeJj(false);
     const { latestHandoff, reads } = fakeLatestHandoff(async () => {
       throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, `no handoff for ${word}`);
     });
-    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+    await expect(
+      findHandoffReport({ phase, completionPhase, role, env, jj, latestHandoff })
+    ).resolves.toEqual({
       commit: STANDING,
     });
     expect(reads).toEqual([`LEGION-208 ${word}`]);

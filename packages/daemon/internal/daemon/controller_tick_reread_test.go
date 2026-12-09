@@ -432,10 +432,12 @@ func seedBlockedRoots(t *testing.T, pool *store.Pool, count int) {
 	}
 }
 
+// seedTickIssue seeds issue standing at its phase (seedIssueAt) in a transaction of its own.
 func seedTickIssue(t *testing.T, pool *store.Pool, issue record.Issue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, issue)
+		_, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase)
+		return err
 	}); err != nil {
 		t.Fatalf("seed the record of %s: %v", issue.Key, err)
 	}

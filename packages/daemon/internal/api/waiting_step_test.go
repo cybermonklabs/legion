@@ -19,12 +19,12 @@ import (
 // seedAWaitsForTheTester records key, at generation 1, in testing under an owner's plan where the
 // agent tester runs the step of one task and the step of another waits for it: task a, `tester`,
 // which needs x and comes before m in task id order, stands at its step, which waits for the agent
-// tester and never started; task m, `implementer tester`, stands at its tester's step, which the
-// agent tester runs; x, `implementer`, is done; and z, `reviewer`, needs a and m and waits. The
-// store writes the plan directly, since register_plan refuses a plan of several tasks.
+// tester and never started, so it has no run; task m, `implementer tester`, stands at its tester's
+// step, which the agent tester runs, whose start wrote its run under the tester's claim; x,
+// `implementer`, is done; and z, `reviewer`, needs a and m and waits. The store writes the plan
+// directly, since register_plan refuses a plan of several tasks.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
-	seedIssueAt(t, h, key, phase.Testing)
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
@@ -47,12 +47,17 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for _, at := range []struct {
 			task  string
 			place int
 			state record.TaskState
 		}{{"x", 1, record.TaskDone}, {"m", 2, record.TaskRunning}, {"a", 1, record.TaskRunning}} {
-			if err := records.MoveTask(ctx, tx, key, 1, at.task, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, at.state); err != nil {
+			row, _ := stored.TaskOf(at.task)
+			if err := records.MoveTask(ctx, tx, row.ID, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, at.state); err != nil {
 				return err
 			}
 		}
@@ -60,6 +65,13 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
+	seedIssueAt(t, h, key, phase.Testing)
+	token, err := claim.NewToken(testProject, key, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranStep(t, h, key, "m", 2, token, true)
 }
 
 // plannedTasks is each task of the plan key runs at generation 1, by its id.

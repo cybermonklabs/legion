@@ -293,8 +293,9 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	containers := append(slices.Clone(pod.InitContainers), pod.Containers...)
 	for _, role := range claim.Roles {
 		for volume, dir := range map[string]string{
-			roleVolume("launcher", role): launcher.RoleLauncherDir, roleVolume("private", role): launcher.RolePrivateDir, roleVolume(stateVolume, role): launcher.RoleStateDir,
-			roleVolume(agentSecretsKeyVolume, role): launcher.RoleAgentSecretsDir, roleVolume("gh", role): launcher.RoleGHDir,
+			roleVolume(claim.SlotVolumeLauncher, role): launcher.RoleLauncherDir, roleVolume(claim.SlotVolumePrivate, role): launcher.RolePrivateDir,
+			roleVolume(claim.SlotVolumeState, role): launcher.RoleStateDir, roleVolume(claim.SlotVolumeAgentSecretsKey, role): launcher.RoleAgentSecretsDir,
+			roleVolume(claim.SlotVolumeGH, role): launcher.RoleGHDir,
 		} {
 			var mountedAt []string
 			for _, c := range containers {
@@ -314,11 +315,11 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 		volumes[v.Name] = v
 	}
 	for _, role := range claim.Roles {
-		token := volumes[roleVolume("launcher", role)].Secret
+		token := volumes[roleVolume(claim.SlotVolumeLauncher, role)].Secret
 		if token == nil || len(token.Items) != 1 || token.Items[0].Key != LauncherTokenFile {
 			t.Errorf("%s's launcher volume projects %+v, want only the launcher token", role, token)
 		}
-		gh := volumes[roleVolume("gh", role)].Secret
+		gh := volumes[roleVolume(claim.SlotVolumeGH, role)].Secret
 		var want []corev1.KeyToPath
 		for _, owner := range staticDirs {
 			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
@@ -330,7 +331,7 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 			t.Errorf("%s's gh volume projects %+v, want %s's %+v, read-only", role, gh, roleSecretName(l.name, role), want)
 		}
 		mount := mountHolding(containerNamed(t, pod, workerContainer), roleDir(role)+"/"+launcher.RoleGHDir)
-		if mount == nil || mount.Name != roleVolume("gh", role) || !mount.ReadOnly {
+		if mount == nil || mount.Name != roleVolume(claim.SlotVolumeGH, role) || !mount.ReadOnly {
 			t.Errorf("the container mounts %+v at %s's gh directory, want its gh volume read-only", mount, role)
 		}
 	}

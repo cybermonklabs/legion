@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `dispatch results` names a merged pull request's head as the final head of a merged pull request, in the line of what a check compares with and in where a result's commit stands, and marks it `merged` in a CI check's subjects (`absent at <sha> (merged owner/repo#7)`), so a reader no longer takes it for an open pull request's head.
+time: 2026-12-05T08:32:51Z
+custom:
+  Issue: INFRA-6539

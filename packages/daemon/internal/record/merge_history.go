@@ -172,9 +172,10 @@ func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project stri
 // and a table or column the catalog shows absent is read as holding no row.
 //
 // The issue's own pull request row is its row on the issue's branch (claim.IssueBranch), as
-// PullRequestRow reads it: the one pull request of an issue of one task. The issue keeps a row for
-// each branch of its tasks (pull_requests is keyed by the issue and the branch), so the join reads
-// the issue once for each of its rows, and a read of a row on another branch adds nothing.
+// PullRequestRowOnBranch reads it on that branch: the one pull request of an issue of one task. The
+// issue keeps a row for each branch of its tasks (pull_requests is keyed by the issue and the
+// branch), so the join reads the issue once for each of its rows, and a read of a row on another
+// branch adds nothing.
 func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]MergeHistoryRow, error) {
 	schema, err := readMergeSchema(ctx, tx)
 	if err != nil {

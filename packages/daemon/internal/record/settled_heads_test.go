@@ -92,15 +92,20 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
+		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+		putPlan(t, tx, v, tasks, steps)
+		_, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, "a")
+		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, read := range []struct {
 			name string
 			read func() (*PullRequest, error)
 		}{
-			{"PullRequest", func() (*PullRequest, error) { return records.PullRequest(ctx, tx, issue.Key) }},
 			{"MergePullRequest", func() (*PullRequest, error) { return records.MergePullRequest(ctx, tx, issue.Key) }},
-			{"PullRequestOfTask", func() (*PullRequest, error) { return records.PullRequestOfTask(ctx, tx, issue.Key, "") }},
+			{"PullRequestOfTask", func() (*PullRequest, error) {
+				return records.PullRequestOfTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
+			}},
 			{"TaskPullRequests", func() (*PullRequest, error) {
 				prs, err := records.TaskPullRequests(ctx, tx, issue.Key)
 				if err != nil || len(prs) != 1 {
@@ -202,10 +207,6 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			of, err := records.PullRequestsOf(ctx, tx, []string{issue.Key})
 			return []PullRequest{of[issue.Key]}, err
 		}},
-		{"PullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
-			row, err := records.PullRequestRow(ctx, tx, issue.Key)
-			return rowOf(row), err
-		}},
 		{"MergePullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
 			row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
 			return rowOf(row), err
@@ -225,7 +226,7 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 		}},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
-			before, err := records.PullRequest(ctx, tx, issue.Key)
+			before, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
 			must(t, err)
 			listed, err := list.list(tx)
 			must(t, err)
@@ -235,7 +236,7 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			if err := records.PutPullRequest(ctx, tx, listed[0]); err == nil || !strings.Contains(err.Error(), list.read) {
 				t.Errorf("PutPullRequest of the record %s made = %v, want it refused naming %s", list.read, err, list.read)
 			}
-			after, err := records.PullRequest(ctx, tx, issue.Key)
+			after, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
 			must(t, err)
 			if !reflect.DeepEqual(after.SettledHeads, before.SettledHeads) || !reflect.DeepEqual(after.Run, before.Run) {
 				t.Errorf("after the write of the record %s made the memory reads %+v and the run %+v, want %+v and %+v as before",
@@ -284,7 +285,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 		if want := []string{"pull_request 0 h2", "pull_request 1 h3"}; !reflect.DeepEqual(heads, want) {
 			t.Errorf("after a write of h2 and h3 with no head run the store holds %v, want %v", held, want)
 		}
-		got, err := records.PullRequest(ctx, tx, issue.Key)
+		got, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
 		must(t, err)
 		if !reflect.DeepEqual(got.SettledHeads, kept.SettledHeads) || got.Run != nil {
 			t.Errorf("the pull request remembers %+v with the run %+v, want %+v and none", got.SettledHeads, got.Run, kept.SettledHeads)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -489,11 +490,8 @@ func registeredRoles(t *testing.T, contract int) []string {
 			AgentID: "agent-" + session, PluginContract: contract,
 		}, nil)
 		if added := entryNumber(deploymentRolesContract); role == "checker" && contract < added {
-			wantRefusal(t, answer, http.StatusConflict, fmt.Sprintf("the role checker is one this "+
-				"deployment defines, and the plugin speaks daemon API contract %d, which reads a claim's "+
-				"role as one of Legion's six; a plugin of contract %d or later registers it, and this "+
-				"daemon relaunches onto no plugin until runtime.kubernetes.plugins names one",
-				contract, added))
+			wantRoleContractRefusal(t, answer, "checker", contract, added,
+				"runtime.kubernetes.plugins")
 			if stored := h.stored(token); stored.Session != "" || len(stored.CapabilityHash) > 0 {
 				t.Errorf("the refused registration of the checker at contract %d left the claim the session "+
 					"%q and a capability of %d bytes, want neither: it is refused before its machine records it",
@@ -536,12 +534,9 @@ func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.
 	for _, relaunchable := range []bool{true, false} {
 		t.Run(fmt.Sprintf("relaunchable %t", relaunchable), func(t *testing.T) {
 			h := newCheckerHarnessInstallingNothing(t, relaunchable,
-				func(c supervise.Claim) bool { return c.Role == "checker" })
+				func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == "checker", nil })
 			token, answer := checkerRegistered(t, h, contract)
-			wantRefusal(t, answer, http.StatusConflict, fmt.Sprintf("the role checker is one this "+
-				"deployment defines, and the plugin speaks daemon API contract %d, which reads a claim's "+
-				"role as one of Legion's six; a plugin of contract %d or later registers it, and this "+
-				"claim's launch installs no plugin, so a newer pod image brings one", contract, added))
+			wantRoleContractRefusal(t, answer, "checker", contract, added, "pod image")
 			if stored := h.stored(token); stored.Session != "" || len(stored.CapabilityHash) > 0 || stored.PluginContract != 0 {
 				t.Errorf("the refused registration left the claim the session %q, a capability of %d bytes and the "+
 					"contract %d, want none: it is refused before its machine records it",
@@ -564,5 +559,24 @@ func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T)
 	if stored := h.stored(token); stored.PluginContract != contract {
 		t.Errorf("the claim records the plugin contract %d, want %d: its machine records the registration "+
 			"before it refuses it", stored.PluginContract, contract)
+	}
+}
+
+// The compatibility refusal must preserve the response shape and identify the role, both
+// contract numbers and the applicable remedy, without pinning its explanatory prose.
+func wantRoleContractRefusal(t *testing.T, answer *httptest.ResponseRecorder, role string, got, required int, remedy string) {
+	t.Helper()
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("the registration = %d %s, want 409", answer.Code, answer.Body)
+	}
+	var body map[string]string
+	decodeInto(t, answer, &body)
+	if len(body) != 1 || body["error"] == "" {
+		t.Fatalf("the compatibility refusal = %s, want only its error sentence", answer.Body)
+	}
+	for _, value := range []string{role, fmt.Sprint(got), fmt.Sprint(required), remedy} {
+		if !strings.Contains(body["error"], value) {
+			t.Errorf("the refusal %q does not identify %q", body["error"], value)
+		}
 	}
 }

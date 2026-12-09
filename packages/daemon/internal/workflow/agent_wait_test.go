@@ -34,7 +34,8 @@ type keyedTask struct {
 // with the agent of each step named by the base's one rule of a name (record.NameAgents), where
 // each key the steps name holds its own word as its name: so the steps of key k are one agent, k,
 // in every task, and a step with no key is the agent of its own role (claim.RoleAgentName). Taking a
-// key off a step gives that step an agent of its own.
+// key off a step gives that step an agent of its own. It writes the copy of where those rows put
+// key last (standAsRows).
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
 	var steps []record.PlanStep
@@ -59,6 +60,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		}
 	}
 	seedTasks(t, pool, key, generation, seeded...)
+	standAsRows(t, pool, key)
 }
 
 // waitEngine is returnEngine logging into a buffer the test reads, on a clock one second later at
@@ -129,7 +131,7 @@ func assertNothingStarted(t *testing.T, pool *pgxpool.Pool, key, task string, pl
 func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}
@@ -427,7 +429,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Run("k's completion moves m", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		// k's steps are the implementer's, and k is no name of that role, so they run on the
-		// implementer's own claim (record.PlanStep.RunsAsAgent): the step-worker fence takes only the
+		// implementer's own claim (record.StepRunClaim): the step-worker fence takes only the
 		// claim that runs the step, so k's completion comes from that claim.
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 			Claim: agentClaim(t, root.Key, "implementer"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
@@ -484,10 +486,10 @@ type moveBack struct {
 }
 
 // moveBackStart is the start of w's first step, `implementer:k`, after back moved w there, and the
-// implementer's phases row after that start. Task m, `implementer:k`, holds k at its step where
-// busy, and w's step waits for k until m passes; else m is done and w's step starts at once. z,
-// which needs m and w, is of a role neither runs.
-func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequest, record.PhaseRow) {
+// run of the implementer's entry after that start (entryOf). Task m, `implementer:k`, holds k at
+// its step where busy, and w's step waits for k until m passes; else m is done and w's step starts
+// at once. z, which needs m and w, is of a role neither runs.
+func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequest, record.Run) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
@@ -518,7 +520,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "w", stepPlace(1), record.StepWaitNone)
 	start := newestStart(t, pool, root.Key, claim.RoleImplementer)
 	assertStartOf(t, start, "w")
-	return start, phaseRowOf(t, pool, claim.RoleImplementer)
+	return start, entryOf(t, pool, root.Key, claim.RoleImplementer)
 }
 
 // A move back whose step waits for its agent keeps what makes it a move back until the agent is
@@ -528,7 +530,7 @@ func moveBackStart(t *testing.T, back moveBack, busy bool) (record.SuperviseRequ
 // the step that sent the work back (under the labels the prompts read: Handoff:, Handoff commit:,
 // Tester's verdict:), the pull request, then the move's own reason, a person's or a review's text,
 // last, and that report once. Each start's entry counts as raised by a move back
-// (record.PhaseRow.EntryMovedBack), from the phase the move left (record.PhaseRow.EntryFrom). Three
+// (record.RunEntry.MovedBack), from the phase the move left (record.RunEntry.From). Three
 // move backs: a tester's fail, which gives a report and no reason; a review's request for changes,
 // which gives both; and the owner's send-back, which gives a reason alone.
 //
@@ -574,14 +576,14 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			at, atRow := moveBackStart(t, tc.back, false)
-			waited, waitedRow := moveBackStart(t, tc.back, true)
+			at, atRun := moveBackStart(t, tc.back, false)
+			waited, waitedRun := moveBackStart(t, tc.back, true)
 			if waited.Task != at.Task {
 				t.Fatalf("the start after the wait for k is told %q,\nwant what the start where k was free is told: %q", waited.Task, at.Task)
 			}
-			if !atRow.EntryMovedBack || !waitedRow.EntryMovedBack || waitedRow.EntryFrom != atRow.EntryFrom {
+			if !atRun.Entry.MovedBack || !waitedRun.Entry.MovedBack || waitedRun.Entry.From != atRun.Entry.From {
 				t.Fatalf("the implementer's entry is counted as raised by a move back %t from %q where k was free and %t from %q after the wait for k, want both, from one phase",
-					atRow.EntryMovedBack, atRow.EntryFrom, waitedRow.EntryMovedBack, waitedRow.EntryFrom)
+					atRun.Entry.MovedBack, atRun.Entry.From, waitedRun.Entry.MovedBack, waitedRun.Entry.From)
 			}
 			if !strings.Contains(at.Task, tc.told) || strings.Count(at.Task, "Handoff:") != tc.handoffs {
 				t.Fatalf("the start of the move back is told %q,\nwant the report %d times, the pull request, then the move's reason last: %q", at.Task, tc.handoffs, tc.told)
@@ -645,11 +647,9 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // c waiting: handOn reads the busy agent from the running steps of the task's copy
 // (record.Store.RunningSteps), not from the stored issue, whose record.RunningOf answers none in
 // awaiting_children.
-// (4) The agent's longest waiter (a) has its start held by the children wait while a later waiter
-// of k (c) holds no start of the wait: when b finishes and frees k, c starts on k and a stays held
-// and waiting.
-// (5) a's held start shares k (reviewer:k, running with step_wait empty and HeldStart set): when b
-// finishes and frees k, c starts on k while a's held step stays held with nothing started.
+// (4) a's start held by the issue's wait shares k (reviewer:k, running with step_wait empty, the
+// wait holding reviewing): when b finishes and frees k, c starts on k while a's held step stays
+// held with nothing started.
 //
 // The faults it catches are: handOnAgents skipping every issue in awaiting_children (its control:
 // `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
@@ -657,15 +657,10 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // (its control: a check that any running step of the stored issue's Running names agent as its
 // plan agent, RunningStep.Agent, in place of agentBusyIn in internal/workflow/run_end.go, under
 // which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
-// again in waitForAgent); handOnAgents trying only the first waiter of each agent (its control: a
-// map of tried agents in handOnAgents's loop over waiting that skips later waiters of an
-// already-tried agent, under which c stays waiting in (4)); waitForAgent not skipping held
-// waiters (its control: `if waiter.Agent != agent {` in internal/workflow/effects.go, without
-// record.StartHeldByChildren, under which c's start waits behind a in (4)); and the busy rule
-// handOn and waitForAgent share counting a running step whose own start the children wait holds
-// (its control: `return step.Agent == agent && step.Task != task` in agentBusyIn in
-// internal/workflow/effects.go, under which a's held step reads as holding k and c stays waiting in
-// (5)).
+// again in waitForAgent); and the busy rule handOn and waitForAgent share counting a running step
+// whose own start the children wait holds (its control: `return step.Agent == agent && step.Task
+// != task` in agentBusyIn in internal/workflow/effects.go, under which a's held step reads as
+// holding k and c stays waiting in (4)).
 func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T) {
 	t.Parallel()
 	t.Run("b finishes and frees k", func(t *testing.T) {
@@ -769,60 +764,6 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		}
 	})
 
-	t.Run("a held waiter waits longer than c", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, _ := waitEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "a", steps: []string{"implementer:k"}, needs: []string{"x"}, state: record.TaskWaiting},
-			keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-			keyedTask{id: "c", steps: []string{"implementer:k"}, needs: []string{"y"}, state: record.TaskWaiting},
-			keyedTask{id: "x", steps: []string{"tester:x"}, state: record.TaskWaiting},
-			keyedTask{id: "y", steps: []string{"tester:y"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
-		firstStep(t, pool, engine, root.Key)
-		taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
-		taskMoves(t, pool, engine, root.Key, "y", TriggerTesterPassed, "")
-
-		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := engine.store.Issue(ctx, tx, root.Key)
-			if err != nil {
-				return err
-			}
-			moved, err := engine.StopForChildren(ctx, tx, *issue, []record.OpenChild{{Key: cwChild, Status: "todo"}}, nil)
-			if err != nil {
-				return err
-			}
-			if !moved {
-				t.Fatalf("StopForChildren did not move %s to awaiting_children", root.Key)
-			}
-			return nil
-		})
-		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-			t.Fatalf("%s after StopForChildren stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
-		}
-		before := tasksOf(t, pool, engine, root.Key)
-		assertWaits(t, before, "a", stepPlace(1), record.StepWaitAgent)
-		assertWaits(t, before, "c", stepPlace(1), record.StepWaitAgent)
-		if before["a"].HeldStart.Start != phase.Implementing || before["c"].HeldStart != (record.HeldStart{}) {
-			t.Fatalf("held starts before b finishes: a=%+v c=%+v, want a holding implementing and c holding none", before["a"].HeldStart, before["c"].HeldStart)
-		}
-
-		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
-
-		tasks := tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
-		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
-		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "c")
-		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
-		if tasks["a"].HeldStart.Start != phase.Implementing {
-			t.Fatalf("task a's held start after b finishes = %+v, want implementing", tasks["a"].HeldStart)
-		}
-		assertNothingStarted(t, pool, root.Key, "a", stepPlace(1))
-	})
-
 	t.Run("a's held start shares k", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, _ := waitEngine()
@@ -843,8 +784,8 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		}
 		before := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, before, "a", stepPlace(2), record.StepWaitNone)
-		if before["a"].HeldStart.Start != phase.Reviewing {
-			t.Fatalf("task a's held start before b finishes = %+v, want reviewing", before["a"].HeldStart)
+		if waiting := issueOf(t, pool, engine, root.Key); waiting.ChildrenWait.Start != phase.Reviewing {
+			t.Fatalf("the start %s's wait holds before b finishes = %s, want a's reviewing", root.Key, waiting.ChildrenWait.Start)
 		}
 
 		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
@@ -854,8 +795,9 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "c")
 		assertWaits(t, tasks, "a", stepPlace(2), record.StepWaitNone)
-		if tasks["a"].HeldStart.Start != phase.Reviewing {
-			t.Fatalf("task a's held start after b finishes = %+v, want reviewing", tasks["a"].HeldStart)
+		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
+			waiting.ChildrenWait.Start != phase.Reviewing {
+			t.Fatalf("%s after b finishes stands in %s holding %+v, want awaiting_children holding a's reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
 		}
 		assertNothingStarted(t, pool, root.Key, "a", stepPlace(2))
 	})
@@ -866,9 +808,10 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // `implementer:k`, and c, `implementer reviewer:k`, run at their implementer's steps, and z, a
 // tester's, needs both. c's reviewer requested changes at entry 1, on headOne, and c's pull request
 // #44 on its own branch stands at head-c since. c's implementer passes: c's reviewer's step waits
-// for k, which does b's step, and its row still stands at entry 1, with its handoff and its
-// decision cleared (clearHandoff). The review reaches #44 during the wait; then b passes and frees
-// k, and c's reviewer's step starts for k, raising entry 2 on that row as it stands (stepRunRow).
+// for k, which does b's step, and its run still stands at entry 1, its row's handoff and decision
+// cleared (clearHandoff). The review reaches #44 during the wait; then b passes and frees k, and
+// c's reviewer's step starts for k, raising entry 2 on the run it starts, its row as it stands
+// (stepRunRow).
 // (1) A late review-App review of entry 1, the reviewer's own (its footer names the session c's
 // reviewer's claim records, headOne and entry 1), writes no refusal and no decision on c's
 // reviewer's row, and the round the hand-on starts holds none.
@@ -910,17 +853,20 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"b", "c"}, state: record.TaskWaiting})
 			seedTaskPRs(t, pool, root.Key, "c")
 			k := agentClaim(t, root.Key, "k")
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: k, StepTask: "c", StepPlace: 2, Entry: 1,
-				EntryTask: "Continue root. Issue: LEGION-208. Task: c. Phase: reviewing. Pull request: #44.", EntryRaisedAt: raised,
+			// c's reviewer's run of its step raised entry 1, and its row holds the round's report
+			// and decision. The plan holds three tasks, so the run is seeded at c's step by name.
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: k, StepTask: "c", StepPlace: 2,
 				HandoffRecord: "review-c", HandoffVersion: 1, Summary: "reviewed",
 				Decision: &record.ReviewDecision{State: "changes_requested", Body: "rename the widget", Head: headOne}})
+			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "c", Kind: record.PlaceStep, Place: 2}, k,
+				record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Task: c. Phase: reviewing. Pull request: #44."}, raised, false)
 			seedClaimSession(t, pool, k, "ses-reviewer")
 			assertRound := func(when string, entry int64) {
 				t.Helper()
 				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "c", 2)
-				switch {
-				case row.Entry != entry:
-					t.Fatalf("c's reviewer's row %s stands at entry %d, want %d", when, row.Entry, entry)
+				switch run := roleEntryRuns(t, pool, root.Key, claim.RoleReviewer)[rowStep{"c", 2}]; {
+				case run.Entry.Entry != entry:
+					t.Fatalf("c's reviewer's run %s stands at entry %d, want %d", when, run.Entry.Entry, entry)
 				case tc.decides == "" && row.Decision != nil:
 					t.Fatalf("c's reviewer's row %s holds %+v, want no decision and no refusal: a review-App review decides nothing for a step that waits for its agent",
 						when, *row.Decision)

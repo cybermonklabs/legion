@@ -146,7 +146,7 @@ type ReleaseDecision struct {
 // rule decides the release suspends (workflow.IdleDecision.Claims), and a claim the release's own
 // stops suspended as `released`, as its mark records it, with the role the claim holds as the mark
 // is read ("" for a token the record holds no claim of). Two claims of one issue can hold one role
-// (record.WorkerClaim), so a release names each claim by its token, and the role only says what the
+// (record.Run.Claim), so a release names each claim by its token, and the role only says what the
 // claim was doing.
 type ReleasedClaim struct {
 	Token claim.Token
@@ -205,7 +205,7 @@ type releaseMark struct {
 	// suspended are the claims this release's own stops have suspended as `released`, each by its
 	// token and the role it holds (ReleasedClaim), appended once its stop has suspended it
 	// (ReleaseSuspendedClaim), in that order. Two claims of one issue can hold one role
-	// (record.WorkerClaim), so each is named by its token, and the role only says what the claim
+	// (record.Run.Claim), so each is named by its token, and the role only says what the claim
 	// was doing ("" for a token no claim has).
 	suspended []ReleasedClaim
 	// kind is the release rule that wrote this mark, releaseKindIdle or releaseKindUnowned: the
@@ -408,6 +408,9 @@ func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row
 			return err
 		}
 		if !overtaken && row == mark.boundary {
+			// A start queued for news alone, and a start that waits because the pod was built
+			// before its role, are no work the pod was given (idleWaitingRow): the idle rule's
+			// Waiting leaves them out too.
 			if err := tx.QueryRow(ctx, `select exists (
 				select 1 from outbox where issue = $1 and `+idleWaitingRow+` and (id < $3 or id > $4))`,
 				issue, idleWaitingKinds, mark.first, mark.last).Scan(&overtaken); err != nil {

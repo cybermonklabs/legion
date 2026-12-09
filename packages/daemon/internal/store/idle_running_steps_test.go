@@ -11,9 +11,18 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
+
+func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
+	t.Helper()
+	id, err := recordtest.TaskOf(t.Context(), tx, records, issue, generation, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 // The idle view reads the running steps of the issue as the issue's own record reads them
 // (record.Issue.Running): store and record import neither each other, so both read the one SQL of
@@ -21,9 +30,10 @@ import (
 // the two to one answer. An issue whose two tasks stand at step 1 and at step 2 of `implementer
 // checker` reads both steps in both; one whose task stands at step 2 reads the checker's in both,
 // one at step 1 the implementer's, though it is a child of the issue at the checker's step, whose
-// steps a read over its tree root would answer; one held from step 2, its task running under the
-// issue's hold, reads the checker's held in both; and an issue with no plan rows reads the one
-// step of its phase in both.
+// steps a read over its tree root would answer; one held from step 2, its task held there for the
+// escalation, reads the checker's held in both; and an issue on the default plan of today's steps
+// reads the one step of its phase in both. Each issue is seeded over its plan's rows
+// (recordtest.SeedAt).
 //
 // The fault it catches is an idle view that reads one running step of several (its control: the
 // view's read of the single row of one step, which fails on the issue of two tasks).
@@ -63,8 +73,13 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for i, position := range positions {
-			if err := records.MoveTask(ctx, tx, key, 1, string(rune('a'+i)), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
+			task, _ := stored.TaskOf(string(rune('a' + i)))
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
 				return err
 			}
 		}
@@ -75,14 +90,14 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 	child := issue("LEGION-209", phase.Implementing)
 	child.Tree = "LEGION-208"
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, seeded := range []record.Issue{issue("LEGION-208", phase.Step), child,
-			issue("LEGION-210", phase.Implementing), issue("LEGION-211", phase.Implementing), held} {
-			if err := records.PutIssue(ctx, tx, seeded); err != nil {
+		for key, positions := range map[string][]int{"LEGION-208": {2}, "LEGION-209": {1}, "LEGION-211": {1, 2}, "LEGION-212": {2}} {
+			if err := planAt(tx, key, positions...); err != nil {
 				return err
 			}
 		}
-		for key, positions := range map[string][]int{"LEGION-208": {2}, "LEGION-209": {1}, "LEGION-211": {1, 2}, "LEGION-212": {2}} {
-			if err := planAt(tx, key, positions...); err != nil {
+		for _, seeded := range []record.Issue{issue("LEGION-208", phase.Step), child,
+			issue("LEGION-210", phase.Implementing), issue("LEGION-211", phase.Implementing), held} {
+			if _, err := recordtest.SeedAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
 				return err
 			}
 		}
@@ -112,39 +127,82 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 	}
 }
 
-// The idle view carries each role's phases row as the record holds it (pods.IdleView.Phases), the
-// claim it names and the task of the step it runs, and the project it was read under, so the worker
-// of a role is read from it by record.WorkerClaim, the one rule: here the tester's row names key
-// a's agent on step 2, which works the tester's step, and the implementer's names another agent
-// with no step, so the implementer's worker is the role's own token.
-func TestTheIdleViewCarriesEachRolesPhasesRow(t *testing.T) {
+// The idle view carries the claim of each open run of the issue (pods.IdleView.Runs), keyed by the
+// role that works it (pods.RunRoleSQL, the role record.Run.Role reads), and the project it was
+// read under, so the worker of a role is read from it as every reader reads it, the claim of the
+// open run the role works: here key k's agent on step 2 of task a, which works the tester's step
+// after its own run of a's first step ended, and another agent on b's first step, the
+// implementer's. A role that works no open run, the reviewer, is absent from view.Runs; a reader of
+// its worker then takes the role's own token (claim.NewToken), which this test does not read.
+func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := record.NewStore()
-	const keyed, stepless = claim.Token("legion-legion-legion-208-implementer"), claim.Token("legion-legion-legion-208-implementer-2")
+	const keyed, other = claim.Token("legion-legion-legion-208-k"), claim.Token("legion-legion-legion-208-implementer-b")
+	at := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
+	start := func(tx pgx.Tx, task record.TaskID, position int, token claim.Token) (record.Run, error) {
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+		return records.StartRun(ctx, tx, task, place, record.RunStart{Claim: token, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: task.String(), Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
+			}})
+	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing,
-			Generation: 1, Status: "testing", Rank: "A", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+		root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+			Generation: 1, Status: "testing", Rank: "A", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+		owner, err := claim.NewToken("legion", "LEGION-208", claim.RoleArchitect)
+		if err != nil {
 			return err
 		}
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1}); err != nil {
+		v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: at}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, task := range []string{"a", "b"} {
+			key := map[string]string{"a": "k"}[task]
+			tasks = append(tasks, record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting})
+			steps = append(steps,
+				record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", AgentKey: key},
+				record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", AgentKey: key})
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: stepless})
+		stored, err := records.Plan(ctx, tx, "LEGION-208", 1)
+		if err != nil {
+			return err
+		}
+		a, _ := stored.TaskOf("a")
+		b, _ := stored.TaskOf("b")
+		for task, position := range map[record.TaskID]int{a.ID: 2, b.ID: 1} {
+			if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		first, err := start(tx, a.ID, 1, keyed)
+		if err != nil {
+			return err
+		}
+		if _, _, err := records.EndRun(ctx, tx, first.Ref); err != nil {
+			return err
+		}
+		if _, err := start(tx, a.ID, 2, keyed); err != nil {
+			return err
+		}
+		if _, err = start(tx, b.ID, 1, other); err != nil {
+			return err
+		}
+		// The issue is seeded over its plan of two tasks and their runs, which the seed leaves as
+		// the test wrote them (recordtest.SeedAt).
+		_, err = recordtest.SeedAt(ctx, tx, records, root, phase.Testing)
+		return err
 	}); err != nil {
-		t.Fatalf("seed the issue and its rows: %v", err)
+		t.Fatalf("seed the issue, its plan and its runs: %v", err)
 	}
 	view := idleViewOf(t, st, "LEGION-208")
-	want := map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed, StepTask: "a"}, claim.RoleImplementer: {Claim: stepless}}
-	if !view.Found || view.Project != "legion" || !maps.Equal(view.Phases, want) {
-		t.Fatalf("the idle view of project %q carries the phases rows %v, want %v under legion", view.Project, view.Phases, want)
-	}
-	for role, worker := range map[claim.Role]claim.Token{claim.RoleTester: keyed, claim.RoleImplementer: "legion-legion-legion-208-implementer"} {
-		row := view.Phases[role]
-		got, err := record.WorkerClaim(view.Project, view.Issue, role, []record.PhaseRow{{Issue: view.Issue, Role: role, Claim: row.Claim, StepTask: row.StepTask}})
-		if err != nil || got != worker {
-			t.Errorf("the %s's worker read from the idle view = %q, %v; want %s", role, got, err, worker)
-		}
+	want := map[claim.Role]claim.Token{claim.RoleTester: keyed, claim.RoleImplementer: other}
+	if !view.Found || view.Project != "legion" || !maps.Equal(view.Runs, want) {
+		t.Fatalf("the idle view of project %q carries the claims of the open runs %v, want %v under legion", view.Project, view.Runs, want)
 	}
 }

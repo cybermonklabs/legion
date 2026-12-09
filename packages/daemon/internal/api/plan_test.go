@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -217,18 +218,64 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	}
 }
 
-// planReadFailing is the record store whose read of an issue's plan fails while fail is set, as a
-// database that refuses the read would. Every other read and write is the store's own.
+// planReadFailing is the record store whose read of an issue's plan fails, as a database that
+// refuses the read would: before, while set, each read before a fact (register_plan's read of the
+// plan in force, heldAt), and after, while set, each read after one (its read of where the tasks
+// stand, runningAt). A read is after a fact where facts, the handler's record, holds a fact more
+// than it held at the read before it. Every other read and write is the store's own.
 type planReadFailing struct {
 	record.Store
-	fail bool
+	facts         *factRecorder
+	before, after bool
+	seen          int
 }
 
 func (p *planReadFailing) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	if p.fail {
+	recorded := len(p.facts.recorded())
+	afterFact := recorded > p.seen
+	p.seen = recorded
+	if afterFact && p.after || !afterFact && p.before {
 		return nil, errors.New("the read of the plan failed")
 	}
 	return p.Store.Plan(ctx, tx, issue, generation)
+}
+
+// planReadFailingServer is the server of h with records as its record store, its facts recorded
+// by facts.
+func planReadFailingServer(h *harness, facts *factRecorder, statuses *statusRecorder, records record.Store) http.Handler {
+	return NewServer("127.0.0.1", 8437, Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{facts}, Dispatch: statuses,
+	}).Handler
+}
+
+// register_plan reads the plan in force before its fact (heldAt), which a later version is compared
+// with under the fact lock. When that read fails, the registration is answered 500
+// RECORD_UNAVAILABLE and records nothing: no fact reaches the handler. The fault is a registration
+// that skips that read and records its fact with no read of the plan in force, which the workflow
+// would refuse as one whose plan in force changed, or compare with nothing (its control: heldAt
+// answering no read, under which the registration is answered 200 and its fact recorded). The
+// control is the same registration once the read works: it is answered 200, with one fact.
+func TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	records := &planReadFailing{Store: record.NewStore(), facts: facts, before: true}
+	h.handler = planReadFailingServer(h, facts, statuses, records)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
+	const unread = "Legion could not read the plan in force of LEGION-208, which a later version is compared with; nothing was recorded. Give register_plan the same version again"
+
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts after the registration whose read of the plan in force failed = %#v, want none", got)
+	}
+	records.before = false
+	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK {
+		t.Fatalf("the retry once the read works = %d %s, want 200", again.Code, again.Body)
+	}
+	if got, want := facts.recorded(), []intake.Fact{givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("facts after the retry = %#v, want %#v", got, want)
+	}
 }
 
 // register_plan reads where each task of the plan stands once the fact is taken (runningAt), on
@@ -241,12 +288,8 @@ func (p *planReadFailing) Plan(ctx context.Context, tx pgx.Tx, issue string, gen
 // control is the same registration once the read works again: it is answered 200 with the plan.
 func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *testing.T) {
 	h, facts, statuses := planHarness(t)
-	records := &planReadFailing{Store: record.NewStore(), fail: true}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{facts}, Dispatch: statuses,
-	}).Handler
+	records := &planReadFailing{Store: record.NewStore(), facts: facts, after: true}
+	h.handler = planReadFailingServer(h, facts, statuses, records)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 	const unread = "Legion took version 4 of the plan, but could not read where its tasks stand; give register_plan the same version again to read them"
@@ -257,7 +300,7 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 		t.Fatalf("facts after the first registration = %#v, want %#v: the version is taken though its answer could not be read", got, given)
 	}
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
-	records.fail = false
+	records.after = false
 	const taken = `{"plan":{"version":4,"tasks":[{"id":"a","steps":["implementer","reviewer"]}]}}`
 	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK || strings.TrimSpace(again.Body.String()) != taken {
 		t.Fatalf("the retry once the read works = %d %s, want 200 with its one task", again.Code, again.Body)
@@ -1038,5 +1081,42 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("refused registrations recorded %#v, want nothing", got)
+	}
+}
+
+// A refusal prints configured model entries to an API caller. A token-shaped configured value
+// is named by its entry number, never echoed; the same raw value remains valid model membership.
+// The deployment gives no roles, so the server defaults them to Legion's own, and that default
+// must keep the deployment's models and their shown list.
+func TestRegisterPlanWithholdsTokenShapedConfiguredModels(t *testing.T) {
+	pasted := "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"
+	deployment := (config.Config{Models: []string{"m-one", pasted, "provider/gpt-4o"}}).Deployment()
+	deployment.Roles = nil
+	h, facts, statuses := planHarness(t)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
+		Handlers: []intake.Handler{facts}, Dispatch: statuses,
+		Deployment: deployment,
+	}).Handler
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	role := dispatch.DocumentBlock{ID: "prober", Type: plan.RoleBlockType,
+		Attributes: map[string]string{"type": "testing", "model": "m-missing"}, Text: "Probe the change."}
+	statuses.givePlan(planDoc, 4, role, taskBlock("a", "implementer prober"))
+	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+	body := answer.Body.String()
+	assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, whose model m-missing the deployment does not list; it lists m-one, models entry 2, provider/gpt-4o."})
+	for i := 0; i+8 <= len(pasted); i++ {
+		if strings.Contains(body, pasted[i:i+8]) {
+			t.Fatalf("the refusal printed part of a fake token-shaped configured model: %s", answer.Body)
+		}
+	}
+	if len(facts.recorded()) != 0 {
+		t.Fatal("the refused plan recorded a fact")
+	}
+	role.Attributes["model"] = pasted
+	statuses.givePlan(planDoc, 5, role, taskBlock("a", "implementer prober"))
+	if accepted := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); accepted.Code != http.StatusOK {
+		t.Fatalf("the raw configured model lost membership: %d %s", accepted.Code, accepted.Body)
 	}
 }

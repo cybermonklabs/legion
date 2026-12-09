@@ -333,8 +333,8 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	if retry.Entry != testing {
 		t.Fatalf("the retry's start is of entry %d, want the %d the held phase handed the tester: a later one reaches the worker that still holds the old task", retry.Entry, testing)
 	}
-	if got := rowEntry(t, h, "LEGION-208", claim.RoleTester); got != testing {
-		t.Fatalf("after the retry the tester's row is on entry %d, want the %d its phase handed out", got, testing)
+	if got := roleEntry(t, h, "LEGION-208", claim.RoleTester); got != testing {
+		t.Fatalf("after the retry the tester stands on entry %d, want the %d its phase handed out", got, testing)
 	}
 
 	// The relaunched worker finishes the task it held, and its completion is applied: the issue
@@ -403,8 +403,8 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 // reviewer's request for changes ask for this phase's work to be done again, at the head that is
 // already there, so the commit the turn reports and the head the record holds read alike and the
 // heads alone would take a verdict the new entry exists to replace. What tells the two cases
-// apart is the move the transition wrote onto the entry it raised
-// (record.PhaseRow.EntryMovedBack), which the fence reads: this completion is refused at the
+// apart is the move the transition wrote onto the entry it raised, on the run it started
+// (record.RunEntry.MovedBack), which the fence reads: this completion is refused at the
 // very head that takes the one above, the refusal says the move is what refused it, and nothing
 // is recorded. Its control is TestABehindCompletionAtTheRecordedHeadIsTaken, the same completion
 // at the same head whose current entry a forward move raised.
@@ -531,13 +531,14 @@ func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 }
 
 // What keeps an accepted behind completion from having the worker do the entry again is the rule
-// every task is sent under: a task carries the phase it was queued for, and the issue has left
-// that phase, so the delivery is dropped rather than sent (supervise's phaseHolds). Without that
-// the worker would be given the second entry's task after its own answer had moved the issue on,
-// and would do the same work again at the same head for the same answer.
+// every task is sent under: a task carries the phase and the run it was queued for, and once the
+// step of that phase no longer stands — the completion ended its run — the delivery is dropped
+// rather than sent (supervise's stepStands). Without that the worker would be given the second
+// entry's task after its own answer had moved the issue on, and would do the same work again at
+// the same head for the same answer.
 func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
-	holdPhases(h)
+	wireStepStands(h)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
@@ -634,15 +635,15 @@ func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRol
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// R2: a root architect's completion at admitted is answered as it was while phase.RoleFor named
-// no role for that phase, though admitted is now the architect's and its row carries an entry
-// there. Behind that entry the entry fence answers HANDOFF_NOT_CURRENT_PHASE, as it answers any
-// role at a phase it does not work (intake.EntryFence's guard for admitted). Level with it the
-// completion goes on to the workflow, which refuses the architect before it reads the phase the
-// completion is of (phase.Of, which answers admitted for the architect where the route took the
-// issue's phase for its empty answer). The control is the same behind completion at accepting,
-// which the architect worked before this change too: there the fence reads on and refuses it for
-// its entry. Every one of them leaves the issue where it stood and the row on its entry.
+// R2: a root architect's completion at admitted is answered as it was while no role was named for
+// that phase, though admitted is now the architect's and its row carries an entry there. Behind
+// that entry the entry fence answers HANDOFF_NOT_CURRENT_PHASE, as it answers any role at a phase
+// it does not work (intake.EntryFence's guard for admitted). Level with it the completion goes on
+// to the workflow, which refuses the architect before it reads the phase the completion is of
+// (record.Store.RunPhase, where the architect runs no run at admitted, so the route takes the
+// phase its task stands in). The control is the same behind completion at accepting, which the
+// architect worked before this change too: there the fence reads on and refuses it for its
+// entry. Every one of them leaves the issue where it stood and the row on its entry.
 func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -664,7 +665,7 @@ func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 
 			refused(t, h.complete(HandoffCompleteRequest{GrantID: architect.grant(t), Summary: "spec written"}), http.StatusConflict, tc.code)
 			assertIssuePhase(t, h, tc.at)
-			if entry := rowEntry(t, h, "LEGION-208", claim.RoleArchitect); entry != 2 {
+			if entry := roleEntry(t, h, "LEGION-208", claim.RoleArchitect); entry != 2 {
 				t.Fatalf("the architect's row is on entry %d after the refusal, want 2, where it stood", entry)
 			}
 		})
@@ -689,9 +690,13 @@ func applyEntryFact(t *testing.T, h *harness, engine *workflow.Engine, id string
 	}
 }
 
-// rowEntry is the phase entry role's phases row on issue is on now.
-func rowEntry(t *testing.T, h *harness, issue string, role claim.Role) int64 {
+// roleEntry is the phase entry role of issue stands on now: a phase worker's its run's
+// (entryRunOf), the architect's its own phases row's (record.ArchitectRow).
+func roleEntry(t *testing.T, h *harness, issue string, role claim.Role) int64 {
 	t.Helper()
+	if role != claim.RoleArchitect {
+		return entryRunOf(t, h, issue, role).Entry.Entry
+	}
 	var entry int64
 	if err := h.store.Pool().QueryRow(context.Background(),
 		"select entry from phases where issue = $1 and role = $2", issue, string(role)).Scan(&entry); err != nil {
@@ -712,8 +717,8 @@ func assertIssuePhase(t *testing.T, h *harness, want phase.Phase) {
 	}
 }
 
-// seedEntry puts role's phases row on issue at entry, as a transition that moved the issue
-// forward into the phase and handed that role its task raised it.
+// seedEntry stands role of issue on entry, as a transition that moved the issue forward into the
+// phase and handed that role its task raised it (putEntry).
 func seedEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64) {
 	t.Helper()
 	putEntry(t, h, issue, role, entry, false)
@@ -721,32 +726,41 @@ func seedEntry(t *testing.T, h *harness, issue string, role claim.Role, entry in
 
 // seedMovedBackEntry is seedEntry for an entry a move back to an earlier phase raised: the
 // architect's move back or the reviewer's request for changes, which hand the role its phase
-// again for work to be done again (record.PhaseRow.EntryMovedBack).
+// again for work to be done again (record.RunEntry.MovedBack).
 func seedMovedBackEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64) {
 	t.Helper()
 	putEntry(t, h, issue, role, entry, true)
 }
 
-// putEntry is the write both of them make, which they differ in only by the move they name.
+// putEntry is the write both of them make, which they differ in only by the move they name: role's
+// phases row on issue, and the entry where role keeps it, the architect's on that row and a phase
+// worker's on the run of its step (seedEntryRun). Entry 0 is a role no start has handed an entry,
+// whose row alone is written.
 func putEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64, movedBack bool) {
 	t.Helper()
 	ctx := context.Background()
+	task := ""
+	if entry > 0 {
+		task = "work this phase entry"
+	}
+	row := record.PhaseRow{Issue: issue, Role: role, Claim: claim.Token(string(role) + "-claim")}
+	if role == claim.RoleArchitect {
+		row.Entry, row.EntryTask = entry, task
+	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		task := ""
-		if entry > 0 {
-			task = "work this phase entry"
-		}
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: role,
-			Claim: claim.Token(string(role) + "-claim"), Entry: entry, EntryTask: task, EntryMovedBack: movedBack})
+		return record.NewStore().PutPhase(ctx, tx, row)
 	}); err != nil {
 		t.Fatalf("put the %s's row of %s on entry %d: %v", role, issue, entry, err)
+	}
+	if role != claim.RoleArchitect && entry > 0 {
+		seedEntryRun(t, h, issue, role, record.RunEntry{Entry: entry, Task: task, MovedBack: movedBack})
 	}
 }
 
 // queuedStart is the newest start the outbox holds for role on issue, with its row id: the row the
 // outbox runner would deliver next.
-// A phase worker's start is one row, which carries the task and its entry and waits for the
-// issue's admission slot (workflow.StartOrOwe). A start with no task is a role admission brings
+// A phase worker's start is one row, which carries the task and its entry and, in a phase that
+// keeps a slot (record.KeepsSlot), waits for the issue's admission slot (workflow.StartOrOwe). A start with no task is a role admission brings
 // back beside it and is of no entry, so it is not one of these.
 func queuedStart(t *testing.T, h *harness, issue string, role claim.Role) (int64, record.SuperviseRequest) {
 	t.Helper()
@@ -814,32 +828,46 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 	return stored
 }
 
-// holdPhases wires the supervisor to the issue record the way daemon.go wires
-// workflowRuntime.phaseHolds in production, with the predicate that function answers with
-// (record.PhaseHolds): a task carries the phase and the run it was queued for, and one the issue
-// has left is dropped rather than sent. The harness wires none of its own, so every delivery
-// holds until a test asks for this.
+// wireStepStands wires the supervisor to the record the way daemon.go wires
+// workflowRuntime.stepStands in production, with the check that function answers with
+// (record.Store.StepStands): a task carries the phase and the run it was queued for, and one whose
+// step no longer stands — its claim runs no open run of that phase at that run whose task is not
+// held — is dropped rather than sent. A task of no run (generation 0) is read at the issue's run,
+// and one of another run than the issue's does not stand. It leaves out the production function's
+// entry fence (a task that carries an entry and names a phase, held to the entry its role stands
+// on now: entryHolds over roleEntryTx), so a task of an entry its role has left still stands
+// here. The harness wires none of its own, so every delivery holds until a test asks for this.
 //
 // It must be called before the test creates its first claim: testSupervisor.Create copies deps
 // by value into each machine it makes (supervise.NewMachine), so a machine made before this call
 // carries no hook of it at all and every delivery of that machine's holds (supervise's
-// phaseHolds), which is a test passing with the rule it is about never asked.
-func holdPhases(h *harness) {
-	h.supervisor.deps.PhaseHolds = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-		var issue *record.Issue
-		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			issue, err = record.NewStore().Issue(ctx, tx, c.Issue)
+// stepStands), which is a test passing with the rule it is about never asked.
+func wireStepStands(h *harness) {
+	h.supervisor.deps.StepStands = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+		stands := true
+		err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, c.Issue)
+			if err != nil || issue == nil {
+				return err
+			}
+			generation := d.Generation
+			switch {
+			case generation == 0:
+				generation = issue.Generation
+			case generation != issue.Generation:
+				stands = false
+				return nil
+			}
+			stands, err = records.StepStands(ctx, tx, c.Issue, generation, c.Token, d.Phase)
 			return err
-		}); err != nil {
-			return false, err
-		}
-		return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+		})
+		return stands, err
 	}
 }
 
 // deliverPhaseTask is the delivery both helpers make, with the phase a start of a phase carries:
-// naming it is what puts the task to the question a workflow task is sent under (holdPhases).
+// naming it is what puts the task to the question a workflow task is sent under (wireStepStands).
 // The tasks queueTask hands out name none and are never put to it.
 func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task string, p phase.Phase, entry int64, generation uint64) {
 	t.Helper()

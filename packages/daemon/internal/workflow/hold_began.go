@@ -19,8 +19,8 @@ import (
 // in, and no hold reads the time of an older hold that ended, whose row is never deleted. A write
 // out of a left that is held keeps an issue that was held already in held, as the stop of a task
 // of an issue a failed claim holds does: its hold began when it went into held, so nothing is
-// written and the hold keeps that moment. A copy read for one task of a plan stands where that
-// task stands, not where the issue does, so claimFailed, stopTask and arrive read left from the
+// written and the hold keeps that moment. The scope of one task of a plan stands where that task
+// stands, not where the issue does, so claimFailed, stopTask and arrive read left from the
 // record.
 func (e *Engine) holdBegan(ctx context.Context, tx pgx.Tx, key string, left phase.Phase) error {
 	if left == phase.Held {

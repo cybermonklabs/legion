@@ -37,14 +37,10 @@ import (
 const initContainer = "workspace-init"
 
 const (
-	provisionVolume = "provision"
-	stateVolume     = "state"
-	tempVolume      = "tmp"
-	configVolume    = "config"
-	providersVolume = "providers"
-	// ghVolume is the prefix of each launcher role's gh volume, which only that role sees at
-	// GHConfigDir.
-	ghVolume                    = "gh"
+	provisionVolume             = "provision"
+	tempVolume                  = "tmp"
+	configVolume                = "config"
+	providersVolume             = "providers"
 	roleHomesVolume             = "role-homes"
 	roleProbeVolume             = "role-probe"
 	testPGVolume                = "testpg"
@@ -53,7 +49,6 @@ const (
 )
 
 const (
-	agentSecretsKeyVolume      = "agent-secrets-key"
 	agentSecretsTokenVolume    = "agent-secrets-token"
 	agentSecretsExchangeVolume = "agent-secrets-exchange"
 )
@@ -231,7 +226,7 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 		names = append(names, agentSecretsExchangeVolume)
 	}
 	for _, role := range roles {
-		for _, prefix := range slotVolumePrefixes {
+		for _, prefix := range claim.SlotVolumePrefixes {
 			names = append(names, roleVolume(prefix, role))
 		}
 	}
@@ -239,12 +234,10 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	return names
 }
 
-var slotVolumePrefixes = []string{"launcher", "private", stateVolume, ghVolume, agentSecretsKeyVolume}
-
 // Boot checks cannot know future plans' numbered agents, so operator volumes matching
 // `<prefix>-<agent>` could collide with a slot volume when a pod is built.
 func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) {
-	for _, prefix := range slotVolumePrefixes {
+	for _, prefix := range claim.SlotVolumePrefixes {
 		agent, ok := strings.CutPrefix(name, prefix+"-")
 		if !ok {
 			continue
@@ -458,11 +451,15 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // For a kept pod, files is the whole PI_CONFIG_FILES including operator entries; for a new pod, it
 // is the role and variant overlays appended after the operator's. carried names the arms whose
 // every file is present, used in spend attributes so model calls record which arms actually ran.
+// A role the plan of the launch's issue defines takes none of the settings the deployment keys by
+// its name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays role_config_files
+// names for a deployment role of that name, whether the launch keeps a pod (keptOverlays) or builds
+// one.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
 	if l.kept != nil {
 		return l.kept.told, l.kept.carried
 	}
-	return withVariantOverlays(r.roleConfigFiles[l.spec.Role], runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
+	return withVariantOverlays(l.spec.OwnConfigFiles(r.roleConfigFiles), runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
 }
 
 // Variant overlays follow own because later entries outrank earlier ones.
@@ -881,12 +878,12 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	}
 	for _, role := range l.roles {
 		roleVolumes = append(roleVolumes,
-			corev1.Volume{Name: roleVolume("launcher", role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
 				DefaultMode: new(int32(0o440)),
 			}}},
-			corev1.Volume{Name: roleVolume("private", role), VolumeSource: memory},
-			corev1.Volume{Name: roleVolume(stateVolume, role), VolumeSource: memory},
+			corev1.Volume{Name: roleVolume(claim.SlotVolumePrivate, role), VolumeSource: memory},
+			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 		if len(ghItems) > 0 {
@@ -896,7 +893,7 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 				DefaultMode: new(int32(0o440)),
 			}}
 		}
-		roleVolumes = append(roleVolumes, corev1.Volume{Name: roleVolume(ghVolume, role), VolumeSource: gh})
+		roleVolumes = append(roleVolumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeGH, role), VolumeSource: gh})
 	}
 	_, disk := l.kind.disk(r, l)
 	volume := corev1.Volume{Name: issueVolume, VolumeSource: disk}
@@ -920,7 +917,7 @@ func (r *Runtime) agentSecretsVolumes(roles []claim.Role) []corev1.Volume {
 		Sources:     []corev1.VolumeProjection{{ServiceAccountToken: brokerTokenProjection(broker)}},
 	}}}}
 	for _, role := range roles {
-		volumes = append(volumes, corev1.Volume{Name: roleVolume(agentSecretsKeyVolume, role), VolumeSource: corev1.VolumeSource{
+		volumes = append(volumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), VolumeSource: corev1.VolumeSource{
 			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
 		}})
 	}
@@ -1000,7 +997,7 @@ func agentSecretsMounts(broker *AgentSecrets, role claim.Role) []corev1.VolumeMo
 	}
 	return append([]corev1.VolumeMount{
 		{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true},
-		{Name: roleVolume(agentSecretsKeyVolume, role), MountPath: AgentSecretsKeyDir},
+		{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), MountPath: AgentSecretsKeyDir},
 	}, exchangeTokenMounts(broker)...)
 }
 

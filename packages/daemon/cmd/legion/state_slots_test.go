@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -147,11 +148,11 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	// running records issue as a root whose tree runs, its lifecycle open under the workflow,
-	// with its design gate approved where gateOpen says so, holding a slot taken three hours ago
-	// where slotted says so.
+	// running records issue as a root whose tree runs, standing at its Phase (recordtest.SeedAt),
+	// its lifecycle open under the workflow, with its design gate approved where gateOpen says so,
+	// holding a slot taken three hours ago where slotted says so.
 	running := func(tx pgx.Tx, issue record.Issue, gateOpen, slotted bool) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, projectToken, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
@@ -242,7 +243,8 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 				return err
 			}
 		}
-		return records.PutIssue(ctx, tx, root("ACME-5", "todo", phase.Admitted, "g"))
+		_, err := recordtest.SeedAt(ctx, tx, records, root("ACME-5", "todo", phase.Admitted, "g"), phase.Admitted)
+		return err
 	})
 	seed("Dispatch's decision", func(tx pgx.Tx) error {
 		// ACME-7 waits on ACME-8, so ACME-6 and ACME-5 wait for a slot alone, ACME-6 first.

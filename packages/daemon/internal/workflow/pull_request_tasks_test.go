@@ -281,10 +281,9 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 // pull request no one task holds, which wakes every step of the issue as before.
 //
 // The fault it catches is a settlement that wakes the steps of every task of its issue (its
-// control: wakeOnSettlement calling settlementWakeRoles with the issue itself and the task "" in
-// place of the copy and the task settlementReach reads, so the roles are each open step's worker of
-// the issue and its architect wherever any task stands at its acceptance (taskAtAcceptance), under
-// which each settlement wakes both).
+// control: passing the issue's aggregate running steps to settlementWakeRoles instead of the
+// task-filtered steps settlementReach reads, so every open step's worker and the owner of any
+// acceptance are woken, under which each settlement wakes both).
 func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -298,11 +297,12 @@ func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newWakeRig(t)
-			seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
-				planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
-				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+				seedTasks(t, pool, "LEGION-208", wakeIssueGeneration,
+					planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
+					planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+					planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			})
 			seedTaskBranch(t, rig.pool, "LEGION-208", "a", "legion/LEGION-208")
 			seedTaskBranch(t, rig.pool, "LEGION-208", "b", "legion/LEGION-208.b")
 			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 45,

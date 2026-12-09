@@ -95,12 +95,12 @@ func assertArchitectTask(t *testing.T, task, want string, gateOpen bool) {
 // specGated is a deployment that gates the spec step alone.
 var specGated = []record.DesignStep{record.DesignStepSpec}
 
-// rootAt is the root every case of this file stands on, standing in p, as the store reads it where
-// its run has no plan rows: with the one running step of the task default at p (record.RunningOf),
-// the step of p's own role, and none at admitted or held, where no step runs.
+// rootAt is the root every case of this file stands on, standing in p, as a read of a run with no
+// plan rows gives it standing there: with the one running step of the task default at p
+// (record.RunningOf), the step of p's own role, and none at admitted or held, where no step runs.
 func rootAt(p phase.Phase) record.Issue {
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 2, Phase: p}
-	root.Running = record.RunningOf(root, false, nil)
+	root.Running = record.RunningOf(record.PhaseCopy{Phase: p}, false, nil)
 	return root
 }
 
@@ -683,7 +683,9 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 			}
 			parent := member.Tree
 			member.Parent = &parent
-			seedIssue(t, pool, member)
+			// The member stands where the case names, as the workflow's moves leave it (seedAt):
+			// the reader reads where it stands, so each control stands where its own case says.
+			seedAt(t, pool, member, member.Phase)
 			var start ArchitectStart
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				var err error
@@ -735,7 +737,7 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			pool := migratedPool(t)
 			root := architectEntryRoot()
 			root.Phase, root.Generation, root.Status = phase.Merging, 2, "retro"
-			seedIssue(t, pool, root)
+			seedAt(t, pool, root, root.Phase)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 			})

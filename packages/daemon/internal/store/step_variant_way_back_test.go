@@ -191,8 +191,8 @@ func stepVariantWayBackProblems(t *testing.T, block string) []string {
 	}
 	for _, issue := range issues {
 		start := stepVariantKeptStart()
-		if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-			values ($1, $2, $3, $4, 1, $5, $6, 'open', $7)`, issue, start.Task, start.Kind, start.Step, start.Agent, start.StartedAt, kept); err != nil {
+		if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+			values ($1, 1, $2, $3, $4, 1, $5, $6, 'open', $7, 0, 'legion/' || $1, $8)`, issue, start.Task, start.Kind, start.Step, start.Agent, start.StartedAt, kept, start.Role); err != nil {
 			t.Fatalf("keep the start of %s: %v", issue, err)
 		}
 	}
@@ -249,7 +249,7 @@ func stepVariantWayBackProblems(t *testing.T, block string) []string {
 }
 
 // stepVariantKeptProblems is each way the kept start of issue falls short after the way back, as
-// this release reads it (record.Postgres.StepRuns) and as the release before decodes the stopped
+// this release reads it (record.Postgres.Runs) and as the release before decodes the stopped
 // end the roll forward of a rollback builds from it (stepVariantStopped). rollsBack says whether
 // issue is of the project that rolls back.
 func stepVariantKeptProblems(ctx context.Context, pool *Pool, issue string, rollsBack bool) []string {
@@ -266,10 +266,10 @@ func stepVariantKeptProblems(ctx context.Context, pool *Pool, issue string, roll
 		}
 		want.StepExperiment = nil
 	}
-	var runs []record.IssueStepRun
+	var runs []record.Run
 	if err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		runs, err = record.NewStore().StepRuns(ctx, tx, []string{issue})
+		runs, err = record.NewStore().Runs(ctx, tx, []string{issue})
 		return err
 	}); err != nil {
 		return append(problems, fmt.Sprintf("this release's read of the kept start of %s after the way back: %v", issue, err))

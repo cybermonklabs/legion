@@ -79,8 +79,8 @@ func (r *versionNewsLive) standAtTheirEntries() {
 }
 
 // standingEntry is the entry c stands at, and fails the run unless c stands where the daemon's
-// start path leaves every claim it starts: at an entry of 1 or more of its role's phases row, given
-// that entry. Whether a holder takes its news directly compares those two entries
+// start path leaves every claim it starts: at an entry of 1 or more of its role (claimEntries),
+// given that entry. Whether a holder takes its news directly compares those two entries
 // (record.NewsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
 // and both numbers.
 func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
@@ -95,24 +95,47 @@ func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 	return entry
 }
 
-// claimEntries reads the entry role's phases row on issue names and the entry token's claim was
-// given, each 0 where its row does not exist: the two numbers whose comparison decides whether a
-// holder takes its news directly (record.NewsClaimTakes).
+// claimEntries reads the entry role stands at on issue and the entry token's claim was given, each
+// 0 where nothing holds one: the two numbers whose comparison decides whether a holder takes its
+// news directly (record.NewsClaimTakes). A phase worker's entry is the highest its runs raised
+// (step_starts.entry, of the runs the role works, step_starts.role) on a schema whose runs hold
+// entries, and the architect's, which runs no step, its phases row's, as every role's is on a
+// schema from before the runs held entries, such as the base commit's part one's control builds
+// this file against. So the read is SQL alone, asks the schema which of the two it holds, and
+// takes the highest entry of the role's rows and runs, as the raise does (workflow's enter).
 func claimEntries(ctx context.Context, db *store.Pool, issue string, role claim.Role, token claim.Token) (entry, given int64, err error) {
-	err = db.QueryRow(ctx, `select coalesce((select entry from phases where issue = $1 and role = $2), 0),
+	var runsHold bool
+	if err = db.QueryRow(ctx, `select count(*) = 2 from information_schema.columns
+		where table_schema = current_schema() and table_name = 'step_starts' and column_name in ('entry', 'role')`).Scan(&runsHold); err != nil {
+		return 0, 0, err
+	}
+	runs := `0`
+	if runsHold {
+		runs = `coalesce((select max(entry) from step_starts where issue = $1 and role = $2), 0)`
+	}
+	err = db.QueryRow(ctx, `select greatest(coalesce((select max(entry) from phases where issue = $1 and role = $2), 0), `+runs+`),
 		coalesce((select given_entry from claims where token = $3), 0)`, issue, string(role), string(token)).Scan(&entry, &given)
 	return entry, given, err
 }
 
-// entryRefusal is why a claim, named name, that stands at entry of its role's phases row and was
-// given given does not stand where the daemon's start path leaves every claim it starts: at an
-// entry of 1 or more, given that entry. It is "" where the claim stands there. Both seeds fail a
-// run in setup on it, and the sentence names the claim and both numbers.
+// seededPhase keeps a member at admitted until its architect starts. startRoles then places it
+// at at. A member whose fixture starts no architect stands at at already.
+func seededPhase(at phase.Phase, roles []claim.Role) phase.Phase {
+	if slices.Contains(roles, claim.RoleArchitect) {
+		return phase.Admitted
+	}
+	return at
+}
+
+// entryRefusal is why a claim, named name, whose role stands at entry and which was given given
+// does not stand where the daemon's start path leaves every claim it starts: at an entry of 1 or
+// more, given that entry. It is "" where the claim stands there. Both seeds fail a run in setup
+// on it, and the sentence names the claim and both numbers.
 func entryRefusal(name string, entry, given int64) string {
 	if entry >= 1 && given == entry {
 		return ""
 	}
-	return fmt.Sprintf("%s stands at entry %d of its phases row and was given entry %d, where the daemon's start path leaves each claim it starts "+
+	return fmt.Sprintf("%s stands at entry %d of its role and was given entry %d, where the daemon's start path leaves each claim it starts "+
 		"at an entry of 1 or more, given that entry", name, entry, given)
 }
 
@@ -201,7 +224,7 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 			issue.Parent = &parent
 		}
 		issues[i] = issue
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, r.records, issue, seededPhase(member.phase, member.roles)); err != nil {
 			return nil, err
 		}
 		if member.phase != phase.Admitted {
@@ -247,14 +270,15 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 // waiting line finds it once the tree's gate is open: that start queues the child's plain architect
 // start, which hands the role no entry and no task, beside the rows of the child's move into
 // planning. The child is then recorded again in the phase it stands in. Each is recorded there with
-// its task where that phase stands (recordTaskAt). A member's phase worker is
-// started as the promotion of a mid-phase member starts it (workflow.Engine.StartPromotedWorker),
-// which raises that role's entry on the phase the member stands in, with the phase's resume task
-// as the entry's work. Each start queues its role's start on the outbox, and each but the child
-// architect's writes its role's phases row. A role that is none of these has no start on that
-// path, and is refused. The starts run in one fact (workflow.Engine.OpenFact), settled in tx once
-// they are applied (workflow.Engine.SettleFact), as the fact admission's promotion applies is: the
-// engine moves, closes or starts a step's run only inside a fact's settle.
+// its task where that phase stands (recordTaskAt). A member's phase worker is started as the
+// promotion of a mid-phase member starts it (workflow.Engine.StartPromotedWorker), which raises
+// that role's entry on the phase the member stands in, with the phase's resume task as the
+// entry's work. Each start queues its role's start
+// on the outbox, and each but the child architect's writes its role's phases row. A role that is
+// none of these has no start on that path, and is refused. The starts run in one fact
+// (workflow.Engine.OpenFact), settled in tx once they are applied (workflow.Engine.SettleFact), as
+// the fact admission's promotion applies is: the engine moves, closes or starts a step's run only
+// inside a fact's settle.
 func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *workflow.Engine, issue record.Issue, roles []claim.Role) error {
 	ctx = engine.OpenFact(ctx)
 	for _, role := range roles {
@@ -262,7 +286,7 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 		case role == claim.RoleArchitect:
 			admitted := issue
 			admitted.Phase = phase.Admitted
-			if err := records.PutIssue(ctx, tx, admitted); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, admitted, phase.Admitted); err != nil {
 				return err
 			}
 			if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -272,13 +296,13 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 			} else if err := engine.StartFirstPhase(ctx, tx, admitted, nil); err != nil {
 				return fmt.Errorf("start the first phase of %s, which starts its own architect: %w", issue.Key, err)
 			}
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 			if err := recordTaskAt(ctx, tx, records, issue); err != nil {
 				return err
 			}
-		case role == phase.RoleFor(issue.Phase):
+		case role == record.TodaysRole(issue.Phase):
 			s, err := engine.PromotedScope(ctx, tx, issue, role)
 			if err != nil {
 				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
@@ -427,6 +451,9 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		}
 		planning := member
 		planning.Phase = phase.Planning
+		if _, err := seedIssueAt(ctx, probe, r.records, planning, phase.Planning); err != nil {
+			return versionNewsTold{}, fmt.Errorf("stand %s at planning for the planner's start: %w", member.Key, err)
+		}
 		fact := engine.OpenFact(ctx)
 		s, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
 		if err != nil {

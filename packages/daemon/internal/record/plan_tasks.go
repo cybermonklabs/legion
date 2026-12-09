@@ -132,11 +132,18 @@ func (s *Postgres) SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string
 // HoldTask writes task of the plan of issue at generation held for reason, at the place it stands:
 // "" for the failed claim of the agent at its running step, HoldEscalated where its owner escalated
 // that hold, and HoldForChildren where the task waits before its retro for the issues beneath its
-// issue. A held task takes the new reason, as the failed claim its owner escalates does. The reason
-// of a stop is StopTask's, and any other reason, a task that is not running or held, and a task the
-// plan does not hold are refused, naming it.
-func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error {
-	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task, issue, generation, reason)
+// issue. A held task takes the new reason, as the failed claim its owner escalates does, and keeps
+// whether its hold's origin is unknown (PlanTask.HoldOriginUnknown): a new reason is no new hold. A
+// running task holds no unknown origin, so the hold of one is from its place. The table refuses a
+// hold for children of a task whose hold's origin is unknown (plan_tasks_hold_origin_unknown_check):
+// that hold stands at the place of the task's retro or merge, never at no act. The reason of a
+// stop is StopTask's, and any other reason, a task that is not running or held, and a task the plan
+// does not hold are refused, naming it.
+func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
+	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task.id, task.issue, task.generation, reason)
+	if task.zero() {
+		return fmt.Errorf("%s: %w", describe, errNoTask)
+	}
 	switch reason {
 	case "", HoldEscalated, HoldForChildren:
 	case HoldTaskStopped:
@@ -145,7 +152,7 @@ func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, issue string, genera
 		return fmt.Errorf("%s: a task is held for no such reason", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
-		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, issue, int64(generation), task, string(reason))
+		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.issue, int64(task.generation), task.id, string(reason))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -156,13 +163,22 @@ func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, issue string, genera
 	return nil
 }
 
-// ReleaseTask writes the held task of the plan of issue at generation running at the place it
-// stands, with no hold reason: the end of its hold, which moves it nowhere. A task that is not
-// held, and a task the plan does not hold, are refused, naming it.
-func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
-	describe := fmt.Sprintf("release task %s of %s at generation %d", task, issue, generation)
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'running', hold_reason = ''
-		where issue = $1 and generation = $2 and task = $3 and state = 'held'`, issue, int64(generation), task)
+// ReleaseTask writes the held task of the plan of issue at generation free of its hold, with no hold
+// reason and no unknown origin of its hold (PlanTask.HoldOriginUnknown), at the place it stands: the
+// end of its hold, which moves it nowhere. A task held at an act runs again there. A task held at no
+// act, whose first act never went out, waits there for that act again (TaskWaiting), as a task never
+// held does, and its first step starts as every first step does (workflow's StartFirstPhase,
+// startReady): no act is no place a task runs at (StoredPlan.Running). A release recovers no origin
+// of a hold whose origin is unknown; it ends that hold. A task that is not held, and a task the plan
+// does not hold, are refused, naming it.
+func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error {
+	describe := fmt.Sprintf("release task %s of %s at generation %d", task.id, task.issue, task.generation)
+	if task.zero() {
+		return fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = case when running_kind = '' then 'waiting' else 'running' end,
+		hold_reason = '', hold_origin_unknown = false
+		where issue = $1 and generation = $2 and task = $3 and state = 'held'`, task.issue, int64(task.generation), task.id)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -242,38 +258,6 @@ func (s *Postgres) SetStartReadmission(ctx context.Context, tx pgx.Tx, issue str
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that waits at no act", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
-// SetHeldStart writes start as the start of task of the plan of issue at generation that the open
-// Dispatch children of its issue hold (PlanTask.HeldStart), in place of what the task held: the
-// move into awaiting_children writes it on a task of a plan of several, which stands running at the
-// place of that start, and the return out of awaiting_children clears it with the zero HeldStart as
-// it sends it (workflow's awaitChildren and ReturnFromChildren). A start holds its phase, one
-// OpenChildHolds accepts, its task and its reason, and the zero HeldStart none of them. A start
-// that is neither, a start on a task that is not running, and a task the plan does not hold are
-// refused, naming it; the zero HeldStart clears the start of a task in any state.
-func (s *Postgres) SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start HeldStart) error {
-	describe := fmt.Sprintf("write the held start %q of task %s of %s at generation %d", start.Start, task, issue, generation)
-	held := start != HeldStart{}
-	if held && (!OpenChildHolds(start.Start) || start.Task == "" || start.Reason == "") {
-		return fmt.Errorf("%s: a held start is of planning through accepting or of step, with its task and its reason; this one has a task of %d bytes and reason %q",
-			describe, len(start.Task), start.Reason)
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set children_wait_start = $4, children_wait_task = $5, children_wait_reason = $6,
-		children_wait_readmission = $8
-		where issue = $1 and generation = $2 and task = $3 and (not $7 or state = 'running')`,
-		issue, int64(generation), task, string(start.Start), start.Task, start.Reason, held, readmissionColumn(start.Readmission))
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		if held {
-			return fmt.Errorf("%s: the plan holds no such task that is running", describe)
-		}
-		return fmt.Errorf("%s: the plan holds no such task", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil

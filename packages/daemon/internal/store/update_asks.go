@@ -27,7 +27,7 @@ import (
 // as the idle rule builds a row's (heldMessageForNoClaimThisPodAnswers), under the project the
 // issue's key names. The claim's role now is not read: a claim that took another role since its
 // ask was queued is still the claim that row is delivered to. Two claims of one issue can hold one
-// role (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim) — and
+// role (record.Run.Claim: a numbered agent `<role>-<n>` of it beside the role's own claim) — and
 // the one's ask in flight is no ask of the other.
 //
 // One read answers for every claim of the issue, and it reads the outbox through its issue index

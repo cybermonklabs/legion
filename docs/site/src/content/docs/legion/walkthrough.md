@@ -92,7 +92,9 @@ check's last look, such a requirement still unobserved is `pending`, which close
 run and leaves the issue open. A requirement observed as not met is a `fail`, which starts the
 next change of the issue by itself. Nothing else wakes an open check. The look that finds the
 merge in production drives the change and records a result of each check of the issue that runs
-after the merge, naming what woke the look, with each result's line on the pull request.
+after the merge (for a check with `subject` `production` or `graph`, at the commit
+`dispatch results` names as its program's deploy, which holds the merge), naming what woke the
+look, with each result's line on the pull request.
 
 When each check of the issue passes and the production check passes, the daemon closes the issue:
 its status becomes `done`.

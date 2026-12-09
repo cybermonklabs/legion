@@ -131,7 +131,7 @@ type WakePace struct {
 	// pacer lets that place out. A waiting place has drawn no token, so a wake that leaves its
 	// place before its turn gives that turn to the wake behind it. nil is the pacing off — every
 	// launch runs as it is raised — which is this package's convention for a collaborator a
-	// deployment does not have, as Secrets and PhaseHolds are: the daemon builds one pacer over
+	// deployment does not have, as Secrets and StepStands are: the daemon builds one pacer over
 	// the one limiter all its lanes draw from and hands it here, and this package reads no
 	// configuration (openSupervision in internal/daemon).
 	Pacer *wakepace.Pacer

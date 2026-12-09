@@ -36,7 +36,7 @@ func (rollsBack) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, err
 
 // The backfill of store migration 20261206053940_sign_off_wake reads the sign-offs an earlier
 // release made from the daemon's own records, and the engine and the boot act on what it proved.
-// Six issues with no plan rows are signed off in their acceptance and moved into the retro; five
+// Six issues on today's default plan are signed off in their acceptance and moved into the retro; five
 // of them then enter merging and are sent back to the retro by their merger. The migration's way
 // back then leaves the records as the release before it left them, as a rollback does, and the
 // roll forward runs the backfill.
@@ -90,11 +90,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	intoRetro := func() string {
 		t.Helper()
 		key := r.rootIn(phase.Accepting)
-		if _, err := r.pool.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-			values ($1, 'default', 'step', 5, 1, $2, 'open', $3, jsonb_build_object('role', 'acceptance', 'generation', 1))`,
-			key, string(mustClaimToken(t, key, claim.RoleArchitect)), r.clock.Now()); err != nil {
-			t.Fatalf("open the acceptance of %s: %v", key, err)
-		}
+		seedAcceptanceRun(t, r.pool, key, "default", 1, mustClaimToken(t, key, claim.RoleArchitect), record.RunOpen, r.clock.Now())
 		r.signOff(key, engine)
 		r.wantPhase(key, phase.Retro, "the owner's sign-off")
 		return key
@@ -131,8 +127,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	unprovedOf := func(key string) string {
 		t.Helper()
 		var reason string
-		if err := r.pool.QueryRow(ctx, `select coalesce(sign_off_unproved, '') from step_starts
-			where issue = $1 and kind = 'step' and place = 5`, key).Scan(&reason); err != nil {
+		if err := r.pool.QueryRow(ctx, `select coalesce((select unproved from step_sign_offs
+			where issue = $1 and kind = 'step' and place = 5), '')`, key).Scan(&reason); err != nil {
 			t.Fatalf("read the acceptance of %s: %v", key, err)
 		}
 		return reason
@@ -145,6 +141,15 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	for _, key := range append([]string{used}, unproved...) {
 		intoMerging(key, "retro-"+key)
 		sentBack(key)
+	}
+	// Unwind the run-owned schema first, as a rollback to the release before the sign-off
+	// migration does. It copies run entries back onto the phases rows the backfill reads.
+	stepRunsWayBack, err := migrations.WayBack(20261207052831)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, stepRunsWayBack); err != nil {
+		t.Fatalf("the step-run way back: %v", err)
 	}
 	// The retro the merger's move back raised reads as one a held parent's release raised, which
 	// orders nothing against the merge of the generation.
@@ -161,8 +166,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's and the step-run upgrade", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {
@@ -174,7 +179,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		t.Fatalf("the backfill could not prove the sign-off of %s or %s (%q); want both proved", used, owed, got)
 	}
 	finished := unproved[3]
-	if _, err := r.pool.Exec(ctx, `update issues set phase = 'done', status = 'done' where key = $1`, finished); err != nil {
+	if _, err := r.pool.Exec(ctx, `with ended as (update plan_tasks set state = 'done' where issue = $1)
+		update issues set phase = 'done', status = 'done', issue_state = 'done' where key = $1`, finished); err != nil {
 		t.Fatalf("close %s: %v", finished, err)
 	}
 	boot("after the backfill", 3)
@@ -208,7 +214,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		t.Fatalf("the merger's start after an unproved sign-off a rolled-back move left = %+v, want no afterSignOff", start)
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.MarkSignedOff(ctx, tx, signed, record.StepPlace{Task: "default", Kind: "step", Place: 5}, 1)
+		return r.records.MarkSignedOff(ctx, tx, storedTaskID(t, tx, r.records, signed, 1, "default"),
+			record.TaskPlace{Kind: "step", Position: 5})
 	}); err != nil {
 		t.Fatalf("record a sign-off of %s: %v", signed, err)
 	}

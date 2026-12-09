@@ -253,7 +253,7 @@ type IdleDecision struct {
 	// Claims is the live claims a release or a close suspends, each by its token beside the role it
 	// holds (store.ReleasedClaim), in the order the view read them: the claim token a release or a
 	// close stops, so a role that holds two claims — a numbered agent `<role>-<n>` of it beside the
-	// role's own claim (record.WorkerClaim) — has an entry for each, and each stop and release row
+	// role's own claim (record.Run.Claim) — has an entry for each, and each stop and release row
 	// names its own claim (record.SuperviseClaimNamed) rather than the role's own token alone. A pod
 	// no claim owns has none, as it has no role.
 	Claims []store.ReleasedClaim
@@ -866,12 +866,14 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 // idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
 // current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
 // supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
-// of a step is the claim the record gives its role's step (record.WorkerClaim over the role's
-// phases row, pods.IdleView.Phases): the claim the row names while it runs a step, and the role's
-// own token otherwise. A reminder due on another claim of that role holds no pod. A retro after
-// a close arms the reminder too (api's owedBy owes "the retro after the close of
-// <KEY>"), but its issue is done, so it has no step that takes work (OpenStepsOf) and its reminder
-// holds no pod: its agent is released once its turn ends, for a message to its role to wake it.
+// of a step is the claim of the open run its role works (pods.IdleView.Runs, read with the view),
+// where that claim is of the view's project; and the role's own token where the role works no open
+// run, or its run names another project's claim (a run of that project's issue on the database the
+// two share), since no run of this project's is then the role's. A reminder due on another claim of
+// that role holds no pod. A retro after a close arms the reminder too (api's owedBy owes "the retro
+// after the close of <KEY>"), but its issue is done, so it has no step that takes work
+// (OpenStepsOf) and its reminder holds no pod: its agent is released once its turn ends, for a
+// message to its role to wake it.
 func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
 	if c.ServingGeneration != view.Generation {
 		return false
@@ -879,8 +881,9 @@ func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleCla
 	if _, ok := openStepIn(open, c.Role); !ok {
 		return false
 	}
-	row := view.Phases[c.Role]
-	worker, err := record.WorkerClaim(view.Project, view.Issue, c.Role,
-		[]record.PhaseRow{{Issue: view.Issue, Role: c.Role, Claim: row.Claim, StepTask: row.StepTask}})
-	return err == nil && worker == c.Token
+	worker, err := view.WorkerOf(c.Role)
+	if err != nil {
+		return false
+	}
+	return worker == c.Token
 }

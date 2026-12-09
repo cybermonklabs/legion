@@ -407,8 +407,8 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // issue's open steps' workers arms (the idle release's backstop_minutes; zero arms none, as
 // where the deployment releases no pod), the claim of the worker of each of an issue's steps that
 // take work, read in the cancel's transaction (OpenWorkers: the role of each such step, the
-// workflow's workflow.OpenWorkers, and the claim the record gives that role's step,
-// record.WorkerClaim), and whether such a worker gets a backstop (GetsBackstop), neither of which
+// workflow's workflow.OpenRoleSteps, and the claim of the open run of that step,
+// workflow.StepWorker), and whether such a worker gets a backstop (GetsBackstop), neither of which
 // the store restates.
 // At is required of every cancel, since whether the project is paused is read inside the cancel's
 // own transaction; a cancel made while the project runs reads nothing else of it. For the same
@@ -503,7 +503,7 @@ type ReleaseCancelled struct {
 // OpenWorkers and GetsBackstop: the cancel refused one that lacks either before its transaction
 // (checkBackstopRules). Those workers are claims (ReleaseCancelPause.OpenWorkers), read once for
 // the cancel, and a released claim is one of them by its token: two claims of one issue can hold
-// one role (record.WorkerClaim: a numbered agent `<role>-<n>` of it beside the role's own claim),
+// one role (record.Run.Claim: a numbered agent `<role>-<n>` of it beside the role's own claim),
 // and only one of them works the step. A wake taken since is left open: it is the launch the role
 // is owed, and its start row runs at the resume. The caller holds the issue's lock and held's row
 // for share.
@@ -704,7 +704,7 @@ type releasedClaimRow struct {
 // stillReleasedClaims are the claims among suspended, the tokens of the claims a release's own
 // stops suspended (issue_releases.suspended), or of the claims its stops that the mark does not
 // record stopped (unrecordedStops), that are still suspended as `released`, in token order. Two
-// claims of one issue can hold one role (record.WorkerClaim), and only the ones the release
+// claims of one issue can hold one role (record.Run.Claim), and only the ones the release
 // suspended are its to resume: another claim of the role an earlier release left released is not.
 func stillReleasedClaims(ctx context.Context, tx pgx.Tx, project, issue string, suspended []string) ([]releasedClaimRow, error) {
 	if len(suspended) == 0 {

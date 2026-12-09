@@ -28,6 +28,8 @@ go_test(
         "claim_launch_failure_times_way_back_doc_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
+        "deployment_role_pages_test.go",
+        "deployment_roles_way_back_doc_test.go",
         "done_by_checks_way_back_doc_test.go",
         "file_copy_test.go",
         "followed_topic_way_back_doc_test.go",
@@ -39,7 +41,7 @@ go_test(
         "merged_new_work_way_back_doc_test.go",
         "migration_entry_link_test.go",
         "news_ledger_test.go",
-        "operator_guides_code_test.go",
+        "operator_guides_pairs_test.go",
         "outbox_kinds_way_back_doc_test.go",
         "owner_steps_way_back_doc_test.go",
         "owner_told_way_back_doc_test.go",
@@ -47,14 +49,13 @@ go_test(
         "plan_guidance_rollback_doc_test.go",
         "plan_needs_way_back_doc_test.go",
         "plan_ratings_way_back_doc_test.go",
+        "plan_rules_page_test.go",
         "production_checks_way_back_doc_test.go",
         "project_pause_way_back_doc_test.go",
-        "pull_request_readers_test.go",
+        "reader_inventory_test.go",
         "reclaim_doc_test.go",
-        "role_for_readers_test.go",
         "rollback_sections_doc_test.go",
         "run_retros_way_back_doc_test.go",
-        "running_steps_readers_test.go",
         "set_back_sequence_way_back_doc_test.go",
         "slot_binding_way_back_doc_test.go",
         "slots_reading_way_back_doc_test.go",
@@ -62,6 +63,7 @@ go_test(
         "status_write_ids_way_back_doc_test.go",
         "step_models_way_back_doc_test.go",
         "step_records_way_back_doc_test.go",
+        "step_runs_way_back_doc_test.go",
         "step_variant_way_back_doc_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
@@ -85,7 +87,6 @@ go_test(
         "//docs/site:src/content/docs/legion/concepts.md",  # keep
         "//docs/site:src/content/docs/legion/running-legion.md",  # keep
         "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
-        "//docs/site:src/content/docs/legion/using-legion.md",  # keep
         "//docs/site:src/content/docs/legion/walkthrough.md",  # keep
         "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep
         "//packages/contracts:.changes/unreleased/pr2989-Added-20261108-074056.yaml",  # keep
@@ -111,6 +112,9 @@ go_test(
     ],
     embed = [":textcheck"],
     deps = [
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testdoc",
         "//packages/envoy/testcheckout",

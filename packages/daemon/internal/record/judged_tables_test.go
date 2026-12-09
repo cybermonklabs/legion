@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -30,7 +31,10 @@ import (
 //   - an admitted child whose Dispatch row has a claim and waits on an unfinished issue, and that
 //     has an open child of its own in Dispatch;
 //   - a member whose parent is done;
-//   - a member of a tree whose root is done.
+//   - a member of a tree whose root is done;
+//   - a member at a step of a role the deployment defines, with that step's open run, whose
+//     record computes its step role from the step-run rows (pods.StepRoleSQL), so the judgement's
+//     read of it reads step_starts.
 //
 // The test reads the slots and judges the admission as a pass does (blockers.JudgeAdmission), in a
 // new transaction. Then it reads in that same transaction each user table that Postgres counts a
@@ -48,6 +52,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	const (
 		root, child, grandchild, blocker = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-9"
 		member, doneParent               = "LEGION-4", "LEGION-5"
+		stepping                         = "LEGION-6"
 		doneRoot, doneRootMember         = "LEGION-10", "LEGION-11"
 	)
 	issue := func(key, tree, parent string, at phase.Phase, status string) record.Issue {
@@ -68,10 +73,33 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 			issue(doneRoot, doneRoot, "", phase.Done, "done"),
 			issue(doneRootMember, doneRoot, doneRoot, phase.Admitted, "todo"),
 		} {
-			if err := records.PutIssue(ctx, tx, seeded); err != nil {
-				return err
-			}
+			seedAt(t, tx, seeded, seeded.Phase)
 		}
+		// The member at step: its plan `implementer checker`, its task running at the checker's
+		// step, and that step's open run, the run the record of it reads its step role from.
+		version := record.PlanVersion{Issue: stepping, Generation: 1, Version: 1, ArtifactID: "artifact-plan-6", Source: record.PlanSourceOwner,
+			GivenBy: "legion-legion-legion-1-architect", GivenAt: now}
+		task := record.PlanTask{Issue: stepping, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the change.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+		steps := []record.PlanStep{
+			{Issue: stepping, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: stepping, Generation: 1, Task: "a", Position: 2, Role: "checker", Type: "review"},
+		}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		taskID, err := recordtest.TaskOf(ctx, tx, records, stepping, 1, task.Task)
+		if err != nil {
+			return err
+		}
+		checker, err := claim.AgentToken("legion", stepping, "checker")
+		if err != nil {
+			return err
+		}
+		if _, err := startTestRun(ctx, tx, taskID, task.Place, checker, "checker", record.RunEntry{}, now); err != nil {
+			return err
+		}
+		seedAt(t, tx, issue(stepping, root, root, phase.Step, "in_progress"), phase.Step)
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: now}); err != nil {
 			return err
 		}
@@ -176,6 +204,14 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	if len(outside) > 0 {
 		t.Fatalf("an admission judgement reads %v, which judgedTables does not hold: a write to one of them leaves the pass's last judgement in use (admit's finalJudgement); it read %v",
 			outside, scanned)
+	}
+	// The premise of the list's step_starts: the judgement read the step role of the member at
+	// step, which its record computes from that step's open run.
+	if !slices.Contains(scanned, "step_starts") {
+		t.Fatalf("the transaction counts scans of %v and none of step_starts: the judgement read no step role of %s, the member at step", scanned, stepping)
+	}
+	if stepped, err := records.Issue(ctx, tx, stepping); err != nil || stepped == nil || stepped.ObservedStepRole != "checker" {
+		t.Fatalf("%s reads %+v, %v; want its step role checker, the role of its step's open run", stepping, stepped, err)
 	}
 	t.Logf("an admission judgement reads %v", scanned)
 }

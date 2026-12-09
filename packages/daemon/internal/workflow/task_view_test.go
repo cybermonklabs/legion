@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,7 +31,8 @@ type planTask struct {
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
 // block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
-// store writes it directly, since register_plan refuses a plan of several tasks.
+// store writes it directly, since register_plan refuses a plan of several tasks. It writes the copy
+// of where those rows put key last (standAsRows), so key must be recorded first.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -48,6 +50,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPlan(t.Context(), tx, v, rows, steps) })
+	standAsRows(t, pool, key)
 }
 
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
@@ -68,16 +71,18 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 }
 
 // taskMoves runs one transition of task of key on trigger, as a completion of the step task
-// stands at moves it: on the copy of key read for task, with the phases row of that step's role
-// and the issue's pull request, and reason for the move's notice and the step its work returns to.
+// stands at moves it: on the scope of key read for task, with the phases row of the role whose step
+// the task stands at (TaskScope.at, never the issue's copy, which a plan of several tasks writes at
+// the phase of its least finished task) and the issue's pull request, and reason for the move's
+// notice and the step its work returns to.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}
-		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.issue.Phase))
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.at()))
 		if err != nil {
 			return err
 		}
@@ -158,10 +163,9 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 // in_progress, over the needs_review it showed; and a's implementation that passes takes a to its
 // review and leaves the issue in implementing, where b now stands, writing no needs_review.
 //
-// The fault it catches is the issue that takes one task's phase as its own (its control: the
-// transition's write of the copy read for the task with the store's PutIssue, which its refusal of
-// such a copy refuses; and with that refusal taken off as well, the issue reads reviewing, a's
-// phase, after a's move).
+// The fault it catches is the issue that takes one task's phase as its own (its control: putScope
+// writing the issue at the moving task's own standing, TaskScope.standing, in place of where its
+// tasks put it, tasksStanding, under which the issue reads reviewing, a's phase, after a's move).
 func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -237,5 +241,85 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	}
 	if writes := statusWrites(t, pool, root.Key); len(writes) != 2 || writes[1].Status != "needs_review" {
 		t.Fatalf("the status writes of %s = %+v, want in_progress and then needs_review", root.Key, writes)
+	}
+}
+
+// A conflict of task b is classified at b's testing step, including a hold from that step, even
+// while task a keeps the aggregate issue in implementing. The daemon's head-check read uses that
+// same standing. No task-view issue copy is needed for either decision.
+// Tasks a and b run independently; task c needs both and waits to merge their work.
+func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		name := "testing"
+		if held {
+			name = "held from testing"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := readsAfter(conflictConfirmWait)
+			root := stepRoot(t, pool, phase.Admitted)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			var bBranch string
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				if _, err := records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "a"); err != nil {
+					return err
+				}
+				var err error
+				bBranch, err = records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "b")
+				return err
+			})
+			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, root.Key, "implementer"), record.RunEntry{Entry: 1}, stepClock, true)
+			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+				agentClaim(t, root.Key, "tester"), record.RunEntry{Entry: 1}, stepClock, true)
+			if held {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), record.HoldEscalated)
+				})
+			}
+			standAsRows(t, pool, root.Key)
+			if at := issuePhase(t, pool); at != phase.Implementing {
+				t.Fatalf("the aggregate phase = %s, want implementing from task a", at)
+			}
+			pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
+			seedPR(t, pool, pr)
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				at, hold, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
+				if err != nil {
+					return err
+				}
+				want := phase.Testing
+				if held {
+					want = phase.Held
+				}
+				if !ok || at != want || (hold != nil) != held || (held && hold.From != phase.Testing) {
+					t.Fatalf("the pull request's task stands in %s with %+v (%t), want %s from its testing step", at, hold, ok, want)
+				}
+				if classify.ConflictReadsHeadChecks(at, hold, line, nil, pr) {
+					t.Fatal("the testing round requested head checks, want it to continue without them")
+				}
+				return nil
+			})
+			applyRefusingNothing(t, pool, engine, conflictingRead(&record.BaseRules{Strict: true}))
+			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got != nil {
+				t.Fatalf("the conflict asked for %+v, want no merge while task b's testing round stands", got)
+			}
+			pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer,
+				Phase: phase.Testing, Why: record.ConflictRequiresCurrent, AskedAt: firstConflictRead}
+			seedPR(t, pool, pr)
+			onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				return engine.mergeForwardOnEntry(ctx, tx, s)
+			})
+			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got == nil || !got.Withdrawn {
+				t.Fatalf("the testing entry kept %+v, want the implementer's earlier ask withdrawn", got)
+			}
+		})
 	}
 }

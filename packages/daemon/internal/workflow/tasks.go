@@ -179,7 +179,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		// first step: the role that step names (Walk.endingRole), at step a role the deployment
 		// defines, as transition reads the role it starts.
 		role := s.walk.endingRole(steps[0])
-		if _, err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
+		if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
 			return err
 		}
 		if opening {
@@ -220,6 +220,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // the task stood at no act.
 func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild,
 	readmission *record.Readmission) error {
+	from := s.at()
 	moved := s
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
@@ -230,9 +231,9 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	}
 	e.logOnCommit(ctx, "workflow: a task's first step waits on the issue's open Dispatch children", "issue", s.issue.Key, "tree", s.issue.Tree,
 		"task", s.walk.Task, "holds", first, "cause", cause)
-	// The wait is written on the copy as the task stood, its task where the move put it.
+	// The wait is written on the issue as the task stood, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, nil, ""), Cause: cause, Open: open,
+	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, nil, ""), Cause: cause, Open: open,
 		Readmission: readmission})
 }

@@ -299,6 +299,7 @@ go_test(
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/repocache",

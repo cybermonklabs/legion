@@ -72,6 +72,10 @@ type ArchitectStart struct {
 	// task says so in the words the merge's notice uses (otherIssueBaseReason). The reader reads it
 	// with PhaseFinished, from the one row that answers both (phaseFinishedBy).
 	StackedMerge *record.PullRequest
+	// Runs is the root's open runs (record.Store.OpenRuns), which say the role that works the phase
+	// a carried root stands in (record.Issue.RunWorkerAt), whose start its task names. The reader
+	// reads them for a carried root alone, as it reads PhaseFinished.
+	Runs []record.Run
 	// Gate is the steps the deployment gates and the design gate rows the root holds now
 	// (record.Store.GatesOf). The zero value is a root that has registered nothing.
 	Gate record.TreeGate
@@ -165,7 +169,10 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 	}
 	if handed != nil {
 		start.Carried, start.GateCarried = true, handed.GateCarried
-		finishedBy, err := phaseFinishedBy(ctx, store, tx, root)
+		if start.Runs, err = store.OpenRuns(ctx, tx, []string{root.Key}); err != nil {
+			return ArchitectStart{}, err
+		}
+		finishedBy, err := phaseFinishedBy(ctx, store, tx, root.Key, root.Phase)
 		if err != nil {
 			return ArchitectStart{}, err
 		}
@@ -375,12 +382,12 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // (merged, transition), so the sentence says what the merge's notice says of a root
 // (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase and that
 // a person closes the root. Otherwise it turns on the role that works the root at that phase
-// (record.Issue.WorkerAt: phase.RoleFor's role, and at step the role of the root's running step
-// that its plan names): the worker of a step a worker works is started by the daemon — by that
-// promotion where the carry put the root there, by the transition that moved it where it moved on
-// — admitted and accepting are the architect's own phases, and a phase no role works, which is
-// held or a wait on a person, starts no worker until the architect retries it or the person
-// answers.
+// (record.Issue.RunWorkerAt over its open runs: the role of today's step at that phase, and at
+// step the role of the open run of the root's step there, else of the step its plan names there):
+// the worker of a step a worker works is started by the daemon — by that promotion where the
+// carry put the root there, by the transition that moved it where it moved on — admitted and
+// accepting are the architect's own phases, and a phase no role works, which is held or a wait on
+// a person, starts no worker until the architect retries it or the person answers.
 func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	gate := ", and that hand-over brought no design gate"
 	if start.GateCarried {
@@ -401,7 +408,7 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 			"verifying, where it waits for its checks and the rest of its tree before the daemon closes it.")
 		return
 	}
-	switch start.Root.WorkerAt(start.Root.Phase) {
+	switch start.Root.RunWorkerAt(start.Runs, "", start.Root.Phase) {
 	case claim.RoleArchitect:
 		task.WriteString(" That phase is your own, so the daemon starts no worker for it.")
 	case "":

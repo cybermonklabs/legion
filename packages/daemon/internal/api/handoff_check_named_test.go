@@ -277,10 +277,11 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	if started {
 		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: c.issue, Role: claim.RoleTester, Claim: c.token, Entry: 1, EntryTask: "test this change"})
+			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: c.issue, Role: claim.RoleTester, Claim: c.token})
 		}); err != nil {
 			t.Fatal(err)
 		}
+		seedEntryRun(t, h, c.issue, claim.RoleTester, record.RunEntry{Entry: 1, Task: "test this change"})
 		takeTask(t, h, c.token, "outbox:testing-1", "test this change", 1, 1)
 	}
 	c.worksLook(t, 2, checkOpenedAt)

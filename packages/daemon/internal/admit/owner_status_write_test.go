@@ -150,7 +150,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 		records, ctx := record.NewStore(), context.Background()
 		keys := slices.Sorted(maps.Keys(issues))
 		for _, key := range keys {
-			if err := records.PutIssue(ctx, tx, *issues[key]); err != nil {
+			if err := seedPut(ctx, tx, records, *issues[key]); err != nil {
 				t.Fatalf("put %s: %v", key, err)
 			}
 		}

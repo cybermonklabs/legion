@@ -2451,7 +2451,7 @@ func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghre
 
 // repositoryOf is issueRepository, and issueLaunchRepository with launch set.
 func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch bool) (launchRepository, error) {
-	issue, pull, err := w.recordWithPullRequest(ctx, key, launch)
+	issue, pulls, err := w.recordWithPullRequests(ctx, key, launch)
 	if err != nil {
 		return launchRepository{}, err
 	}
@@ -2476,23 +2476,29 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	}
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
-		if pull != nil && pull.State == record.PullRequestOpen && !w.repositories.same(pull.Repo, issue.Repo) {
-			read.Corrected.PullRequest = &LeftPullRequest{Repo: pull.Repo, Number: pull.Number}
+		// The pull request left open on the repository the issue worked before: the first open row,
+		// in task order, of another repository than the record's.
+		for _, pull := range pulls {
+			if pull.State == record.PullRequestOpen && !w.repositories.same(pull.Repo, issue.Repo) {
+				read.Corrected.PullRequest = &LeftPullRequest{Repo: pull.Repo, Number: pull.Number}
+				break
+			}
 		}
 	}
 	return read, nil
 }
 
-// recordWithPullRequest is key's issue record and, where withPull is set and that record holds a
-// correction of its repository, the pull request the record holds for the issue, both nil when
-// the workflow does not record the issue and the pull request nil when no row holds one. The two
-// are read in one transaction, which is what the launch read asks for (issueLaunchRepository): a
-// correction committing between two reads would name a pull request of the repository the launch
-// works. A record no correction has reached reads no pull request at all: nothing of it is
-// rendered, and the launch costs the one read it always cost.
-func (w *workflowRuntime) recordWithPullRequest(ctx context.Context, key string, withPull bool) (*record.Issue, *record.PullRequest, error) {
+// recordWithPullRequests is key's issue record and, where withPull is set and that record holds a
+// correction of its repository, the pull requests the record holds for the issue, each task's row
+// alone (record.Store.TaskPullRequestRows), nil when the workflow does not record the issue and
+// none when no row holds one: a pull request left open on the repository the issue worked before
+// can be any task's. The two are read in one transaction, which is what the launch read asks for
+// (issueLaunchRepository): a correction committing between two reads would name a pull request of
+// the repository the launch works. A record no correction has reached reads no pull request at
+// all: nothing of it is rendered, and the launch costs the one read it always cost.
+func (w *workflowRuntime) recordWithPullRequests(ctx context.Context, key string, withPull bool) (*record.Issue, []record.PullRequest, error) {
 	var issue *record.Issue
-	var pull *record.PullRequest
+	var pulls []record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
@@ -2501,12 +2507,12 @@ func (w *workflowRuntime) recordWithPullRequest(ctx context.Context, key string,
 		if !withPull || issue.RepoCorrection == nil {
 			return nil
 		}
-		pull, err = w.records.PullRequest(ctx, tx, key)
+		pulls, err = w.records.TaskPullRequestRows(ctx, tx, key)
 		return err
 	}); err != nil {
 		return nil, nil, fmt.Errorf("read the record of %s: %w", key, err)
 	}
-	return issue, pull, nil
+	return issue, pulls, nil
 }
 
 // unrecordedRepository is the repository an issue the workflow does not record works, and its

@@ -48,7 +48,6 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 			const key = "LEGION-208"
 			issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: "LEGION", Tree: key, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
-			putOutboxIssue(t, pool, records, issue)
 
 			owner := mustClaimToken(t, key, claim.RoleArchitect)
 			roles := stepplan.BuiltinRoles()
@@ -60,20 +59,20 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
 				Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 			task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.",
-				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
-			token := mustClaimToken(t, key, claim.RoleImplementer)
-			// The implementer's phases row names the entry whose work the owed start sends, as a
-			// transition of the run before wrote it.
-			row := record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: token, StepTask: "p", StepPlace: 1,
-				Entry: 3, EntryTask: "Continue the widget. Issue: LEGION-208. Phase: implementing."}
+				State: record.TaskWaiting}
+			// The plan is written first, so the issue's seed places its task at the implementer's
+			// step 1 and opens that step's run (putOutboxIssue).
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-					return err
-				}
-				return records.PutPhase(ctx, tx, row)
+				return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
 			}); err != nil {
-				t.Fatalf("write the plan and the implementer's phases row: %v", err)
+				t.Fatalf("write the plan: %v", err)
 			}
+			putOutboxIssue(t, pool, records, issue)
+			token := mustClaimToken(t, key, claim.RoleImplementer)
+			// The run of the implementer's step holds the entry whose work the owed start sends, as a
+			// transition of the run before raised it.
+			run := seedEntryRun(t, pool, key, claim.RoleImplementer,
+				record.RunEntry{Entry: 3, Task: "Continue the widget. Issue: LEGION-208. Phase: implementing."}, time.Time{})
 
 			// A claim the daemon suspended, recording held as the agent of its session ses-held.
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -108,7 +107,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if err := engine.SendOwedEntry(fctx, tx, scope, claim.RoleImplementer, row); err != nil {
+				if err := engine.SendOwedEntry(fctx, tx, scope, claim.RoleImplementer, run); err != nil {
 					return err
 				}
 				return engine.SettleFact(fctx, tx)

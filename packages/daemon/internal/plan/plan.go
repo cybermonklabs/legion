@@ -14,6 +14,7 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,11 +26,12 @@ import (
 )
 
 // Type is the type of work a role does. Legion records it on each step and reads it for the
-// return of a failed step's work, the commit a review step is given and the retro, and for
-// nothing else.
+// return of a failed step's work, the commit a review step is given and the retro, and, for a
+// role a plan defines, the App the role acts as (the implement App for implementation, the review
+// App for every other type or none), and for nothing else.
 type Type string
 
-// The types Legion's list starts with; a deployment adds its own in a later release.
+// The types Legion's list starts with; a deployment adds its own in its `role_types`.
 const (
 	TypeDesign         Type = "design"
 	TypePlanning       Type = "planning"
@@ -94,6 +96,17 @@ func StoredAgentName(key string, stored claim.Agent) claim.Agent {
 	return stored
 }
 
+// RunsAsAgentName is the name of the agent whose claim runs a step of role whose agent key is key
+// and whose stored name is stored, a step that is not the key owner's: the stored name where it is
+// a name of role (claim.AgentOfRole), else role's own name. record.PlanStep.RunsAsAgent and the
+// store's slot inventory both read it, so the claim a start runs on and the slot never drift.
+func RunsAsAgentName(role claim.Role, key string, stored claim.Agent) claim.Agent {
+	if agent := StoredAgentName(key, stored); claim.AgentOfRole(agent, role) {
+		return agent
+	}
+	return claim.RoleAgentName(role)
+}
+
 // AgentOf is the agent of step place (from 1) of task, whose step is s.
 func AgentOf(task string, place int, s Step) Agent {
 	if s.Key != "" {
@@ -135,11 +148,12 @@ type Task struct {
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
-	// ParentRef is who the block's parent is, as the read gave it at the version: before
-	// Dispatch serves the tree, the reference its `parent` writes, whole, "" for none. It names a
-	// parent of any document, so it tells two parents apart where PartOf is "" for both, such as
-	// two requirements. The record stores it with the task (record.PlanTask.ParentRef), and a later
-	// version is compared with it (sameParent), so a running task's parent does not change.
+	// ParentRef is who the block's parent is, as the read gave it at the version: the reference its
+	// `parent` attribute writes, whole, "" for none. It names a parent of any document, so it tells
+	// two parents apart where PartOf is "" for both, such as two requirements. No row stores it:
+	// the plan document is its one source, read again at the version in force before a later
+	// version's fact (intake.PlanGiven.Held), and a later version is compared with that read
+	// (sameParent), so a running task's parent does not change.
 	ParentRef string
 	// MissingParent is the id the block's `parent` names (ParentOf) where no block of the version
 	// holds that id, as FromBlocks leaves it: a block of the plan's document that the version lacks,
@@ -185,13 +199,34 @@ func neededIDs(tasks []Task) map[string]bool {
 	return needed
 }
 
-// RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as
-// in this release, where each step is a phase.
+// RoleDef is a role a step can name: its name, its type, the phase of today's line it runs as in
+// this release, where each step is a phase, and the model and the harness its agent starts on.
+// How a step of the role runs is decided by its name alone (RunsAs).
 type RoleDef struct {
 	Name  string
 	Type  Type
 	Phase phase.Phase
+	// Model is the model its agent starts with: "" for the deployment's default model.
+	Model string
+	// Backend is the harness its agent runs on, in the words of runtime.Backend: "omp" or
+	// "claude".
+	Backend string
 }
+
+// PlanRole is one `plan_role` block: the role's name (the block's id), its type, its model (""
+// names none, and the role's agent starts on the default model), and its prompt (the block's
+// text).
+type PlanRole struct {
+	Name   string
+	Type   Type
+	Model  string
+	Prompt string
+}
+
+// planRoleBackend is the harness of every role a plan defines: a role of a plan runs on Oh My Pi
+// (runtime.BackendOmp's word), and no setting changes it. It is also the harness BuiltinRoles
+// gives Legion's own roles, which the settings can change (config.Config.Deployment).
+const planRoleBackend = "omp"
 
 // Plan is one version of an owner's plan document as Legion reads it.
 type Plan struct {
@@ -204,17 +239,115 @@ type Plan struct {
 	// They are no tasks: FromBlocks reads them to move a task's `needs` word that names one
 	// (elementNeeds), and Validate refuses what one names; nothing else reads them.
 	Elements []Element
-	// RoleBlocks are the names of the roles the plan defines, one for each `plan_role` block, in
-	// the document's order.
-	RoleBlocks []string
+	// Roles are the roles the plan defines, one for each `plan_role` block, in the document's
+	// order.
+	Roles []PlanRole
 }
 
-// Deployment is what the deployment gives a plan: the roles a step can name, by name. In this
-// release that is BuiltinRoles alone.
-type Deployment struct{ Roles map[string]RoleDef }
+// Deployment is what the deployment gives a plan: the roles a step can name, by name, Legion's own
+// (BuiltinRoles) and each role the settings define (config.Config.Deployment), with each role an
+// issue's plan defines where a reader of that issue adds them (RolesOf), and the models a role may
+// name. The owner of a task runs on the default model, as every role of Legion's does, so a step
+// of the key owner is held to that model (agentReasons).
+type Deployment struct {
+	Roles map[string]RoleDef
+	// Models are the raw model names the deployment accepts (Lists), never printed by Listed.
+	Models []string
+	// ModelsShown is the safe display list from config.Config.ModelsShown, in Models order.
+	// Listed prints only this list, never falling back to raw Models when it is omitted.
+	ModelsShown []string
+	// PodVolumes are the names of the operator's volumes every issue pod carries
+	// (runtime.kubernetes.pod.volumes), none under a runtime that builds no pods: a slot of an
+	// agent of a plan whose volume takes one of them is refused (slotReasons).
+	PodVolumes []string
+	// PodSlots says whether agents need Kubernetes-compatible physical slot names, even when
+	// the operator supplies no pod volumes. Other runtimes keep the shared role-name grammar.
+	PodSlots bool
+	// GHDirBesideFiles says whether the runtime keeps a claim's GitHub directory beside the claim's
+	// files, named `<claim>-gh` (the tmux runtime's runtime.GHConfigDir), where the claim of a role
+	// `<n>-gh` writes its own file at the path of agent `<n>`'s directory (ghReasons).
+	GHDirBesideFiles bool
+}
 
-// Defines says whether a step of the deployment can name role: whether its table (Roles) holds
-// it, which in this release holds Legion's own step roles alone (BuiltinRoles).
+// Source is whose definition a role's name takes for one issue (RoleOf).
+type Source int
+
+const (
+	// SourceNone: nobody defines the name.
+	SourceNone Source = iota
+	// SourceLegion: the name is one of Legion's own (IsLegionName), which no plan and no
+	// deployment redefines.
+	SourceLegion
+	// SourcePlan: the issue's plan in force defines the role.
+	SourcePlan
+	// SourceDeployment: the deployment's settings define the role, and the issue's plan does not.
+	SourceDeployment
+)
+
+// SourceOf is the one rule of whose definition a role's name takes for one issue, which every
+// reader of a role asks, through RoleOf or directly where it holds no definition but the fact
+// (appauth.AppRoleFor): a name of Legion's own (IsLegionName) is Legion's, whatever a plan or the
+// deployment says; else the issue's plan in force, where it defines the role (planned); else the
+// deployment, where its settings define the role (deployed); else nobody's. A plan's role is read
+// before the deployment's role of its name, so an issue keeps its plan's role when the deployment
+// later takes the name, until a version of its plan changes it. Validate refuses a version that
+// defines a name the deployment holds already, so the order decides nothing for a version that is
+// judged.
+func SourceOf(name string, planned, deployed bool) Source {
+	switch {
+	case IsLegionName(name):
+		return SourceLegion
+	case planned:
+		return SourcePlan
+	case deployed:
+		return SourceDeployment
+	}
+	return SourceNone
+}
+
+// Overrides is whether the issue's plan in force takes name over the deployment's settings: it
+// defines a role of that name (planned) and the name is none of Legion's, which is SourceOf's
+// answer where the deployment holds the name too. Such a role takes neither the deployment's role
+// of its name nor any setting the deployment keys by its name (its harness in worker_backends, its
+// bound in worker_stall_backstop_hours, a hook's roles), so a reader of one of those settings asks
+// this first.
+func Overrides(name string, planned bool) bool {
+	return SourceOf(name, planned, true) == SourcePlan
+}
+
+// RoleOf is the definition a role's name takes for one issue, by SourceOf: the role the issue's
+// plan in force defines (planned, nil where it defines none), of its type and its model on Oh My
+// Pi, and none of the settings the deployment keys by its name; else d's role of that name. For a
+// name of Legion's it answers d's definition where d holds one (the five roles of a step), else a
+// RoleDef of the name alone (the architect, the merger, the controller). Like a role of the
+// deployment, a role of the plan names no phase: its step runs as step (RunsAs).
+func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
+	def, deployed := d.Roles[name]
+	source := SourceOf(name, planned != nil, deployed)
+	switch source {
+	case SourceLegion:
+		if !deployed {
+			def = RoleDef{Name: name}
+		}
+	case SourcePlan:
+		def = RoleDef{Name: name, Type: planned.Type, Model: planned.Model, Backend: planRoleBackend}
+	}
+	return def, source
+}
+
+// RolesOf resolves each plan role once and keeps unchanged deployment definitions as they are.
+// Its fresh map is safe for callers to change.
+func RolesOf(p Plan, d Deployment) map[string]RoleDef {
+	planned := rolesByName(p)
+	roles := make(map[string]RoleDef, len(d.Roles)+len(planned))
+	maps.Copy(roles, d.Roles)
+	for name, role := range planned {
+		roles[name], _ = RoleOf(name, &role, d)
+	}
+	return roles
+}
+
+// Defines says whether the deployment's role table holds role.
 func (d Deployment) Defines(role string) bool {
 	_, defined := d.Roles[role]
 	return defined
@@ -241,10 +374,8 @@ type Element struct {
 	Names []string
 }
 
-// BuiltinRoles is Legion's own roles of a step, each with its type and the phase it runs as: the
-// planner, the implementer, the tester, the reviewer and acceptance, the owner's reading of the
-// finished work. The architect, the merger and the controller are no roles of a step. The answer
-// is a fresh map, so a caller that changes it leaves the next caller's answer whole.
+// BuiltinRoles returns Legion's five step roles with their types and default Oh My Pi harness,
+// in a fresh map. The architect, merger and controller are not step roles.
 func BuiltinRoles() map[string]RoleDef {
 	roles := make(map[string]RoleDef, len(builtinRoles))
 	for _, role := range builtinRoles {
@@ -253,21 +384,61 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
-// builtinRoles is BuiltinRoles, listed in the order of today's line. No check reads the order: a
-// task names its steps in any order (Supported).
+// BuiltinRolesInOrder is BuiltinRoles in the order of today's line, the order an architect is told
+// them in. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
+// whole.
+func BuiltinRolesInOrder() []RoleDef { return slices.Clone(builtinRoles) }
+
+// builtinRoles is BuiltinRoles, listed in the order of today's line (BuiltinRolesInOrder). No
+// check reads the order: a task names its steps in any order (Supported).
 var builtinRoles = []RoleDef{
-	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
-	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
-	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
-	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
-	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
+	{Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: planRoleBackend},
+	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing, Backend: planRoleBackend},
+	{Name: "tester", Type: TypeTesting, Phase: phase.Testing, Backend: planRoleBackend},
+	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing, Backend: planRoleBackend},
+	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting, Backend: planRoleBackend},
+}
+
+// IsLegionName is whether name is a name Legion holds already, which no role of a plan and no role
+// of the deployment takes: one of legionNames, the names LegionNames lists. It reads that one list,
+// built from the lists LegionNames reads, so a name Legion adds to any of them is a name of
+// Legion's from that release on. `owner` is none: it is the key of a task's owner, and a step's
+// role and its key are two words, so a role named owner collides with nothing.
+func IsLegionName(name string) bool {
+	return slices.Contains(legionNames, name)
+}
+
+// legionNames is LegionNames' answer, built once, which IsLegionName reads.
+var legionNames = LegionNames()
+
+// LegionNames is every name Legion holds already (IsLegionName), in this order: a role of a claim
+// (claim.Roles: the architect, the merger and the four roles of a step that are claims), the
+// controller's role (claim.RoleController), the role of a task's sub-owner (claim.RoleSubOwner),
+// each role of BuiltinRoles that is no role of a claim (acceptance), then each name an issue pod
+// uses for itself (claim.PodNames), which no claim can be on. The configuration loader refuses
+// each of them under `roles` (config's readRoles), and Validate refuses each as the name of a role
+// of a plan. The answer is a fresh slice.
+func LegionNames() []string {
+	var names []string
+	for _, role := range append(slices.Clone(claim.Roles), claim.RoleController, claim.RoleSubOwner) {
+		names = append(names, string(role))
+	}
+	for _, def := range builtinRoles {
+		if !slices.Contains(names, def.Name) {
+			names = append(names, def.Name)
+		}
+	}
+	for _, role := range claim.PodNames {
+		names = append(names, string(role))
+	}
+	return names
 }
 
 // RunsAs is the phase a step of role runs as: each of Legion's five roles of a step the phase
-// builtinRoles gives it, and any other name the phase step, as a step of a role the deployment
-// defines runs, where the role that works the step is the one the plan names for it. It reads the
-// role's name and nothing else, never its type or whether a deployment defines it (Defines): a
-// role of the deployment whose type is review still runs as step.
+// builtinRoles gives it, and any other name the phase step, as a step of a role the deployment or
+// the plan defines runs, where the role that works the step is the one the plan names for it. It
+// reads the role's name and nothing else, never its type or whether a deployment or a plan defines
+// it (Defines): a role of the deployment or of the plan whose type is review still runs as step.
 func RunsAs(role string) phase.Phase {
 	for _, builtin := range builtinRoles {
 		if builtin.Name == role {
@@ -296,6 +467,27 @@ func ParseSteps(text string) ([]Step, error) {
 		steps = append(steps, Step{Role: role, Key: key})
 	}
 	return steps, nil
+}
+
+// DefaultStepWords is `default_steps` for a project that names none, as the file would write it:
+// today's line up to the owner's acceptance. With the retro and the merge Legion runs after them,
+// that is today's seven phases (phase.Order). It is the one definition of the default steps:
+// the configuration reads it for a project that names none (config's RunsByDefault), and the
+// record for the task default of a run with no plan rows (record.TodaysSteps).
+var DefaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+
+// defaultSteps is DefaultStepWords read as steps, once.
+var defaultSteps = func() []Step {
+	steps, err := ParseSteps(strings.Join(DefaultStepWords, " "))
+	if err != nil {
+		panic("plan: the default steps are outside the plan's grammar: " + err.Error())
+	}
+	return steps
+}()
+
+// DefaultSteps is DefaultStepWords as steps. The answer is the caller's own.
+func DefaultSteps() []Step {
+	return slices.Clone(defaultSteps)
 }
 
 // StepsOf is the steps task t runs: its own when its block names any, the project's defaults
@@ -337,83 +529,73 @@ func Line(steps []Step, merges bool) []phase.Phase {
 	return append(line, phase.Retro, phase.Merging)
 }
 
-// CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task of Legion's own roles that Supported and Validate take,
-// since a task moves back from a phase of its line to any phase before it (workflow's
-// backwardRows). The set is read off those two checks, over every order of every choice of
-// Legion's five roles, so a later release whose checks take another line moves the set with them.
-// In this release it holds 28 of the 57 pairs of phase.MovePairs, each a pair of two different
-// phases of today's line. Of the other 29, 14 are a move back of no line: each step phase to retro
-// or to merging, and retro to merging, since the retro and the merge end every line that holds
-// them; and implementing to testing, reviewing or accepting, since every tester, reviewer and
-// acceptance step comes after the implementer's (stepReasons). The last 15 are the pairs of step,
-// step-step among them, the phase a role the deployment defines runs as: no task this release
-// takes holds such a step, since register_plan and a project's default_steps judge a plan against
-// Legion's roles alone, so they come with the piece that lets register_plan take a role of the
-// deployment. The configuration loader takes a hook's moves from this set alone (config's
-// readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
-// reason MoveBackRefusal gives.
+// CanMoveBack reads the pairs some supported task can make, including step-step between custom
+// roles. It holds 41 of the 57 phase pairs: no line returns to its retro or merge, and the
+// implementer's pull-request readers cannot precede it.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
 
-// MoveBackRefusal is why from-to, a pair of phase.MovePairs, is no move back CanMoveBack takes, and
-// "" for a pair it takes. A pair of step is refused for its step while the set holds no pair of
-// step (movesBackOfStep), which is while no task this release takes holds a step that runs as
-// step; every other pair the set refuses is a move back of no line. The words stand here, beside
-// the set, so a release whose checks move the set moves them with it; the configuration loader
-// prints them when it refuses a hook that names the pair (config's readHookMoves).
+// MoveBackRefusal explains a pair no accepted task makes as a move back.
 func MoveBackRefusal(from, to phase.Phase) string {
-	switch {
-	case CanMoveBack(from, to):
+	if CanMoveBack(from, to) {
 		return ""
-	case (from == phase.Step || to == phase.Step) && !movesBackOfStep():
-		return "step is the phase a role the deployment defines runs as, and no task of this release holds a step of such a role"
 	}
 	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
-}
-
-// movesBackOfStep says whether CanMoveBack's set holds a pair of step: whether some task this
-// release takes holds a step that runs as step, since the line of such a task puts that step
-// before its retro, and the move from the retro back to it is in the set.
-func movesBackOfStep() bool {
-	for _, p := range phase.Order {
-		if CanMoveBack(phase.Step, p) || CanMoveBack(p, phase.Step) {
-			return true
-		}
-	}
-	return false
 }
 
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
 // first read.
 var movesBack = sync.OnceValue(func() map[string]bool {
 	d := Deployment{Roles: BuiltinRoles()}
-	found := map[string]bool{}
+	roles := slices.Clone(builtinRoles)
+	for _, name := range []string{"stand-in-one", "stand-in-two"} {
+		role := RoleDef{Name: name, Type: TypeTesting, Backend: planRoleBackend}
+		d.Roles[name] = role
+		roles = append(roles, role)
+	}
+	pairs := map[[2]phase.Phase]bool{}
+	p := Plan{Tasks: []Task{{ID: DefaultTask}}}
+	used := make([]bool, len(roles))
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
-		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
+		p.Tasks[0].Steps = steps
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
 			// The plan's one task is the one no task needs, so it merges, and its line ends with
 			// the retro and the merge; a task another task needs walks the same line without them.
 			line := Line(steps, true)
 			for at, from := range line {
 				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
+					pairs[[2]phase.Phase{from, to}] = true
 				}
 			}
 		}
-		for _, role := range builtinRoles {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
+		hasImplementer := slices.ContainsFunc(steps, func(step Step) bool { return step.Role == "implementer" })
+		for i, role := range roles {
+			if used[i] {
+				continue
+			}
+			// The two stand-ins are interchangeable.
+			if i == len(roles)-1 && !used[i-1] {
+				continue
+			}
+			// Appending steps cannot repair a pull-request reader before the implementer.
+			if readsPullRequest[role.Name] && !hasImplementer {
 				continue
 			}
 			step := Step{Role: role.Name}
 			if role.Name == "acceptance" {
 				step.Key = "owner" // Supported takes acceptance with this key alone
 			}
-			choose(append(slices.Clone(steps), step))
+			used[i] = true
+			choose(append(steps, step))
+			used[i] = false
 		}
 	}
-	choose(nil)
+	choose(make([]Step, 0, len(roles)))
+	found := make(map[string]bool, len(pairs))
+	for pair := range pairs {
+		found[phase.Pair(pair[0], pair[1])] = true
+	}
 	return found
 })

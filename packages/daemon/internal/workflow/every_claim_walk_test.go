@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,7 +19,7 @@ import (
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
 // an issue's claims reaches a second claim of one role, not the role's own token alone: two claims
-// of one issue can hold one role (record.WorkerClaim), a numbered agent `…-implementer-2` beside the
+// of one issue can hold one role (record.Run.Claim), a numbered agent `…-implementer-2` beside the
 // role's own claim. Each row stores an issue's role's own claim and a second agent's and asserts the
 // walk names the second claim in the row it builds, read back as the executor reads it
 // (record.SuperviseRequest.ClaimOf or record.CapPrompt.Claim), or, for a walk that spares the
@@ -59,33 +60,72 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 }
 
 // capPromptReachesSecondClaim gives the task two stored implementer claims and prompts each
-// step's own worker. Its rows may stand, be absent or have been cleared by a generation; repeated
-// steps of one agent still prompt that claim only once.
+// step's own worker, from an open or ended run where recorded and otherwise from its planned
+// claim. Repeated steps of one agent still prompt that claim only once.
 func capPromptReachesSecondClaim(t *testing.T) {
 	t.Parallel()
-	for _, rows := range []string{"each step's row", "no rows", "a cleared row"} {
-		t.Run(rows, func(t *testing.T) {
+	for _, state := range []string{"recorded open run", "recorded ended runs", "no recorded runs"} {
+		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := stepEngine(nil)
 			root := stepRoot(t, pool, phase.Admitted)
 			second := seedTwoImplementerClaims(t, pool, engine, root)
+			plannedSecond := claim.Agent("implementer-2")
+			if state != "no recorded runs" {
+				// Recorded workers must override the plan's different pre-run claim.
+				plannedSecond = "implementer"
+			}
 			seedPlanSteps(t, pool, root.Key, root.Generation, []record.PlanStep{
 				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "first", Agent: "implementer"},
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: "implementer-2"},
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: "implementer-2"},
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: plannedSecond},
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: plannedSecond},
 				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 4, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
 				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 5, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
 			})
 			own := claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer))
-			switch rows {
-			case "each step's row":
+			if state != "no recorded runs" {
 				for i, token := range []claim.Token{own, second, second} {
-					seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: i + 1, Entry: int64(i + 1), Claim: token})
+					seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 1},
+						token, record.RunEntry{Entry: int64(i + 1)}, stepClock.Add(time.Duration(i)*time.Minute), state == "recorded open run" && i == 2)
 				}
-			case "a cleared row":
-				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: second})
 			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				runs, err := engine.store.Runs(t.Context(), tx, []string{root.Key})
+				if err != nil {
+					return err
+				}
+				if state == "no recorded runs" {
+					if len(runs) != 0 {
+						t.Fatalf("the pre-run fixture holds runs %+v, want none", runs)
+					}
+					return nil
+				}
+				if len(runs) != 3 {
+					t.Fatalf("the recorded fixture holds runs %+v, want all three implementer steps", runs)
+				}
+				for i, token := range []claim.Token{own, second, second} {
+					place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 1}
+					found := false
+					for _, run := range runs {
+						if run.Ref.Place() != place {
+							continue
+						}
+						found = true
+						wantMark := record.RunEnded
+						if state == "recorded open run" && i == 2 {
+							wantMark = record.RunOpen
+						}
+						if run.Ref.Generation() != root.Generation || run.Claim != token || run.Mark != wantMark {
+							t.Fatalf("run of %+v = %+v, want generation %d, claim %s, mark %s", place, run, root.Generation, token, wantMark)
+						}
+					}
+					if !found {
+						t.Fatalf("the fixture holds no run of %+v", place)
+					}
+				}
+				return nil
+			})
 			w := readOnlyWalk(t, pool, engine, root.Key)
 			for range 3 {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -106,7 +146,7 @@ func capPromptReachesSecondClaim(t *testing.T) {
 }
 
 // walkSecondAgent is the token of a numbered agent of role on issue, the role's numbered name
-// (claim.NumberedAgentName): a second claim of the role beside its own token (record.WorkerClaim).
+// (claim.NumberedAgentName): a second claim of the role beside its own token (record.Run.Claim).
 func walkSecondAgent(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
@@ -152,7 +192,7 @@ func suspendReachesSecondClaim(t *testing.T) {
 }
 
 // retireTaskReachesSecondClaim seeds a root in implementing with an open Dispatch child, whose
-// implementer step a numbered agent works (its phases row names the claim), and checks that the
+// implementer step's open run a numbered agent works, and checks that the
 // admission pass's stop (StopForChildren) enqueues a retire_task row naming that claim. A read
 // narrowed to the role's own token would name it in no row, and the numbered agent would run on.
 func retireTaskReachesSecondClaim(t *testing.T) {
@@ -162,10 +202,8 @@ func retireTaskReachesSecondClaim(t *testing.T) {
 	engine := returnEngine()
 	root := stepRootOf(t, pool, "LEGION-208", phase.Implementing)
 	second := walkSecondAgent(t, root.Key, claim.RoleImplementer)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: second,
-			StepTask: "a", StepPlace: 1, Entry: 1})
-	})
+	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, second)
+	seedEntry(t, pool, root.Key, claim.RoleImplementer, record.RunEntry{Entry: 1}, stepClock)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
@@ -185,7 +223,7 @@ func retireTaskReachesSecondClaim(t *testing.T) {
 }
 
 // queuedReadmissionReachesSecondClaim seeds a root in implementing whose implementer step a
-// numbered agent works (its phases row names the implementer-2 claim), with that claim's start of
+// numbered agent works (its open run names the implementer-2 claim), with that claim's start of
 // implementing queued under a person's re-admission and naming its own claim, as started and
 // StartPromotedWorker queue it, and an open Dispatch child. The admission pass's stop
 // (StopForChildren) holds the start, and the hold keeps its re-admission (queuedReadmission) for
@@ -199,7 +237,8 @@ func queuedReadmissionReachesSecondClaim(t *testing.T) {
 	engine := returnEngine()
 	root := stepRootOf(t, pool, "LEGION-208", phase.Implementing)
 	second := walkSecondAgent(t, root.Key, claim.RoleImplementer)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: second, StepTask: "a", StepPlace: 1, Entry: 1})
+	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, second)
+	seedEntry(t, pool, root.Key, claim.RoleImplementer, record.RunEntry{Entry: 1}, stepClock)
 	readmission := record.Readmission{Issue: root.Key, Seq: 7}
 	seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer, Claim: second,
 		Generation: root.GenerationOf("start", claim.RoleImplementer), Phase: phase.Implementing, Entry: 1, Task: "implement",
@@ -229,7 +268,6 @@ func queuedReadmissionReachesSecondClaim(t *testing.T) {
 // name it in no row, and the numbered agent's process would run on.
 func stepStopReachesSecondClaim(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -237,9 +275,8 @@ func stepStopReachesSecondClaim(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	second := walkSecondAgent(t, root.Key, claim.RoleTester)
-	if _, err := pool.Exec(ctx, `update phases set claim = $1 where issue = $2 and role = 'tester'`, string(second), root.Key); err != nil {
-		t.Fatalf("name the tester's step for the numbered agent: %v", err)
-	}
+	run := entryOf(t, pool, root.Key, claim.RoleTester)
+	seedRunAt(t, pool, root.Key, root.Generation, run.Ref.Place(), second, run.Entry, run.StartedAt, true)
 	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
@@ -248,25 +285,30 @@ func stepStopReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lookLifeSecondAgent seeds a merging child (LEGION-209) whose checking role's step (tester) a
-// numbered agent works — its phases row names the tester's second claim — and applies the merge that
-// opens the production check, so the look's start has run. It answers the rig and that numbered claim, the
-// one the look's start, its retirement and the check's close must each reach (record.WorkerClaim).
+// lookLifeSecondAgent seeds a merging child (LEGION-209) whose ended tester run names its numbered
+// agent, then applies its merge and close to open a production check. The look's start, retirement
+// and check close must each reach that ended run's claim, not the tester's own token. The numbered
+// run is the latest run of the tester's place: it starts after the runs the merging seed wrote
+// (recordtest.SeedAt starts them minutes before now), as a later start of a place always does.
 func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 	t.Helper()
 	rig := newCheckRig(t)
 	seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	want := walkSecondAgent(t, "LEGION-209", claim.RoleTester)
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: want,
-		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
+	place, placed := record.PlaceOn(phase.Order, phase.Testing)
+	if !placed {
+		t.Fatal("the default plan has no testing step")
+	}
+	seedRunAt(t, rig.pool, "LEGION-209", 7, place.StepPlace(plan.DefaultTask), want,
+		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, time.Now().UTC().Truncate(time.Microsecond), false)
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	rig.closeChild()
 	return rig, want
 }
 
 // lookStartReachesSecondClaim checks that the production check's look start (lookStart) names the
-// second claim that works the checking role's step. A read narrowed to the role's own token would
-// name it in no start row, and the look would run on the role's own claim.
+// second claim that worked the checking role's ended run. Replacing lookStart's checkWorkerNamed
+// call with workerNamed is the negative control: an open-run reader misses the ended tester run.
 func lookStartReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -276,9 +318,9 @@ func lookStartReachesSecondClaim(t *testing.T) {
 }
 
 // lookRetirementReachesSecondClaim checks that the look's retirement (retireLook, driven by the
-// check's pass) names the second claim that works the checking role's step. A read narrowed to the
-// role's own token would name it in no retire_look row, and the look's task would stay on the
-// claim that runs it.
+// check's pass) names the second claim that worked the checking role's ended run. Replacing
+// retireLook's checkWorkerNamed call with workerNamed is the negative control: the ended tester
+// run is absent from that open-run read, so the look's task would stay on the numbered claim.
 func lookRetirementReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -293,8 +335,8 @@ func lookRetirementReachesSecondClaim(t *testing.T) {
 // checkCloseReachesSecondClaim checks that the check's close (closeCheck's issue_close, driven by
 // the pass) names the second claim that works the checking role's step, and no other row does
 // before it: the issue's close at the merge spares that claim (leave's spare of the checking role's
-// step worker), so the issue_close that names it is closeCheck's alone. A read narrowed to the
-// role's own token would name it in no issue_close row.
+// step worker), so the issue_close that names it is closeCheck's alone. Replacing checkClosed's
+// checkWorkerNamed call with workerNamed is the negative control: it names the role's own token.
 func checkCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -306,6 +348,69 @@ func checkCloseReachesSecondClaim(t *testing.T) {
 	}
 	if !rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", want) {
 		t.Fatalf("no issue_close row of LEGION-209 names the second claim %s: closeCheck's issue_close must name the claim that works the check's step", want)
+	}
+}
+
+// A check's start, retirement and close use its recorded generation, not a newer issue run at
+// the same place. Generation takes precedence over OpenedGeneration; legacy checks carrying only
+// OpenedGeneration use it. With neither, the existing open-run/own-token rule stays in force.
+// Replacing any path's checkWorkerNamed call with workerNamed is its negative control; ignoring
+// checkGeneration also fails the recorded-generation cases because generation 8 ran on its own claim.
+func TestAChecksClaimFollowsItsRecordedGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		opened     uint64
+		numbered   bool
+	}{
+		{"Generation takes precedence over OpenedGeneration", 7, 8, true},
+		{"an older check has only OpenedGeneration", 0, 7, true},
+		{"a legacy check has neither generation", 0, 0, false},
+	} {
+		for _, at := range []phase.Phase{phase.Done, phase.Verifying} {
+			t.Run(tc.name+"/"+string(at), func(t *testing.T) {
+				t.Parallel()
+				rig, second := lookLifeSecondAgent(t)
+				child := storedIssue(t, rig.pool, "LEGION-209")
+				child.Generation++
+				seedAt(t, rig.pool, child, phase.Testing)
+				seedAt(t, rig.pool, child, at)
+				child = storedIssue(t, rig.pool, child.Key)
+				check := productionCheck(t, rig.pool, child.Key)
+				check.Generation, check.OpenedGeneration = tc.generation, tc.opened
+				want := wakeTokenOf(t, child.Key, claim.RoleTester)
+				if tc.numbered {
+					want = second
+				}
+				mark := lastOutboxID(t, rig.pool)
+				var start record.SuperviseRequest
+				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					start, err = rig.engine.lookStart(ctx, tx, child, *check, nil, "", "")
+					if err != nil {
+						return err
+					}
+					return rig.engine.closeCheck(ctx, tx, check, record.CheckRecorded)
+				})
+				if got, err := start.ClaimOf("legion", child.Key); err != nil || got != want {
+					t.Fatalf("the look start's claim = %q, %v; want %q from the check's generation", got, err, want)
+				}
+				seen := map[record.SuperviseOp]bool{}
+				for _, row := range supervisesSince(t, rig.pool, child.Key, mark) {
+					if row.Op != "retire_look" && row.Op != "issue_close" {
+						continue
+					}
+					if got, err := row.ClaimOf("legion", child.Key); err != nil || got != want {
+						t.Fatalf("%s's claim = %q, %v; want %q from the check's generation", row.Op, got, err, want)
+					}
+					seen[row.Op] = true
+				}
+				if !seen["retire_look"] || !seen["issue_close"] {
+					t.Fatalf("the check's retirement and close rows = %v, want both retire_look and issue_close", seen)
+				}
+			})
+		}
 	}
 }
 
@@ -349,17 +454,20 @@ func retroEndSparesSecondClaim(t *testing.T) {
 }
 
 // TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep covers the check's close where the
-// role's own claim works the checking step: its row names no claim (as enter writes it), every
-// close row names none, and the executor reads each as the role's own token
-// (record.SuperviseClaimNamed, ClaimOf), so the merge's close spares the role's own token and the
-// check's own close (closeCheck) reaches it, the one the merge's close leaves for it.
+// role's own claim works the checking step: its run names that claim, every close row names no
+// claim, and the executor reads each as the role's own token (record.SuperviseClaimNamed, ClaimOf).
+// The merge's close spares the role's own token and the check's close (closeCheck) reaches it.
 func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
 	seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	own := wakeTokenOf(t, "LEGION-209", claim.RoleTester)
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "",
-		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
+	place, placed := record.PlaceOn(phase.Order, phase.Testing)
+	if !placed {
+		t.Fatal("the default plan has no testing step")
+	}
+	seedRunAt(t, rig.pool, "LEGION-209", 7, place.StepPlace(plan.DefaultTask), own,
+		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, time.Now().UTC().Truncate(time.Microsecond), false)
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	rig.closeChild()
 	if rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", own) {

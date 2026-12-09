@@ -29,9 +29,9 @@ import (
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk over an issue's claims
 // reaches a second claim of one role, not the role's own token alone: two claims of one issue can
-// hold one role (record.WorkerClaim), a numbered agent `…-<role>-2` of it beside the role's own
-// claim. Each row seeds two claims of a role — its own token and a numbered
-// agent's — drives the walk, and asserts the walk acts on the second claim: it
+// hold one role (each the claim of the runs it works, record.Run.Claim), a numbered agent
+// `…-<role>-2` of it beside the role's own claim. Each row seeds two claims of a role — its own
+// token and a numbered agent's — drives the walk, and asserts the walk acts on the second claim: it
 // stops, suspends, retires or releases it, names it in the row it builds, or, for the workspace
 // removal, waits while it is not retired.
 //
@@ -66,7 +66,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 }
 
 // secondAgentToken is the token of a numbered agent of role on issue, the role's numbered name
-// `<role>-<n>` (claim.NumberedAgentName): a second claim of the role beside its own token (record.WorkerClaim).
+// `<role>-<n>` (claim.NumberedAgentName): a second claim of the role beside its own token (record.Run.Claim).
 func secondAgentToken(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	return agentClaimToken(t, issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
@@ -93,8 +93,9 @@ func markReaches(t *testing.T, mark store.IdleReleaseMark, op record.SuperviseOp
 }
 
 // twoClaimView is the idle view of issue whose pod holds two claims of the implementer role: the
-// role's own token and a numbered agent's (second), which works the role's step. decision names both in
-// the order the view read them, as IdleRelease and leftPodStops build it.
+// role's own token and a numbered agent's (second), which works the role's step, the claim of the
+// role's open run (pods.IdleView.Runs). decision names both in the order the view read them, as
+// IdleRelease and leftPodStops build it.
 func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView, workflow.IdleDecision) {
 	t.Helper()
 	own := mustClaimToken(t, issue, claim.RoleImplementer)
@@ -104,7 +105,7 @@ func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView
 			{Token: own, Role: claim.RoleImplementer, State: supervise.StateIdle},
 			{Token: second, Role: claim.RoleImplementer, State: supervise.StateIdle},
 		},
-		Phases: map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: second, StepTask: "keyed-task"}}}
+		Runs: map[claim.Role]claim.Token{claim.RoleImplementer: second}}
 	view.Root.Generation = 1
 	decision := workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
 		{Token: own, Role: claim.RoleImplementer}, {Token: second, Role: claim.RoleImplementer}}}
@@ -201,7 +202,7 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 }
 
 // secondAgentClaim launches a machine for a numbered agent of role on issue — the role's numbered name
-// (claim.NumberedAgentName), a second claim of the role beside its own token (record.WorkerClaim).
+// (claim.NumberedAgentName), a second claim of the role beside its own token (record.Run.Claim).
 func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token := secondAgentToken(t, issue, role)
@@ -249,12 +250,10 @@ func outboxReaches(t *testing.T, pool *store.Pool, key string, op record.Supervi
 	return found
 }
 
-// retireLookReachesSecondClaim seeds a done child with an open production check whose checking
-// role's step a numbered agent works (the phases row names it), and checks that ending the look's task
-// (RetireOpenLook, retireLook) enqueues a retire_look row naming that claim: a read narrowed to the
-// role's own token would name it in no row. The look's start (lookStart) and the check's close
-// (closeCheck's issue_close) name that same claim, so a look opened, retired and closed on a second
-// agent's claim keeps its whole life on the one claim that worked the step.
+// retireLookReachesSecondClaim seeds a child whose numbered tester run has ended at done, with an
+// open production check. RetireOpenLook must enqueue retire_look for that run's claim, not the
+// role's own token. The negative control makes retireLook use workerNamed, whose open-run read
+// misses the ended tester run.
 func retireLookReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -267,26 +266,49 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	parent := root
 	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root, Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
-	putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: root, Parent: &parent, Title: "child", Phase: phase.Done, Generation: 1, Status: "done", Rank: "V"})
+	member := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: root, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}
+	putOutboxIssue(t, pool, records, member)
 	second := secondAgentToken(t, child, claim.RoleTester)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleTester, Claim: second,
-			StepTask: "test", StepPlace: 1, Entry: 2, EntryTask: "Test the change."})
-	}); err != nil {
-		t.Fatalf("seed the tester's phases row of %s: %v", child, err)
-	}
 	opened := time.Now().UTC().Truncate(time.Microsecond)
+	var numbered record.Run
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := records.OpenRuns(ctx, tx, []string{child})
+		if err != nil {
+			return err
+		}
+		prior, found := record.RunOfRole(runs, child, claim.RoleTester)
+		if !found {
+			return errors.New("the child at testing has no open tester run")
+		}
+		numbered, err = restartRun(ctx, tx, records, prior, second,
+			record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, opened)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the numbered tester run of %s: %v", child, err)
+	}
+	member.Phase, member.Status = phase.Done, "done"
+	putOutboxIssue(t, pool, records, member)
 	putProductionCheck(t, pool, records, record.ProductionCheck{Issue: child, Project: "LEGION", Tree: root, Repo: "acme/widgets",
 		Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
 		Looks: 1, LookOpen: true, OpenedGeneration: 1})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		ended, found, err := records.Run(ctx, tx, numbered.Ref)
+		if err != nil {
+			return err
+		}
+		if !found || ended.Mark != record.RunEnded || ended.Claim != second {
+			t.Fatalf("the done child's tester run = %+v (found %t), want it ended on the numbered claim %s", ended, found, second)
+		}
 		return engine.RetireOpenLook(ctx, tx, child)
 	}); err != nil {
 		t.Fatalf("RetireOpenLook = %v", err)
 	}
 	if !outboxReaches(t, pool, child, "retire_look", second) {
 		t.Fatalf("no retire_look row of %s names the second claim %s: retireLook must name the claim that works the check's step", child, second)
+	}
+	if own := mustClaimToken(t, child, claim.RoleTester); outboxReaches(t, pool, child, "retire_look", own) {
+		t.Fatalf("retireLook named the role's own claim %s instead of the ended run's numbered claim %s", own, second)
 	}
 }
 

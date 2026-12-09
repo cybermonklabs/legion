@@ -523,7 +523,10 @@ func roleSecretName(sandbox string, role claim.Role) string {
 	return sandbox + "-" + string(role) + "-boot"
 }
 
-func roleVolume(prefix string, role claim.Role) string { return prefix + "-" + string(role) }
+// roleVolume is the volume of prefix (claim.SlotVolumePrefixes) of the slot of role's agent.
+func roleVolume(prefix string, role claim.Role) string {
+	return claim.SlotVolume(prefix, claim.Agent(role))
+}
 
 // ProvidersSecretName is the Secret the operator keeps the provider keys in, the TypeScript
 // runtime's legion-<project>-providers (k8s-manifests.ts, providersSecretName), project being the
