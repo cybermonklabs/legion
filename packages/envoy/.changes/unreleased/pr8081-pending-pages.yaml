@@ -1,0 +1,9 @@
+kind: Added
+custom:
+  Issue: pr8081
+body: |-
+  The broker supports opt-in keyset pages for pending requests through limit, after and
+  next_after. Unmarked and in-process reads remain complete. Dispatch follows every
+  continuation, preserves complete old-broker answers during mixed releases, and fails
+  the whole read when a later page fails. The approval page retains its 100-decision
+  bound and exact count of unshown requests.

@@ -10,7 +10,7 @@
 # --input is a file of Dispatch's log: slog text lines, JSON lines of slog's JSON handler or of
 # the Cloud handler, or Cloud Logging entries (a JSON array, or one entry a line) whose
 # textPayload or jsonPayload is such a line. lib/pending-relay-predicate.ts reads it and prints
-# one JSON object; scripts/e2e/README.md, "pending-relay-predicate.sh", says what it holds.
+# one JSON object; scripts/e2e/docs/pending-relay-predicate.md says what it holds.
 # Exits 0 pass, 1 fail or evidence_failed, 2 a usage error (the usage on stderr) or no bun on
 # PATH, 3 pending: no violation and no 200 line of either relay to judge. --help prints the usage
 # and exits 0.

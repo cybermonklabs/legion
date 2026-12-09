@@ -7,7 +7,9 @@ import (
 
 // enqueue is part of the publication CAS. Losing candidates emit no effects. A pending
 // queue owns only unacknowledged generations, not the process's publication history.
-func (p *publication) enqueue(effect policyEffect) {
+// It answers the effect's completion, which the worker closes once it has written this
+// effect and every effect queued before it.
+func (p *publication) enqueue(effect policyEffect) <-chan struct{} {
 	p.generation++
 	effect.generation = p.generation
 	effect.done = make(chan struct{})
@@ -15,6 +17,17 @@ func (p *publication) enqueue(effect policyEffect) {
 	copy(pending, p.effects)
 	pending[len(p.effects)] = effect
 	p.effects, p.lastEffect = pending, effect.done
+	return effect.done
+}
+
+// laterEffect is the completion of the later of two effects one caller queued in turn: later
+// where that publication queued one, else earlier. The worker writes effects in publication
+// order, so later's closes only after earlier's.
+func laterEffect(earlier, later <-chan struct{}) <-chan struct{} {
+	if later != nil {
+		return later
+	}
+	return earlier
 }
 
 func (c *Current) startEffects() {
@@ -72,8 +85,9 @@ func (c *Current) drainEffects() {
 }
 
 // WaitEffects waits for the ordered effects of every publication visible at entry. Later
-// publications do not extend the wait. It is a startup/test barrier, never a refresh step:
-// neither Refresh nor RefreshOne waits for a group reader or a log sink.
+// publications do not extend the wait. It is a startup/test whole-prefix barrier: Refresh
+// does not wait for effects, and RefreshOne carries its own publications' completion instead
+// of sampling this prefix at return.
 func (c *Current) WaitEffects(ctx context.Context) error {
 	p := c.state.Load()
 	if p.drained == p.generation {

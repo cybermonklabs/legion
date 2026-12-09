@@ -86,7 +86,7 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only log fixtures: redacted real-handler renderings of one v1 relay request line, lines derived from them and Cloud Logging entries holding them, read by the predicate's cases; nothing here calls a route",
 	},
 	{
-		files: []string{"scripts/e2e/README.md"},
+		files: []string{"scripts/e2e/docs/pending-relay-predicate.md"},
 		why:   "predicate documentation: names the two relay routes whose request log lines pending-relay-predicate.sh reads, with no list-reading procedure",
 	},
 	{
@@ -142,6 +142,22 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only process callers: pending-route powers, approval URL, audience and sign-in-off assertions use small complete answers or refusals, not page assembly",
 	},
 	{
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `pending_process_test.go pending_process_transport_test.go pending_process_groups_test.go`),
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingSkewProcess"),
+		},
+		why: "tagged actual-process readers: canonical signed requests and timestamp ties, actual Go client and Dispatch relay traversal with project access unset, scoped hidden-candidate fill and provider refusal through the existing synthetic HTTP visibility provider, line-anchored shell-function extraction and guide execution, and deterministic physical head/base routing; direct state/expiry SQL only prepares isolated read fixtures and proves no ending-writer notification",
+	},
+	{
+		files: []string{"packages/envoy/cmd/cipherd/pending_process_inputs_test.go"},
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingSkewProcess"),
+		},
+		why: "test-only exact-candidate source/binary builder: retained private overlays mutate Client.Pending and the complete in-process reader; source strings describe causal controls rather than introducing a serving reader or writer",
+	},
+	{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client_test.go"},
 		why:   "test-only HTTP stand-ins and client assertions: current exact query, typed failures, token refresh and cancellation fixtures; traversal is required separately on client.go's row",
 	},
@@ -170,8 +186,8 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only browser callers/artifacts: edge-refusal probes, pending-request builders, response barriers, network overrides, timed-poll/visual accounting and captured row timings; not complete-list transports",
 	},
 	{
-		files: pendingFiles("packages/contracts/", `schemas/dispatch-openapi-v2.json schemas/dispatch-openapi.json src/dispatch-api-constants.ts src/export-surface.main.json`),
-		why:   "generated/public contract artifacts: route schemas, credential state helper documentation and export names; no HTTP traversal. Generated broker reference pages are build output, rebuilt from the inventoried route/type/handler source, not tracked readers",
+		files: pendingFiles("packages/contracts/", `schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fcredential-requests.json src/dispatch-api-constants.ts src/export-surface.main.json`),
+		why:   "generated/public contract artifacts: committed per-path v1 schema references CredentialPendingResponse; other entries document credential state helpers and export names. No HTTP traversal. Generated broker reference pages are build output, rebuilt from the inventoried route/type/handler source, not tracked readers",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/store/migrations/", `0011_credential_requests_approver.up.sql 0033_credential_request_dismissals.up.sql 0034_request_judge_until.up.sql 0036_request_notify.up.sql`),
@@ -195,8 +211,21 @@ var pendingReaderContracts = []callerRow{
 		why:   "fixture producer and real-stack consumer: seed pending rows through the fake helper and compare the actual Dispatch reader against fake and real broker answers",
 	},
 	{
-		files: pendingFiles("packages/dispatch/e2e/", `README.md credential-expired.e2e.ts inbox-cli.e2e.ts inbox-search.ts inbox-threads.stub.e2e.ts table-controls.e2e.ts`),
-		why:   "fixture-only consumers/documentation: explicitly seed small pending/expired lists for state, Inbox count/search and interaction assertions; the README describes that seed API, not a broker traversal",
+		files: []string{"packages/dispatch/e2e/pending-process.ts", "packages/dispatch/e2e/README.md"},
+		tests: []namedTest{tsTest("packages/dispatch/e2e/broker-approval.e2e.ts", "complete pending traversal preserves 251 requests")},
+		why:   "test-only browser ownership adapter: reaches the live tagged driver's loopback transport control and reuses its canonical corpus and actual broker/Dispatch; contains no alternate pending traversal or broker implementation",
+	},
+	{
+		files: []string{"packages/envoy/scripts/README.md"},
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingSkewProcess"),
+		},
+		why: "process-proof invocation documentation: describes build-only/run-only inputs and exact assertion/control judgments; executable paging procedures remain in the two separately inventoried broker guides",
+	},
+	{
+		files: pendingFiles("packages/dispatch/e2e/", `credential-expired.e2e.ts inbox-cli.e2e.ts inbox-search.ts inbox-threads.stub.e2e.ts table-controls.e2e.ts`),
+		why:   "fixture-only consumers: explicitly seed small pending/expired lists for credential state, Inbox count/search and interaction assertions, without an independent broker traversal",
 	},
 	{
 		files: []string{"packages/envoy/internal/textcheck/pending_readers_test.go"},
@@ -348,7 +377,7 @@ func TestEveryPendingReaderHasItsTraversalOrCompleteContractTest(t *testing.T) {
 	}
 	t.Logf("scanned %d source/doc/fixture/recording files; discovered %d pending reader/artifact files", scan.files, len(scan.readers))
 	rows := append(slices.Clone(pendingReaderContracts), pendingRecordingContract())
-	index := newPendingTestIndex(t)
+	index := newTestIndex(t)
 	for _, problem := range pendingInventoryProblems("pending reader", scan.readers, rows, func(test namedTest) bool { return pendingBehaviorExists(index, test) }) {
 		t.Error(problem)
 	}
@@ -364,7 +393,7 @@ func TestEveryRequestStateWriterHasItsHeldReadWakeBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("scanned %d source/doc/fixture/recording files; discovered %d request state/hold/ownership writer sites", scan.files, len(scan.writers))
-	index := newPendingTestIndex(t)
+	index := newTestIndex(t)
 	for _, problem := range pendingInventoryProblems("request writer", scan.writers, pendingWriterContracts, func(test namedTest) bool { return pendingBehaviorExists(index, test) }) {
 		t.Error(problem)
 	}
@@ -402,20 +431,11 @@ func pendingInventoryProblems(kind string, found map[string][]int, rows []caller
 	return problems
 }
 
-type pendingTestIndex struct {
-	*testIndex
-	cases map[namedTest]map[string]bool
-}
-
-func newPendingTestIndex(t *testing.T) *pendingTestIndex {
-	return &pendingTestIndex{testIndex: newTestIndex(t), cases: map[namedTest]map[string]bool{}}
-}
-
 // has remains the route inventory's lookup. The local adapter adds TSX and
 // quoted shell-case titles through its existing titledIn convention. Standard
 // Go subtest paths additionally require their literal case name inside that
 // named Test function, not in some unrelated function/comment in the package.
-func pendingBehaviorExists(index *pendingTestIndex, test namedTest) bool {
+func pendingBehaviorExists(index *testIndex, test namedTest) bool {
 	if strings.HasSuffix(test.where, ".ts") || strings.HasSuffix(test.where, ".tsx") || strings.HasSuffix(test.where, ".sh") {
 		text, read := index.tsTexts[test.where]
 		if !read {
@@ -431,44 +451,15 @@ func pendingBehaviorExists(index *pendingTestIndex, test namedTest) bool {
 	if !nested {
 		return index.has(test)
 	}
-	if !index.has(goTest(test.where, name)) {
+	tests := index.goTestsIn(test.where)
+	literals, found := tests.functions[name]
+	if !found {
 		return false
 	}
-	function := goTest(test.where, name)
-	if cases, read := index.cases[function]; read {
-		return cases[subtest]
+	if tests.parseErr != nil {
+		index.t.Fatal(tests.parseErr)
 	}
-	cases := map[string]bool{}
-	index.cases[function] = cases
-	files, err := filepath.Glob(filepath.Join(repository, filepath.FromSlash(test.where), "*_test.go"))
-	if err != nil {
-		index.t.Fatal(err)
-	}
-	for _, path := range files {
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			index.t.Fatal(err)
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Name.Name != name || fn.Body == nil {
-				continue
-			}
-			// Keep case lookup inside this actual function, not its comments
-			// or some unrelated test in the same package.
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
-					value, err := strconv.Unquote(literal.Value)
-					if err == nil {
-						cases[value] = true
-					}
-				}
-				return true
-			})
-			return cases[subtest]
-		}
-	}
-	return false
+	return literals[subtest]
 }
 
 var pendingReference = regexp.MustCompile("Pending(?:Page|Probe)?ForApprover|PendingResponse|Client\\.Pending\\b|credentialPending|getCredentialPending|useCredentialRequests|setPendingCredentialRequests|FakePendingRequest|/v1/pending\\b|/credential-requests(?:[^A-Za-z0-9_/-]|$)|[\"'`]credential-requests[\"'`]\\s*\\]")
@@ -478,8 +469,8 @@ var pendingOwnerAssignment = regexp.MustCompile(`(?i)\b(owner|operator|subject|k
 
 // Only dependencies, VCS/index data and generated build products are omitted.
 // There is deliberately no test, testdata, e2e, scripts, generated-source or
-// recordings exclusion. Build-generated contract types and reference pages
-// are regenerated from the inventoried schemas and broker sources; their
+// recordings exclusion. Build-generated contract aggregates, types and reference
+// pages are regenerated from the inventoried schemas and broker sources; their
 // presence on one developer's machine must not change repository membership.
 func scanPendingSources(root string) (pendingSourceScan, error) {
 	scan := pendingSourceScan{readers: map[string][]int{}, writers: map[string][]int{}}
@@ -498,7 +489,7 @@ func scanPendingSources(root string) (pendingSourceScan, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if slices.Contains([]string{"packages/contracts/src/dispatch-api.generated.ts", "packages/contracts/src/dispatch-api-v2.generated.ts", "packages/dispatch/e2e/row-map.md"}, rel) || strings.Contains(rel, "/playwright-report/") || strings.Contains(rel, "/test-results/") || strings.Contains(rel, "/blob-report/") || strings.HasPrefix(rel, "docs/site/src/content/docs/") && strings.Contains(rel, "/reference/") {
+		if slices.Contains([]string{"packages/contracts/schemas/dispatch-openapi.json", "packages/contracts/schemas/dispatch-openapi-v2.json", "packages/contracts/src/dispatch-api.generated.ts", "packages/contracts/src/dispatch-api-v2.generated.ts", "packages/dispatch/e2e/row-map.md"}, rel) || strings.Contains(rel, "/playwright-report/") || strings.Contains(rel, "/test-results/") || strings.Contains(rel, "/blob-report/") || strings.HasPrefix(rel, "docs/site/src/content/docs/") && strings.Contains(rel, "/reference/") {
 			return nil
 		}
 		ext := filepath.Ext(path)
@@ -533,17 +524,21 @@ func scanPendingSources(root string) (pendingSourceScan, error) {
 		if err != nil {
 			return fmt.Errorf("parse inventoried source %s: %w", rel, err)
 		}
+		isTest := strings.HasSuffix(rel, "_test.go")
 		for _, decl := range file.Decls {
+			label := ""
+			if !isTest {
+				label = declName(decl)
+			}
 			ast.Inspect(decl, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok {
 					if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "Pending" && len(call.Args) == 2 {
 						scan.readers[rel] = append(scan.readers[rel], set.Position(call.Pos()).Line)
 					}
 				}
-				if strings.HasSuffix(rel, "_test.go") {
+				if isTest {
 					return true
 				}
-				label := declName(decl)
 				switch node := node.(type) {
 				case *ast.BasicLit:
 					if node.Kind == token.STRING {
@@ -634,7 +629,7 @@ func testPendingReaderInventoryControls(t *testing.T) {
 		dir := pendingFixtureRelative(t, root)
 		rows := []callerRow{{files: []string{"reader.go"}, tests: []namedTest{goTest(dir, "TestComplete")}, why: "disposable positive lookup fixture, not product behavior"}}
 		check := func(found map[string][]int) []string {
-			index := newPendingTestIndex(t)
+			index := newTestIndex(t)
 			return pendingInventoryProblems("pending reader", found, rows, func(test namedTest) bool { return pendingBehaviorExists(index, test) })
 		}
 		scan, err := scanPendingSources(root)
@@ -667,11 +662,11 @@ func testPendingReaderInventoryControls(t *testing.T) {
 		root := t.TempDir()
 		pendingFixture(t, root, "reader.test.tsx", "test(\"complete relay\", () => expect(rows).toHaveLength(251));\n")
 		file := pendingFixtureRelative(t, filepath.Join(root, "reader.test.tsx"))
-		if !pendingBehaviorExists(newPendingTestIndex(t), tsTest(file, "complete relay")) {
+		if !pendingBehaviorExists(newTestIndex(t), tsTest(file, "complete relay")) {
 			t.Fatal("existing TSX title was not discovered")
 		}
 		pendingFixture(t, root, "reader.test.tsx", "test(\"other\", () => {});\n")
-		if pendingBehaviorExists(newPendingTestIndex(t), tsTest(file, "complete relay")) {
+		if pendingBehaviorExists(newTestIndex(t), tsTest(file, "complete relay")) {
 			t.Fatal("deleted TSX title still satisfied the inventory")
 		}
 		t.Log("TSX named-test positive and deleted-title controls passed")
@@ -706,11 +701,11 @@ func testPendingWriterInventoryControls(t *testing.T) {
 		pendingFixture(t, root, "behavior_test.go", "package probe\nimport \"testing\"\nfunc TestWakes(t *testing.T) { t.Run(\"cancel\", func(t *testing.T) {}) }\n")
 		dir := pendingFixtureRelative(t, root)
 		test := goTest(dir, "TestWakes/cancel")
-		if !pendingBehaviorExists(newPendingTestIndex(t), test) {
+		if !pendingBehaviorExists(newTestIndex(t), test) {
 			t.Fatal("positive writer subcase lookup failed")
 		}
 		pendingFixture(t, root, "behavior_test.go", "package probe\nimport \"testing\"\nfunc TestWakes(t *testing.T) { t.Run(\"other\", func(t *testing.T) {}) }\n")
-		if pendingBehaviorExists(newPendingTestIndex(t), test) {
+		if pendingBehaviorExists(newTestIndex(t), test) {
 			t.Fatal("deleted writer subcase still satisfied the inventory")
 		}
 		t.Log("missing named behavior test TestWakes/cancel rejected after deleting its literal case")

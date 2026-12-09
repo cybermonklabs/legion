@@ -130,6 +130,14 @@ The cancellation/error grace remains half a second after that held deadline.
 A wait of W uses at most `floor(W/5s)+2` request-row statements, including its initial
 visibility snapshot and final answer; an enrollment-only owner read is not one.
 
+The opt-in `hotreadsprocess` driver exercises pending traversal and head/baseline compatibility through actual broker and Dispatch processes.
+It reuses `dev-stack.sh`, canonical signed-request helpers and the existing 251-row signed-in browser proof.
+`packages/envoy/scripts/README.md` documents its external build-only/run-only inputs, retained private controls and safe evidence.
+The ordinary broker and baseline peer leave both project-access settings unset, matching production.
+Only the extra hidden-candidate and provider-refusal rows configure actual broker processes with the existing HTTP visibility stand-in, because no released Dispatch serves those access APIs.
+That provider supplies synthetic access facts, not pending responses.
+It changes no serving setting, query or paging contract.
+
 `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the
@@ -270,6 +278,14 @@ never register groups.
 Startup waits for that registration within the same 15-second first-read budget, and crosses
 the catch-up load's effect barrier before binding.
 The catch-up barrier stops waiting if shutdown arrives before the bind.
+A mint that refuses a stored value publishes the source secret's refusal, then waits for that
+publication's ordered audit effects within the release's deadline.
+Caller cancellation stops neither the refusal nor its effect wait.
+Full loads do not wait for those effects.
+A single-name reread waits, holding no lock, for the ordered effects of its own publications or its context to end.
+Later publications do not extend that wait.
+The reread's state is visible through `Get()` before the wait, and ending the wait keeps its existing answer and queued effects unchanged.
+The wait includes earlier queued log writes and group registrations, but no full load's store I/O.
 
 The broker reads the members as a reader account, which `BROKER_DIRECTORY_ACCOUNT` names: a
 user-managed Google service account that holds Workspace's Groups Reader role and no other, and on

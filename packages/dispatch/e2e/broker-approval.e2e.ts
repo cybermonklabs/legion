@@ -1,9 +1,21 @@
 /** @stack real decisions made on the real broker, with sign-in and cross-origin refusals */
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
+import { mintAgentToken } from "./api";
+import { runDispatch } from "./dispatch-cli";
 import { relayPendingFromRealBroker, setPendingCredentialRequests } from "./fake-broker-helpers";
 import { usesFakeBroker } from "./harness-broker";
-import { expectInboxCount } from "./inbox-threads";
+import { expectInboxCount, inboxCountBadge, inboxCountText } from "./inbox-threads";
+import {
+  finishPendingProcess,
+  type PendingBrowserAssertion,
+  pendingProcess,
+  pendingProcessTest,
+  pendingProcessTransport,
+} from "./pending-process";
 import {
   aliceBrokerLogin,
   aliceSecret,
@@ -418,55 +430,143 @@ test("signed in as another person, the record's page offers only the switch, whi
 });
 
 // SLOW(>=2s): creates 251 real pod requests and drives both broker transports and the signed-in approval page.
-test("complete pending traversal preserves 251 requests", async ({ browser }, testInfo) => {
-  requireRealBroker();
-  const state = testInfo.outputPath("pending-251.json");
-  const requests = await seedPendingRequests(state, aliceSecret, 251);
-  const first = requests[0];
-  expect(requests).toHaveLength(251);
-  if (first === undefined) throw new Error("the broker seeded no requests");
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    const expected = requests.map((row) => row.record_id).sort();
-    for (const transport of ["fake", "real"] as const) {
-      if (transport === "fake") await listForAlice(requests);
-      else await relayPendingFromRealBroker();
-      await page.goto("/");
-      const response = await page.request.get("/api/v1/credential-requests?approver=me");
-      expect(response.status()).toBe(200);
-      const answer = await response.json();
-      expect(answer.pending.map((row: { record_id: string }) => row.record_id).sort()).toEqual(
-        expected
+pendingProcessTest(
+  "complete pending traversal preserves 251 requests",
+  async ({ browser }, testInfo) => {
+    if (pendingProcess === undefined) requireRealBroker();
+    const stateDir = await mkdtemp(join(tmpdir(), "pending-browser-"));
+    const state = join(stateDir, "pods.json");
+    const assertions: PendingBrowserAssertion[] = [];
+    let completed = false;
+    let alice: BrowserContext | undefined;
+    const record = (id: string, passed: boolean) => {
+      assertions.push({ id, verdict: passed ? "PASS" : "FAIL" });
+      expect.soft(passed, id).toBe(true);
+    };
+    const settles = async (assertion: () => Promise<void>): Promise<boolean> => {
+      try {
+        await assertion();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      const requests =
+        pendingProcess?.requests ?? (await seedPendingRequests(state, aliceSecret, 251));
+      const first = requests[0];
+      expect(requests).toHaveLength(251);
+      if (first === undefined) throw new Error("the broker seeded no requests");
+      alice = await asUser(browser, "alice");
+      const page = await alice.newPage();
+      const expected = requests.map((row) => row.record_id).sort();
+      const expectedUrls = requests.map((row) => row.approve_url).sort();
+      for (const transport of ["fake", "real"] as const) {
+        if (pendingProcess !== undefined) await pendingProcessTransport(transport);
+        else if (transport === "fake") await listForAlice(requests);
+        else await relayPendingFromRealBroker();
+        await page.goto("/");
+        const response = await page.request.get("/api/v1/credential-requests?approver=me");
+        expect(response.status()).toBe(200);
+        const answer = await response.json();
+        const links = page
+          .getByRole("region", { name: "Credential requests" })
+          .locator("a[href*='/approve/']");
+        // Settle on the answer the real reader returned, then compare it strictly
+        // with 251 below. A truncated control must reach its terminal event rather
+        // than spend four expect deadlines waiting for an impossible count.
+        const linksSettled = await settles(() => expect(links).toHaveCount(answer.pending.length));
+        const ids = answer.pending.map((row: { record_id: string }) => row.record_id).sort();
+        const urls = (
+          await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href")))
+        ).sort();
+        record(
+          `${transport}/ids-urls`,
+          linksSettled &&
+            JSON.stringify(ids) === JSON.stringify(expected) &&
+            JSON.stringify(urls) === JSON.stringify(expectedUrls)
+        );
+        // Keep the existing count helper's actual settled UI assertion. A failed
+        // control still reaches every independent assertion and its terminal event.
+        const needsYou = await settles(() => expectInboxCount(page, answer.pending.length));
+        record(
+          `${transport}/needs-you`,
+          needsYou && inboxCountText(251).test((await inboxCountBadge(page).textContent()) ?? "")
+        );
+        await page.screenshot({
+          path: testInfo.outputPath(`pending-${transport}.png`),
+          fullPage: true,
+        });
+        await testInfo.attach(`pending-${transport}`, {
+          body: JSON.stringify(answer),
+          contentType: "application/json",
+        });
+        await writeFile(testInfo.outputPath(`pending-${transport}.json`), JSON.stringify(answer), {
+          mode: 0o600,
+        });
+      }
+      const token = await mintAgentToken("pending-process-inbox", "alice");
+      const cli = await runDispatch(["inbox"], stateDir, { token });
+      const cliLines = cli.stdout.split("\n");
+      const cliUrls = [...cli.stdout.matchAll(/https?:\/\/[^\s]+\/approve\/[a-f0-9]+/g)]
+        .map((match) => match[0])
+        .sort();
+      const inbox = {
+        exit_code: cli.code,
+        approve_urls: cliUrls,
+        needs_you_251: cliLines.includes("Needs you 251"),
+        credential_requests_251: cliLines.includes("Credential requests 251"),
+      };
+      record(
+        "envoy/credentialPending-inbox",
+        inbox.exit_code === 0 &&
+          inbox.needs_you_251 &&
+          inbox.credential_requests_251 &&
+          JSON.stringify(inbox.approve_urls) === JSON.stringify(expectedUrls)
       );
-      const links = page
-        .getByRole("region", { name: "Credential requests" })
-        .locator("a[href*='/approve/']");
-      await expect(links).toHaveCount(251);
-      expect(
-        (await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href")))).sort()
-      ).toEqual(requests.map((row) => row.approve_url).sort());
-      await expectInboxCount(page, 251);
-      await page.screenshot({
-        path: testInfo.outputPath(`pending-${transport}.png`),
-        fullPage: true,
+      await writeFile(testInfo.outputPath("installed-envoy-inbox.json"), JSON.stringify(inbox), {
+        mode: 0o600,
       });
-      await testInfo.attach(`pending-${transport}`, {
-        body: JSON.stringify(answer),
+      await testInfo.attach("installed-envoy-inbox", {
+        body: JSON.stringify(inbox),
         contentType: "application/json",
       });
-    }
-    await signInToBroker(page, first);
-    await expect(page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(100);
-    await expect(
-      page.getByText(
+      await signInToBroker(page, first);
+      const buttons = page.getByRole("button", { name: "Approve", exact: true });
+      const eligibleButtons = buttons.and(page.locator(":enabled"));
+      const buttonCount = await settles(() => expect(buttons).toHaveCount(100));
+      const eligibleCount = await settles(() => expect(eligibleButtons).toHaveCount(100));
+      const unshown = page.getByText(
         "151 more pending requests are not shown here; they appear once these are decided."
-      )
-    ).toBeVisible();
-    await expect(page.locator(`#record-${first.record_id}`)).toHaveCount(1);
-    await page.screenshot({ path: testInfo.outputPath("approval-100-151.png"), fullPage: true });
-  } finally {
-    await alice.close();
-    await withdrawSeededRequests(state);
+      );
+      const unshownVisible = await settles(() => expect(unshown).toBeVisible());
+      const current = page.locator(`#record-${first.record_id}`);
+      const currentOnce = await settles(() => expect(current).toHaveCount(1));
+      record(
+        "approval/100-151-current-once",
+        buttonCount &&
+          eligibleCount &&
+          unshownVisible &&
+          currentOnce &&
+          (await buttons.count()) === 100 &&
+          (await eligibleButtons.count()) === 100 &&
+          (await unshown.count()) === 1 &&
+          (await current.count()) === 1
+      );
+      await page.screenshot({ path: testInfo.outputPath("approval-100-151.png"), fullPage: true });
+      completed = true;
+    } finally {
+      try {
+        await alice?.close();
+        if (pendingProcess === undefined) await withdrawSeededRequests(state);
+      } finally {
+        await rm(stateDir, { recursive: true, force: true });
+      }
+      finishPendingProcess(
+        assertions,
+        completed &&
+          testInfo.errors.length === assertions.filter((row) => row.verdict === "FAIL").length
+      );
+    }
   }
-});
+);

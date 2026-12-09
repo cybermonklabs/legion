@@ -1,0 +1,18 @@
+kind: Added
+custom:
+  Issue: pr8081
+body: |-
+  Opt-in pending and mixed-version process proofs now reuse the local broker and Dispatch
+  stack with supplied executables. They check complete readers, signed-in browser approval
+  counts, group paging, documented shell paging and deterministic head/baseline routing.
+  Ordinary brokers leave both project-access settings unset, matching production.
+  Extra actual brokers prove hidden-candidate fill and provider-failure refusal through
+  the existing synthetic HTTP visibility provider, never a pending-response stand-in:
+  no released Dispatch serves the access APIs yet. Build-only mode retains exact-candidate
+  causal controls and source
+  identities, without labelling working-copy binaries as their Git parent; run-only mode
+  builds nothing. Safe captures exclude authentication and unrestricted command output,
+  and incomplete or unrelated failures cannot count as caught controls. An incomplete run's
+  summary names its last setup step and any HTTP status received from a failed sign-in or token mint.
+  Shell function extraction matches declaration line starts, so similarly named polling
+  helpers cannot replace the pending reader.

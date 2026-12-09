@@ -152,19 +152,46 @@ func TestTheNewQueriesAnswerWhatTodaysAnswer(t *testing.T) {
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("create pending record: %+v %v", request, err)
 	}
-	storetest.ClonePendingRecords(t, m.Store, *request.RecordID, 251)
-	// Clock-expired, sweep-expired, cancellation-before/after-deadline, held,
-	// and dismissed rows share creation timestamps with ordinary pending rows.
-	for _, sql := range []string{
-		`update requests set pending_expires_at=now()-interval '1 hour' where record_id in (select id from credential_requests order by id limit 51)`,
-		`update requests set state='expired' where record_id in (select id from credential_requests order by id limit 11)`,
-		`update requests set state='cancelled',decided_at=now() where record_id in (select id from credential_requests order by id limit 21)`,
-		`update requests set judge_until=now()+interval '1 hour' where record_id in (select id from credential_requests order by id desc limit 13)`,
-		`insert into credential_request_dismissals (record_id,dismissed_by) select id,'broker' from credential_requests order by id limit 7`,
+	ids := storetest.ClonePendingRecords(t, m.Store, *request.RecordID, 251)
+	// Disjoint primary categories retain the shared timestamp ties: 51 clock
+	// expiries, 11 sweep expiries, 10 cancellations before and 11 after their
+	// deadline, 13 live judge holds, 7 dismissed expiries and 148 ordinary rows.
+	for _, row := range []struct {
+		sql string
+		ids []string
+	}{
+		{`update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, ids[:51]},
+		{`update requests set state='expired',pending_expires_at=now()-interval '1 hour',decided_at=now() where record_id=any($1::text[])`, ids[51:62]},
+		{`update requests set state='cancelled',pending_expires_at=now()+interval '1 hour',decided_at=now() where record_id=any($1::text[])`, ids[62:72]},
+		{`update requests set state='cancelled',pending_expires_at=now()-interval '1 hour',decided_at=now() where record_id=any($1::text[])`, ids[72:83]},
+		{`update requests set judge_until=now()+interval '1 hour' where record_id=any($1::text[])`, ids[83:96]},
+		{`update requests set state='expired',pending_expires_at=now()-interval '1 hour',decided_at=now() where record_id=any($1::text[])`, ids[96:103]},
+		{`insert into credential_request_dismissals (record_id,dismissed_by) select unnest($1::text[]),'broker'`, ids[96:103]},
 	} {
-		if _, err := m.Store.Pool.Exec(t.Context(), sql); err != nil {
+		if _, err := m.Store.Pool.Exec(t.Context(), row.sql, row.ids); err != nil {
 			t.Fatal(err)
 		}
+	}
+	var total, timestampGroups, clockExpired, sweepExpired, cancelledBefore, cancelledAfter, held, dismissed, ordinary int
+	if err := m.Store.Pool.QueryRow(t.Context(), `with corpus as (
+		select req.state,req.decided_at,req.judge_until,cr.created_at,
+			coalesce(req.pending_expires_at,cr.expires_at) as deadline,
+			exists(select 1 from credential_request_dismissals d where d.record_id=cr.id) as dismissed
+		from credential_requests cr join requests req on req.record_id=cr.id where cr.id=any($1::text[])
+	)
+	select count(*),count(distinct created_at),
+		count(*) filter(where not dismissed and state='pending' and deadline<=now() and coalesce(judge_until<=now(),true)),
+		count(*) filter(where not dismissed and state='expired' and deadline<=now()),
+		count(*) filter(where not dismissed and state='cancelled' and decided_at<deadline),
+		count(*) filter(where not dismissed and state='cancelled' and decided_at>=deadline),
+		count(*) filter(where not dismissed and state='pending' and deadline>now() and judge_until>now()),
+		count(*) filter(where dismissed and state='expired' and deadline<=now()),
+		count(*) filter(where not dismissed and state='pending' and deadline>now() and coalesce(judge_until<=now(),true))
+	from corpus`, ids).Scan(&total, &timestampGroups, &clockExpired, &sweepExpired, &cancelledBefore, &cancelledAfter, &held, &dismissed, &ordinary); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := [9]int{total, timestampGroups, clockExpired, sweepExpired, cancelledBefore, cancelledAfter, held, dismissed, ordinary}, [9]int{251, 1, 51, 11, 10, 11, 13, 7, 148}; got != want {
+		t.Fatalf("corpus [total timestamp-groups clock-expired sweep-expired cancelled-before cancelled-after held dismissed ordinary] = %v, want %v", got, want)
 	}
 	requirePendingEquality(t, m, baseline, login)
 }

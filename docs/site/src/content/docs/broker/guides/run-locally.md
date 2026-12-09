@@ -127,8 +127,7 @@ metrics port from its `broker metrics listening` line, and the address of its pr
 `broker: profiles applied` says how many of the profiles file's entries the broker serves and
 refuses, and the SHA-256 of the file it read.
 
-With Docker, the script says `dispatch-pg is already running, reusing it` (or starts it) before it
-creates the database.
+With Docker, the script prints `dev-broker: Postgres via dev-postgres.sh...` before it creates the database.
 
 Leave it running, and paste the exports into a second shell. They point the clients at this broker
 and name the caller token, the ServiceAccount token with which Dispatch's server, and here
@@ -185,8 +184,10 @@ Run this procedure in Bash with the stack's exports:
 
 ```sh
 # pending-pages:start
-pending_pages() {
-  local after="" body pending='[]'
+pending_pages() (
+  local after="" body pending
+  pending="$(mktemp "${TMPDIR:-/tmp}/pending-pages.XXXXXX")" || return 1
+  trap 'rm -f -- "$pending"' EXIT
   while :; do
     if ! body="$(printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" |
       curl --fail-with-body -sS -H @- --get "$AGENT_SECRETS_URL/v1/pending" \
@@ -197,16 +198,16 @@ pending_pages() {
       return 1
     fi
     if ! jq -e 'has("next_after")' >/dev/null <<<"$body"; then
-      pending="$(jq -c '.pending' <<<"$body")" || return 1
+      jq -c '.pending[]' <<<"$body" >"$pending" || return 1
       break
     fi
     jq -e '.next_after | type == "string"' >/dev/null <<<"$body" || return 1
-    pending="$(jq -c --argjson prefix "$pending" '$prefix + .pending' <<<"$body")" || return 1
+    jq -c '.pending[]' <<<"$body" >>"$pending" || return 1
     after="$(jq -r '.next_after' <<<"$body")" || return 1
     [ -n "$after" ] || break
   done
-  jq '.[] | {record_id, kind, state, expires_at, approve_url}' <<<"$pending"
-}
+  jq '{record_id, kind, state, expires_at, approve_url}' "$pending"
+)
 pending_pages
 # pending-pages:end
 ```

@@ -1,10 +1,5 @@
 package textcheck
 
-// The credential-argument check reads every text file of the repository
-// but docs/plans and docs/superpowers, which the text_checks filter leaves out with two `!`
-// patterns (credential_check_reads says how the read is written).
-//ci:reads ** !docs/plans/** !docs/superpowers/** internal/textcheck/credential_argument_test.go's credentialTextFiles lists the repository's files with git ls-files under ../../../.. but docs/plans and docs/superpowers, and TestNoTextGivesACredentialAsACommandArgument reads each of them
-
 import (
 	"bytes"
 	"errors"
@@ -287,8 +282,13 @@ func shellWord(s string) string {
 }
 
 // credentialArgument says whether a line gives a command a credential as an argument, h naming
-// what its script holds a credential in (nil for a line read alone).
+// what its script holds a credential in (nil for a line read alone). Each form it finds carries a
+// `$` (a variable, a command substitution, an Actions expression, an expansion of a name h holds)
+// or a `<` (a placeholder), so a line with neither gives none, and no pattern needs to read it.
 func credentialArgument(line string, h held) bool {
+	if !strings.ContainsAny(line, "$<") {
+		return false
+	}
 	if credentialHeader.MatchString(line) || workflowCredential.MatchString(line) {
 		return true
 	}
@@ -338,8 +338,12 @@ func credentialArgument(line string, h held) bool {
 }
 
 // credentialLines answers the 1-based numbers of the lines of body, one file, that give a command
-// a credential as an argument.
+// a credential as an argument. A body with no `$` and no `<` has no such line (credentialArgument
+// says why), so neither its lines nor the names its script holds a credential in are read.
 func credentialLines(body string) []int {
+	if !strings.ContainsAny(body, "$<") {
+		return nil
+	}
 	lines := strings.Split(body, "\n")
 	h := heldCredentials(lines)
 	var found []int
@@ -356,15 +360,33 @@ const credentialCheckSelf = "packages/daemon/internal/textcheck/credential_argum
 
 // credentialTextFiles lists the repository's text files the check reads: every file git tracks,
 // and every untracked one it does not ignore, so a new file is read before it is added, but
-// docs/plans, docs/superpowers and this file.
+// docs/plans, docs/superpowers and this file. Under Bazel (TEST_SRCDIR is set) the test runs with
+// no checkout and no git: it walks the files its data declares (//:tree, every package's files),
+// which its runfiles hold at their paths from the repository root.
 func credentialTextFiles(t *testing.T, root string) []string {
 	t.Helper()
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
-	if err != nil {
-		t.Fatalf("list the repository's files with git ls-files: %v", err)
+	var listed []string
+	if underBazel() {
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			listed = append(listed, filepath.ToSlash(rel))
+			return err
+		})
+		if err != nil {
+			t.Fatalf("list the files of the test's runfiles: %v", err)
+		}
+	} else {
+		out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+		if err != nil {
+			t.Fatalf("list the repository's files with git ls-files: %v", err)
+		}
+		listed = strings.Split(string(out), "\x00")
 	}
 	var files []string
-	for _, rel := range strings.Split(string(out), "\x00") {
+	for _, rel := range listed {
 		if rel == "" || rel == credentialCheckSelf ||
 			strings.HasPrefix(rel, "docs/plans/") || strings.HasPrefix(rel, "docs/superpowers/") {
 			continue
@@ -374,13 +396,21 @@ func credentialTextFiles(t *testing.T, root string) []string {
 	return files
 }
 
+// underBazel is whether the test runs as a Bazel test, whose runfiles link each declared file.
+func underBazel() bool { return os.Getenv("TEST_SRCDIR") != "" }
+
 func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..")
 	var offences []string
 	read := map[string]int{}
 	for _, rel := range credentialTextFiles(t, root) {
 		path := filepath.Join(root, filepath.FromSlash(rel))
-		info, err := os.Lstat(path)
+		// A runfiles entry is a link to the file it declares, so under Bazel the stat follows it.
+		stat := os.Lstat
+		if underBazel() {
+			stat = os.Stat
+		}
+		info, err := stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // deleted in the working tree, not yet in the index
 		}
@@ -400,9 +430,12 @@ func TestNoTextGivesACredentialAsACommandArgument(t *testing.T) {
 		}
 		top, _, _ := strings.Cut(rel, "/")
 		read[top]++
-		lines := strings.Split(string(body), "\n")
-		for _, number := range credentialLines(string(body)) {
-			offences = append(offences, rel+":"+strconv.Itoa(number)+": "+strings.TrimSpace(lines[number-1]))
+		text := string(body)
+		if numbers := credentialLines(text); len(numbers) > 0 {
+			lines := strings.Split(text, "\n")
+			for _, number := range numbers {
+				offences = append(offences, rel+":"+strconv.Itoa(number)+": "+strings.TrimSpace(lines[number-1]))
+			}
 		}
 	}
 	// A tree this check read nothing of is a check that saw nothing, never a pass.

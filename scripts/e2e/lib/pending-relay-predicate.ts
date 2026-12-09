@@ -4,8 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 // It reads the line of each request of the two pending relays, GET /api/v1/credential-requests and
 // GET /api/v2/credential-requests, and judges what the line says the relay read of the secrets
 // broker: pending_rows, pending_pages and pending_continuation_left
-// (packages/envoy/internal/dispatch/accesslog, NotePendingTraversal). The section
-// "pending-relay-predicate.sh" of scripts/e2e/README.md says what it reads, prints and exits.
+// (packages/envoy/internal/dispatch/accesslog, NotePendingTraversal).
+// scripts/e2e/docs/pending-relay-predicate.md says what it reads, prints and exits.
 //
 //   bun scripts/e2e/lib/pending-relay-predicate.ts --input <file> \
 //     [--expected-rows <n> --expected-pages <n>] [--redacted-out <file>]

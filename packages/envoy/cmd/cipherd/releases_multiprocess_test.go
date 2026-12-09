@@ -7,7 +7,6 @@ package main
 //ci:reads packages/envoy/go.mod buildStoretestBootstrap reads each selected module's Go version for its isolated bootstrap module
 
 import (
-	"bytes"
 	"fmt"
 	"go/version"
 	"os"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 type releaseBuild struct {
@@ -43,7 +43,7 @@ func releaseBuilds(t *testing.T) releasePair {
 	t.Helper()
 	base := testbaseline.Commit(t)
 	releases.Do(func() {
-		root := releaseGit(t, ".", "rev-parse", "--show-toplevel")
+		root := releaseGit(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
 		head := releaseGit(t, root, "rev-parse", "HEAD")
 		source := cmdtest.TempDir(t, "broker-merge-base-")
 		archiveRelease(t, root, base, source)
@@ -59,42 +59,6 @@ func releaseBuilds(t *testing.T) releasePair {
 	}
 	t.Logf("head source %s (working copy), lock/schema merge base %s; pinned audit previous image remains a separate audit-check input", releases.pair.Head.Commit, base)
 	return releases.pair
-}
-
-func releaseGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func archiveRelease(t *testing.T, root, commit, out string) {
-	t.Helper()
-	archive := exec.Command("git", "-C", root, "archive", commit, "packages/envoy")
-	extract := exec.Command("tar", "-x", "-C", out)
-	pipe, err := archive.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var problems bytes.Buffer
-	archive.Stderr = &problems
-	extract.Stdin = pipe
-	if err := extract.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if err := archive.Start(); err != nil {
-		_ = pipe.Close()
-		_ = extract.Wait()
-		t.Fatal(err)
-	}
-	archiveErr, extractErr := archive.Wait(), extract.Wait()
-	if archiveErr != nil || extractErr != nil {
-		t.Fatalf("archive %s: git %v, tar %v: %s", commit, archiveErr, extractErr, problems.String())
-	}
 }
 
 func buildStoretestBootstrap(t *testing.T, build releaseBuild) string {

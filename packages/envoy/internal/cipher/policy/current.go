@@ -37,7 +37,8 @@ type Current struct {
 	loader Loader
 	state  atomic.Pointer[publication]
 	// Only full metadata loads serialize. Rereads, value outcomes and mint refusals never
-	// acquire this channel. Neither refresh path waits for the effect drainer.
+	// acquire this channel. Refresh never waits for the effect drainer; RefreshOne waits,
+	// holding no lock, for the effects of its own publications alone.
 	full     chan struct{}
 	nowFn    atomic.Pointer[func() time.Time]
 	draining atomic.Bool
@@ -249,7 +250,8 @@ func (p *publication) pruneObservations() {
 }
 
 // Refresh loads the policy now and, when the load succeeds, makes it the live one and queues
-// its ordered effects; a failed metadata load keeps the live set and writes nothing.
+// its ordered effects, which it does not wait for; a failed metadata load keeps the live set
+// and writes nothing.
 // A name recent anchors within the store's ListLag of the moment this reload
 // began - before its listing was fetched - is read again alone and kept as that read finds it,
 // since the full listing may not show the change yet. recent anchors a name a reread settled, and
@@ -264,7 +266,7 @@ func (c *Current) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first)
+	_, _ = c.readValues(ctx, context.WithoutCancel(ctx), reads, first)
 	return nil
 }
 
@@ -499,32 +501,47 @@ var ErrWordNameUnread = errors.New("the reread merged the word's App, and its re
 // set on an error too, ErrValueUnchecked or a reread that merged nothing, since a peer's
 // notification is the signal that a stored value has a new one even where this pod's own reread
 // failed. RefreshOne takes that set itself, so no caller reads what moved against another one.
+//
+// Before answering, RefreshOne waits for the ordered effects of its own winning publications,
+// including metadata, value outcomes and a word-name fallback. Get sees each publication before
+// that wait, which holds no lock. Earlier queued effects run first; later publications do not
+// extend the wait, and it never waits for a full load's store I/O. When ctx ends first, the
+// Lookup/error answer and the queued effects are unchanged. A reread that queued no effect waits
+// for none.
 func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 	if err := c.CheckName(name); err != nil {
 		return Lookup{}, err
 	}
 	before := c.Get()
-	lk, err := c.refreshOne(ctx, name)
+	lk, written, err := c.refreshOne(ctx, name)
 	lk.Moved = c.movedByReread(name, before)
+	if written != nil {
+		select {
+		case <-written:
+		case <-ctx.Done():
+		}
+	}
 	return lk, err
 }
 
-// refreshOne is RefreshOne for a name CheckName passed, but for Moved.
-func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
+// refreshOne is RefreshOne for a name CheckName passed, but for Moved and the wait. written
+// closes once the effects of the last publication it made are written, and is nil where none of
+// its publications queued an effect; it is answered beside an error too.
+func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, <-chan struct{}, error) {
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	lk, err := c.rereadAndRead(ctx, read)
+	lk, written, err := c.rereadAndRead(ctx, read)
 	if err != nil {
-		return Lookup{}, err
+		return Lookup{}, written, err
 	}
 	live := c.Get()
 	if profile {
 		if got := profileLookup(live, name); got.Served || got.Reason != "" {
-			return got, nil
+			return got, written, nil
 		}
 		if refusal, refused := live.Refused[c.storeID(read)]; refused {
-			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
+			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, written, nil
 		}
 		// The live set neither serves nor refuses the name as a profile or word, as when the App a
 		// word's shape names gets no words, so the name is whatever the store holds under it: the
@@ -534,35 +551,39 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		// App's reread has merged and published by now, so a failure here is not one that merged
 		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
 		// refuses it), so what that reread answers needs no check against the live set.
-		own, err := c.rereadAndRead(ctx, name)
+		own, ownWritten, err := c.rereadAndRead(ctx, name)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
 		}
-		return own, err
+		return own, laterEffect(written, ownWritten), err
 	}
 	if lk.Served {
 		if refusal, refused := live.Refused[c.storeID(name)]; refused {
-			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
+			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, written, nil
 		}
 		if refusal, refused := live.profileRefused[name]; refused {
-			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
+			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, written, nil
 		}
 	}
-	return lk, nil
+	return lk, written, nil
 }
 
 // rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
 // reread's Lookup once both are recorded; its error where the reread merged nothing; and
 // ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
-func (c *Current) rereadAndRead(ctx context.Context, name string) (Lookup, error) {
-	lk, reads, err := c.reread(ctx, name)
+// written closes once the effects of the later of its two publications are written, and is nil
+// where neither queued an effect; a reread that merged answers it beside ErrValueUnchecked too.
+func (c *Current) rereadAndRead(ctx context.Context, name string) (Lookup, <-chan struct{}, error) {
+	lk, reads, merged, err := c.reread(ctx, name)
 	if err != nil {
-		return Lookup{}, err
+		return Lookup{}, nil, err
 	}
-	if err := c.readValues(ctx, ctx, reads, false); err != nil {
-		return Lookup{}, fmt.Errorf("%w: %w", ErrValueUnchecked, err)
+	valued, err := c.readValues(ctx, ctx, reads, false)
+	written := laterEffect(merged, valued)
+	if err != nil {
+		return Lookup{}, written, fmt.Errorf("%w: %w", ErrValueUnchecked, err)
 	}
-	return lk, nil
+	return lk, written, nil
 }
 
 // rereadSource is the stored secret a reread of name reads, and whether name is a profile's or an
@@ -653,22 +674,24 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 }
 
 // reread registers before metadata I/O and rebases its answer without repeating that I/O.
-func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead, error) {
+// Its channel closes once the effect its winning publication queued is written, and is nil where
+// that publication changed nothing.
+func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead, <-chan struct{}, error) {
 	ticket, start, err := c.register(ctx, name)
 	if err != nil {
-		return Lookup{}, nil, err
+		return Lookup{}, nil, nil, err
 	}
 	defer c.finish([]uint64{ticket})
 	fullBefore := start.fullStarted.ticket
 	lk, err := c.loader.LoadOne(ctx, name)
 	if err != nil {
-		return Lookup{}, nil, err
+		return Lookup{}, nil, nil, err
 	}
 	at, id := c.now(), c.storeID(name)
 	lag := c.loader.Store.ListLag()
 	for {
 		if err := ctx.Err(); err != nil {
-			return Lookup{}, nil, err
+			return Lookup{}, nil, nil, err
 		}
 		before := c.state.Load()
 		next := *before
@@ -693,16 +716,17 @@ func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead,
 			}
 		}
 		read, unread := c.listOne(&next, name)
+		var queued <-chan struct{}
 		if next.base != before.base {
 			next.live = c.withhold(&next)
-			next.enqueue(policyEffect{before: before.live, next: next.live})
+			queued = next.enqueue(policyEffect{before: before.live, next: next.live})
 		}
 		if c.state.CompareAndSwap(before, &next) {
 			c.startEffects()
 			if unread {
-				return answer, []valueRead{read}, nil
+				return answer, []valueRead{read}, queued, nil
 			}
-			return answer, nil, nil
+			return answer, nil, queued, nil
 		}
 	}
 }
@@ -797,10 +821,11 @@ func (c *Current) listValue(p *publication, name string, cloned *bool) (valueRea
 
 // readValues performs I/O once and publishes only outcomes whose source/version/type identity
 // remains current on every CAS retry. Full loads record completed outcomes even after ctx ends;
-// rereads use ctx as wait too, and record nothing after their caller ends.
-func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool) error {
+// rereads use ctx as wait too, and record nothing after their caller ends. Its channel closes
+// once the effect its winning publication queued is written, and is nil where it queued none.
+func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool) (<-chan struct{}, error) {
 	if len(reads) == 0 {
-		return nil
+		return nil, nil
 	}
 	var cut error
 	outcomes := make([]valueOutcome, 0, len(reads))
@@ -838,11 +863,11 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		outcomes = append(outcomes, outcome)
 	}
 	if len(outcomes) == 0 {
-		return cut
+		return nil, cut
 	}
 	for {
 		if err := wait.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		before := c.state.Load()
 		next := *before
@@ -881,17 +906,18 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 			}
 		}
 		if !cloned {
-			return cut
+			return nil, cut
 		}
 		if changed {
 			next.live = c.withhold(&next)
 		}
+		var queued <-chan struct{}
 		if changed || len(events) != 0 {
-			next.enqueue(policyEffect{before: before.live, next: next.live, first: first, values: events})
+			queued = next.enqueue(policyEffect{before: before.live, next: next.live, first: first, values: events})
 		}
 		if c.state.CompareAndSwap(before, &next) {
 			c.startEffects()
-			return cut
+			return queued, cut
 		}
 	}
 }

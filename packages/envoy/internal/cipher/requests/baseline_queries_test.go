@@ -21,55 +21,83 @@ import (
 // and single-return string helpers, refusing an unsupported expression instead
 // of substituting an obsolete SQL oracle. Head definitions are checked against
 // their runtime values before trusting the same extraction at the baseline.
+// A baseline with pending_page.go must supply its own four page statements.
+// Only a baseline without a page API uses complete-list counterparts for pages.
 func baselineReadQueries(t testing.TB) map[string]string {
 	t.Helper()
 	commit := testbaseline.Commit(t)
-	source, err := os.ReadFile("machine_read.go")
-	if err != nil {
-		t.Fatal(err)
+	sources := map[string][]byte{}
+	for _, name := range []string{"machine_read.go", "pending_page.go"} {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[name] = source
 	}
-	current := evaluateReadQueries(t, source)
-	for name, query := range map[string]string{"reuseLookupQuery": reuseLookupQuery, "pendingForApproverQuery": pendingForApproverQuery, "pendingOrExpiredForApproverQuery": pendingOrExpiredForApproverQuery} {
+	current := evaluateReadQueries(t, sources)
+	for name, query := range map[string]string{
+		"reuseLookupQuery":                 reuseLookupQuery,
+		"pendingForApproverQuery":          pendingForApproverQuery,
+		"pendingOrExpiredForApproverQuery": pendingOrExpiredForApproverQuery,
+		"pendingPageFirstQuery":            pendingPageFirstQuery,
+		"pendingPageAfterQuery":            pendingPageAfterQuery,
+		"pendingStatesPageFirstQuery":      pendingStatesPageFirstQuery,
+		"pendingStatesPageAfterQuery":      pendingStatesPageAfterQuery,
+	} {
 		if current[name] != query {
 			t.Fatalf("SQL source extraction differs from executed %s", name)
 		}
 	}
-	read := func(revision string) []byte {
-		cmd := exec.Command("git", "show", revision+":packages/envoy/internal/cipher/requests/machine_read.go")
+	read := func(name string) []byte {
+		cmd := exec.Command("git", "show", commit+":packages/envoy/internal/cipher/requests/"+name)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("read %s query definitions: %v: %s", revision, err, out)
+			t.Fatalf("read %s query definitions from %s: %v: %s", name, commit, err, out)
 		}
 		return out
 	}
-	queries := evaluateReadQueries(t, read(commit))
-	t.Logf("SQL oracle source=%s; this is the selected merge base, not the older frozen SQL", commit)
+	sources = map[string][]byte{"machine_read.go": read("machine_read.go")}
+	// A missing page file is a historical API boundary, not a failed extraction.
+	// Any other read failure, or an unsupported present page API, fails the evidence.
+	cmd := exec.Command("git", "ls-tree", "--name-only", "--full-tree", commit, "--", "packages/envoy/internal/cipher/requests/pending_page.go")
+	pageFile, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("find page query definitions in %s: %v: %s", commit, err, pageFile)
+	}
+	if len(pageFile) != 0 {
+		sources["pending_page.go"] = read("pending_page.go")
+	}
+	queries := evaluateReadQueries(t, sources)
+	_, pages := queries["pendingPageFirstQuery"]
+	t.Logf("SQL oracle source=%s explicit_pages=%t; this is the selected merge base, not the older frozen SQL", commit, pages)
 	return queries
 }
 
-func evaluateReadQueries(t testing.TB, source []byte) map[string]string {
+func evaluateReadQueries(t testing.TB, sources map[string][]byte) map[string]string {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "machine_read.go", source, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	values := map[string]ast.Expr{}
 	functions := map[string]*ast.FuncDecl{}
-	for _, decl := range file.Decls {
-		switch decl := decl.(type) {
-		case *ast.GenDecl:
-			for _, spec := range decl.Specs {
-				if spec, ok := spec.(*ast.ValueSpec); ok {
-					for i, name := range spec.Names {
-						if i < len(spec.Values) {
-							values[name.Name] = spec.Values[i]
+	for name, source := range sources {
+		file, err := parser.ParseFile(token.NewFileSet(), name, source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			switch decl := decl.(type) {
+			case *ast.GenDecl:
+				for _, spec := range decl.Specs {
+					if spec, ok := spec.(*ast.ValueSpec); ok {
+						for i, name := range spec.Names {
+							if i < len(spec.Values) {
+								values[name.Name] = spec.Values[i]
+							}
 						}
 					}
 				}
-			}
-		case *ast.FuncDecl:
-			if decl.Recv == nil {
-				functions[decl.Name.Name] = decl
+			case *ast.FuncDecl:
+				if decl.Recv == nil {
+					functions[decl.Name.Name] = decl
+				}
 			}
 		}
 	}
@@ -126,11 +154,22 @@ func evaluateReadQueries(t testing.TB, source []byte) map[string]string {
 		t.Fatalf("unsupported baseline SQL expression %s; capture this baseline's real query rather than guessing", fmt.Sprintf("%T", expr))
 		return ""
 	}
+	names := []string{"reuseLookupQuery", "pendingForApproverQuery", "pendingOrExpiredForApproverQuery"}
+	pageNames := []string{"pendingPageFirstQuery", "pendingPageAfterQuery", "pendingStatesPageFirstQuery", "pendingStatesPageAfterQuery"}
+	_, pages := sources["pending_page.go"]
+	for _, name := range pageNames {
+		if _, present := values[name]; present {
+			pages = true
+		}
+	}
+	if pages {
+		names = append(names, pageNames...)
+	}
 	out := map[string]string{}
-	for _, name := range []string{"reuseLookupQuery", "pendingForApproverQuery", "pendingOrExpiredForApproverQuery"} {
+	for _, name := range names {
 		value, ok := values[name]
 		if !ok {
-			t.Fatalf("baseline has no %s", name)
+			t.Fatalf("baseline has no %s; a present page API must supply all four page statements", name)
 		}
 		out[name] = eval(value, nil)
 	}

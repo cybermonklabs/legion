@@ -1,19 +1,5 @@
 package textcheck
 
-//ci:reads packages/envoy/internal/cipher/api/routes_table.go keySetRoutePaths parses it with go/parser (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.go !**/*_test.go !packages/**/testdata/** !packages/**/node_modules/** scanPackages walks ../../../../packages, the directories it passes over aside, and parses each .go file but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.ts !**/*.test.ts !packages/**/__tests__/** !packages/**/node_modules/** scanPackages reads each .ts file of that walk but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/**/*.tsx !**/*.test.tsx !packages/**/__tests__/** !packages/**/node_modules/** scanPackages reads each .tsx file of that walk but the test files (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/cipherclient/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/daemon/internal/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/cmd/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/ciphertoken/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/dispatch/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/dispatch/api/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/cmd/listener/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/internal/holdrecord/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/cipher-client/src/__tests__/*.test.ts typeScriptText reads each TypeScript test file the tables name a test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-
 import (
 	"go/ast"
 	"go/parser"
@@ -578,16 +564,16 @@ func namesRoute(text string, paths []string) bool {
 // TypeScript test file once.
 type testIndex struct {
 	t       *testing.T
-	goTests map[string]map[string]bool
+	goTests map[string]goTestCatalog
 	tsTexts map[string]string
 }
 
 func newTestIndex(t *testing.T) *testIndex {
-	return &testIndex{t: t, goTests: map[string]map[string]bool{}, tsTexts: map[string]string{}}
+	return &testIndex{t: t, goTests: map[string]goTestCatalog{}, tsTexts: map[string]string{}}
 }
 
 // has reports whether test exists: a TypeScript test's title in its file's text (typeScriptText,
-// titledIn), or a Go test function of its package (goTestNames).
+// titledIn), or a Go test function of its package (readGoTests).
 func (index *testIndex) has(test namedTest) bool {
 	if strings.HasSuffix(test.where, ".ts") {
 		text, read := index.tsTexts[test.where]
@@ -597,24 +583,35 @@ func (index *testIndex) has(test namedTest) bool {
 		}
 		return titledIn(text, test.name)
 	}
-	names, read := index.goTests[test.where]
-	if !read {
-		names = goTestNames(index.t, test.where)
-		index.goTests[test.where] = names
-	}
-	return names[test.name]
+	_, found := index.goTestsIn(test.where).functions[test.name]
+	return found
 }
 
-// goTestNames is the name of each top-level Test function the _test.go files of the package at dir,
-// from the repository's root, declare, as go/parser reads them; none for a directory that is not
-// there.
-func goTestNames(t *testing.T, dir string) map[string]bool {
+func (index *testIndex) goTestsIn(dir string) goTestCatalog {
+	tests, read := index.goTests[dir]
+	if !read {
+		tests = readGoTests(index.t, dir)
+		index.goTests[dir] = tests
+	}
+	return tests
+}
+
+type goTestCatalog struct {
+	functions map[string]map[string]bool
+	parseErr  error
+}
+
+// readGoTests catalogs each top-level Test function declared by the package's _test.go files,
+// from the repository's root, and the string literals inside its body. The index retains only
+// this summary, not the parsed files. Read and parse errors fail t; subcase lookups also retain
+// their fatal parse-error behavior.
+func readGoTests(t *testing.T, dir string) goTestCatalog {
 	t.Helper()
-	names := map[string]bool{}
+	tests := goTestCatalog{functions: map[string]map[string]bool{}}
 	entries, err := os.ReadDir(filepath.Join(repository, filepath.FromSlash(dir)))
 	if err != nil {
 		t.Errorf("read the package %s, whose tests a table names: %v", dir, err)
-		return names
+		return tests
 	}
 	files := token.NewFileSet()
 	for _, entry := range entries {
@@ -624,15 +621,38 @@ func goTestNames(t *testing.T, dir string) map[string]bool {
 		file, err := parser.ParseFile(files, filepath.Join(repository, filepath.FromSlash(dir), entry.Name()), nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Errorf("parse %s/%s: %v", dir, entry.Name(), err)
+			if tests.parseErr == nil {
+				tests.parseErr = err
+			}
 			continue
 		}
 		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Test") {
-				names[fn.Name.Name] = true
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+				continue
 			}
+			if tests.functions[fn.Name.Name] != nil {
+				continue
+			}
+			tests.functions[fn.Name.Name] = nil
+			if fn.Body == nil {
+				continue
+			}
+			literals := map[string]bool{}
+			tests.functions[fn.Name.Name] = literals
+			// A case must occur in this actual function, not its comments
+			// or some unrelated test in the same package.
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+					if value, err := strconv.Unquote(literal.Value); err == nil {
+						literals[value] = true
+					}
+				}
+				return true
+			})
 		}
 	}
-	return names
+	return tests
 }
 
 // typeScriptText is the text of the TypeScript test file at file, from the repository's root; ""

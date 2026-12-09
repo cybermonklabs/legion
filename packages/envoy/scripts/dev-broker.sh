@@ -475,16 +475,21 @@ echo "dev-broker: workdir $WORK_DIR" >&2
 
 if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   # --- Postgres: dev-postgres.sh creates, starts or reuses dispatch-pg, and refuses one on an
-  # image other than its pinned one before this run creates anything. ---
+  # image other than its pinned one before this run creates anything. On a container's first start,
+  # the image's entrypoint runs a setup server on the Unix socket alone to create the dispatch
+  # database, then stops it and starts the real server, so a probe over the socket can answer
+  # from the setup server while Postgres's TCP port, which the broker connects to, is still
+  # closed. ---
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
+  pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
   for _ in $(seq 1 30); do
-    if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+    if "${pg_ready[@]}" >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
-  if ! docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; then
+  if ! "${pg_ready[@]}" >/dev/null 2>&1; then
     echo "dev-broker: $POSTGRES_CONTAINER never became ready" >&2
     exit 1
   fi
@@ -803,12 +808,13 @@ fi
 # Keep synthetic AWS inputs in the broker child, never in the issuer, the clients or
 # the caller's shell. The explicit environment uses dev-stack.sh's exec-env helper.
 # Unexpected KMS/STS calls go to the same loopback stand and fail there, never to AWS.
+# As in broker_env_of, omit Bash's readonly options from the explicit environment.
 broker_run() {
   if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ]; then
     local entry
     local -a child=()
     while IFS= read -r -d '' entry; do
-      case "$entry" in AWS_*=* | AMAZON_*=*) ;; *) child+=("$entry") ;; esac
+      case "$entry" in AWS_*=* | AMAZON_*=* | SHELLOPTS=* | BASHOPTS=*) ;; *) child+=("$entry") ;; esac
     done < <(env -0)
     exec_with_env "${child[@]}" \
       "HOME=$WORK_DIR/aws-home" \

@@ -219,6 +219,160 @@ bash packages/envoy/scripts/judge-check.test.sh --case 'the documented pending e
 The second case executes both broker guides' authorized paging procedures against a disposable HTTP stand-in.
 The real-process proof must separately execute those procedures and `listed` against the actual broker.
 
+### Actual-process pending and skew proof
+
+The `hotreadsprocess` tag adds `TestCipherdPendingProcess` and `TestCipherdPendingSkewProcess` in `cmd/cipherd`.
+Run each by name on an external disposable PostgreSQL/browser worker, never in the shared issue pod.
+The pending test starts the existing `dev-stack.sh --pending-proof --binaries` stack.
+Its browser adapter reuses that exact broker, issuer and Dispatch and starts only the existing fake broker transport beside them.
+The Go `Client.Pending` call and the actual Dispatch relay are both exercised, with exact source and executable identities.
+The skew test also starts the actual explicitly selected baseline executable on the same broker database and public audience.
+An HTTP request router records every selected destination and safe pending response; connection-level round robin is not used as routing proof.
+The shell row extracts `listed` and `account_get` at the start of their declaration lines, then executes them against the actual broker.
+The ordinary broker, its baseline peer and every ordinary reader run with `BROKER_PROJECT_ACCESS_URL` and `BROKER_PROJECT_ACCESS_TOKEN_FILE` absent, matching production.
+The `stack/identities` row reads the actual broker environment from `/proc` and requires both settings to be absent.
+No released Dispatch serves the access/person or access/projects APIs; the proof does not point either setting at its real Dispatch.
+
+Only `visibility/hidden-candidates` and `visibility/provider-refusal` use extra actual head/control broker processes with the existing `projectaccesstest` HTTP provider.
+The provider supplies synthetic project and person facts, never pending rows; each extra broker keeps the supplied executable identity, actual database, public audience and account authentication.
+The first row retains 151 newer hidden candidates and requires exact 100/100/51 visible pages and complete unmarked legacy responses, both without a state filter and with pending plus expired.
+The second row takes only the provider's project route down and starts a fresh process so its successful visibility cache cannot answer the refusal check.
+The production client refuses its kept hidden answer during that outage, so both explicit filter selections must answer `500 INTERNAL`, with neither pending rows nor a cursor.
+Both rows require an actual project-provider read and identify the synthetic dependency in their safe evidence.
+The driver then withdraws all 151 extra candidates through their authentic pod on the ordinary broker, so they cannot alter later readers or the browser's exact 100-shown/151-unshown count.
+
+All paths below are absolute, and every install, cache, database and output belongs under `TMPDIR`.
+`PENDING_SOURCE_ROOT` is the candidate checkout with Git metadata and the supplied baseline commit locally available.
+`BASELINE_SHA` is required and resolved by `internal/testbaseline.Commit`, never inferred from a branch.
+`PENDING_POSTGRES_URL` is a disposable PostgreSQL server with database-creation permission and the Dispatch `vector` extension available.
+The launcher creates and drops its own broker and Dispatch databases, never the input URL's database.
+Do not use a session database credential or a production DSN.
+The runtime needs Linux `/proc`, Bash, curl, jq, psql, Python, Bun, installed workspace dependencies, built contracts/web assets and Chromium.
+No Docker, cloud credential, token-bearing Job input or production approval credential is used.
+
+The pending-only development adapter passes a private synthetic ADC file, a loopback `HTTPS_PROXY`, its private `SSL_CERT_FILE` and an empty `SSL_CERT_DIR` to the broker alone.
+The proxy tunnels only `iamcredentials.googleapis.com:443` to the owned TLS IAM stand and refuses every other authority.
+Normal `OwnGoogleCredential` refreshes the synthetic ADC at its local `token_uri`, normal `NewTokenSource` mints through canonical IAM, and the existing `BROKER_DIRECTORY_URL` reaches the local Directory stand.
+The required `scope/group` row checks provider reach, 101 exact tied records over two member pages, and an outsider's empty list.
+No injected resolver, live Google credential or production setting/endpoint supplies the group result.
+
+Build the contracts and web assets once on that external worker before starting a run.
+The actual Dispatch process reads those assets at boot.
+The runtime invokes Playwright directly with `--no-install` and builds nothing.
+Its browser selection is the same as this package command, which includes those preparatory builds:
+
+```sh
+cd "$PENDING_SOURCE_ROOT/packages/dispatch"
+bun run e2e -- --project=chromium --workers=1 e2e/broker-approval.e2e.ts --grep 'complete pending traversal preserves 251 requests'
+```
+
+The driver supplies the owned-stack inputs to that row itself.
+Do not run the bare command above against a different stack and call it the driver's result.
+The row retains safe caller JSON and screenshots, and keeps authentication state outside its output directory.
+Only the three named screenshots and three caller-data JSON files leave the browser's private output directory.
+The installed Inbox capture projects exit status, approval URLs and the two 251-count assertions; it retains neither stdout nor stderr.
+The driver also checks Playwright's native report for exactly one executed row, no retries/skips, and only the declared measured assertion errors.
+Worker, fixture or global teardown errors make the browser proof UNKNOWN.
+Process mode disables Playwright traces because traces can contain authentication headers.
+
+From the candidate's `packages/envoy`:
+
+```sh
+go test -tags=hotreadsprocess -c -o "$TMPDIR/pending-bootstrap.test" ./cmd/cipherd
+go vet -tags=hotreadsprocess ./cmd/cipherd
+PENDING_ACTION=build PENDING_LABEL=head PENDING_CAPTURE="$OUT/build" \
+  "$TMPDIR/pending-bootstrap.test" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=60m
+
+PENDING_ACTION=run PENDING_LABEL=head PENDING_INPUTS="$OUT/build/head" PENDING_CAPTURE="$OUT/pending/head" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=head PENDING_INPUTS="$OUT/build/head" PENDING_CAPTURE="$OUT/skew/head" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+```
+
+Export `TMPDIR`, `PENDING_SOURCE_ROOT`, `BASELINE_SHA` and `PENDING_POSTGRES_URL` before the commands.
+`OUT` is a fresh absolute output directory under `TMPDIR`.
+Build mode retains the baseline's git-archived source, source-file digests, build commands/settings and executable digests.
+It builds each program through `cmdtest`, and retains a test driver for head and each exact-candidate control.
+The supplied binary names are `broker`, `dispatch`, `dev-oidc-issuer`, `listener`, `agent-secrets`, `agent-secrets-helper`, `natsd`, `natsprobe`, `baseline-broker` and `driver`.
+Run mode requires the corresponding `PENDING_INPUTS/manifest.json`, verifies source/overlay/baseline/executable identity, and refuses any missing executable.
+The working copy is identified by `candidate_sha256` and each control by `effective_sha256`, with every effective source-file digest retained.
+`source_parent_commit` records the checkout's Git parent, not a claim that the working copy equals that commit.
+Candidate programs are stamped `source-sha256-<effective_sha256>`; only the git-archived baseline is stamped with its actual commit.
+The source inventory includes the module, browser/client/contracts sources, guide procedures, workspace declarations and the existing held-port helpers.
+Run mode never falls back to a build.
+
+Use that label's retained `bin/driver`: the driver and Dispatch must link the same client mutation.
+The commands below run both modes for every control; use a fresh `OUT` for a new build.
+Every run writes one `evidence.jsonl` terminal summary after process cleanup.
+Head requires every row to pass.
+
+```sh
+PENDING_ACTION=run PENDING_LABEL=truncated-continuation PENDING_INPUTS="$OUT/build/truncated-continuation" PENDING_CAPTURE="$OUT/pending/truncated-continuation" \
+  "$OUT/build/truncated-continuation/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=truncated-continuation PENDING_INPUTS="$OUT/build/truncated-continuation" PENDING_CAPTURE="$OUT/skew/truncated-continuation" \
+  "$OUT/build/truncated-continuation/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=capped-legacy PENDING_INPUTS="$OUT/build/capped-legacy" PENDING_CAPTURE="$OUT/pending/capped-legacy" \
+  "$OUT/build/capped-legacy/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=capped-legacy PENDING_INPUTS="$OUT/build/capped-legacy" PENDING_CAPTURE="$OUT/skew/capped-legacy" \
+  "$OUT/build/capped-legacy/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=appended-mixed-prefix PENDING_INPUTS="$OUT/build/appended-mixed-prefix" PENDING_CAPTURE="$OUT/pending/appended-mixed-prefix" \
+  "$OUT/build/appended-mixed-prefix/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=appended-mixed-prefix PENDING_INPUTS="$OUT/build/appended-mixed-prefix" PENDING_CAPTURE="$OUT/skew/appended-mixed-prefix" \
+  "$OUT/build/appended-mixed-prefix/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+```
+
+A control's test exits nonzero when that mode has measured failures; an unaffected mode exits zero.
+Its terminal `control=CAUGHT` requires exactly its declared `must_fail` rows and every declared `must_pass` row.
+An absent terminal event, missing row, skip, build/start error or unrelated failure is unjudged.
+The summary's `setup` names the last setup step the run entered: `inputs`, `stack`, `sign-in/1` to `sign-in/3`, the `seed/` steps (`launcher-login` and `enroll`, each with its issuer `/mint`, then `ask`, `shape`, `clone` and `corpus-facts`), and `done` while measured rows run.
+Pending mode's extra visibility rows enter `private-seed/project` for the synthetic provider and `private-seed/broker` for its first actual broker, then repeat the authentic seed steps through `clone`.
+The refusal check enters `private-seed/refusal-broker` for a fresh process with the provider's project route down.
+After both measured rows, `private-seed/cancel` withdraws every private candidate through its pod on the ordinary broker, then returns to `done`.
+A failed sign-in or issuer mint adds a fixed error kind (`transport`, `status` or `answer`) and, when a response was received, that request's HTTP status; no answer body, error text or credential is kept.
+The field explains an UNKNOWN run and never changes its verdict.
+
+| Control label | Required failures; every other named row must pass |
+| --- | --- |
+| `truncated-continuation` | Pending: `go-client/251`, `dispatch/v1`, `dispatch/v2`, browser fake/real ids-URLs and Needs-you, and installed Envoy Inbox. Skew: `new_new_new`, `new_then_old_complete`, their `dispatch/` counterparts, `later_failure`, `dispatch/later_failure` and `caller_cancellation`. |
+| `capped-legacy` | Pending: `legacy/complete`, `visibility/hidden-candidates` and browser `approval/100-151-current-once`. Skew: none; all rows must pass. |
+| `appended-mixed-prefix` | Skew: `new_then_old_complete` and `dispatch/new_then_old_complete`. Pending: none; all rows must pass. |
+
+The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete legacy answers, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
+The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed Envoy client/Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
+Skew separately requires old-complete without a cursor, head/head/head and head/base prefix replacement through both the Go client and actual Dispatch, a full terminal 100-row page, whole-read later failure and cancellation errors on the frozen canonical corpus.
+Direct timestamp/state fixture preparation proves read semantics only; it is not evidence for an ending writer or notification.
+Each authentic seed pod logs in with a projected token bound to its own runtime ID and enrols itself under that login, as `agent-secrets enroll --pod` does, because the broker lets a pod's own token login enrol that pod alone.
+The canonical corpus and the private-project candidates are clones of the first request each such pod asks.
+
+Run both inventories and the guarded executable-writer check externally as well:
+
+```sh
+go test ./internal/textcheck -run '^TestEveryPendingReaderHasItsTraversalOrCompleteContractTest$' -count=1 -v
+go test ./internal/textcheck -run '^TestEveryRequestStateWriterHasItsHeldReadWakeBehavior$' -count=1 -v
+go test ./internal/textcheck -run '^TestEveryProgramFileIsWrittenUnderTheForkLock$' -count=1 -v
+```
+
+The baseline source helpers are shared with the existing multiprocess compatibility tests in an untagged helper-only test file.
+Their bodies, the multiprocess builder's memoization and its audit/bootstrap cases are unchanged.
+Check both selections and compile both tagged test binaries externally:
+
+```sh
+# repository root
+bash .github/scripts/go-tagged-tests.sh hotreadsprocess packages/envoy/cmd/cipherd
+bash .github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd
+bash .github/scripts/check-ci-filters.sh generate "$OUT/ci-filters.yaml"
+
+# packages/envoy
+go test -tags=multiprocess -c -o "$TMPDIR/cipherd-multiprocess.test" ./cmd/cipherd
+go test -tags=multiprocess ./cmd/cipherd -run '^TestTheMergeBaseBrokerServesOnTheHeadSchema$' -count=1 -v
+go test -tags=multiprocess ./cmd/cipherd -run '^TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass$' -count=1 -v
+```
+
+The two unchanged compatibility cases retain the audit harness's disposable-database and binary inputs documented above.
+They do not consume the pending driver's manifest in place of audit inputs.
+The hot-reads compilation command is the earlier `go test -tags=hotreadsprocess -c` command.
+The filter-generation check accounts for the new `//ci:reads` and `//ci:builds` declarations without editing generated metadata or a selector.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
@@ -372,6 +526,17 @@ none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names
 
 A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
+
+## dev-broker.sh
+
+`dev-broker.sh` starts the local broker stack.
+See `docs/site/src/content/docs/broker/guides/run-locally.md` for setup.
+Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container from `dev-postgres.sh`.
+It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
+The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
+
+`dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
+CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
 
 ## dev-airlock.sh
 
@@ -885,12 +1050,10 @@ for a new test's.
 `backend-count.test.sh` holds it to that behind a stub `go` on `PATH`, which `envoy-go-checks`
 runs as "Count test for backend-count.sh": a named test with no memory pass fails naming memory,
 and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
-`GO_TEST_TIMEOUT` replaces the 5-minute `-timeout`, which `ci.yaml`'s `envoy-go` job counts
-in its time budget; the job runs it as "Count the store-form rows on each backend", over
-`./cmd/cipher/` and `./internal/cipher/api/`, as those tests' one run: the job's unit
-step skips them by name (`BACKEND_COUNT_TESTS` in `.github/scripts/ci_job_reads.py`).
-On CI the counter also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`,
-one file per run for the job's artifact. Locally it deletes the temporary report on exit.
+`GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
+In `ci.yaml`, `envoy-go-skips` runs the reached store-form test targets (`cipher_backend_count_test` and `api_backend_count_test`) through `.github/actions/bazel-test`, converts their `test.log` files with `go tool test2json`, and passes the stream to `backend-count.sh --report` in "Count the store-form rows on each backend", while `envoy-go`'s unit targets skip those five tests by name (`-test.skip`).
+On CI a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run for the job's artifact.
+Locally it deletes the temporary report on exit; `--report` writes no events file.
 
 ## database-skips.sh
 
@@ -903,16 +1066,14 @@ left in one skips it with the variable set.
 BROKER_TEST_DATABASE_URL=postgres://… packages/envoy/scripts/database-skips.sh
 DISPATCH_TEST_DATABASE_URL=postgres://… BROKER_TEST_DATABASE_URL=postgres://… \
   packages/envoy/scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL \
-  --var BROKER_TEST_DATABASE_URL --race --timeout 70m '-run=^(TestA|TestB)$' ./internal/dispatch/api/
-packages/envoy/scripts/database-skips.sh --report REPORT.json [PACKAGE...]
+  --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/
+packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-skip=PATTERN] [PACKAGE...]
 ```
 
 A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With none it runs
-its default table, `./internal/cipher/...` and `./cmd/cipherd/`, less the packages its
-`DEFAULT_EXCEPT` takes out of them: the race lane's packages under the broker's tree, of which the
-auth service's `natscallout`, which opens no database, is the one today (`DATABASE_SKIPS_PATTERN`
-in `.github/scripts/ci_job_reads.py`, which refuses the script when `DEFAULT_EXCEPT` says
-anything else). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
+its default table, `./internal/cipher/...`, `./cmd/cipherd/` and `./internal/holdrecord/`, less
+the packages its `DEFAULT_EXCEPT` takes out of them (it is empty: a race-lane package under the
+broker's tree that opens no database would be excluded there). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
 reads that report. `--var NAME` names a variable the packages need, and repeats; with none it is
 `BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
 `database_skips=UNKNOWN` naming it, and nothing runs.
@@ -924,16 +1085,16 @@ run nor counted as a skip. `--count-table` runs every `PACKAGE` and counts the s
 default table's packages among them alone; the others' skips are not counted and they are not
 held to showing a run, but a failure of theirs fails go test and so the count. A run whose
 packages hold none of the table's prints `database_skips=NONE`, not a zero, and passes or fails
-on go test's result. `-run=PATTERN` adds go test's `-run`, in the one shape `.github/scripts/go_legs.py`
-prints for a leg that runs a group of a package's tests, `^(Name|Name|…)$`, each alternative a
-whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the
-rule `go_legs.py`'s `TEST_NAME` lists tests by. An `EXPECTED_SKIPS` line whose test the package
-still has (`go test -list .` under the run's flags) and the pattern leaves out is another leg's
-and is not held; a line whose test the package no longer has is held, and reads UNKNOWN, in every
-leg. Any other `-run` shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error
-before any test runs. `--report` reads a `go test -json` report instead and runs nothing, and
-refuses the six options that shape a run (`--var`, `--race`, `--timeout`, `--skip`,
-`--count-table`, `-run`).
+on go test's result. `--report` reads a `go test -json` report instead and runs nothing, and
+refuses the five options that shape a run of its own (`--var`, `--race`, `--timeout`, `--skip`,
+`--count-table`). Beside it, `-run=PATTERN` and `-skip=PATTERN` say which tests the run that
+wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape
+only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no
+whitespace and no regex metacharacter, the rule the test groups list tests by. Any other shape
+(`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error. An `EXPECTED_SKIPS` line whose
+test the pattern leaves out is not held, and every other line is, a line whose test the package
+no longer has among them, which reads UNKNOWN in the report whose pattern takes it. Both are
+refused without `--report`.
 On CI each test run also keeps an exact copy of its report in
 `$RUNNER_TEMP/go-test-events/database-skips-*.jsonl` for the job's artifact. Locally the
 temporary report is deleted on exit. `--report` writes no events file.
@@ -957,18 +1118,15 @@ under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary'
 dump and a data race report among them), the build output and, for a run of its own, go test's
 stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>s` on stderr.
 
-`ci.yaml`'s `envoy-go` job runs its unit legs through it as "Unit test envoy Go package", each
-over the packages `.github/go-legs.yaml` lists for that leg, with `--timeout 20m`, `--skip` of
-the web display fixture's two tests, which `envoy-go-build` runs, of the five that
-`envoy-go-skips`' "Count the store-form rows on each backend" runs (`backend-count.sh`, above),
-and of the 45 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
-loads (`UNIT_ALONE_TESTS` in `.github/scripts/ci_job_reads.py`), `--count-table`, and a step
-limit of its own (`timeout-minutes: 30`) that its time budget counts; one go test a leg lets the
-broker's packages share its `-p` slots with the rest of the leg.
-`envoy-go-race-api` runs the Dispatch API through it in three legs, each piping its group's
-`-run=^(…)$` and `./internal/dispatch/api/` into the second line above's options.
-`database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as "Test the
-database skip counter": a skip planted through a Go overlay in `./internal/cipher/api/`,
+`ci.yaml`'s `envoy-go` job runs its unit legs through `.github/actions/bazel-test` (each over its
+share of the unit's reached targets, with the web display fixture's two tests in `envoy-go-build`,
+the five store-form rows in `envoy-go-skips`, and the time-bound rows (each package's `ALONE`
+list) in `envoy-go-alone`), and
+then its downstream `envoy-go-database-skips` job downloads the legs' `bazel-bep-envoy-go-legs-*`
+artifacts, converts each reached table package's `test.log` with `go tool test2json`, and runs
+`database-skips.sh --report` over the reached table packages.
+`database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
+`//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
 UNKNOWN; a report that shows no run (no test ran, only expected skips ran, or one package ran
 none) is UNKNOWN, a failed test fails, a race report filed under a passed subtest is printed, and
@@ -977,10 +1135,16 @@ a skip in a package spelled other than canonically is counted;
 one `EXPECTED_SKIPS` line deleted, in a temporary checkout, counts that test's skip; with
 `--count-table` a skip planted in a package outside the table is not counted, one planted in the
 table's package among them is, a failure planted outside the table fails the count, and a run
-with no package of the table prints `database_skips=NONE`; and with `-run`, a run that leaves most
-expected tests out passes, a line for a test the package does not have reads UNKNOWN and is the
-one named, a name with a non-ASCII letter is taken, and three shapes that are no list of whole
-names are refused, as is `-run` beside `--report`. The eighth holds the test's own output: a
+with no package of the table prints `database_skips=NONE`; and beside `--report`, `-run=` and
+`-skip=` leave the lines of the tests they leave out unheld, hold the rest, a line for a test the
+report lacks reading UNKNOWN, still count a skip outside the table, refuse four shapes that are
+no list of whole names and take a name with a non-ASCII letter, and each is refused without
+`--report`; and `database-skips-targets.py`, over test logs laid out as the legs upload them and a
+stand-in Bazel answering each target's args, passes when each target's report holds its own
+expected skips, reading `-test.run` and `-test.skip` as two words or as `flag=value`, and fails,
+still counting the other targets, when one target's report lacks an expected skip its `-test.run`
+takes or one target's query fails, and on a directory with no `test.log` of the package. The
+eighth holds the test's own output: a
 control that passes prints no line that a reader or a grep of the CI log takes for a test failure
 (`--- FAIL:`, a `FAIL` or `UNFINISHED` line, a panic, a race report), since its planted tests'
 output is printed only beside a control that failed; and each test the script plants is named
@@ -1055,15 +1219,17 @@ five refusals (a package whose tests all skip, an unknown `-drop` point, an empt
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
 package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
-so on the version the workspace links, and with `-server 2.15.3`, each on
-`./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
-`dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
-version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
-every forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
-`-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
-`go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
-ported. Each job counts the 10 minutes of each step in its time budget.
+`ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
+The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
+The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./cmd/listener/` and `./internal/dispatch/legion/`.
+The Legion package's two regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting` wait for an acknowledged message that the durable has not counted.
+They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
+The v2.15.3 target runs hooktest and listener; listener's row holds `dedupe.reset`.
+The v2.10.29 target runs hooktest alone, since that version has no `dedupe.reset`, so the listener row would skip there and leave a package whose every forced-order test skipped.
+Its `daemon-go` job runs the script with `-C packages/daemon`, with no `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
+Each package keeps its 10-minute deadline; the Envoy job also caps each complete target at 900 seconds and the job at 45 minutes.
+`.github/ci-notes/ci-job-envoy-go-race.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes
@@ -2152,8 +2318,9 @@ command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 fo
 one, and for any run while a `group_<name>` function of the file is one the list does not name),
 and the loop that runs every group, each alone, is
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs each group as a pool entry of its own in the `envoy-go-checks` job of
-`.github/workflows/ci.yaml`.
+CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy-go-checks` job
+of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
+shards.
 
 ## Measuring search on a copy of the corpus
 

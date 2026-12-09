@@ -5,13 +5,6 @@ package api
 // call, and drives a refusal through both versions: /api/v2 answers it under the code it
 // declares, with the broker's message and the members its refusal carries beside it, and /api/v1
 // relays the broker's bytes (dispatch://INFRA-4071/spec R6 and R7; R3.1 for /api/v1).
-//ci:builds packages/envoy ./cmd/cipher-refgen readBrokerReference runs `go run ./cmd/cipher-refgen` in the module
-//ci:reads-set refgen_api readBrokerReference's cipher-refgen parses the broker's API package and the packages its routes and bodies name (readAPI, apiPage)
-//ci:reads packages/envoy/internal/cipher/config/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
-//ci:reads packages/envoy/cmd/cipherd/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
-//ci:reads packages/envoy/internal/cipher/helper/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
-//ci:reads packages/envoy/cmd/cipher/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
-//ci:reads packages/envoy/internal/cipher/proxy/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, checkRefusalWrites)
 
 import (
 	"encoding/json"
@@ -33,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -218,10 +212,7 @@ type brokerReference struct {
 // go/ast and runs none of it, so no broker has to run to say what it answers.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	module, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	out := t.TempDir()
 	command := exec.Command("go", "run", "./cmd/cipher-refgen", filepath.Join(module, "..", ".."), out)
 	command.Dir = module
