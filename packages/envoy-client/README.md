@@ -1002,8 +1002,8 @@ Later requests on that client share the same finite deadline, including the owne
 Neither a later request nor another run wait renews it.
 For each write that waits, the `dispatch` command prints one line on stderr saying that it waits, under which key and for how long at most.
 It says the write is still running only after Dispatch answered `409 KEY_IN_FLIGHT`; after silence alone it says it may still be running.
-An upload of a megabyte or more keeps the five-attempt schedule, since each repeat sends its whole body again.
-A call that stores nothing, such as a conversion, a related-item check or a dry run, keeps only the in-flight asking: once an attempt may still be running it asks every 3 s at most until 55 s, with no run window, no deadline extension and no run-wait notice.
+A body of a megabyte or more keeps the five-attempt schedule, since each repeat sends it whole again: an upload, and a call that stores nothing with such a body, such as the round trip of text near a megabyte or of a file of about 768 KiB or more, which goes as base64 inside JSON.
+A call that stores nothing with a body under a megabyte, such as a conversion, a related-item check or a dry run, keeps only the in-flight asking: once an attempt may still be running it asks every 3 s at most until 55 s, with no run window, no deadline extension and no run-wait notice.
 Without evidence of a running write, no ask starts more than 55 s after the client was made.
 
 A caller's named `deadlineMs` or `signal` still ends the wait.

@@ -548,10 +548,13 @@ A caller that names a deadline of its own, such as a delivery reply or an AskGat
 agent's process, ends such a write at that deadline as still running on Dispatch under its key,
 and the same request under that key collects the outcome once Dispatch's run ends.
 An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
-attempts.
-A call that writes nothing (`dispatch related`, `dispatch result --dry-run`, the check an upload
-runs first) keeps only the in-flight asking once an attempt may still be running: every 3 seconds or
-less until 55 seconds, with no run window, no deadline extension and no run-wait notice.
+attempts, and so does a call that writes nothing whose request is a megabyte or more, such as the
+check of a text near a megabyte or of a Markdown `--path` file of about 768 KiB or more, which the
+check sends as base64.
+A call that writes nothing with a request under a megabyte (`dispatch related`,
+`dispatch result --dry-run`, the check an upload runs first) keeps only the in-flight asking once
+an attempt may still be running: every 3 seconds or less until 55 seconds, with no run window, no
+deadline extension and no run-wait notice.
 Every Dispatch that carries `b1c42d1d7d` judges the key on every `POST` and `PATCH` route, so the
 command asks nothing before it asks again.
 Dispatch makes the write once per key, so the command never makes a write twice.

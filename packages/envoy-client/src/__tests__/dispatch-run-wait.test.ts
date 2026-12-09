@@ -340,11 +340,11 @@ test.each([
   }
 );
 
-// A call that writes nothing (a conversion, a related-item check, a dry run) keeps only the
-// in-flight asking while Dispatch may still be working on an attempt it got. Answered
-// 409 KEY_IN_FLIGHT, the call asks under its key every 3 s at most until 55 s, as every keyed call
-// did before the run window, and collects an answer that comes inside that time. It never extends
-// the client's deadline and tells its maker of no run wait.
+// A call that writes nothing (a conversion, a related-item check, a dry run), with a body under a
+// megabyte, keeps only the in-flight asking while Dispatch may still be working on an attempt it
+// got. Answered 409 KEY_IN_FLIGHT, the call asks under its key every 3 s at most until 55 s and
+// collects an answer that comes inside that time. It never extends the client's deadline and
+// tells its maker of no run wait.
 const writingNothing = [
   {
     name: "a round trip",

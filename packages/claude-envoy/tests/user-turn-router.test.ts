@@ -1313,8 +1313,8 @@ test("a BTW is answered from the model's fork and adds nothing to the conversati
 // Each line about a reply or a BTW answer whose post ended in an error says how it ended, which is
 // how the person or agent learns whether the post exists: still running on Dispatch under its key,
 // landed with no copy of its answer, may or may not have been posted, or not posted. The rows read
-// that classification, the words after the message the post answers, and not the error's account
-// after it.
+// that classification, the words after the message the post answers, and of the error's account
+// after it only the Dispatch code a refusal names.
 
 /** A reply a named deadline ended while Dispatch still runs it, under the key `reply-key`. */
 const REPLY_RUNNING = new DispatchWriteUnsettledError(

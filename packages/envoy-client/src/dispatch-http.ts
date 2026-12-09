@@ -974,10 +974,12 @@ function requestSignal(signal: AbortSignal | undefined, deadlineMs: number): Abo
  * The first such write extends a default deadline once, to that bound plus one silence interval
  * for the final answer, and every later request of the client shares that deadline; a named
  * deadline or signal still ends the wait. `runWithinMs: 0` keeps the in-flight window.
- * An upload keeps the schedule alone, since each repeat sends its whole body again.
- * A call that stores nothing keeps only the in-flight asking: once its attempt was cut off for
- * silence or answered `409 KEY_IN_FLIGHT`, it asks every `inFlightPauseMs` at most until
- * `inFlightWithinMs`, with no run window, no deadline extension and no run-wait notice.
+ * A body of `STREAMED_BODY_MIN` or more keeps the schedule alone, since each repeat sends it whole
+ * again: an upload, and the round trip of a large text or file, which stores nothing.
+ * A call that stores nothing, with a body under `STREAMED_BODY_MIN`, keeps only the in-flight
+ * asking: once its attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, it asks every
+ * `inFlightPauseMs` at most until `inFlightWithinMs`, with no run window, no deadline extension
+ * and no run-wait notice.
  * `pause` and `now` are the timer and monotonic clock, which a test replaces.
  * `armSilence` is an attempt's silence cut, which a test replaces to see each time an attempt's
  * progress disarms its cut and arms another, and to say itself when the silence has lasted.
@@ -4474,9 +4476,10 @@ export class DispatchClient {
    * CONNECT the proxy refused as one it wrote before anything left it (`proxyEvent`:
    * `proxy-refused`, `proxy-failed`, `proxy-unsettled`), whether the write names the proxy (`via`)
    * or a CI job's `HTTPS_PROXY` does; one through `via` ends with the proxy's refusal
-   * (`#proxyRefusal`). An upload (a body of `STREAMED_BODY_MIN` or more, sent as a stream) keeps
-   * the schedule alone. A call that stores nothing asks sooner once an attempt may still be
-   * running, until `inFlightWithinMs`, and keeps the client's deadline. The first run wait of a
+   * (`#proxyRefusal`). An upload (a body of `STREAMED_BODY_MIN` or more, sent as a stream, the
+   * round trip of a large text or file among them) keeps the schedule alone. A call that stores
+   * nothing with a smaller body asks sooner once an attempt may still be running, until
+   * `inFlightWithinMs`, and keeps the client's deadline. The first run wait of a
    * call that stores extends the default client's deadline once. Later requests share that
    * finite deadline, with no extension for another run wait. A maker's named deadline or signal
    * is never extended. `onRunWait` is told once per write (`DispatchWriteRetry`).
@@ -4529,8 +4532,8 @@ export class DispatchClient {
     // Read once on entering the wait: repeated silence never extends the run window.
     let runUntil: number | undefined;
     let toldRunWait = false;
-    // A call that stores nothing whose attempt may still be running: it asks sooner, as every
-    // write did before the run window, until `inFlightWithinMs`.
+    // A call that stores nothing, with a body that is no upload, whose attempt may still be
+    // running: it asks sooner, until `inFlightWithinMs`.
     let inFlight = false;
     // The latest failure of the credential's own, never the call's stop (`limit.reason`), since a
     // presentation last answered. Before anything may have landed, it is why nothing was sent, so
@@ -4722,20 +4725,20 @@ export class DispatchClient {
         }
         case "retry": {
           const now = this.#now();
+          const inFlightPace = Math.min(pausesMs[paced - 1] ?? inFlightPauseMs, inFlightPauseMs);
           let scheduled: number | undefined;
           let latest: number;
-          if (runUntil === undefined) {
-            scheduled = inFlight
-              ? Math.min(pausesMs[paced - 1] ?? inFlightPauseMs, inFlightPauseMs)
-              : pausesMs[paced - 1];
-            latest = Math.min(started + (inFlight ? inFlightWithinMs : withinMs), lastAsk);
-          } else {
-            scheduled =
-              now < lastAsk
-                ? Math.min(pausesMs[paced - 1] ?? inFlightPauseMs, inFlightPauseMs)
-                : runPauseMs;
+          if (runUntil !== undefined) {
+            scheduled = now < lastAsk ? inFlightPace : runPauseMs;
             latest = runUntil;
             if (latest > now) scheduled = Math.min(scheduled, latest - now);
+          } else if (inFlight) {
+            // `started` is never before `#madeAt` on the write clock, so `lastAsk` is the bound.
+            scheduled = inFlightPace;
+            latest = lastAsk;
+          } else {
+            scheduled = pausesMs[paced - 1];
+            latest = Math.min(started + withinMs, lastAsk);
           }
           const wait = Math.max(scheduled ?? 0, last.heard?.retryAfterMs ?? 0);
           const again = scheduled !== undefined && now + wait <= latest;
