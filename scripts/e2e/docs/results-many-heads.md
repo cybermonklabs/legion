@@ -169,7 +169,7 @@ The driver's `cells` list is the order they run in.
   (b) the same commit answers 500: the same, after one request.
   (b2) the first commit-pulls request under the own repository's installation answers 403 with GitHub's rate-limit body and headers, and the fake gate holds every later request under that installation until the server has recorded the installation's hold (`github_rate_limits`), then releases them: no request under that installation may arrive after the release, every discovery the hold refused reads as above at the head, and the requests the gate held are kept apart, never read as duplicates.
   (c) the commit-pulls of five earlier heads of closed pull requests answer 500: the base reads `other_commit`, the head as above.
-  (d) every comparison of the own repository answers 500 once, and (e) the check runs of #401's head answer 500: base and head give the same answer, the branch checks' results `unknown` in (d) and `c-ci`'s pass not standing in (e).
+  (d) every comparison of the own repository answers 500 once, and (e) the check runs of #401's head answer 500: base and head give the same answer; in (d) a branch check's result the failed compare decides is `unknown` and none reads `other_commit`, while a result a stored fact places (the merge commit itself) keeps its basis, and in (e) `c-ci`'s pass does not stand.
   (f) #404's commits answer 500 every time: the base compares without that head and with no error, while the head reads every `before_merge` check's pass `unknown` for `read_failed`, and a second read on the same server and database, after the first stored the incomplete row, reads the same.
   The differences in (a) to (c) and (f) are the failed-discovery rule's, named in the cell's notes
 

@@ -1175,17 +1175,26 @@ function faultProblems(
     }
     const checks = checksOfAnswer(answer);
     if (fault === "5d") {
-      for (const check of checks.filter(
+      // A failed compare leaves its result not known, never at another commit. A result a stored
+      // fact places, such as the merge commit itself or a commit the merge's record put on its base
+      // branch, stands at its basis with no compare read, as on the base.
+      const branchChecks = checks.filter(
         (each) => each.block_id === "c-after" || each.block_id === "c-default"
-      )) {
-        for (const result of objectsOf(check.results)) {
-          if (!standsOf(result).startsWith("unknown")) {
-            problems.push(
-              `${textOf(check.block_id)}: a result stands ${standsOf(result)} while its comparison failed`
-            );
-          }
+      );
+      for (const check of branchChecks) {
+        if (
+          objectsOf(check.results).some((result) => standsOf(result).startsWith("other_commit"))
+        ) {
+          problems.push(
+            `${textOf(check.block_id)}: a result stands other_commit while its comparison failed`
+          );
         }
       }
+      const unknown = branchChecks
+        .flatMap((check) => objectsOf(check.results))
+        .some((result) => standsOf(result).startsWith("unknown"));
+      if (!unknown)
+        problems.push("no branch check's result is unknown, so the compare fault reached no read");
     } else if (checks.some((check) => check.block_id === "c-ci" && passOf(check) === "yes")) {
       problems.push("c-ci reads a pass while a head's check runs were not read");
     }
