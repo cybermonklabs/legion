@@ -403,31 +403,6 @@ The fixture runs no leg and imports no `bounded-subprocess.ts`.
 So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
-### Margin card stacks
-
-`margin-card-stack.e2e.ts` opens one spec in two readers' pages with five decision cards and three anchored comment cards.
-It records the card boxes on the first reader's page after remote growth, five typed characters, shrinkage, block insertion and deletion, window resizing, reply composer open/close, and a comment added and resolved through that page.
-A completed rendering frame is a `requestAnimationFrame` callback and then a task (`setTimeout` 0).
-Each change must arrive before the row counts two completed rendering frames, reads every card's box, and reads them again at frame twenty.
-From the change's arrival, one ResizeObserver watches every card's height until no card's height has changed for 1 second, and a MutationObserver adds each card that appears later and drops each card that leaves.
-The ResizeObserver's first notification for a card is compared with the height the row first saw for it, so observing a card is no change.
-Each rendering step in which a card's height differs from the height last seen for it is one height change, and the row reads every card's box again after the second completed rendering frame from that step.
-The run fails if a card's height changes 5 seconds or more after the change arrived.
-Every one of these reads must keep the 8 px gap, allowing only floating-point measurement noise (0.001 px).
-The row checks the card counts in the reads at frames two and twenty.
-Once the heights have settled, the row scrolls every Keep/Change and each comment's reply/open control into view and hit-tests its centre in a task after a completed rendering frame, never inside a `requestAnimationFrame` callback.
-The watch and its reads run on through the hit-tests.
-A ResizeObserver reports a height only at the next rendering step, so the page takes a hit-test's answer one completed rendering frame after the hit-test.
-A hit-test made less than two completed rendering frames after a height change, or followed by a height change at that next step, is made again two completed rendering frames after the newest change, for as long as heights keep changing, under the same 5-second bound.
-`margin-stack.json` under `testInfo.outputPath()` keeps each step's boxes, each height change with the cards it resized and its read, their timestamps and the failures, including when a later control assertion fails.
-Run the row against an isolated test database:
-
-```bash
-cd packages/dispatch
-DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
-  bun run e2e -- --project=chromium e2e/margin-card-stack.e2e.ts
-```
-
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,

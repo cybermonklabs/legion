@@ -29,13 +29,6 @@ by its own classes.
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
 After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
-The shared stack, `web/src/features/margin/card-stack.ts`, reads the box of an anchor drawn inside a document editor again only when the anchor's element, its editor or its reported `pos`/`top` changes, and keeps the anchor's offset inside the editor between those reads.
-It reads the box of an anchor drawn outside a document editor on every commit.
-On every commit it asks the list that draws the cards for the anchor of each card with a placement, and the list looks the anchor up again: the decision list (`web/src/features/margin/DecisionCard.tsx`) takes the first element of the page that holds the card's block id, and the comment list (`web/src/features/margin/ThreadList.tsx`) the first that holds the card's mark id, or its block id for a card whose mark is gone.
-Repeated reports and card-data updates reuse the kept offset, but each commit still reads the current tops of the editor and the margin region, so moving either one moves the cards.
-Resize-only restacks reuse the wanted positions from the last commit without reading any anchor box or origin.
-The shared stack keeps the last drawn card heights through Markdown's intermediate layout commits, then commits resize corrections before paint through its lifetime `ResizeObserver`.
-The decision list makes a card's passage again from the decision's text only when the text's words, their reading or the decision's name change, so a render of the card that changes none of them, such as a moved placement, a hover or a selection, hands the Markdown renderer the same passage.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.

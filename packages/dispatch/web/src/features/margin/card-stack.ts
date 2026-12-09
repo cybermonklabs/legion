@@ -59,16 +59,17 @@ interface MeasuredAnchor {
  * current origin. An anchor drawn inside a document editor is read again only when its element,
  * its editor or its reported `pos`/`top` changes. Otherwise the pass keeps its offset inside the
  * editor and adds the editor's current top, so moving the editor or the region still moves the
- * card. An anchor drawn outside a document editor is read on every pass. Repeated placement
- * reports and new card data can keep the same layout.
+ * card. The offset is kept so that a remote character reads at most one block box for each
+ * card (R3).
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
- * heights. The lifetime ResizeObserver reads the completed boxes and restacks the cards from the
- * wanted tops of the last placement pass, reading no anchor or origin. It commits changed tops
- * synchronously, before that frame is painted. An ordinary React update there can leave the
- * old tops on screen with the new heights. New boxes get an initial height before their first
- * observer notification; stable per-key refs observe attachments and replacements as they happen.
+ * heights. `cardRef` keeps one ref for each key: a new ref on each render would detach the box,
+ * drop its kept height and seed that height again from such an intermediate layout. The
+ * lifetime ResizeObserver's own callback reads only the card boxes and restacks the cards from
+ * the wanted tops of the last placement pass. It commits changed tops synchronously, before
+ * that frame is painted, since an ordinary React update there can leave the old tops on screen
+ * with the new heights. That commit runs a placement pass, as every commit does.
  */
 export function useCardStack<Card>(
   cards: readonly Card[],
@@ -104,51 +105,51 @@ export function useCardStack<Card>(
   }, []);
   useLayoutEffect(() => {
     const next = new Map<string, number | undefined>();
+    const nextAnchors = new Map<string, MeasuredAnchor>();
+    let changed = false;
     if (region.current !== null) {
       const origin = regionOrigin(region.current);
       const editorTops = new Map<HTMLElement, number>();
       const keys = wanted.current.keys();
-      let changed = wanted.current.size !== cards.length;
+      changed = wanted.current.size !== cards.length;
       for (const card of cards) {
         const key = keyOf(card);
         const placement = placementOf(card);
         let want: number | undefined;
         if (placement !== undefined) {
           const element = elementOf(card);
-          const editor = element?.closest<HTMLElement>(EDITOR_SELECTOR);
           if (element === null) {
-            anchors.current.delete(key);
             want = placement.top;
-          } else if (editor === null || editor === undefined) {
-            anchors.current.delete(key);
-            want = element.getBoundingClientRect().top - origin;
           } else {
-            let editorTop = editorTops.get(editor);
-            if (editorTop === undefined) {
-              editorTop = editor.getBoundingClientRect().top;
-              editorTops.set(editor, editorTop);
+            const editor = element.closest<HTMLElement>(EDITOR_SELECTOR);
+            if (editor === null) {
+              want = element.getBoundingClientRect().top - origin;
+            } else {
+              let editorTop = editorTops.get(editor);
+              if (editorTop === undefined) {
+                editorTop = editor.getBoundingClientRect().top;
+                editorTops.set(editor, editorTop);
+              }
+              let anchor = anchors.current.get(key);
+              if (
+                anchor === undefined ||
+                anchor.element !== element ||
+                anchor.editor !== editor ||
+                anchor.pos !== placement.pos ||
+                anchor.top !== placement.top
+              ) {
+                anchor = {
+                  element,
+                  editor,
+                  offset: element.getBoundingClientRect().top - editorTop,
+                  pos: placement.pos,
+                  top: placement.top,
+                };
+              }
+              nextAnchors.set(key, anchor);
+              want = anchor.offset + editorTop - origin;
             }
-            let anchor = anchors.current.get(key);
-            if (
-              anchor === undefined ||
-              anchor.element !== element ||
-              anchor.editor !== editor ||
-              anchor.pos !== placement.pos ||
-              anchor.top !== placement.top
-            ) {
-              anchor = {
-                element,
-                editor,
-                offset: element.getBoundingClientRect().top - editorTop,
-                pos: placement.pos,
-                top: placement.top,
-              };
-              anchors.current.set(key, anchor);
-            }
-            want = anchor.offset + editorTop - origin;
           }
-        } else {
-          anchors.current.delete(key);
         }
         next.set(key, want);
         if (keys.next().value !== key || wanted.current.get(key) !== want) changed = true;
@@ -158,16 +159,12 @@ export function useCardStack<Card>(
           changed = true;
         }
       }
-      wanted.current = next;
-      if (changed) stack();
-    } else {
-      wanted.current = next;
     }
+    wanted.current = next;
+    anchors.current = nextAnchors;
+    if (changed) stack();
     for (const key of refs.current.keys()) {
       if (!wanted.current.has(key)) refs.current.delete(key);
-    }
-    for (const key of anchors.current.keys()) {
-      if (!wanted.current.has(key)) anchors.current.delete(key);
     }
   });
   useLayoutEffect(() => {
