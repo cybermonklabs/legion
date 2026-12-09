@@ -576,7 +576,7 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 	}
 	if record && made && err == nil {
 		// One that cannot be written fails each test that asks, as makeTemplate's does.
-		err = writeTemplateTiming(elapsed)
+		err = writeTemplateTiming(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
 	}
 	return name, err
 }

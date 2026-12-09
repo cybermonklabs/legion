@@ -93,8 +93,8 @@ const layoutBaseEnv = "LAUNCHER_TEST_LAYOUT_BASE"
 // directory then comes from testtmp.Dir, with room for that path. Where that directory is under
 // /tmp, as under Bazel, the scratch is made under layoutBaseEnv's directory instead, with
 // testtmp's two-byte prefix, and held to the length a unix socket path holds
-// (testtmp.MaxSocketPath); a base that is unset, missing or not writable fails the test at once,
-// naming it.
+// (testtmp.MaxSocketPath). Bazel requires that base, as does an explicit setting outside Bazel.
+// Plain go test with no configured base uses HOME, or skips outside CI when HOME is unset.
 func namespaceScratch(t *testing.T, socket string) string {
 	t.Helper()
 	dir, prefix := "", "legion-launcher-"
@@ -106,19 +106,92 @@ func namespaceScratch(t *testing.T, socket string) string {
 	if !strings.HasPrefix(dir, "/tmp/") {
 		return dir
 	}
-	base := os.Getenv(layoutBaseEnv)
+	base, source := os.Getenv(layoutBaseEnv), layoutBaseEnv
 	if base == "" {
-		t.Fatalf("a role's layout needs a directory outside /tmp, and %s names none (its target's BUILD.bazel sets it)", layoutBaseEnv)
+		if os.Getenv("TEST_TMPDIR") != "" {
+			t.Fatalf("a role's layout needs a directory outside /tmp, and %s names none (its target's BUILD.bazel sets it)", layoutBaseEnv)
+		}
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			skipOutsideCI(t, "a role's layout needs HOME outside /tmp when %s is unset", layoutBaseEnv)
+		}
+		base, source = home, "HOME"
 	}
 	dir, err := os.MkdirTemp(base, prefix)
 	if err != nil {
-		t.Fatalf("a role's layout needs a directory outside /tmp, and %s=%s takes none: %v", layoutBaseEnv, base, err)
+		t.Fatalf("a role's layout needs a directory outside /tmp, and %s=%s takes none: %v", source, base, err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	if path := filepath.Join(dir, socket); socket != "" && len(path) > testtmp.MaxSocketPath {
 		skipOutsideCI(t, "the socket path %s is longer than a unix socket path holds", path)
 	}
 	return dir
+}
+
+func TestNamespaceScratchKeepsThePlainGoFallback(t *testing.T) {
+	// Each refusal runs in a copy so its Fatal or Skip is the observed result.
+	const rowEnv = "LAUNCHER_TEST_SCRATCH_ROW"
+	if row := os.Getenv(rowEnv); row != "" {
+		t.Setenv("TMPDIR", "/tmp")
+		t.Setenv("GOTMPDIR", "/tmp")
+		t.Setenv("TEST_TMPDIR", "")
+		t.Setenv(layoutBaseEnv, "")
+		t.Setenv("HOME", "")
+		t.Setenv("GITHUB_ACTIONS", "")
+		root := t.TempDir()
+		base := root
+		switch row {
+		case "base":
+			t.Setenv(layoutBaseEnv, base)
+			t.Setenv("TEST_TMPDIR", root)
+		case "unwritable":
+			base = filepath.Join(root, "not-a-directory")
+			// A file refuses children even when the test runs as root.
+			if err := os.WriteFile(base, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(layoutBaseEnv, base)
+			t.Setenv("HOME", root)
+		case "bazel":
+			t.Setenv("TEST_TMPDIR", root)
+			t.Setenv("HOME", root)
+		case "home":
+			t.Setenv("HOME", root)
+		case "nohome":
+		default:
+			t.Fatalf("unknown scratch row %q", row)
+		}
+		dir := namespaceScratch(t, "")
+		if !strings.HasPrefix(dir, base+string(filepath.Separator)) {
+			t.Fatalf("scratch %s is not under the selected base %s", dir, base)
+		}
+		t.Logf("scratch used %s", row)
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name string
+		fail bool
+		want string
+	}{
+		{"base", false, "scratch used base"},
+		{"unwritable", true, layoutBaseEnv + "="},
+		{"bazel", true, layoutBaseEnv + " names none"},
+		{"home", false, "scratch used home"},
+		{"nohome", false, "--- SKIP: TestNamespaceScratchKeepsThePlainGoFallback"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			child := exec.Command(self, append(reentry(t, "TestNamespaceScratchKeepsThePlainGoFallback"), "-test.v")...)
+			child.Env = append(os.Environ(), rowEnv+"="+row.name)
+			output, err := child.CombinedOutput()
+			if (err != nil) != row.fail || !strings.Contains(string(output), row.want) {
+				t.Fatalf("scratch row %s: error %v, output:\n%s\nwant failure %t and %q", row.name, err, output, row.fail, row.want)
+			}
+		})
+	}
 }
 
 // useRoleLayout runs the package's role generations the way a test can: role-init is this test

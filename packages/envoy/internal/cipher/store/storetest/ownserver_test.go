@@ -146,7 +146,7 @@ func ownServer(t *testing.T) url.URL {
 		conn.Close(ctx)
 		return nil, true
 	})
-	if err := testservicetiming.Process("postgres", server.Process.Pid, began, started, ready); err != nil {
+	if err := testservicetiming.Process("postgres", server.Process.Pid, began, started, ready, testservicetiming.Server(testdb.Endpoint(own.String()))); err != nil {
 		t.Fatal(err)
 	}
 	bounded, err := url.Parse(raw)

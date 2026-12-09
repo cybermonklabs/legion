@@ -1,8 +1,8 @@
 # The Postgres targets that wait for a cut, one a line, three fields separated by tabs:
-# <label>\t<service>\t<bar>. A line keeps its target on the job's Postgres (the service: postgres,
-# the server on port 5432, or postgres-5433, the second server) until a cut brings it within its
-# bar, the one the services pilot's record gives it (`half-limit <config> <median>s/<limit>s` or
-# `suite <job> <path>s`); the target runs its NATS server in its own process all the same.
-# bazel/services-inventory.sh holds each line to the target it names, tools/servicespilot holds the
-# file to the targets its record names as waiting, and the planned CI shard jobs read it to start
-# the job's Postgres for these targets alone.
+# <label>\t<service>\t<bar>. The label is the logical target, never its manual _inner or _run.
+# A service_test may keep the job's Postgres while its services starts another server and its
+# job_services names postgres. It must not own Postgres or carry block-network.
+# The service is postgres (port 5432) or postgres-5433 (the second server).
+# The bar is `half-limit <config> <median>s/<limit>s` or `suite <job> <path>s`.
+# Every kept target runs any NATS server in its own process.
+# bazel/services-inventory.sh checks ownership, and tools/servicespilot checks the measured bar.

@@ -2566,6 +2566,10 @@ area, beside the other units ([below](#why-envoys-go-tests-run-in-legs)).
 A Go PostgreSQL member owns its server through its target's `services`, using the
 checksum-pinned archives in `bazel/postgres`, unless the deciding pilot record keeps that exact
 label on `bazel/go/services-kept.txt`, with its service and measured bar.
+A target that owns another service and retains Postgres declares both `services` and `job_services`.
+Its logical `service_test` label stays in the kept file, never its manual `_inner` or `_run`.
+The wrapper omits `block-network` to reach retained Postgres but drops sandbox-exit tags.
+A wrapper that owns Postgres cannot remain in the kept file.
 A Go NATS client runs its server in the test process, including version-harness builds, except
 the four `infra/gcp` cluster tests that start pinned child programs from runfiles.
 A target tagged `no-test-services` starts none of the measured servers (PostgreSQL, NATS,

@@ -47,9 +47,9 @@
 # 4. An owner is a member of rules 1 to 3 that is no line of the kept file or of the exceptions
 #    file and, for a Postgres member, is wrapped. The target that Bazel runs for it (for a wrapped
 #    member, its service_test) carries block-network and none of no-sandbox, local and
-#    requires-network. A target of the kept file carries no block-network: the job's Postgres that
-#    it reads is outside the network namespace that block-network gives it. A kept target that is
-#    also a NATS member runs that server in its process all the same.
+#    requires-network. A kept target's runnable wrapper, or the target itself when unwrapped,
+#    carries no block-network: it reads the job's Postgres outside that network namespace.
+#    It may own another service and runs any NATS server in its process all the same.
 # 5. Each itest_service under //bazel/... has so_reuseport_aware False: svcinit then chooses the
 #    port itself, and PostgreSQL binds none with SO_REUSEPORT.
 # 6. .bazelrc passes neither NATS URL to the tests. When the kept file names no target, it passes
@@ -65,10 +65,11 @@
 #    unrelated binary, a comment or an echoed command proves none of these conditions, and
 #    neither does a step that defines a shell function, since this check follows no call.
 # 7. Each line of the kept file that does not start with # is three fields separated by tabs,
-#    <label>\t<service>\t<bar>, the format that the planned CI shard jobs read: the label names a
-#    Postgres member that is not wrapped, on no other line; the service is postgres (port 5432) or
-#    postgres-5433 (the second server), postgres-5433 exactly when the target's env names
-#    DISPATCH_PG_STAT_DATABASE_URL; the bar is `half-limit <config> <median>s/<limit>s` or
+#    <label>\t<service>\t<bar>: the logical label names a Postgres member, or its service_test
+#    owning only other services, on no other line. Manual _inner and _run labels are refused.
+#    The service is postgres (port 5432) or postgres-5433 (the second server), postgres-5433
+#    exactly when the target's env names DISPATCH_PG_STAT_DATABASE_URL.
+#    The bar is `half-limit <config> <median>s/<limit>s` or
 #    `suite <job> <path>s`. Each line of the exceptions file that does not start with # is
 #    `<label> docker-subject <APPROVED>`, three fields separated by single spaces, as
 #    tools/servicespilot reads it, APPROVED below being exactly the content hash of the approved
@@ -284,20 +285,22 @@ holds_data() { [[ ${data[$1]:-} == *" $2 "* ]]; }
 # wrapper[<target>]: the service_test whose test is <target>, or whose test is <name>_run when
 # <target> is <name>_inner; pg_wrapper[<target>]: the same, of a service_test whose services hold
 # a Postgres server.
-declare -A wrapper=() pg_wrapper=()
+declare -A wrapper=() pg_wrapper=() pg_service_test=() pg_member=()
 for st in "${!kind[@]}"; do
   [ "${kind[$st]}" = service_test ] || continue
-  test=${test_of[$st]:-}
-  [ -n "$test" ] || continue
-  wrapped=("$test")
-  [[ $test != *_run ]] || wrapped+=("${test%_run}_inner")
   postgres=false
   for server in $PG_SERVERS; do
     [[ ${services[$st]:-} != *" $server "* ]] || postgres=true
   done
+  ! $postgres || pg_service_test[$st]=1
+  test=${test_of[$st]:-}
+  [ -n "$test" ] || continue
+  wrapped=("$test")
+  [[ $test != *_run ]] || wrapped+=("${test%_run}_inner")
   for target in "${wrapped[@]}"; do
     wrapper[$target]=$st
     ! $postgres || pg_wrapper[$target]=$st
+    [ -z "${in_postgres[$target]:-}" ] || pg_member[$st]=$target
   done
 done
 
@@ -316,6 +319,12 @@ done < <(first_words "$KEPT")
 while read -r number first; do
   excepted[$first]=$number
 done < <(first_words "$EXCEPTIONS")
+for member in "${!wrapper[@]}"; do
+  st=${wrapper[$member]}
+  if [ -n "${in_postgres[$member]:-}" ] && [ -z "${pg_service_test[$st]:-}" ] && [ -n "${kept[$st]:-}" ]; then
+    kept[$member]=${kept[$st]}
+  fi
+done
 
 # Rule 1.
 wrapped_count=0
@@ -377,10 +386,11 @@ while IFS= read -r target; do
 done < <(printf '%s\n' "${!owned[@]}" | LC_ALL=C sort)
 
 while IFS= read -r member; do
-  # A kept label that is no Postgres member, or that a service_test wraps, is rule 7's to name.
+  # A kept label with no Postgres member, or owning Postgres itself, is rule 7's to name.
   [ -n "$member" ] && [ -n "${in_postgres[$member]:-}" ] && [ -z "${pg_wrapper[$member]:-}" ] || continue
-  ! has_tag "$member" block-network ||
-    fail '' "$member is a line of $KEPT, but it carries block-network: it reads the job's Postgres, which is outside the network namespace block-network gives it, so drop the tag until the target moves (rule 4)"
+  target=${wrapper[$member]:-$member}
+  ! has_tag "$target" block-network ||
+    fail '' "$target is a line of $KEPT, but it carries block-network: it reads the job's Postgres, which is outside the network namespace block-network gives it, so drop the tag until the target moves (rule 4)"
 done < <(printf '%s\n' "${!kept[@]}" | LC_ALL=C sort)
 
 # Rule 3: each version harness that runs forced-order.sh holds a line of SELECTIONS. A line is
@@ -603,9 +613,12 @@ if [ -f "$KEPT" ]; then
     if [ "$service" != postgres ] && [ "$service" != postgres-5433 ]; then
       fail "$location" "$KEPT:$number gives $label the service $service, which is neither postgres nor postgres-5433 (rule 7)"
     fi
-    if [ -n "${pg_wrapper[$label]:-}" ] || [ "${kind[$label]:-}" = service_test ]; then
+    member=${pg_member[$label]:-$label}
+    if [[ $label == *_inner || $label == *_run ]]; then
+      fail "$location" "$KEPT:$number names $label, a manual _inner or _run target: name its logical target instead (rule 7)"
+    elif [ -n "${pg_wrapper[$label]:-}" ] || [ -n "${pg_service_test[$label]:-}" ]; then
       fail "$location" "$KEPT:$number names $label, which a service_test of its own server wraps: the target moved, so its line goes (rule 7)"
-    elif [ -z "${in_postgres[$label]:-}" ]; then
+    elif [ -z "${in_postgres[$member]:-}" ]; then
       fail "$location" "$KEPT:$number names $label, which is no Postgres member: it reaches neither testdb (rule 7)"
     elif [ -n "${excepted[$label]:-}" ]; then
       fail "$location" "$KEPT:$number names $label, a line of $EXCEPTIONS: such a target takes no service URL from the job (rule 7)"

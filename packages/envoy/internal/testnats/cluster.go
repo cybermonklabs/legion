@@ -58,8 +58,25 @@ func StartCluster(t testing.TB, n int) *Cluster {
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	cluster := startCluster(t, n, config)
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	return cluster
+}
+
+// awaitInitial measures only construction, including any recovery inside AwaitReady.
+// With observations disabled it adds no clock read or member allocation.
+func (c *Cluster) awaitInitial(t testing.TB) {
+	t.Helper()
+	began := observeBegin()
+	c.AwaitReady(t)
+	if began.IsZero() {
+		return
+	}
+	took := time.Since(began)
+	members := make([]string, len(c.Servers))
+	for i, server := range c.Servers {
+		members[i] = server.id
+	}
+	writeTiming(t, "nats-ready", took, "", "cluster", members)
 }
 
 // startCluster starts the n members StartClusterConfig describes, each member's relay listening on

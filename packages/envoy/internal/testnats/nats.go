@@ -45,6 +45,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -251,11 +252,13 @@ func (s *accountServer) url(t testing.TB) string {
 	if s.handedOut == s.declared {
 		// The reload is the account setup a start of the server did not pay for, so it is the
 		// server's nats-accounts part (writeTiming).
-		began := time.Now()
+		began := observeBegin()
 		if err := s.srv.Reload(t, accountsConfig(2*s.declared)); err != nil {
 			t.Fatalf("NATS refused %d accounts: %v", 2*s.declared, err)
 		}
-		writeTiming(t, "nats-accounts", time.Since(began))
+		if !began.IsZero() {
+			writeTiming(t, "nats-accounts", time.Since(began), s.srv.id, "", nil)
+		}
 		s.declared *= 2
 	}
 	s.handedOut++
@@ -307,10 +310,15 @@ func deleteStreams(t testing.TB, uri string) {
 	}
 }
 
+// serverIDs distinguishes servers that share this process's pid, including pool members.
+var serverIDs atomic.Uint64
+
 // Server is a nats-server running in this test process, reached through a relay this process owns.
 // Every helper of this package that starts a server returns one, and startIn is the only thing
 // that makes one.
 type Server struct {
+	id string
+
 	// store is the server's JetStream store, configPath its configuration file and args the
 	// arguments it was started with: a restart and a reload read the configuration again from that
 	// file, so a Reload the server took is the configuration a later start serves.
@@ -793,6 +801,9 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, settings 
 		keepMonitorHost:    settings.keepMonitorHost,
 		keepShortFirstPing: settings.keepShortFirstPing,
 	}
+	if observing() {
+		server.id = fmt.Sprintf("nats-%d", serverIDs.Add(1))
+	}
 	server.relay = newRelay(tcpListener, server.address, true, settings.announce)
 	registerServer(address, server)
 	t.Cleanup(func() {
@@ -806,7 +817,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, settings 
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t)
+	server.launch(t).write(t, server.id)
 	server.printVersion()
 	return server
 }
@@ -1016,7 +1027,7 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 // start's cleanup removes its store.
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
-	began := time.Now()
+	began := observeBegin()
 	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.keepMonitorHost, s.keepShortFirstPing)
 	if err != nil {
 		t.Fatalf("read the NATS configuration: %v", err)
@@ -1027,7 +1038,7 @@ func (s *Server) launch(t testing.TB) startTimes {
 	}
 	s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	starting := time.Now()
+	starting := observeBegin()
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
@@ -1054,8 +1065,12 @@ func (s *Server) launch(t testing.TB) startTimes {
 	if err := outliveResponseTimers(srv); err != nil {
 		t.Fatalf("keep the NATS server's response timers from firing during the test: %v", err)
 	}
-	ran := time.Since(starting)
-	jetStream, jetStreamLogged := s.log.jetStreamSpan()
+	var timing startTimes
+	if !began.IsZero() {
+		timing.made, timing.ran = starting.Sub(began), time.Since(starting)
+		timing.jetStream, timing.jetStreamLogged = s.log.jetStreamSpan()
+		timing.withJetStream = opts.JetStream
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.srv = srv
@@ -1064,13 +1079,7 @@ func (s *Server) launch(t testing.TB) startTimes {
 	if addr := srv.MonitorAddr(); addr != nil {
 		s.monitor = "http://" + addr.String()
 	}
-	return startTimes{
-		made:            starting.Sub(began),
-		ran:             ran,
-		jetStream:       jetStream,
-		withJetStream:   opts.JetStream,
-		jetStreamLogged: jetStreamLogged,
-	}
+	return timing
 }
 
 // readyProbe is the span awaitReady gives each ask of nats-server's own readiness
@@ -1202,9 +1211,9 @@ func (c *logCapture) write(level, format string, args ...any) {
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
 	switch {
 	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
-		c.jetStreamFrom = time.Now()
+		c.jetStreamFrom = observeBegin()
 	case !c.jetStreamFrom.IsZero() && c.jetStreamTo.IsZero() && strings.HasPrefix(line, clientsListening):
-		c.jetStreamTo = time.Now()
+		c.jetStreamTo = observeBegin()
 	}
 }
 
@@ -1428,10 +1437,14 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 		option(&settings)
 	}
 	server := startIn(t, "", config, serverArgs, settings)
+	began := observeBegin()
 	if settings.seed != "" {
 		awaitSeed(t, server.URL(), settings.seed)
 	} else {
 		awaitAuth(t, server.URL(), anonymous)
+	}
+	if !began.IsZero() {
+		writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
 	}
 	return server, server.URL()
 }

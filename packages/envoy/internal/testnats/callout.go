@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -230,7 +231,11 @@ func StartWithCallout(t testing.TB, keys CalloutKeys, static ...StaticUser) (url
 func StartWithCalloutAccounts(t testing.TB, keys CalloutKeys, accounts CalloutAccounts, static ...StaticUser) (url string) {
 	t.Helper()
 	server := start(t, CalloutAccountsConfig(keys, accounts, static...), []string{"-js"})
+	began := observeBegin()
 	awaitSeed(t, server.URL(), keys.ServiceSeed)
+	if !began.IsZero() {
+		writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+	}
 	return server.URL()
 }
 
@@ -249,7 +254,11 @@ func StartWithCalloutAccounts(t testing.TB, keys CalloutKeys, accounts CalloutAc
 func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser) (*Server, string) {
 	t.Helper()
 	server := start(t, CalloutConfig(keys, static...), []string{"-js"})
+	began := observeBegin()
 	awaitSeed(t, server.URL(), keys.ServiceSeed)
+	if !began.IsZero() {
+		writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+	}
 	return server, server.URL()
 }
 
@@ -272,9 +281,13 @@ func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...St
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
 	cluster := startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)...))
 	cluster.readySeed = readySeed
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	for _, server := range cluster.Servers {
+		began := observeBegin()
 		awaitSeed(t, server.URL(), keys.ServiceSeed)
+		if !began.IsZero() {
+			writeTiming(t, "nats-ready", time.Since(began), server.id, "admission", nil)
+		}
 	}
 	return cluster
 }

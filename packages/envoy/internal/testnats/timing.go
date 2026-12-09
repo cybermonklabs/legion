@@ -17,12 +17,24 @@ import (
 // ($TEST_UNDECLARED_OUTPUTS_DIR, which each CI job's bazel-bep-* artifact keeps), and written
 // nowhere when that directory is not set, as under a plain go test. The Postgres launcher writes
 // its own parts to the same file in the same shape (bazel/postgres/pg_server.sh), and the pilot's
-// reader sums each test target's parts. pid is this process's, which every server of this package
-// runs in.
+// reader sums each test target's parts. pid is this process's. Optional server identifies one
+// embedded server. nats-ready's optional stage distinguishes admission and constructor cluster
+// readiness from launch readiness. A cluster row names members instead of one server.
 const (
 	outputsVariable = "TEST_UNDECLARED_OUTPUTS_DIR"
 	timingFile      = "services-start.jsonl"
 )
+
+// observing reports whether the caller requested real startup measurements.
+func observing() bool { return os.Getenv(outputsVariable) != "" }
+
+// observeBegin reads no clock and allocates nothing when measurements are disabled.
+func observeBegin() time.Time {
+	if !observing() {
+		return time.Time{}
+	}
+	return time.Now()
+}
 
 // timingMu keeps two lines written at once in this process from interleaving. Another process
 // appends its own lines whole: each is one write to a file opened to append.
@@ -30,18 +42,21 @@ var timingMu sync.Mutex
 
 // writeTiming appends the line of part, which took took, to the timing file, and fails t, naming
 // the file, when it cannot. It writes nothing when Bazel set no outputs directory.
-func writeTiming(t testing.TB, part string, took time.Duration) {
+func writeTiming(t testing.TB, part string, took time.Duration, server, stage string, members []string) {
 	t.Helper()
 	dir := os.Getenv(outputsVariable)
 	if dir == "" {
 		return
 	}
 	line, err := json.Marshal(struct {
-		Service string  `json:"service"`
-		Part    string  `json:"part"`
-		Seconds float64 `json:"seconds"`
-		PID     int     `json:"pid"`
-	}{"nats", part, took.Seconds(), os.Getpid()})
+		Service string   `json:"service"`
+		Part    string   `json:"part"`
+		Seconds float64  `json:"seconds"`
+		PID     int      `json:"pid"`
+		Stage   string   `json:"stage,omitempty"`
+		Server  string   `json:"server,omitempty"`
+		Members []string `json:"members,omitempty"`
+	}{"nats", part, took.Seconds(), os.Getpid(), stage, server, members})
 	if err != nil {
 		t.Errorf("encode the NATS server's %s timing line: %v", part, err)
 		return
@@ -80,20 +95,20 @@ type startTimes struct {
 // server's start; a Start or Restart a test makes later is the test's own work. A server with
 // JetStream whose log holds no such pair fails t when the lines are written: its nats-jetstream
 // line would be missing with no reason given.
-func (s startTimes) write(t testing.TB) {
+func (s startTimes) write(t testing.TB, server string) {
 	t.Helper()
-	if os.Getenv(outputsVariable) == "" {
+	if !observing() {
 		return
 	}
-	writeTiming(t, "nats-start", s.made)
+	writeTiming(t, "nats-start", s.made, server, "", nil)
 	ready := s.ran
 	if s.withJetStream {
 		if !s.jetStreamLogged {
 			t.Errorf("the NATS server with JetStream logged no %q line followed by %q, which bound its JetStream's start, so its nats-jetstream timing line is not written", jetStreamStarting, clientsListening)
 		} else {
-			writeTiming(t, "nats-jetstream", s.jetStream)
+			writeTiming(t, "nats-jetstream", s.jetStream, server, "", nil)
 			ready -= s.jetStream
 		}
 	}
-	writeTiming(t, "nats-ready", ready)
+	writeTiming(t, "nats-ready", ready, server, "", nil)
 }

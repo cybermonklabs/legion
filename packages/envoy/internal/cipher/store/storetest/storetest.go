@@ -163,7 +163,7 @@ func template(t testing.TB, raw string) string {
 		if err != nil {
 			return "", err
 		}
-		return name, writeTemplateTiming(time.Since(began))
+		return name, writeTemplateTiming(time.Since(began), testdb.Endpoint(raw))
 	}))
 	name, err := entry.(func() (string, error))()
 	if err != nil {

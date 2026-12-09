@@ -15,7 +15,7 @@ import (
 // ($TEST_UNDECLARED_OUTPUTS_DIR, which each CI job's bazel-bep-* artifact keeps), and written
 // nowhere when that directory is not set, as under a plain go test. The Postgres launcher writes
 // the server's own parts to the same file in the same shape (bazel/postgres/pg_server.sh); pid is
-// this test process's.
+// this test process's. The optional server is host:port, with no credential or database name.
 const (
 	outputsVariable = "TEST_UNDECLARED_OUTPUTS_DIR"
 	timingFile      = "services-start.jsonl"
@@ -27,7 +27,7 @@ var timingMu sync.Mutex
 
 // writeTemplateTiming appends the line of a template that took took to make, and answers why it
 // could not.
-func writeTemplateTiming(took time.Duration) error {
+func writeTemplateTiming(took time.Duration, server string) error {
 	dir := os.Getenv(outputsVariable)
 	if dir == "" {
 		return nil
@@ -37,7 +37,8 @@ func writeTemplateTiming(took time.Duration) error {
 		Part    string  `json:"part"`
 		Seconds float64 `json:"seconds"`
 		PID     int     `json:"pid"`
-	}{"postgres", "template", took.Seconds(), os.Getpid()})
+		Server  string  `json:"server,omitempty"`
+	}{"postgres", "template", took.Seconds(), os.Getpid(), server})
 	if err != nil {
 		return fmt.Errorf("encode the template's timing line: %w", err)
 	}

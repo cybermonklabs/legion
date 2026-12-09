@@ -311,6 +311,39 @@ rules '(select(.rule.name == "//packages/daemon/internal/store:store_test") | .r
 run
 check "names the member" "$(has "$out" "::error:://packages/daemon/internal/store:store_test_inner reaches testdb, but no service_test")"
 
+echo "case: rule 7, a kept service_test owns SeaweedFS but reads the job's Postgres"
+checkout moved r7-mixed
+mixed=//packages/daemon/internal/store:store_test
+rules --arg label "$mixed" '(select(.rule.name == $label) | .rule.attribute[] | select(.name == "services") | .stringListValue) = ["//bazel/seaweedfs:server"]'
+tags "$mixed" '[]'
+kept_line "$mixed" postgres "half-limit plain 40s/300s" >> "$(kept_file)"
+run
+check "exits 0: rules 1, 4 and 7 accept the logical kept wrapper" "$(is "$status" 0)"
+
+echo "case: rule 4, the kept SeaweedFS wrapper cannot carry block-network"
+checkout moved r4-mixed
+rules --arg label "$mixed" '(select(.rule.name == $label) | .rule.attribute[] | select(.name == "services") | .stringListValue) = ["//bazel/seaweedfs:server"]'
+kept_line "$mixed" postgres "half-limit plain 40s/300s" >> "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the wrapper and rule 4" "$(has "$out" "$mixed is a line of bazel/go/services-kept.txt, but it carries block-network" "(rule 4)")"
+
+echo "case: rule 7, a kept service_test cannot own Postgres"
+checkout moved r7-postgres-owner
+kept_line "$mixed" postgres "half-limit plain 40s/300s" >> "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the Postgres owner" "$(has "$out" "names $mixed, which a service_test of its own server wraps" "(rule 7)")"
+
+for suffix in inner run; do
+  echo "case: rule 7, a kept line cannot name a manual _$suffix target"
+  checkout moved "r7-manual-$suffix"
+  kept_line "${mixed}_$suffix" postgres "half-limit plain 40s/300s" >> "$(kept_file)"
+  run
+  check "exits 1" "$(is "$status" 1)"
+  check "names the manual target" "$(has "$out" "names ${mixed}_$suffix, a manual _inner or _run target: name its logical target instead (rule 7)")"
+done
+
 echo "case: rule 1, an excepted go_test_part that is a Postgres member passes, and fails off the exceptions file"
 checkout moved r1-excepted
 grep -v core_health_test "$fixtures/moved/services-r10-exceptions.txt" > "$(exceptions_file)"
@@ -586,7 +619,7 @@ run
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: rule 7, a kept line that names a wrapped target"
-for label in //packages/daemon/internal/store:store_test //packages/daemon/internal/store:store_test_inner; do
+for label in //packages/daemon/internal/store:store_test; do
   checkout moved "r7-wrapped-${label##*:}"
   kept_line "$label" postgres "half-limit plain 40s/300s" >> "$(kept_file)"
   run

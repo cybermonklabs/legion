@@ -14,6 +14,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,6 +42,63 @@ func TestTheServerAcceptsBeforeTheTestStarts(t *testing.T) {
 		_ = conn.Close(t.Context())
 		if err != nil {
 			t.Fatalf("select 1 on the first connection to the server %s names: %v", name, err)
+		}
+	}
+}
+
+func TestTheTimingLinesNameBothServerEndpoints(t *testing.T) {
+	want := map[string]map[string]int{}
+	for _, name := range []string{"LEGION_TEST_PG_DSN", "DISPATCH_PG_STAT_DATABASE_URL"} {
+		parsed, err := url.Parse(serverURL(t, name))
+		if err != nil {
+			t.Fatal("the server URL does not parse")
+		}
+		want["127.0.0.1:"+parsed.Port()] = map[string]int{"initdb": 0, "start": 0, "healthy": 0}
+	}
+	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if outputs == "" {
+		missing(t, "TEST_UNDECLARED_OUTPUTS_DIR is unset: Bazel keeps the servers' timing lines there")
+	}
+	text, err := os.ReadFile(filepath.Join(outputs, "services-start.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSpace(string(text)), "\n") {
+		var got struct {
+			Service string  `json:"service"`
+			Part    string  `json:"part"`
+			Seconds float64 `json:"seconds"`
+			PID     int     `json:"pid"`
+			Server  string  `json:"server"`
+		}
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("decode a timing line: %v", err)
+		}
+		if got.Service != "postgres" {
+			continue
+		}
+		parts, ok := want[got.Server]
+		if !ok {
+			t.Fatalf("timing line names server %q, want one of %v", got.Server, want)
+		}
+		if _, ok := parts[got.Part]; !ok {
+			t.Fatalf("unexpected timing part %q", got.Part)
+		}
+		parts[got.Part]++
+		if got.PID <= 0 || got.Seconds < 0 {
+			t.Errorf("invalid timing line: %+v", got)
+		}
+		if previous := pids[got.Server]; previous != 0 && previous != got.PID {
+			t.Errorf("server %s changed pid from %d to %d", got.Server, previous, got.PID)
+		}
+		pids[got.Server] = got.PID
+	}
+	for server, parts := range want {
+		for part, count := range parts {
+			if count != 1 {
+				t.Errorf("server %s has %d %s lines, want 1", server, count, part)
+			}
 		}
 	}
 }

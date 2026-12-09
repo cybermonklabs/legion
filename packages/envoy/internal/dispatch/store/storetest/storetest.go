@@ -892,7 +892,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		// The pilot's timing line of the template, once per template of the binary (timing.go),
 		// under Main as under RunEager; one that cannot be written fails each test that asks.
-		entry.err = writeTemplateTiming(time.Since(began))
+		entry.err = writeTemplateTiming(time.Since(began), testdb.Endpoint(shared.server.String()))
 	})
 	return entry.name, entry.err
 }

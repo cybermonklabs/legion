@@ -19,6 +19,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestEndpointNamesOnlyTheServer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, raw, want string }{
+		{"TCP", "postgres://user:password@db.example:5433/private?sslmode=disable&application_name=secret", "db.example:5433"},
+		{"socket", "postgres:///private?host=/path/to/sock&port=5432", "/path/to/sock:5432"},
+		{"IPv6", "postgres://user:password@[::1]:5434/private?sslmode=disable", "[::1]:5434"},
+		{"invalid", "postgres://user:password@host:invalid/private", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := Endpoint(row.raw); got != row.want {
+				t.Errorf("Endpoint = %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
 // plantedPart is the first part of a password that holds an unescaped '#'. url.Parse ends the
 // URL's authority at the '#', reads the user, a colon and this part as host:port, and refuses the
 // port, quoting this part, in the error it wraps too.

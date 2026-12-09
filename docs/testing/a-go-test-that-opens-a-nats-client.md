@@ -5,6 +5,15 @@ No daemon test reads a NATS server a CI job or a pod started.
 A test that wants a client of its own takes it from `testnats.Connect(t, url)`, which names it after the test and closes it when the test ends.
 A test that dials the shared server itself leaves a connection nobody named.
 
+When `TEST_UNDECLARED_OUTPUTS_DIR` is set, embedded servers append real startup measurements to `services-start.jsonl`.
+Each server has a process-unique `server` identity on `nats-start`, launch `nats-ready`, `nats-jetstream` and `nats-accounts`.
+Constructor admission probes use the existing `nats-ready` part with `stage: "admission"`.
+Cluster constructors append one `nats-ready` row with `stage: "cluster"` and `members`, without a single `server`.
+Later `Cluster.AwaitReady` calls, restarts and pool reuse append no startup rows.
+The identity and stage fields are optional so deployed readers can still read the existing parts.
+Real-work timing tests keep a nonempty inherited outputs directory and inspect only their newly appended rows.
+When the directory is unset, observation helpers read no clocks and allocate no measurement state.
+
 A test whose wall-clock bound must not include JetStream's disk writes takes Envoy's `internal/testnats.StartOnMemoryFilesystem`.
 It uses nonempty `TEST_TMPDIR`, or `/dev/shm` only when that variable is unset or empty, and checks that root with `statfs` before creating anything.
 A root that is not tmpfs or ramfs fails the test, naming the root and its filesystem type; a root the check cannot read or a platform whose filesystem type the helper cannot check fails too.

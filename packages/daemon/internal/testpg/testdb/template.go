@@ -3,7 +3,9 @@ package testdb
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -166,7 +168,11 @@ func (s *Template) prepare(dsn string) error {
 	}
 	took := time.Since(started)
 	fmt.Fprintf(os.Stderr, "testdb: migrated template %s in %s\n", s.prefix, took.Round(time.Millisecond))
-	if err := writeTemplateTiming(took); err != nil {
+	server := ""
+	if config.ConnConfig.Host != "" {
+		server = net.JoinHostPort(config.ConnConfig.Host, strconv.FormatUint(uint64(config.ConnConfig.Port), 10))
+	}
+	if err := writeTemplateTiming(took, server); err != nil {
 		return err
 	}
 	// Refuse every later connection, so no session holds the template when a test clones it.

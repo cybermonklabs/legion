@@ -103,12 +103,19 @@ func migrateRowSet(databaseURL, gate string) error {
 // Not parallel: it calls t.Setenv, for the outputs directory Bazel gives a test.
 func TestATemplateWritesItsTimingLineOnce(t *testing.T) {
 	ready(t)
-	outputs := t.TempDir()
-	t.Setenv(outputsVariable, outputs)
+	outputs := os.Getenv(outputsVariable)
+	if outputs == "" {
+		outputs = t.TempDir()
+		t.Setenv(outputsVariable, outputs)
+	}
+	path := filepath.Join(outputs, timingFile)
+	before := templateTimingLines(t, path)
+	server := testdb.Endpoint(shared.server.String())
 	end, bounded := testdb.ConnectEnd(t)
 	const fill = 50 * time.Millisecond
+	key := filledKey(t)
 	for range 2 {
-		_, err := makeTemplate("the timing row's (TestATemplateWritesItsTimingLineOnce)", end, bounded, emptyTemplate, nil, "fill",
+		_, err := makeTemplate(key, end, bounded, emptyTemplate, nil, "fill",
 			func(string, string) error {
 				time.Sleep(fill)
 				return nil
@@ -117,29 +124,41 @@ func TestATemplateWritesItsTimingLineOnce(t *testing.T) {
 			t.Fatalf("make the template: %v", err)
 		}
 	}
-	text, err := os.ReadFile(filepath.Join(outputs, timingFile))
+	matched := 0
+	for _, line := range templateTimingLines(t, path)[len(before):] {
+		var got struct {
+			Service string  `json:"service"`
+			Part    string  `json:"part"`
+			Seconds float64 `json:"seconds"`
+			PID     int     `json:"pid"`
+			Server  string  `json:"server"`
+		}
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("decode a timing line: %v", err)
+		}
+		if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() || got.Server != server {
+			continue
+		}
+		matched++
+		if got.Seconds < fill.Seconds() {
+			t.Errorf("the template's line holds %v seconds, less than its fill's %v", got.Seconds, fill.Seconds())
+		}
+	}
+	if matched != 1 {
+		t.Errorf("the template appended %d lines for pid %d and server %q, want 1", matched, os.Getpid(), server)
+	}
+}
+
+func templateTimingLines(t *testing.T, path string) []string {
+	t.Helper()
+	text, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		t.Fatalf("read the timing file: %v", err)
+		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("the timing file holds %d lines, want the template's one: %q", len(lines), text)
-	}
-	var got struct {
-		Service string  `json:"service"`
-		Part    string  `json:"part"`
-		Seconds float64 `json:"seconds"`
-		PID     int     `json:"pid"`
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
-		t.Fatalf("the timing line %q is no JSON object: %v", lines[0], err)
-	}
-	if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() {
-		t.Errorf("the timing line is %+v, want service postgres, part template and this process's pid %d", got, os.Getpid())
-	}
-	if got.Seconds < fill.Seconds() {
-		t.Errorf("the template's line holds %v seconds, less than its fill's %v", got.Seconds, fill.Seconds())
-	}
+	return strings.FieldsFunc(string(text), func(r rune) bool { return r == '\n' })
 }
 
 // Open clones the template by copying its files (the package comment says why). The test reads

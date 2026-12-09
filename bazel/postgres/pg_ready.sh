@@ -47,8 +47,8 @@ fi
 us=$((${now/[.,]/} - started))
 printf -v seconds '%d.%06d' $((us / 1000000)) $((us % 1000000))
 jsonl=$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl
-if ! printf '{"service":"postgres","part":"%s","seconds":%s,"pid":%d}\n' \
-  start "$seconds" "$server" healthy "$seconds" "$server" >>"$jsonl"; then
+if ! printf '{"service":"postgres","part":"%s","seconds":%s,"pid":%d,"server":"127.0.0.1:%s"}\n' \
+  start "$seconds" "$server" "$port" healthy "$seconds" "$server" "$port" >>"$jsonl"; then
   rm -f -- "$marker"
   echo "pg_ready.sh: cannot append the start and healthy lines to $jsonl" >&2
   exit 1

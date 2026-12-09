@@ -4,6 +4,11 @@ The daemon's Go tests use the server `LEGION_TEST_PG_DSN` names.
 Under Bazel, a PostgreSQL member owns `//bazel/postgres:server` through its target's `services`, unless its exact label, service and measured bar are in `bazel/go/services-kept.txt`.
 The target-owned server comes from the checksum-pinned PostgreSQL 18.7 archive with pgvector in `bazel/postgres`, not a job image.
 A waiting Go target reads its job's server until the pilot's bar permits its move.
+A target that owns another service but retains Postgres declares, for example, `services = ["seaweedfs"]` and `job_services = ["postgres"]`.
+Its logical `service_test` label, never its manual `_inner` or `_run`, stays in `bazel/go/services-kept.txt`.
+The macro removes sandbox-exit tags and omits `block-network` only for this mixed declaration.
+It validates retained service names and environment collisions without replacing the job's Postgres URL.
+An owner with no `job_services` keeps `block-network`.
 Job services remain only for annotated real clients; non-Go test clients inherit exactly the URL variables they read on their own Bazel targets.
 `bazel/services-inventory.sh` checks the ownership and retained-client rules against the real graph in lint, not just fixture queries.
 
@@ -20,3 +25,7 @@ A server of another major is not the same test: it can plan a statement another 
 Of the daemon's four other tests that read a plan, three pass on all three servers, and `internal/store`'s `TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224500`, which reads each scan's shared blocks from `explain (analyze, buffers)`, has run on 18.6 in CI and 18.7 in a Legion pod, and on no other major.
 `internal/ompsessions`' `TestTheClientHoldsUnderEveryLeftSetting` starts PostgreSQL 16.16 for itself, from the pinned archive in its runfiles (`//bazel/postgres:postgres16`);
 no test reads it through `LEGION_TEST_PG_DSN`.
+
+Startup and template timing rows in `services-start.jsonl` optionally name `server` as `host:port`, or `<socket-directory>:<port>`.
+This identity includes no credential or database name and joins templates to the server they used.
+Real-work timing tests preserve a nonempty inherited `TEST_UNDECLARED_OUTPUTS_DIR` and inspect only their newly appended rows.

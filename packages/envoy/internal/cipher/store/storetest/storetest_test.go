@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -26,34 +27,111 @@ func TestATemplateWritesItsTimingLineOnce(t *testing.T) {
 		t.Fatalf("%s does not parse", DatabaseURLEnv)
 	}
 	query := server.Query()
-	query.Set("application_name", "storetest_timing_row")
+	application, err := testdb.NewDatabaseName("storetest_timing_row")
+	if err != nil {
+		t.Fatal(err)
+	}
+	query.Set("application_name", application)
 	server.RawQuery = query.Encode()
-	outputs := t.TempDir()
-	t.Setenv(outputsVariable, outputs)
+	outputs := os.Getenv(outputsVariable)
+	if outputs == "" {
+		outputs = t.TempDir()
+		t.Setenv(outputsVariable, outputs)
+	}
+	path := filepath.Join(outputs, timingFile)
+	before := readTemplateTiming(t, path)
 	first := template(t, server.String())
 	if again := template(t, server.String()); again != first {
 		t.Fatalf("the second ask for the template answered %s, and the first %s", again, first)
 	}
-	text, err := os.ReadFile(filepath.Join(outputs, timingFile))
+	endpoint := testdb.Endpoint(server.String())
+	matched := 0
+	for _, got := range readTemplateTiming(t, path)[len(before):] {
+		if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() || got.Server != endpoint {
+			continue
+		}
+		matched++
+		if got.Seconds <= 0 {
+			t.Errorf("the template's timing line has non-positive seconds: %+v", got)
+		}
+	}
+	if matched != 1 {
+		t.Errorf("the template appended %d lines for pid %d and server %q, want 1", matched, os.Getpid(), endpoint)
+	}
+}
+
+func TestATemplateOnAnOwnServerNamesItsSocketEndpoint(t *testing.T) {
+	// Not parallel: it sets the outputs directory only when none was inherited.
+	outputs := os.Getenv(outputsVariable)
+	if outputs == "" {
+		outputs = t.TempDir()
+		t.Setenv(outputsVariable, outputs)
+	}
+	path := filepath.Join(outputs, timingFile)
+	before := readTemplateTiming(t, path)
+	own := ownServer(t)
+	template(t, own.String())
+	endpoint := testdb.Endpoint(own.String())
+	if !strings.HasPrefix(endpoint, own.Query().Get("host")+":") {
+		t.Fatalf("the server endpoint %q does not name its socket directory", endpoint)
+	}
+	counts := map[string]int{}
+	processPID := 0
+	for _, got := range readTemplateTiming(t, path)[len(before):] {
+		if got.Service != "postgres" || got.Server != endpoint {
+			continue
+		}
+		counts[got.Part]++
+		switch got.Part {
+		case "process-start", "process-ready":
+			if got.PID <= 0 || got.PID == os.Getpid() {
+				t.Errorf("the process line names pid %d, want the child server's pid", got.PID)
+			}
+			if processPID != 0 && got.PID != processPID {
+				t.Errorf("the process lines name different pids: %d and %d", processPID, got.PID)
+			}
+			processPID = got.PID
+		case "template":
+			if got.PID != os.Getpid() {
+				t.Errorf("the template names pid %d, want %d", got.PID, os.Getpid())
+			}
+		default:
+			t.Errorf("unexpected socket-server timing part %q", got.Part)
+		}
+	}
+	for _, part := range []string{"process-start", "process-ready", "template"} {
+		if counts[part] != 1 {
+			t.Errorf("server %q appended %d %s lines, want 1", endpoint, counts[part], part)
+		}
+	}
+}
+
+type templateTimingLine struct {
+	Service string  `json:"service"`
+	Part    string  `json:"part"`
+	Seconds float64 `json:"seconds"`
+	PID     int     `json:"pid"`
+	Server  string  `json:"server"`
+}
+
+func readTemplateTiming(t *testing.T, path string) []templateTimingLine {
+	t.Helper()
+	text, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
-		t.Fatalf("read the timing file: %v", err)
+		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("the timing file holds %d lines, want the template's one: %q", len(lines), text)
+	var lines []templateTimingLine
+	for _, line := range strings.FieldsFunc(string(text), func(r rune) bool { return r == '\n' }) {
+		var got templateTimingLine
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("decode a timing line: %v", err)
+		}
+		lines = append(lines, got)
 	}
-	var got struct {
-		Service string  `json:"service"`
-		Part    string  `json:"part"`
-		Seconds float64 `json:"seconds"`
-		PID     int     `json:"pid"`
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
-		t.Fatalf("the timing line %q is no JSON object: %v", lines[0], err)
-	}
-	if got.Service != "postgres" || got.Part != "template" || got.PID != os.Getpid() || got.Seconds <= 0 {
-		t.Errorf("the timing line is %+v, want service postgres, part template, seconds above 0 and this process's pid %d", got, os.Getpid())
-	}
+	return lines
 }
 
 // containerModule is the import prefix every testcontainers package shares.

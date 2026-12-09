@@ -25,6 +25,7 @@ type line struct {
 	Part    string  `json:"part"`
 	Seconds float64 `json:"seconds"`
 	PID     int     `json:"pid"`
+	Server  string  `json:"server,omitempty"`
 }
 
 // server is the key the reader pairs a server's lines by.
@@ -105,7 +106,7 @@ func TestServersStartedAtOnceEachAppendTheirWholePairs(t *testing.T) {
 		case "process-prepare":
 			gotPrepared[key] = append(gotPrepared[key], at.Seconds)
 		case "process-start":
-			if i+1 == len(lines) || lines[i+1] != (line{at.Service, "process-ready", lines[i+1].Seconds, at.PID}) {
+			if i+1 == len(lines) || lines[i+1] != (line{Service: at.Service, Part: "process-ready", Seconds: lines[i+1].Seconds, PID: at.PID}) {
 				t.Fatalf("line %d, the process-start of %s %d, has no process-ready of that server after it:\n%s", i+1, at.Service, at.PID, text)
 			}
 			got[key] = append(got[key], pair{at.Seconds, lines[i+1].Seconds})
@@ -181,8 +182,41 @@ func TestAnAppendThatFailsIsReturned(t *testing.T) {
 	}
 }
 
-// decode reads each line of the timing file, and fails t at a line that is not one object of the
-// file's four keys.
+func TestProcessServerIdentityIsOptionalOnBothParts(t *testing.T) {
+	// Synthetic timestamps stay in a private directory, never the inherited outputs.
+	for _, key := range []string{"", "/path/to/socket:5432"} {
+		t.Run(key, func(t *testing.T) {
+			outputs := t.TempDir()
+			t.Setenv("TEST_UNDECLARED_OUTPUTS_DIR", outputs)
+			began := time.Now()
+			var options []testservicetiming.Option
+			if key != "" {
+				options = append(options, testservicetiming.Server(key))
+			}
+			if err := testservicetiming.Process("postgres", 4242, began, began.Add(time.Second), began.Add(2*time.Second), options...); err != nil {
+				t.Fatal(err)
+			}
+			text, err := os.ReadFile(filepath.Join(outputs, "services-start.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := decode(t, text)
+			if len(lines) != 2 {
+				t.Fatalf("Process wrote %d lines, want 2", len(lines))
+			}
+			for i, part := range []string{"process-start", "process-ready"} {
+				if lines[i].Part != part || lines[i].Server != key {
+					t.Errorf("line %d = %+v, want %s with server %q", i, lines[i], part, key)
+				}
+			}
+			if key == "" && bytes.Contains(text, []byte(`"server"`)) {
+				t.Errorf("Process without Server wrote a server field: %s", text)
+			}
+		})
+	}
+}
+
+// decode reads each line of the timing file, including its optional server identity.
 func decode(t *testing.T, text []byte) []line {
 	t.Helper()
 	var lines []line

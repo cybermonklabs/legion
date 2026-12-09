@@ -10,7 +10,7 @@ part_services is the services a go_test_part starts: those it names, [] among th
 no-test-services that names a service keeps it, and no_services_env refuses it."""
 
 load("@bazel_skylib//lib:unittest.bzl", "TOOLCHAIN_TYPE", "asserts", "unittest")
-load(":defs.bzl", "no_services_env", "part_services")
+load(":defs.bzl", "job_services_error", "no_services_env", "part_services", "service_test_tags")
 
 # //:bazel_pins, which every test target holds in its runfiles: unittest.make's rule has no data
 # attribute, so each rule takes the pins as an attribute of its own and _end puts them in its
@@ -168,6 +168,47 @@ def _no_service_part_naming_services_is_refused_impl(ctx):
 
 no_service_part_naming_services_is_refused_test = unittest.make(_no_service_part_naming_services_is_refused_impl, attrs = _PIN_ATTRS)
 
+def _owner_tags_impl(ctx):
+    env = unittest.begin(ctx)
+    asserts.equals(env, ["exclusive", "block-network"], service_test_tags(
+        ["no-sandbox", "local", "requires-network", "block-network", "exclusive"],
+        [],
+    ))
+    return _end(env)
+
+owner_tags_test = unittest.make(_owner_tags_impl, attrs = _PIN_ATTRS)
+
+def _retained_tags_impl(ctx):
+    env = unittest.begin(ctx)
+    asserts.equals(env, ["exclusive"], service_test_tags(
+        ["no-sandbox", "local", "requires-network", "block-network", "exclusive"],
+        ["postgres"],
+    ))
+    return _end(env)
+
+retained_tags_test = unittest.make(_retained_tags_impl, attrs = _PIN_ATTRS)
+
+def _refuses_job_services_impl(ctx):
+    env = unittest.begin(ctx)
+    for services, job_services, tags, refusal in [
+        ([], ["postgres"], [], "requires non-empty services"),
+        (["postgres"], ["postgres"], [], "in both services and job_services"),
+        (["seaweedfs"], ["postgres"], ["no-test-services"], "incompatible with no-test-services"),
+    ]:
+        error = job_services_error("//p:t", services, job_services, tags)
+        asserts.true(env, "//p:t" in error and refusal in error, error)
+    return _end(env)
+
+refuses_job_services_test = unittest.make(_refuses_job_services_impl, attrs = _PIN_ATTRS)
+
+def _accepts_job_services_impl(ctx):
+    env = unittest.begin(ctx)
+    asserts.equals(env, "", job_services_error("//p:t", ["seaweedfs"], ["postgres"], []))
+    asserts.equals(env, "", job_services_error("//p:t", [], [], ["no-test-services"]))
+    return _end(env)
+
+accepts_job_services_test = unittest.make(_accepts_job_services_impl, attrs = _PIN_ATTRS)
+
 def defs_test_suite(name):
     unittest.suite(
         name,
@@ -183,4 +224,8 @@ def defs_test_suite(name):
         part_inherits_its_bases_services_test,
         no_service_part_inherits_none_test,
         no_service_part_naming_services_is_refused_test,
+        owner_tags_test,
+        retained_tags_test,
+        refuses_job_services_test,
+        accepts_job_services_test,
     )

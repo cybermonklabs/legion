@@ -18,8 +18,8 @@
 # The log of initdb and of the server is $TEST_UNDECLARED_OUTPUTS_DIR/postgres-<port>.log when Bazel
 # sets that directory, so the job's bazel-bep-* artifact keeps it, and this script's stderr
 # otherwise. When the directory is set, this script appends the `initdb` line to its
-# services-start.jsonl, one JSON object {"service", "part", "seconds", "pid"} with the seconds
-# initdb took. pid is the server's: this script's own, which postgres takes over at the exec.
+# services-start.jsonl, one JSON object {"service", "part", "seconds", "pid", "server"} with the
+# seconds initdb took and server 127.0.0.1:<port>. pid is this script's, taken over at exec.
 # pg_ready.sh writes the `start` and `healthy` lines of the same server, from the time of the exec
 # that this script leaves in pg-<port>.started beside the cluster.
 set -euo pipefail
@@ -55,8 +55,8 @@ now_us() {
 timing() {
   [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] || return 0
   local us=$(($(now_us) - $2))
-  printf '{"service":"postgres","part":"%s","seconds":%d.%06d,"pid":%d}\n' \
-    "$1" $((us / 1000000)) $((us % 1000000)) "$server" \
+  printf '{"service":"postgres","part":"%s","seconds":%d.%06d,"pid":%d,"server":"127.0.0.1:%s"}\n' \
+    "$1" $((us / 1000000)) $((us % 1000000)) "$server" "$PORT" \
     >>"$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"
 }
 

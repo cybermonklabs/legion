@@ -123,6 +123,24 @@ def part_services(services, tags, of_services):
         return []
     return of_services
 
+def service_test_tags(tags, job_services):
+    """Sandbox tags for an owner that may also read a retained job service."""
+    kept = without(tags, _SANDBOX_EXITS + ["block-network"])
+    return kept if job_services else kept + ["block-network"]
+
+def job_services_error(name, services, job_services, tags):
+    """An invalid mixed-ownership declaration's refusal, or an empty string."""
+    if not job_services:
+        return ""
+    if not services:
+        return "go_test %s: job_services requires non-empty services" % name
+    for service in job_services:
+        if service in services:
+            return "go_test %s: %s is in both services and job_services" % (name, service)
+    if NO_TEST_SERVICES in tags:
+        return "go_test %s: job_services is incompatible with %s" % (name, NO_TEST_SERVICES)
+    return ""
+
 # How long and how a test runs, which the service_test takes from the inner test: Bazel times and
 # shards the service_test, and svcinit passes TEST_SHARD_* on to the test it runs.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -188,16 +206,21 @@ def go_test(name, data = [], **kwargs):
     Args:
       name: the target's name.
       data: the files its tests read.
-      **kwargs: rules_go's go_test attributes, and `services`: the names of the servers (keys of
-        _SERVICES) the target starts for its tests, as the module's docstring says; none by
-        default.
+      **kwargs: rules_go's go_test attributes, `services` for the servers this target starts,
+        and `job_services` for retained servers it reads beside those it starts.
+        Both lists use _SERVICES names and default to empty.
     """
     all_files()
     _test(name = name, data = data + [":all_files", "//:bazel_pins"], **kwargs)
 
-def _test(name, data, env = {}, services = [], tags = [], args = [], env_inherit = [], visibility = None, inherited = [], **kwargs):
+def _test(name, data, env = {}, services = [], job_services = [], tags = [], args = [], env_inherit = [], visibility = None, inherited = [], **kwargs):
     """go_test, its data already holding the package's all_files and //:bazel_pins. `inherited`
     names the attributes go_test_part copied from its `of`."""
+    error = job_services_error(_label(name), services, job_services, tags)
+    if error:
+        fail(error)
+    # Validate retained names and env collisions, but never replace their inherited URLs.
+    service_env("go_test " + _label(name), job_services, env)
     if "GOPROXY" not in env_inherit:
         env = {"GOPROXY": "off"} | env
     elif "env" in inherited:
@@ -261,7 +284,7 @@ def _test(name, data, env = {}, services = [], tags = [], args = [], env_inherit
         env = env | given,
         args = args,
         env_inherit = env_inherit,
-        tags = _without(tags, _SANDBOX_EXITS + ["block-network"]) + ["block-network"],
+        tags = service_test_tags(tags, job_services),
         visibility = visibility,
         **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
     )
@@ -362,6 +385,7 @@ def go_vet_darwin(name, data = [], tags = []):
             "//:go_work",
         ] + data,
         directory = directory,
+        env_inherit = ["GOPROXY"],
         tags = tags + [
             "no-sandbox",
             "requires-network",

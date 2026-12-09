@@ -50,6 +50,7 @@ go_test(
     # own (ownServer), which services-start.jsonl must then hold (testservicetiming).
     tags = [
         "starts-process:postgres:TestABuilderBehindAHeldTemplateLockGivesUpNamingIt",
+        "starts-process:postgres:TestATemplateOnAnOwnServerNamesItsSocketEndpoint",
         "starts-process:postgres:TestOwnServerRunsThePinnedPostgres",
         "starts-process:postgres:TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames",
     ],  # keep
