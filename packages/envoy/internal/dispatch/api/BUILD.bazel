@@ -974,6 +974,7 @@ go_test(
         "broker_token_test.go",
         "browser_peer_test.go",
         "caller_kind_checks_test.go",
+        "check_constraints_test.go",
         "chosen_label_trees_test.go",
         "ci_check_test.go",
         "ci_reconcile_passes_test.go",

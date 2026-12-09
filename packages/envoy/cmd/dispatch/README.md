@@ -3979,7 +3979,7 @@ an inline check would read every row of the table while it held that lock, and `
 Nothing validates it later — every row below the migration carries no sequence at all — so the constraint stays `not valid` for good.
 
 `0120` also creates `artifact_reviews_by_artifact_event_seq` on `(artifact_id, event_seq desc nulls
-last, created_at desc, id desc)`, `docs.ReviewOrder` per document, so the newest-review reads (`docs.LatestApprovedReview`, `latestReviewBy`) take one index entry rather than sort every review of the document.
+last, created_at desc, id desc)`, `docs.ReviewOrder` per document, so the newest-review reads (`docs.LatestApprovedReview`, `docs.NewestReview`) take one index entry rather than sort every review of the document.
 It is a plain `create index`, not `concurrently`:
 this unmarked migration runs inside one transaction (`internal/dispatch/store/store.go`, `pgmigrate.Exec`), where `concurrently` cannot run.
 The build takes no lock the migration does not already hold
@@ -9871,7 +9871,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A check CI proves (GET above) is `409 CHECK_PROVED_BY_CI` for every role, naming the block and the check run, since its result is read from that run;
     the test runs right after the check is resolved, before GitHub is asked about the commit, and again inside the recording transaction, where whether a result is recorded against the block is read again.
 
-  - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z-]`;
+  - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z0-9-]`;
     a `pass` counting any failed, skipped or excluded case is `400 RESULT_CONTRADICTS`, and any other malformed field `400 RESULT_INPUT`.
 
   - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_session_holders`, `PUT /api/v2/issues/{key}/role-holder-session-set` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).

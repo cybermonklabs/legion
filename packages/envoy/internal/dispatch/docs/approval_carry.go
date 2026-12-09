@@ -805,7 +805,7 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 // a document holds one from before an upload made a file or an image that document (the api
 // package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
 // approved no text, so it carries nothing.
-func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
+func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
 	if number < 1 {
 		return nil, "", false, false, nil
 	}
