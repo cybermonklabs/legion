@@ -9,8 +9,8 @@
 # redirected the server's log, which is what a job in a container has in place of `docker logs`.
 # The runner sets $RUNNER_TEMP for every step.
 #
-# It is POSIX sh, as the shard job's own steps are (`sh -e`), and it holds every request and every
-# wait to a bound. Every request goes through s3 below, under curl's --max-time, and one the store
+# It holds every request and every wait to a bound. Every request goes through s3 below,
+# under curl's --max-time, and one the store
 # took and did not answer within it fails the step at once, by name; a store that is still
 # starting refuses the connection at once instead, which the waits try again a second later. Each
 # wait counts seconds, not tries, since a try can take its whole bound, and ends the step by name
