@@ -2,10 +2,11 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import { openInteractiveScope, promoteFetchOutOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -276,7 +277,15 @@ function RepositoryList({
   resolvedRepo: string | null;
 }): ReactNode {
   const descriptionId = useId();
+  const queryClient = useQueryClient();
   const [wanted, setWanted] = useState(false);
+  // A reach opens its scope before enabling the list and promotes only its exact projects
+  // fetch. Later reaches must also promote a background refresh already out.
+  const reachProjects = () => {
+    openInteractiveScope(queryClient);
+    promoteFetchOutOf(queryClient, projectsQuery().queryKey);
+    setWanted(true);
+  };
   const write = useIssueRepo(issueKey, hostRepo);
   // A name that is no `owner/name` is refused in the open list alone, which Details cannot be
   // closed over, so the write Dispatch refused is the one refusal Details is told.
@@ -344,7 +353,7 @@ function RepositoryList({
     >
       <span
         className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
-        {...badgeReachHandlers(() => setWanted(true))}
+        {...badgeReachHandlers(reachProjects)}
       >
         <MultiSelect
           createLabel={(typed) => `Use "${typed}"`}
