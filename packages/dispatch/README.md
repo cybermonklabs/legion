@@ -156,10 +156,13 @@ Open exactly the printed `127.0.0.1` origin: `localhost` is another `Host`, and 
 it (`421 HOST_MISMATCH`). Ctrl-C stops every process it started, and so does a failure at any
 step; the database's container stays.
 
-Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it must be a single
-`postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
-`127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
-every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
+Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given.
+It must be a single `postgres://` URL.
+Every host in its `host` query parameters, or the URL's host when none exist, must be
+`127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory.
+An empty host selects libpq's default socket.
+The command empties and reseeds the database on every start.
+Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
 starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18, the version
 Dispatch's tests and dev databases run; Dispatch's migrations need its `vector` extension. They

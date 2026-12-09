@@ -186,8 +186,14 @@ Postgres installation and no Docker, such as an issue pod or CI's shard and
 alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
-temporary directory and goes with the run. Either way the server runs with
-crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
+temporary directory and goes with the run.
+The native provider's URL names its server through its socket directory:
+`postgres://<user>@/<database>?host=<dir>` (`socketUrl`, `e2e/harness-postgres.ts`).
+The loopback check in `bun run dispatch:local` (`databaseUrlRefusal`,
+`e2e/local-instance-support.ts`) accepts this empty-host form with credentials.
+It refuses URLs where any `host` query parameter names a remote host, including repeated parameters.
+With either provider the server runs with crash safety off (`fsync`,
+`full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
