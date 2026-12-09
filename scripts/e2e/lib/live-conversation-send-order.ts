@@ -758,20 +758,34 @@ async function evict(
   for (let index = 1; index <= count; index++) {
     await promptWhenIdle(runner.runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
   }
-  await waitFor(
+  // Each command writes its echo, drawn as `u:<uuid>`, then its output, a `local_command` row
+  // whose parent is the echo, drawn as `e:<uuid>`. Only those rows are padding: another command's
+  // output, such as the bridge's `/rename` at the session's start, is no padding row.
+  const padding = await waitFor(
     "the padding commands' rows",
     async () => {
-      const echoes = (await rowsAfter(runner, after)).filter((row) =>
-        includes(row, "<command-name>/effort</command-name>")
+      const written = await rowsAfter(runner, after);
+      const echoes = new Set(
+        written
+          .filter((row) => includes(row, "<command-name>/effort</command-name>"))
+          .map((row) => text(row.uuid))
       );
-      return echoes.length >= count ? true : undefined;
+      const outputs = written.filter(
+        (row) =>
+          row.type === "system" &&
+          row.subtype === "local_command" &&
+          echoes.has(text(row.parentUuid))
+      );
+      if (echoes.size < count || outputs.length < count) return undefined;
+      return new Set([
+        ...[...echoes].map((uuid) => `u:${uuid}`),
+        ...outputs.map((row) => `e:${text(row.uuid)}`),
+      ]);
     },
     120000,
     signal
   );
-  return (row) =>
-    row.text.some((part) => part.startsWith("/effort")) ||
-    row.event.source === "Claude Code command output:";
+  return (row) => padding.has(row.id);
 }
 
 /** How long a reload makes a held Send again on its own (`KEPT_SEND_RESUME_MS` of

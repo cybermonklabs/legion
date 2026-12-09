@@ -32,6 +32,7 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
   The page gets no answer to the Send's POST (`holdSendAnswer`), so its write stays out while Dispatch stores the message and the session takes it.
   Once the session has replied, the held turn's rows, the Send and its reply must each be drawn once live, and on the head in that order.
   Oh My Pi's test extension then shows 201 visible Envoy cards, or the pane runs 101 local `/effort` commands, each two rows, and the page reloads with the write still out, within the window a reload makes a held write again on its own.
+  A padding row is known by the cards' own marker, or by the ids of each `/effort` command's echo and output, so another command's output, such as the bridge's `/rename` at the session's start, counts as no padding row.
   The driver reads the replay the reload draws, then presses the thread's own "Load earlier turns", at most eight times, until the thread draws the held turn's rows and the Send's reply again, and reads the thread again.
   Oh My Pi's rows are known by the ids its stream gives the journal's rows, and the pane's replies by their words, since the pane's stream names a reply by the bridge's step, which its journal does not hold.
   In each reading the reloaded Send must be drawn once and at least one padding row must be drawn, and once the pages are in each of the held turn's rows and the Send's reply must be drawn once.
