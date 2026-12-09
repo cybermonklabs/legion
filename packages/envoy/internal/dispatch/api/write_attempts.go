@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -102,7 +103,7 @@ func (w errorStatusWriter) WriteHeader(status int) {
 	ownConflict := w.ownConflict && status >= 500 && status < 600
 	w.answer.err, w.answer.status, w.answer.ownConflict = w.err, status, ownConflict
 	if ownConflict {
-		slog.Warn("dispatch: write attempt conflicted", "attempt", w.answer.number, "error", w.err)
+		slog.Warn("dispatch: write attempt conflicted", "attempt", w.answer.number, "error", docs.LoggedFault(w.err))
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
@@ -273,7 +274,7 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			conflict := answered.conflict(status)
 			if !conflict || answer.passed || attempt.MadeDurable() {
 				if conflict {
-					slog.Error("dispatch: API handler failed", "status", status, "attempt", number, "error", answered.err)
+					logHandlerError(r, slog.LevelError, "dispatch: API handler failed", answered.err, "status", status, "attempt", number)
 				}
 				answer.deliver()
 				return
@@ -290,7 +291,7 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 				err.retryAfter = 1
 				if !clientClosed {
 					code, status := refusalPair(r, apicode.WriteConflict)
-					slog.Error("dispatch: write attempts ended in conflict", "code", code, "status", status, "attempt", number, "error", answered.err)
+					slog.Error("dispatch: write attempts ended in conflict", "code", code, "status", status, "attempt", number, "error", docs.LoggedFault(answered.err))
 				}
 				if keyed != nil {
 					keyed.clientClosed = clientClosed

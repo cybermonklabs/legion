@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -613,7 +615,8 @@ func TestAnAbandonedWriteAttemptIsLoggedAs499(t *testing.T) {
 }
 
 func TestOnlyTheWriteConflictThatReachesTheClientLogsAnError(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	const privateText = "attempt-private-document-canary"
 	for _, exhaust := range []bool{false, true} {
 		t.Run(fmt.Sprintf("exhausted=%t", exhaust), func(t *testing.T) {
 			var rig *keyedRig
@@ -622,26 +625,58 @@ func TestOnlyTheWriteConflictThatReachesTheClientLogsAnError(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 					return
 				}
-				rig.server.writeHandlerError(w, r, storetest.SerializationFailure(r.Context(), rig.database.Pool))
+				err := storetest.SerializationFailure(r.Context(), rig.database.Pool)
+				rig.server.writeHandlerError(w, r, fmt.Errorf("write document %s: %w", privateText, err))
 			})
-			logged := captureLog(t)
+			logged := &logtest.Recorder{}
+			logtest.SetDefault(t, logged)
 			reply := rig.send(t, "a", nil, "alice", "log-conflicts")
-			faults := errorLines(logged)
+			var warnings, faults, namedConflicts int
+			for _, record := range logged.Records() {
+				if strings.Contains(record.Message, privateText) {
+					t.Errorf("a log message holds document text: %q", record.Message)
+				}
+				var code, sqlstate string
+				record.Attrs(func(attribute slog.Attr) bool {
+					if strings.Contains(attribute.Value.String(), privateText) {
+						t.Errorf("a log attribute holds document text: %s", attribute)
+					}
+					if attribute.Key == "code" {
+						code = attribute.Value.String()
+					}
+					if attribute.Key == "error" && attribute.Value.Kind() == slog.KindGroup {
+						for _, detail := range attribute.Value.Group() {
+							if detail.Key == "sqlstate" {
+								sqlstate = detail.Value.String()
+							}
+						}
+					}
+					return true
+				})
+				if record.Level == slog.LevelWarn && sqlstate == "40001" {
+					warnings++
+				}
+				if record.Level == slog.LevelError {
+					faults++
+					if code == "WRITE_CONFLICT" {
+						namedConflicts++
+					}
+				}
+			}
 			if exhaust {
 				requireWriteConflict(t, reply, "log-conflicts")
-				if len(faults) != 1 || !strings.Contains(faults[0], " code=WRITE_CONFLICT ") {
-					t.Errorf("exhausted write logged ERROR lines %q, want one naming WRITE_CONFLICT", faults)
+				if faults != 1 || namedConflicts != 1 {
+					t.Errorf("exhausted write logged %d ERROR lines, %d naming WRITE_CONFLICT, want one of each", faults, namedConflicts)
 				}
-			} else if reply.Code != 204 || len(faults) != 0 {
-				t.Errorf("successful write answered %d, logged ERROR lines %q", reply.Code, faults)
+			} else if reply.Code != 204 || faults != 0 {
+				t.Errorf("successful write answered %d, logged %d ERROR lines", reply.Code, faults)
 			}
-			warnings := logged.Lines("level=WARN")
 			wantWarnings := 1
 			if exhaust {
 				wantWarnings = 3
 			}
-			if n := strings.Count(warnings, "SQLSTATE 40001"); n != wantWarnings {
-				t.Errorf("logged %d conflict warnings, want %d: %q", n, wantWarnings, warnings)
+			if warnings != wantWarnings {
+				t.Errorf("logged %d conflict warnings, want %d", warnings, wantWarnings)
 			}
 		})
 	}
