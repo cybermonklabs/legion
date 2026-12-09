@@ -3,6 +3,8 @@ package docs
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -533,19 +535,28 @@ type compactionSteps struct {
 }
 
 // quickCompactionQueue makes the service's compaction queue check a noted room at once and retry
-// after backoff, doubling to four times it, and returns the record of its steps. It runs before
-// anything notes a room, so the worker reads none of it before it is set.
+// after backoff, doubling to four times it, and returns the record of its steps
+// (recordCompactionSteps). It runs before anything notes a room, so the worker reads none of it
+// before it is set.
 func quickCompactionQueue(service *Service, backoff time.Duration) *compactionSteps {
-	steps := &compactionSteps{}
+	steps := recordCompactionSteps(service)
 	q := service.compactions
-	q.afterStep = func(room string, retry time.Duration, next compactionNext) {
+	q.mu.Lock()
+	q.timing = compactionTiming{backoff: backoff, backoffCap: 4 * backoff}
+	q.mu.Unlock()
+	return steps
+}
+
+// recordCompactionSteps sets the service's compaction queue's afterStep to record each step its
+// worker runs, and returns the record. Like quickCompactionQueue, it runs before anything notes a
+// room, so the worker reads none of it before it is set.
+func recordCompactionSteps(service *Service) *compactionSteps {
+	steps := &compactionSteps{}
+	service.compactions.afterStep = func(room string, retry time.Duration, next compactionNext) {
 		steps.mu.Lock()
 		defer steps.mu.Unlock()
 		steps.steps = append(steps.steps, compactionStepRecord{room: room, retry: retry, next: next})
 	}
-	q.mu.Lock()
-	q.timing = compactionTiming{backoff: backoff, backoffCap: 4 * backoff}
-	q.mu.Unlock()
 	return steps
 }
 
@@ -618,6 +629,15 @@ func queueHolds(service *Service, room string) bool {
 	service.compactions.mu.Lock()
 	defer service.compactions.mu.Unlock()
 	return service.compactions.rooms[room] != nil
+}
+
+// queuedRooms is every document the service's compaction queue holds, the one in flight included,
+// sorted by id.
+func queuedRooms(service *Service) []string {
+	q := service.compactions
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Sorted(maps.Keys(q.rooms))
 }
 
 // queueWaitsOn reports whether the service's compaction queue has room scheduled for a step, its

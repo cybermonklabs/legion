@@ -62,6 +62,19 @@ func (s *Service) noteStoredUpdates(room string, head int64) {
 	s.compactions.note(room)
 }
 
+// SchedulesCompaction reports whether the service's compaction queue has not been shut, so it can
+// schedule a compaction of a document a load or a commit notes. It is false for a service built
+// with Deps.NoCompactionQueue, whose queue New shuts as it starts it, and for one whose Shutdown
+// has begun. Quiesce exists only in the testhooks build, and a pause by Quiesce leaves it true:
+// the queue resumes when Quiesce returns. It reads the queue's state under the queue's lock.
+// kept for one release: decisions-step
+func (s *Service) SchedulesCompaction() bool {
+	q := s.compactions
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.shut
+}
+
 // compactionCheck is what a check of a room read of its rows after the first, on the database's
 // clock (checkCompaction).
 type compactionCheck struct {
@@ -233,7 +246,8 @@ type compactionQueue struct {
 	due   compactionHeap
 	// current is the room in flight.
 	current *compactionEntry
-	// shut is set once Shutdown has begun: no note is taken and no step starts after it.
+	// shut is set once Shutdown has begun, and by New for a service built with
+	// Deps.NoCompactionQueue: no note is taken and no step starts after it.
 	shut bool
 	// pause holds off both while Quiesce runs, until it returns, and tells Quiesce when the step
 	// in flight has ended. The production build's pauseState never holds.
