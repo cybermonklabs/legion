@@ -2,9 +2,6 @@
 
 package store
 
-//ci:reads packages/envoy/internal/dispatch/**/*.go !**/*_test.go !**/testdata/** TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable parses Dispatch's Go source for bookkeeping writes.
-//ci:reads packages/envoy/cmd/dispatch/**/*.go !**/*_test.go !**/testdata/** TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable parses the Dispatch command's Go source for bookkeeping writes.
-
 import (
 	"fmt"
 	"go/ast"
