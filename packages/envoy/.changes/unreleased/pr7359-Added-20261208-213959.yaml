@@ -17,7 +17,11 @@ body: |-
   gzipped for a `.gz` path, and refuse an existing path. `ReadQuestionFile` and
   `ReadAnswerFile` refuse a file of another repository, a commit that is not a full
   lowercase SHA, an answer of another `MethodVersion`, a repeated question, or more
-  than 5,000,000 entries, without naming any commit.
+  than 5,000,000 entries, without naming any commit. `merge-window-replay answer`
+  answers every question of a questions file with `NewLocalExecutor` over a full
+  clone and writes the answers file, keeping each per-question error answer; a
+  batch the worker refuses or a cancelled run writes no file, and its one JSON
+  summary of counts, times, CPU and peak memory names no commit or path.
 time: 2026-12-08T21:39:59Z
 custom:
     Issue: pr7359

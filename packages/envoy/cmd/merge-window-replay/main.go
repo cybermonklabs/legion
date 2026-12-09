@@ -10,6 +10,8 @@
 //	        clone (--git) or a real origin (--origin), with one maintenance pass
 //	        of each worker placed inside the warm target base (--maintain-at).
 //	commits Write the sorted, unique commit SHAs named by a question set, one per line.
+//	answer  Answer every question of a questions file with the canonical local executor
+//	        over a full clone, and write the answers file legion-sim run --answers reads.
 package main
 
 import (
@@ -35,6 +37,7 @@ var subcommands = []subcommand{
 	{name: "sample", run: runSample},
 	{name: "bound", run: runBound},
 	{name: "commits", run: runCommits},
+	{name: "answer", run: runAnswer},
 }
 
 func main() {

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "merge-window-replay_lib",
     srcs = [
+        "answer.go",
         "bound.go",
         "commits.go",
         "main.go",
@@ -14,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/mergewindowreplay",
     ],
 )
 
@@ -26,6 +28,7 @@ go_binary(
 go_test(
     name = "merge-window-replay_test",
     srcs = [
+        "answer_test.go",
         "commits_test.go",
         "sample_bound_test.go",
     ],
@@ -34,5 +37,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/mergewindowreplay",
     ],
 )
