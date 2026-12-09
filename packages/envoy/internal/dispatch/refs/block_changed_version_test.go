@@ -103,3 +103,32 @@ func TestAPassOverSeveralVersionsDatesATextChangeToTheVersionThatMadeIt(t *testi
 		t.Errorf("b1's text at version 3 is the row of version %d holding %q, want version 2's, %q", recorded, text, "One, rewritten.")
 	}
 }
+
+// A deferred pass dates a block by each stored version's grammar, not its markdown bytes alone.
+// Version 2 holds literal $x$ and version 3 holds formula x in the same bytes. The first formula
+// is version 3, even when neither version was indexed before the pass.
+func TestMathBlockIndexDatesADeferredFormulaByEachVersionsGrammar(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")
+	first, firstBlocks := documentOf([]part{{"b1", "paragraph", "Before."}})
+	firstAt := writeStoredVersion(t, tx, artifact, 1, first)
+	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, firstAt, first, firstBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := documentOf([]part{{"b1", "paragraph", "$x$"}})
+	writeStoredVersion(t, tx, artifact, 2, second)
+	third, thirdBlocks := documentOf([]part{{"b1", "paragraph", "$x$"}})
+	thirdAt := writeStoredVersion(t, tx, artifact, 3, third)
+	if _, err := tx.Exec(ctx, `update artifact_versions set renderer_version = case when number = 3 then 100 else 4 end where artifact_id = $1`, artifact); err != nil {
+		t.Fatal(err)
+	}
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 3, thirdAt, third, thirdBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 3: won=%t err=%v", won, err)
+	}
+	changes := blockChanges(t, tx, artifact)
+	if got := changes["b1"]; got.version != 3 {
+		t.Fatalf("formula x at version 3 is dated to version %d, which stores literal $x$ in the base grammar; want 3", got.version)
+	}
+}
