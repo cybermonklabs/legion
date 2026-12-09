@@ -40,6 +40,13 @@
 # A tenth run first applies the testing echo through the real consumer, then restarts with a
 # person's in_progress and testing round trip in the log alone. The naturally caught-up listing
 # applies testing despite its equality with the last observed Dispatch status, and holds the parent.
+# An eleventh run seeds a closed own-tree child whose last observed Dispatch status is todo at
+# sequence 1, with its legion label retained, then restarts through the real boot listing with
+# no new stream event. The child must keep its phase, status, generation and sequence, and the
+# parent must keep its work with no parent effect in the durable history. This case seeds the
+# close rather than executing the close handler.
+# That run gets a 5m test deadline: it restarts a seeded fixture and waits for no merge or
+# held close.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -60,14 +67,15 @@
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
-# one built driver binary runs the ten tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
+# one built driver binary runs the eleven tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
 # test's broker, daemon and driver logs under released-child/, close-before-echo/,
 # testing-echo-before-close/, late-testing-echo/, reopen-before-close-echo/, closed-root-child/,
-# restart-late-testing-echo/, restart-caught-up-listing/, restart-person-move/ and
-# restart-person-roundtrip/. It needs no kube context, no tmux, no agent and no GitHub, so it runs
-# in a Legion pod, in CI and on a devbox alike. Eight negative controls each change the daemon and
-# run the whole script. With record.ChildOpen (packages/daemon/internal/record/children_first.go)
+# restart-late-testing-echo/, restart-caught-up-listing/, restart-person-move/,
+# restart-person-roundtrip/ and equal-sequence-todo/. It needs no kube context, no tmux, no agent
+# and no GitHub, so it runs in a Legion pod, in CI and on a devbox alike. Nine negative controls
+# each change the daemon and run the whole script. With record.ChildOpen
+# (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
 # message reaches the implementer's role topic after the release. With the ChildOpen branch whose
 # condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the run fails at step 5,
@@ -85,6 +93,10 @@
 # fails, because the caught-up listing's testing replaces the committed done. With the adjacent
 # StatusMoveSeq assignment removed, the restart-person-roundtrip run fails: the person's testing
 # is mistaken for an edit because it equals the last observed Dispatch status, and done hides it.
+# Removing only `!stored.Outdates(record.EventSeq, summary.Seq)` from applyListed's re-admission
+# condition (packages/daemon/internal/admit/admit.go) must fail the equal-sequence-todo run at
+# the child-state assertion starting "equal-sequence todo listing re-admitted the committed
+# close of own-tree child", before that test checks the parent's work.
 # The record unit test TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent,
 # not this script, holds the rule that a newer backlog or triage parks a recorded child.
 # The run around the driver is lib/live-daemon-proof.sh's.
@@ -199,6 +211,14 @@ begin restart-person-roundtrip
   live_daemon_proof 'parent waits restart person round trip' parent-waits-restart-person-roundtrip \
     TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive \
     "$parent_waits_evidence/restart-person-roundtrip" '' "$parent_waits_driver"
+)
+pass
+
+begin equal-sequence-todo
+(
+  live_daemon_proof 'parent waits equal sequence todo' parent-waits-equal-todo \
+    TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive \
+    "$parent_waits_evidence/equal-sequence-todo" 5m "$parent_waits_driver"
 )
 pass
 run_end

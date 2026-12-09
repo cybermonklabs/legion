@@ -14,6 +14,10 @@
   Four more runs restart the daemon after that close, its done write held unmade: with the `testing` echo on the stream and in Dispatch's event log, with that echo in the event log alone, with a person's later `in_progress` in that log alone, and with a history-only person round trip back to the already observed `testing`.
   The parent keeps its work through the first two and their done write, and each person's move holds it.
   The history-only daemon-echo run also restarts on a newer ordinary edit and a same-status write; neither replaces the committed close or interrupts the parent.
+  An eleventh run seeds a closed own-tree child whose last observed Dispatch status is `todo` at sequence 1, with its legion label retained.
+  It restarts through the real boot listing with no new stream event.
+  The child keeps its phase, status, generation and sequence, and the parent keeps its work with no parent effect in durable history.
+  This case seeds the close rather than executing the close handler.
   No GitHub, no cluster, no agent
 
 ```sh
@@ -26,8 +30,8 @@ Runs on any Linux host with `go`, `awk` and `python3` (for [`lib/loopback-dsn.py
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
-Each of the ten runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
-The script builds one `-tags e2e` test binary and hands it to all ten runs through `live_daemon_proof`'s `DRIVER` argument.
+Each of the eleven runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
+The script builds one `-tags e2e` test binary and hands it to all eleven runs through `live_daemon_proof`'s `DRIVER` argument.
 `TestParentWaitsLive` runs the four-step released-child case.
 `TestParentWaitsCloseEchoLive` boots a separate daemon for the committed-close interval and its controls.
 `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` boots a third daemon for a close that commits before C's record applies the echo of the daemon's own `testing` write.
@@ -38,6 +42,9 @@ The script builds one `-tags e2e` test binary and hands it to all ten runs throu
 `TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive` boots an eighth, and restarts it with that echo in Dispatch's event log alone.
 `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive` boots a ninth, and restarts it with a person's move of C after that echo, both in the event log alone.
 `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive` boots a tenth, applies the testing echo through the real consumer, and restarts with a person's later `in_progress` and `testing` in the event log alone.
+`TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` boots an eleventh and restarts it with a seeded closed own-tree child, still showing its already-applied `todo` at sequence 1.
+That run gives the shared driver a 5-minute test deadline.
+It restarts a seeded fixture and waits for no merge or held close.
 Before any run, the script's `prerequisites` check validates the DSN and tools and finds or installs the broker, and its `driver` check builds that shared binary.
 The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, made separately for each run.
 
@@ -46,7 +53,7 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 | `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or installed |
 | `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
 | `driver` | the shared test binary already built by the script; this check builds nothing |
-| `proof` | `TestParentWaitsLive` in `released-child`, `TestParentWaitsCloseEchoLive` in `close-before-echo`, `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` in `testing-echo-before-close`, `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` in `late-testing-echo`, `TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` in `reopen-before-close-echo`, `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` in `closed-root-child`, `TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive` in `restart-late-testing-echo`, `TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive` in `restart-caught-up-listing`, `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive` in `restart-person-move`, or `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive` in `restart-person-roundtrip`; the first two print what they drove and read back between their steps' `== <name>` and `ok <name>`, and the other eight print their notes under no named step |
+| `proof` | `TestParentWaitsLive` in `released-child`, `TestParentWaitsCloseEchoLive` in `close-before-echo`, `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` in `testing-echo-before-close`, `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` in `late-testing-echo`, `TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` in `reopen-before-close-echo`, `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` in `closed-root-child`, `TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive` in `restart-late-testing-echo`, `TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive` in `restart-caught-up-listing`, `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive` in `restart-person-move`, `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive` in `restart-person-roundtrip`, or `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` in `equal-sequence-todo`; the first two print what they drove and read back between their steps' `== <name>` and `ok <name>`, and the other nine print their notes under no named step |
 
 Each test boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and its own broker, and seeds one root R implementing on an open pull request at `pw1` with base `main`, holding its tree's slot, its design gate approved, its implementer's claim mid-launch, serving run 1, and its architect's claim mid-launch, both of which the boot relaunches.
 R's implementer has no phases row, so its implementing phase stands under way with no start written and not delivered: the case where the admission pass stops a worker in the middle of its phase.
@@ -138,23 +145,47 @@ So a retry prepared from an older record replays no move that the consumer appli
 A comment, message, ordinary edit, same-status write or future move supplies no authority; another session's round trip keeps its existing behavior.
 Decoded ordinary events, route-confirmed own writes and requester/person attribution are unchanged.
 
+The `equal-sequence-todo` run seeds C closed as a tree of its own under R.
+During the restart, the fixture keeps C at phase `done`, status `done`, generation 1 and applied issue sequence 1.
+Its last observed Dispatch status is `todo`, with its legion label retained, and the boot listing shows `todo` at sequence 1.
+No new stream event or status-move proof is supplied.
+Immediately after the real boot listing, the child-state assertion requires C's phase, status, generation and sequence to remain unchanged.
+The test then calls `parentKeeps` to require R's work to remain unchanged and to reject parent effects in the durable outbox history.
+Both the child-state assertion and the parent assertions must pass.
+This run seeds the close and does not execute the close handler.
+It passes when the driver prints `--- PASS: TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive`.
+
+For a recorded issue, `applyListed` (`internal/admit/admit.go`) first uses `stored.Outdates(record.ReadSeq, summary.Seq)` to reject older listings.
+`ReadSeq` still permits equality, so an equal-sequence read can refresh permitted observation data.
+The existing workflow resolution then handles a different status at a strictly newer sequence (`record.Issue.Behind`).
+If the workflow leaves the listing to admission, the re-admission condition uses `!stored.Outdates(record.EventSeq, summary.Seq)`.
+This is the existing event fence that `applyObservation` uses, applied here only to the re-admission decision.
+An already-applied nonzero sequence cannot re-admit the closed root.
+Instead, `recordObservation` can refresh its title, rank and shown Dispatch status while retaining the selected committed status.
+A genuinely newer todo can still reach `readmit` when the workflow leaves it to admission.
+For sequence-zero listings, `record.Issue.Outdates` returns false, preserving the native legacy re-admission exception.
+
 What the proof stands in for lies outside the change:
 the broker is a native `nats-server`, Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which serves an issue's event log only where a restart run kept events in it, paged as Dispatch's route pages it, and lists the issues it holds only from a restart run's stop on, Envoy's listener is the package's `noticeListener`, GitHub is the harness's REST stand-in for R's pull request (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`) grown by the default branch's ref and the create of the issue branch C's first phase asks for, the two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, which provisions its own workspace so the daemon clones nothing, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
 R, its pull request, its slot, its design gate and the two claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture;
-C is recorded by the daemon from its release and envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth and the seventh to tenth, and seeded done as a tree of its own in the sixth.
-No checks result or close is seeded: GitHub's merge enters verifying through the real workflow, and the outbox reads the real close handler's external stand-ins.
-In the second to fifth runs, the `holdOutbox` and `beforeOutboxStatusWrite` hooks hold C's close read and done write, not any admission handler; in the restart runs `holdOutbox` holds the done write unrun until the run lets it go.
+C is recorded by the daemon from its release and envelope in the first test, seeded at merging with its open pull request, merger's row and slot in the second to fifth and the seventh to tenth, and seeded done as a tree of its own in the sixth and eleventh.
+In the second to fifth and seventh to tenth runs, no checks result or close is seeded.
+GitHub's merge enters verifying through the real workflow, and the outbox reads the real close handler's external stand-ins.
+The sixth and eleventh runs seed an already closed own-tree child instead.
+In the second to fifth runs, the `holdOutbox` and `beforeOutboxStatusWrite` hooks hold C's close read and done write, not any admission handler.
+In the seventh to tenth runs, `holdOutbox` holds the done write unrun until the run lets it go.
 The `supervising` hook applies controller ticks through the daemon's real mirror, workflow and admission handlers.
 The mirror-before-record case uses a controller observation followed by the issue event at the same sequence, not a pause between handlers of one uncommitted transaction.
 `recordOutboxWrites` retains every committed outbox insert in the test's own database, including the state changes that record phase and slot transitions and effects a lane has already run and deleted.
-Those records cover the whole close interval, while the persisted phase row, slot and confirmed delivery are compared after each admission pass.
+Those records cover the whole observed interval, while the persisted phase row, slot and confirmed delivery are compared after each admission pass.
 The configuration, the store and its migrations, the HTTP API, the claim supervision and its worker stream, `openWorkflow`, the JetStream consumers, the admission pass and the outbox lanes — the role-message lane among them — are the real ones.
-`PARENT_WAITS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) holds the combined `transcript.log` and ten subdirectories, `released-child/`, `close-before-echo/`, `testing-echo-before-close/`, `late-testing-echo/`, `reopen-before-close-echo/`, `closed-root-child/`, `restart-late-testing-echo/`, `restart-caught-up-listing/`, `restart-person-move/` and `restart-person-roundtrip/`.
+`PARENT_WAITS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) holds the combined `transcript.log` and eleven subdirectories, `released-child/`, `close-before-echo/`, `testing-echo-before-close/`, `late-testing-echo/`, `reopen-before-close-echo/`, `closed-root-child/`, `restart-late-testing-echo/`, `restart-caught-up-listing/`, `restart-person-move/`, `restart-person-roundtrip/` and `equal-sequence-todo/`.
 Each subdirectory holds that run's transcript, `nats.log`, `daemon.log` and `proof.log`.
-The script prints `parent waits e2e: PASS` only after all ten fresh-broker runs pass, and removes the shared driver on any exit.
+The script prints `parent waits e2e: PASS` only after all eleven fresh-broker runs pass, and removes the shared driver on any exit.
 
-Eight negative controls each change the daemon and run the whole script.
+Ten negative controls cover these rules: nine run the whole script, and one runs the retry regression alone.
+The first eight each change the daemon and run the whole script.
 Making `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child fails step 2, because no phase-ended message reaches R's implementer after C's release.
 That control's wait lasts until 30 s before the test binary's 20-minute deadline.
 Removing the `ChildOpen` branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` fails step 5: C's committed done is read as open while the mirror still shows testing, so the parent loses its work or queues a wait or retirement effect.
@@ -182,7 +213,7 @@ While the retry reads the log, live events apply the person's round trip, `in_pr
 The retry's `StatusMoveSeq` names the person's change at 4, which the current record has already applied.
 The retry must advance the child's observed Dispatch data to `testing` at 5 and keep phase `done` with status `done`.
 
-A separate negative control runs that regression alone, not `parent-waits.sh`.
+The ninth negative control runs that regression alone, not `parent-waits.sh`.
 It changes the assignment in `reconcileListing` from `fact.StatusMoveSeq = change.Seq` to `fact.StatusMoveSeq = fact.Seq`.
 With the mutant, `StatusMoveSeq` names the edit at 5, which the current record has not applied, so the engine takes the edit as a move.
 Run that one test on the mutant with the native PostgreSQL and NATS server that its unchanged run uses (`LEGION_TEST_PG_DSN`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`).
@@ -192,3 +223,9 @@ A failure in setup or compilation is not the catch.
 The same file's `TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary` holds the listing's read of the child's event log past one page of 200 events.
 In its first case, 200 title edits fill the first page, and the daemon's change to `testing` at 202 must keep the committed `done`.
 In its second case, 200 title edits come before the person's changes to `in_progress` at 203 and back to `testing` at 204, and the child must take `testing`.
+
+The tenth negative control removes only `!stored.Outdates(record.EventSeq, summary.Seq)` from `applyListed`'s re-admission condition in `internal/admit/admit.go`.
+Run the whole script with that mutation and the new live test unchanged.
+The `equal-sequence-todo` run must fail at its child-state assertion starting `equal-sequence todo listing re-admitted the committed close of own-tree child`.
+That assertion precedes `parentKeeps`, so its failure does not prove parent task or slot loss.
+A setup or compilation failure is not the catch.

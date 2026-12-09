@@ -12,6 +12,9 @@ body: |-
     the parent, even before the reopen's event reaches the child's record. A move to backlog or
     triage parks the child and holds nothing. A child that runs as a tree of its own is still
     read by its own record. A child list that carries no sequence keeps its existing rules.
+    An equal-sequence todo listing can refresh observation data without re-admitting a closed root
+    or changing its generation. A genuinely newer todo still re-admits a root when the workflow
+    leaves it to admission, and unsequenced listings keep their existing re-admission rules.
 time: 2026-12-08T08:17:39Z
 custom:
     Issue: pr7995
