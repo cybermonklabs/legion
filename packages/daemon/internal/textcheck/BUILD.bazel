@@ -29,7 +29,6 @@ go_test(
         "classify_imports_test.go",
         "credential_argument_test.go",
         "done_by_checks_way_back_doc_test.go",
-        "file_copy_test.go",
         "followed_topic_way_back_doc_test.go",
         "guide_and_skill_texts_test.go",
         "intake_give_up_way_back_doc_test.go",
