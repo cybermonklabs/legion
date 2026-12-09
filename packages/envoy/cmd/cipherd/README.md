@@ -579,8 +579,32 @@ The caller `judge` holds one power, `judgesRequests` (`internal/cipher/api/route
   A grant whose reason for a key names another Dispatch issue than the request's signed reason, or none, is handed over the same way, `409 VERDICT_ISSUE_MISMATCH`.
   The word `person`, a word outside `grant`, `deny` and `person`, and a hand-over before the model each hand the request to its person with one row, `200`; a verdict for a record the judge no longer holds writes nothing, `409 JUDGE_NOT_HOLDING`.
   The broker logs `broker judge: committed a verdict` for each verdict it commits.
-- `GET /v1/judge/scopes?name=` answers one key's facts as the held answer gives them, and for a profile the stored secret it is made from, for a key of tier judge; any other name is `404 NO_JUDGE_SCOPE`.
+- `GET /v1/judge/scopes?name=` answers one key's facts as the held answer gives them, and for a profile the stored secret it is made from, for a key of tier judge or an admitted human-tier candidate; any other name is `404 NO_JUDGE_SCOPE`.
   `cipher-judge replay` reads it for each key it replays.
+
+Judge authority is the effective `tier: judge` and validated `max-grant` from 1s through 15m, with nonblank guidance.
+A numeric `judge` tag grants no authority.
+A judge profile of a human source needs its own guidance and target, and a genuine cut: its own `allow` on a `proxy-narrowed=true` source, an installation/token GitHub scope, or strictly fewer Google scopes.
+An App JWT alone is no cut.
+A human candidate uses the same narrowing and declares guidance and a target, but every request still goes to its owner and enters no model-held answer.
+Only the scopes route and replay read its guidance.
+Beside one such profile, a source whose type releases without a profile keeps its own human-tier name, proxy rules and target tag.
+It inherits no candidate guidance or target from the profile.
+Both `github-app` and `github-installations` keep profile-only delivery.
+An uppercase App, or a dotted one that gets no access words, with scoped profiles is served only through those profiles, without a store-id policy refusal.
+A `github.*` App's words stay human tier; its own-name `github-app-by-name` refusal stays in `profileRefused`, not `Set.Refused`, except for the independent second-profile source refusal.
+Stored installations keep `github-installations-no-profile` when no profile names them; otherwise only their profiles are served.
+No default mint scope is added; other human names never enter the model-held answer.
+A judge-tier or candidate profile that takes its human source's own name is refused alone.
+The source keeps its existing own-name outcome unless an independent rule refuses it.
+The existing second-profile refusal counts an own-name file entry once; generated access words do not count.
+The proxy-narrowed rules, administrator and federation exclusions, requester subsets and caps still apply.
+
+Judge-tier `azure-login` sources and profiles additionally require an exchange proxy and `azure-resource-group` target kind.
+After the existing grant, chain and current-policy checks, human tier retains its authorization; judge tier gets only airlock exchange authorization.
+A judge decision requires a signed group.
+Verified owner approval after whole-request handover keeps that exact group, or carries no target where none was named and stays under the scope's configured rules.
+The caller receives placeholders alone, the airlock holds federation material, and approval and audit records keep the real decider.
 
 Each `request.created` row records the projects the requester's credential named (`projects`) and the target's locations (`target_locations`), which a replay of the request reads.
 A committed judge grant's `request.granted` detail also records typed `judge_evidence`, schema version 1.

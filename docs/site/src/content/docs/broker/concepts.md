@@ -619,13 +619,13 @@ marked with tags or annotations:
   a Google group as `group:` and the group's lowercase email, whose members each decide as the one
   owner does ([A group's secret](#a-groups-secret)), or a service the broker is configured with
   (`BROKER_SERVICES` or `BROKER_VM_SERVICES`).
-- **`tier`** is `agent` or `human`.
+- **`tier`** is `agent`, `judge` or `human`.
 - **`type`** is absent for a stored secret. It is `github-app` for a GitHub App key,
   `github-installations` for GitHub installation tokens a minter outside the broker stores
   ([Requests and grants](#requests-and-grants)),
   `google-login` for a Google authorized-user login, `azure-login` for the Entra tenant and client
   ids of the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, released with the
-  broker's own projected Azure token at human tier alone, `google-service-account` for one Google
+  broker's projected Azure token for verified human approvals or eligible judge-tier airlock exchange grants, `google-service-account` for one Google
   service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
   the broker gets by federation as one Google service account. For each of the last two, the
   account is the one the deployment binds the secret to (`BROKER_SERVICE_ACCOUNT_SECRETS`). A
@@ -685,8 +685,7 @@ marked with tags or annotations:
   person approves every release, only someone the secret names may ask, and the grant is short
   enough to review while it is live; one that is not is refused `admin-tier`,
   `admin-requesters` or `max-grant-required`. A person approves every release of one even where
-  a deployment runs a model judge: the judge refuses an administrator's secret, so a `judge`
-  tag on that secret cannot undo the `admin` tag
+  a deployment runs a model judge: an administrator's secret is human tier and the judge never decides it
   ([The model judge](#the-model-judge)). Set it with
   `agent-secrets secret create|retag --admin true`.
 - **`max-grant`** is optional, except on an `admin` secret and on a `google-service-account` or
@@ -699,17 +698,12 @@ marked with tags or annotations:
   secrets all carry it gets a grant that lasts until its session ends instead of that default. Any other
   value is refused `default-grant-malformed`. Set it with `agent-secrets secret create|retag
   --default-grant session`.
-- **`judge`** is optional. It makes the secret one [the model judge](#the-model-judge) decides:
-  whole seconds from 1 to 900, written in digits alone, the longest grant of it the judge may
-  approve and the lifetime a request for it that names none gets. Any other value — `1800`, `0`,
-  `15m`, a sign — is refused `judge-out-of-range`, so the secret goes to nobody rather than to a
-  judge with no bound. A profile is decided as its source is, by the source's tag. The tag is in
-  the policy version, so adding, lowering or removing it makes the broker check each live grant
-  the judge made of the secret again at its next release. A profile of the secret that is behind
-  a kind carries the seconds in its fingerprint, where its `proxy` block once held them, so a
-  change of the tag ends that profile's grants, as an edit of its entry does. Set it with
-  `agent-secrets secret create|retag --judge 900` beside a `--target-kind`, and remove it with
-  `--judge none`.
+- **`tier: judge`** gives the model judge authority under an explicit `max-grant` from 1s through 15m and nonblank `guidance`.
+  The old numeric `judge` tag is ignored, and `--judge` is not a CLI flag.
+  Use `agent-secrets secret create|retag --tier judge --max-grant 15m --guidance '<text>'` and declare `--target-kind`.
+  Judge eligibility and the effective cap are read together on each release.
+  Moving back to human tier, lowering the cap below a live judged grant's lifetime or making the key an administrator's ends that grant.
+  Judge-tier profile fingerprints include their effective tier and cap, but never guidance.
 - **`guidance`** is optional: the owner's instruction to the model judge, saying when to grant a
   request for the secret. The judge shows it whole to its model, so a value longer than 2000
   characters is refused `guidance-too-long`. It decides nothing a live grant may do, so it is in
@@ -718,7 +712,7 @@ marked with tags or annotations:
   remove it with `--guidance none`.
 - **`target`** declares the kind a request for the key names: `github-repository`,
   `azure-resource-group`, `google-project` or `tailscale-device`.
-  A profile takes its source's tag.
+  A profile declares its own `target` field rather than inheriting the source's tag.
   A value outside those four refuses the key as `target-malformed`; a key the model judge decides
   that declares none is refused as `judge-scope-no-target`, apart from the two exempt names
   ([A judged request's target](#a-judged-requests-target)).
@@ -988,6 +982,32 @@ profile of a secret a group owns is the group's ([A group's secret](#a-groups-se
 `anthropic-federation` source's profile is behind the source's `proxy` tag, as a `github-app` or a
 `google-service-account` source's is, and its type's rules hold the profile's own tags: human
 tier, a `maxGrant` of an hour at most, and `requesters` that name the owner once.
+
+A judge-tier profile of a human source must genuinely narrow it: its own `allow` on a source tagged `proxy-narrowed=true`, a GitHub installation/token scope, or a Google block with strictly fewer source scopes.
+An App JWT alone is not narrowing.
+It needs its own nonblank guidance and target, stays inside the source's cap and requester subset, and is refused on an administrator or Anthropic federation source.
+A human-tier candidate uses the same narrowing and declares guidance and a target, but the owner decides every request and the model is never called for it.
+Only the scopes route and replay read that candidate's guidance.
+A candidate request without a signed target is refused `target-required`; both the connection metadata and released proxy values confine its signed target.
+Beside exactly one such decision profile, a source with a delivery that needs no profile keeps its own name at human tier and its own proxy rules, without inheriting the profile's guidance or target.
+Both types covered by the broker's profile-only GitHub rule, `github-app` and `github-installations`, keep that delivery boundary.
+An uppercase App, or a dotted App whose first label is not `github`, that has scoped profiles is served only through those profiles; its own name is not a refused stored key.
+A `github.*` App keeps its access words at the source's human tier; its own-name `github-app-by-name` refusal stays in the name lookup alone, not `Set.Refused`, except for the independent second-profile source refusal.
+A `github-installations` source without a profile keeps `github-installations-no-profile`; otherwise it is served only through its profiles.
+No whole-App or default installation scope is added, and other human names reach their owner without a model call.
+A judge-tier or candidate profile cannot take its own human source's name: only that profile is refused, and the source keeps its existing own-name outcome.
+A second explicit profile still refuses the source and both profiles; an own-name file entry counts once, and generated GitHub access words do not count.
+Independent existing refusals, including the proxy-narrowed rule, still apply to the source.
+
+An effective judge-tier `azure-login` source or profile additionally needs a proxy kind with the exchange way and `target: azure-resource-group`.
+The loader checks the raw proxy and target tags together before resolving the kind; the CLI checks their presence and target shape without resolving a deployment's profiles file.
+The broker derives Azure authorization only after verifying the grant, its approval chain and current policy.
+Human tier retains human authorization.
+Eligible judge tier gets only airlock exchange authorization, with federation material held by the broker and placeholders alone returned to the session.
+A judge decision requires the validated signed subscription and group.
+Owner approval after whole-request handover preserves that same group, or carries no target if the request named none and uses only the configured scope rules.
+The effective tier and real decider stay unchanged.
+Wrong or missing configured sources, invalid or expired projected tokens, direct agent-tier grants and invalid approval chains remain refused.
 A withhold covers every profile of the withheld name's source, and the source's own name, in both directions, on every live or dormant enrollment of the session: once a session's operator has withheld a source or any profile of it, the session asks for each of them as for a human-tier secret, and every grant it got one of them on without asking ends with the revoked one.
 So a revoke of a read profile's grant withholds its write sibling too.
 
@@ -1515,7 +1535,7 @@ The broker evaluates every name
   same setting binds the secret to its account, with the same refusals, and the same `requesters`
   rule holds, but the type is human tier alone (`type-human-tier`), so no session gets a grant of
   it without asking, and a person approves every release of it: the model judge decides none,
-  whatever seconds its `judge` tag gives the judge ([The model judge](#the-model-judge)).
+  regardless of any stale numeric tag ([The model judge](#the-model-judge)).
   The federation rule's `token_lifetime_seconds` must be 3600 or less, since a grant of the secret
   lasts an hour at most; the broker refuses a longer token, naming that setting. The minted value
   expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
@@ -1906,14 +1926,14 @@ token in, `aws` signs with a stored key pair, and `azure` exchanges an `azure-lo
 name is behind a kind of its own, named for the profile (`DEEL_API_KEY`'s is `deelxapixkey`). No
 `proxy` tag can name that kind, so a secret tagged `proxy` under such a file is refused as naming no
 kind (`proxy-kind-unknown`). The name's fingerprint is the one the broker before the kinds gave it,
-the whole object with its source's `judge` seconds, so it does not move at the upgrade, and a change
-of the object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
-`guidance` in such an object is refused, naming the source's tag that holds it now. This reading is
-transitional: it goes once every deployment's file declares kinds.
+the whole object with effective judge-tier authority, and a change
+of the object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants.
+A `judge` or `guidance` field inside a proxy block is refused.
+This legacy block reading is transitional: it goes once every deployment's file declares kinds.
 
-Who decides a request for a value is no part of a kind: that is the secret's own `judge` and
-`guidance` tags ([The model judge](#the-model-judge)), and a profiles file that still sets `judge`
-or `guidance` is refused, naming the tag that took its place. Every kind names at least one host:
+Who decides a request for a value is no part of a kind: it follows the effective tier and cap,
+with the source's or profile's guidance ([The model judge](#the-model-judge)).
+Every kind names at least one host:
 a kind with no `hosts` would hold every value of it back and carry it nowhere, so the broker
 refuses to start with a file that holds one, and `envoy-broker profiles check` refuses that file
 too. Those hosts carry no port, so a kind binds a name on port 443 alone, and another port of that
@@ -2278,13 +2298,12 @@ hold `//`.
 
 A name's fingerprint is part of what a grant of it was decided under. For a name behind a kind it
 holds the kind and that kind's `allow`, and the secret's `proxy-narrowed` tag; for a profile it
-also holds the profile's whole entry, its own `allow` included, and its source's `judge` seconds.
+also holds the profile's entry, its target and own `allow`, and effective judge-tier authority; guidance is excluded.
 So an edit of one profile's entry ends that profile's grants and no others, a retag of a secret's
 `proxy` or `proxy-narrowed` tag ends the grants of its names, and an edit of a kind's `allow`
 ends the grants of every name behind that kind. A kind that loses a host or a header ends those
-grants too; a kind that only gains a host or a header ends none. The judge seconds sit where a
-profile's `proxy` block wrote a `judge` before it became the source's tag, so moving the judge
-from the file to the tag, with the same seconds, ends none. The fingerprint a grant is held to is
+grants too; a kind that only gains a host or a header ends none.
+The fingerprint a grant is held to is
 its approval's, the entry and the kind the approval was given under, and every release compares
 it: a grant approved after an edit ends when the file rolls back to what the request was made
 under. The proxy keeps the values it read for a grant until
@@ -2559,13 +2578,11 @@ The broker commits the verdict and remains the only writer of grants.
 Who decides a request is a setting of its keys, in each secret's own tags:
 
 - **Nobody**: an agent-tier key is granted at once to the sessions its tags allow.
-- **The judge**: a key with a `judge` tag, the longest lifetime in seconds the judge may grant,
-  no `admin` tag, and no `anthropic-federation` type. Its `target` tag declares the kind of target
-  a request for it names ([A judged request's target](#a-judged-requests-target)).
-  It may also carry a `guidance` tag: the key owner's instruction saying when to grant it.
-  A profile takes its source's tags.
-- **A person**: every other key, and every administrator's key and Anthropic federation key
-  whatever its `judge` tag says. The person decides on the broker page.
+- **The judge**: an effective judge-tier key, with nonblank guidance and an explicit cap from 1s through 15m,
+  no `admin` tag and no `anthropic-federation` type.
+  Its own target kind declares what a request names ([A judged request's target](#a-judged-requests-target)).
+- **A person**: human-tier keys, candidates, every administrator's key and every Anthropic federation key.
+  The person decides on the broker page.
 
 The broker holds a request for the judge only when `BROKER_API_ACCOUNTS` lists an account named
 `judge`, and every key in the request that needs a decision is a judge key.
@@ -2625,8 +2642,8 @@ another run for the same held record.
 A run makes six checks first, in order, on the facts the broker's held answer gives it, and
 stops at the first failure without asking the model:
 
-1. each key it decides still carries a `judge` tag;
-2. the grant lifetime is at most 15 minutes and at most each such key's judge seconds;
+1. each key it decides is still eligible at effective judge tier;
+2. the grant lifetime is at most 15 minutes and at most each such key's effective cap;
 3. the policy still answers approval for the keys it decides, and still grants at once any key
    the request got at once;
 4. no key is an administrator's or an Anthropic federation key;
@@ -2699,7 +2716,7 @@ A verdict for a record no longer held writes nothing and is `409 JUDGE_NOT_HOLDI
 An approval rechecks Dispatch's member and project facts afresh before its transaction, under
 its own bound, so a request that became a private project's while the judge read goes to its
 person.
-A model refusal is rechecked under that same fenced policy, including the judge tags and the
+A model refusal is rechecked under that same fenced policy, including effective judge eligibility and caps, and the
 guards against deciding withheld keys or keys a person approves every release of.
 A final check's refusal commits only when the fenced policy itself denies a key.
 That denial is recorded under `broker:policy`, with the policy's reason, before the judge's
@@ -2734,11 +2751,9 @@ A decision the judge makes has actor `judge:<model id>` and no login, and the re
 actor and `decided_by` are `broker:policy`.
 The grant still records the record's approver, the owner or `anyone` for a shared secret, so that
 person can list and revoke it; a shared judged grant is on every signed-in person's page.
-Each release checks the `judge` and `admin` tags in force.
-Removing the judge tag, lowering it below the grant's lifetime, or making the key an
-administrator's ends a judged grant for good.
-A proxied profile includes its source's judge seconds in its fingerprint, so any change of those
-seconds ends that profile's grants.
+Each release checks effective judge eligibility, its cap and the administrator exclusion.
+Changing to human tier, lowering the cap below the grant's lifetime or making the key an administrator's ends the judged grant.
+A judge profile includes its effective tier and cap in its fingerprint, so changing that authority ends its grants.
 The chain verifier admits a judged approval only on an agent-secrets record whose keys and
 lifetime the policy still lets the judge decide.
 

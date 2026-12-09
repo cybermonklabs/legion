@@ -296,8 +296,8 @@ func fieldsNewModelRows(t *testing.T, f auditFieldsRun, r *writerRig, cli reques
 	endpoint := startPlainService(t, model.Answer)
 	dispatch := startPlainService(t, judgedDispatch().Answer)
 	fieldsAppendSecrets(r, []map[string]any{
-		{"name": testSecretsPrefix + "redaction-model-deny", "tags": map[string]string{"owner": ada, "tier": "human", "judge": "900", "guidance": "deny the synthetic request", "target": record.TargetGitHubRepository}, "value": "fixture-deny-value"},
-		{"name": testSecretsPrefix + "redaction-model-garbled", "tags": map[string]string{"owner": ada, "tier": "human", "judge": "900", "guidance": "read the synthetic request", "target": record.TargetGitHubRepository}, "value": "fixture-garbled-value"},
+		{"name": testSecretsPrefix + "redaction-model-deny", "tags": map[string]string{"owner": ada, "tier": "judge", "max-grant": "900s", "guidance": "deny the synthetic request", "target": record.TargetGitHubRepository}, "value": "fixture-deny-value"},
+		{"name": testSecretsPrefix + "redaction-model-garbled", "tags": map[string]string{"owner": ada, "tier": "judge", "max-grant": "900s", "guidance": "read the synthetic request", "target": record.TargetGitHubRepository}, "value": "fixture-garbled-value"},
 	})
 	r.boot(append(judgedProjectEnv(writerAccount), fieldsReviewEnv+" judge="+judgeAccount)...)
 	startAuditJudge(t, r.front.URL, accountToken(t, r.issuer, r.key, judgeAccount), endpoint.URL(), dispatch.URL(), []judgeKey{

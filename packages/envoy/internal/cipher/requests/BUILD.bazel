@@ -111,6 +111,7 @@ go_test(
         "judge_landed_read_conn_test.go",
         "judge_lost_commit_test.go",
         "judge_profile_changed_test.go",
+        "judge_profile_route_test.go",
         "judge_project_test.go",
         "judge_reason_project_test.go",
         "judge_recheck_test.go",

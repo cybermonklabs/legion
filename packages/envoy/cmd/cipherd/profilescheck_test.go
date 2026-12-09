@@ -1199,8 +1199,8 @@ func TestProfilesCheckComparesAgainstAnOldFileTheBrokerWouldRefuse(t *testing.T)
 			t.Errorf("the report does not say %q:\n%s", want, stdout)
 		}
 	}
-	if strings.Contains(stdout, "judge") || strings.Contains(stdout, "guidance") {
-		t.Fatalf("the report names the old block's judge or guidance:\n%s", stdout)
+	if strings.Contains(stdout, "proxy.judge") || strings.Contains(stdout, "grant it for the release job") {
+		t.Fatalf("the report retained the old block's judge or guidance:\n%s", stdout)
 	}
 }
 
@@ -1593,7 +1593,7 @@ func TestProfilesCheckPrintsEachFingerprint(t *testing.T) {
 		{"name":"github","hosts":["api.github.com"],"ways":["swap","mint"],"allow":[{"method":"GET","pathPrefix":"/repos/"}]},
 		{"name":"gcp","hosts":["*.googleapis.com"],"ways":["mint"]}
 	],"profiles":[
-		{"name":"TOKEN_READ","source":"TOKEN_SOURCE","allow":[{"method":"GET","pathPrefix":"/repos/acme/"}]},
+		{"name":"TOKEN_READ","source":"TOKEN_SOURCE","target":"github-repository","allow":[{"method":"GET","pathPrefix":"/repos/acme/"}]},
 		{"name":"GOOGLE_INHERITED","source":"GOOGLE_SOURCE","proxy":"gcp"},
 		{"name":"GOOGLE_SCOPED","source":"GOOGLE_SOURCE","proxy":"gcp","google":{"scopes":["cloud-platform"]}}
 	]}`

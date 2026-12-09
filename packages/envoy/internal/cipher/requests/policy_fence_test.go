@@ -345,7 +345,7 @@ func behindRows() []behindRow {
 			s := newBehindScene(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			// The new revision's judge tag gives the judge 300 seconds, short of the 600 asked.
-			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) }
+			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "300s")) }
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
 				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
@@ -442,7 +442,7 @@ func behindRows() []behindRow {
 			// The judge's run reads the request's scope before the other replica commits, as a
 			// run reads it before its model call, and its approval lands after that commit.
 			shown := m.scopeForDecision(t.Context(), *req.RecordID)
-			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) }
+			s.narrow = func(t *testing.T) { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "300s")) }
 			var dec Decision
 			s.act = func(t *testing.T) (err error) {
 				dec, err = m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, shown)
@@ -877,7 +877,7 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			// DEEL_API_KEY's owner takes its judge tag off: the judge may decide nothing of it
 			// now, and the scope the run read is the same, since an unproxied key's scope holds
 			// no judge seconds.
-			retag(t, m, withoutTag(t, fixtureStore(m), "DEEL_API_KEY", policy.TagJudge))
+			retag(t, m, retagged(t, fixtureStore(m), "DEEL_API_KEY", policy.TagTier, policy.TierHuman))
 			if _, judged := m.Policy.Get().JudgeSeconds("DEEL_API_KEY"); judged {
 				t.Fatalf("DEEL_API_KEY still carries a judge tag; want it taken off")
 			}
@@ -1095,7 +1095,7 @@ func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 			m.Secrets = countedReads{Reader: m.Secrets, source: memory.Source(policytest.ID("DEEL_API_KEY")), reads: &reads}
 			var moved error
 			arm := armedFetch(m, func(ctx context.Context) {
-				_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) })
+				_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "300s")) })
 			})
 			compact := signJudgeable(t, m, key, "post the release notes", 600, "DEEL_API_KEY")
 			arm()
@@ -1143,8 +1143,8 @@ func TestAStaleJudgeTagTakesItsCatchUpBeforeItRefusesTheJudge(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	s := newBehindScene(t, m, "")
 	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
-	retag(t, m, retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300"))
-	head := moveHead(t, m, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "900")) })
+	retag(t, m, retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "300s"))
+	head := moveHead(t, m, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagMaxGrant, "900s")) })
 	if seconds, _ := m.Policy.Get().JudgeSeconds("DEEL_API_KEY"); seconds != 300 || m.Policy.Get().Head.Revision == head.Revision {
 		t.Fatalf("the replica behind publishes judge %d at revision %d; want 300, behind the head's %d", seconds, m.Policy.Get().Head.Revision, head.Revision)
 	}

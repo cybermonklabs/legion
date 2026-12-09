@@ -42,9 +42,9 @@
 #     name no judge; a check that retags a key's guidance admits the new guidance (admit); and a
 #     check whose control is another judge stops the stack's judge while that one runs
 #     (start_extra_judge), since two judges would both decide the one request.
-#   - A key's judge is its own tag, so a check that needs other judge seconds - k10d's judge 300,
-#     and its control's 900 - retags the key in the stack's memory store and has every broker read
-#     it again, as an owner's `agent-secrets secret retag --judge` does. A check whose control
+#   - A key's judge authority is its effective tier and max-grant. k10d changes that cap in the
+#     stack's memory store and has every broker reread it, as an owner's
+#     `agent-secrets secret retag --max-grant` does. A check whose control
 #     needs another broker - k10's broker with no judge and its control broker, and k10g's -
 #     starts one more broker on the stack's own database, stand-ins and certificate authority,
 #     and points the stack's two fronts at it by writing their backends files. Pointing the CLI
@@ -885,19 +885,15 @@ k10_pair_calls() { # <ka> <ga> <kb> <gb>
 			else "mixed" end) | sort | join(",")'
 }
 
-# k10_control_tree copies this module's source into <directory> and takes out the policy loader's
-# one read of a key's judge tag (TagJudge, in Loader.storedSecret, load.go), so every key the
-# copy's broker serves has no judge seconds. Every other line is this tree's, so that broker starts
-# on this stack's settings and reads its profiles file and store as the stack's own brokers do. It
-# answers non-zero when the read is not there to take out, or is still there after the edit: a
-# control built from a broker that reads the tag would prove nothing.
+# k10_control_tree copies this module and disables the canonical JudgeSeconds callback.
+# All tags still load unchanged; no other condition differs in the copied broker.
 k10_control_tree() { # <directory>
-	local dir="$1" load="$1/internal/cipher/policy/load.go"
+	local dir="$1" policy="$1/internal/cipher/policy/policy.go"
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
-	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
-	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, "", nil\n\t\t\}\n\t\}\n/\n/' "$load"
-	[ "$(grep -c 'Tags\[TagJudge\]' "$load")" = 0 ]
+	[ "$(grep -Fc 'return uint32(secret.MaxGrant / time.Second), true' "$policy" 2>/dev/null)" = 1 ] || return 1
+	perl -pi -e 's/return uint32\(secret\.MaxGrant \/ time\.Second\), true/return 0, false/' "$policy"
+	[ "$(grep -Fc 'return uint32(secret.MaxGrant / time.Second), true' "$policy")" = 0 ]
 }
 
 # k10_tag_control is k10's first negative control: the stack's first request — the judge key, with
@@ -910,7 +906,7 @@ k10_tag_control() {
 	local tree="$WORK_DIR/k10-control-src" binary="$WORK_DIR/broker-no-judge-tag" built=0
 	local sentence="negative control: a broker that reads no key's judge tag gives the first request to a person"
 	if ! k10_control_tree "$tree"; then
-		control "UNKNOWN: the control tree under $tree could not be made: the policy loader's read of the judge tag (Tags[TagJudge] in internal/cipher/policy/load.go) was not found exactly once, or the edit did not take it out (its text no longer matches the control's pattern)"
+		control "UNKNOWN: the canonical JudgeSeconds eligibility return was not found exactly once, or the control edit did not disable it"
 		fail "$sentence — UNKNOWN, the control was not run"
 		return
 	fi
@@ -1497,13 +1493,10 @@ check_k10c() {
 # k10d
 ###############################################################################################
 
-# k10d_judge retags the stack's judged secret with a judge tag of <seconds>, keeping its owner,
-# tier and guidance, and has every broker read it again, as its owner's
-# `agent-secrets secret retag --judge` and the reread that command asks for do. A key's judge is
-# its own tag, so no broker of other profiles is needed.
+# k10d_judge changes the effective judge-tier cap, keeping the source's guidance, target and proxy.
 k10d_judge() { # <seconds>
 	set_fake_tags "${STACK_SECRETS_PREFIX}airlock-judged-token" \
-		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$1" --arg g "$AIRLOCK_JUDGE_GUIDANCE" --arg k "$AIRLOCK_JUDGE_TARGET_KIND" '{owner: $o, tier: "human", judge: $j, guidance: $g, target: $k}')"
+		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$1" --arg g "$AIRLOCK_JUDGE_GUIDANCE" --arg k "$AIRLOCK_JUDGE_TARGET_KIND" '{owner: $o, tier: "judge", "max-grant": ($j+"s"), guidance: $g, target: $k, proxy: "judged"}')"
 	reread_all "$AIRLOCK_JUDGED_SECRET"
 }
 
@@ -1786,22 +1779,34 @@ k10g_places() { # <judge_held.go> <machine_state.go>
 # build the very broker this check already has, and the control would then "pass" for the wrong
 # reason: a control is only worth running when it is certain that what it took out was there.
 k10g_control_tree() { # <directory>
-	local dir="$1" held machine before after
+	local dir="$1" held machine policy before after
 	held="$1/internal/cipher/requests/judge_held.go"
 	machine="$1/internal/cipher/requests/machine_state.go"
+	policy="$1/internal/cipher/policy/policy.go"
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
 	before="$(k10g_places "$held" "$machine")"
 	# The held facts: the admin answer JudgePolicy gives is read no longer, so the held answer
 	# names no key an administrator's, the judge's admin check passes and the model is asked.
-	perl -0777 -pi -e 's/if now, withheld, admin, err := m\.JudgePolicy\(/if now, withheld, _, err := m.JudgePolicy(/;
+	perl -0777 -pi -e 's/if now, withheld, admin, err := (m\.[A-Za-z]+\()/if now, withheld, _, err := $1/;
 		s/facts\.Outcome, facts\.Withheld, facts\.Admin = now\.Outcome, withheld, admin/facts.Outcome, facts.Withheld = now.Outcome, withheld/' "$held"
 	# The transaction's guard, beside the withheld one at the head of currentPolicyAdmits.
 	perl -0777 -pi -e 's/\n\t\t\tif set\.Secrets\[g\.name\]\.PersonApprovesEveryRelease\(\) \{\n\t\t\t\treturn fmt\.Errorf\("%w: a person approves every release of %s, an administrator.s or an Anthropic federation secret", record\.ErrNotApprover, g\.name\)\n\t\t\t\}\n/\n/' "$machine"
-	# Create's choice of who decides (Machine.judgeKey): without the tag's test an
-	# administrator's key with a judge tag is a judge key, written pending for the judge.
+	# Create's independent administrator exclusion is removed beside the canonical eligibility
+	# override below, so the control request is held for the judge.
 	perl -0777 -pi -e 's/ \|\| set\.Secrets\[name\]\.PersonApprovesEveryRelease\(\) \{/ {/' "$machine"
+	# Admin sources correctly remain human tier in the real store. The control must also
+	# bypass their canonical eligibility exclusion, without reviving any numeric tag.
+	[ "$(grep -Fc 'secret, served := s.Secrets[name]' "$policy" 2>/dev/null)" = 1 ] || return 1
+	perl -0777 -pi -e 's/(func \(s \*Set\) JudgeSeconds\(name string\) \(uint32, bool\) \{\n\tsecret, served := s\.Secrets\[name\]\n)/$1\tif served \&\& secret.Admin { return 900, true }\n/' "$policy"
+	grep -Fq 'if served && secret.Admin { return 900, true }' "$policy" || return 1
 	after="$(k10g_places "$held" "$machine")"
+	# The held-facts edit has two halves, the binding of the admin answer and its use. A half left
+	# behind is a control tree that cannot compile (declared and not used), so it proves nothing.
+	if grep -q 'withheld, admin, err' "$held"; then
+		echo "judge-check: the control patch left the held facts' admin binding in the tree, which would not build" >&2
+		return 1
+	fi
 	if [ "$before" != "1 1 1" ] || [ "$after" != "0 0 0" ]; then
 		echo "judge-check: the control patch did not take the admin refusal out of the tree: the held facts, the decision transaction and Create held it [$before] times before the edit and [$after] after, where it takes [1 1 1] and [0 0 0]; a control built from it would prove nothing" >&2
 		return 1
@@ -1832,8 +1837,8 @@ k10g_ask() { # <ttl> <reason>
 }
 
 check_k10g() {
-	expect "the admin-tagged request, whose key's judge tag gives the judge seconds, is its person's card from the start: not held for the judge, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant"
-	expect "the negative control, a broker built from a source tree with the admin refusal taken out of Create, the held facts and the decision transaction, beside a judge whose admitted-keys file names the admin key, grants the same request by judge:<model id>"
+	expect "the human-tier admin request is its person's card from the start: not held for the judge, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant"
+	expect "the negative control removes the independent administrator exclusions and overrides canonical eligibility only for that admin key; with an admitted judge it grants the same request by judge:<model id>"
 
 	start_stack
 	stack_facts
@@ -1850,7 +1855,7 @@ check_k10g() {
 	admin_listed="$(listed "$ASK_RECORD")"
 	cancel_pending
 
-	observe "the admin-tagged secret $AIRLOCK_ADMIN_SECRET (human tier, admin: \"true\", max-grant $AIRLOCK_ADMIN_MAX_GRANT, and a judge tag of $AIRLOCK_JUDGE_SECONDS like the judged secret's own), asked for with --ttl 15m: judge_deciding '$admin_deciding', approve_url '$admin_url', listed '$admin_listed', $state, the stand asked $asked time(s), $rows judged row(s), $grants grant(s)"
+	observe "the admin-tagged secret $AIRLOCK_ADMIN_SECRET (human tier, admin: \"true\", max-grant $AIRLOCK_ADMIN_MAX_GRANT), asked for with --ttl 15m: judge_deciding '$admin_deciding', approve_url '$admin_url', listed '$admin_listed', $state, the stand asked $asked time(s), $rows judged row(s), $grants grant(s)"
 	assert "$([ "$state" = pending ] && [ "$admin_deciding" = false ] && [ -n "$admin_url" ] && [ "$admin_listed" = yes ] && [ "$asked" = 0 ] && [ "$rows" = 0 ] && [ "$grants" = 0 ] && echo 0 || echo 1)" \
 		"the admin-tagged request is its person's card from the start: not held, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant" \
 		"it was $state, judge_deciding '$admin_deciding', listed '$admin_listed', with the stand asked $asked time(s), $rows row(s) and $grants grant(s), where the stand answers grant to everything"
@@ -1895,7 +1900,7 @@ check_k10g() {
 	EXTRA_BROKER_PIDS=()
 	resume_judge
 
-	control "the control is a broker built from a copy of this module's source under $tree with three deletions and nothing else: Create's choice of a person for an administrator's key (machine_state.go, judgeKey), the admin fact of the held answer the judge's admin check reads (judge_held.go, from JudgePolicy) and the guard currentPolicyAdmits makes for the judge's verdict (machine_state.go). It runs on the stack's own database, profiles file, memory store and identities, and the stack's two fronts were pointed at it; it is decided by a judge started with the stack judge's environment (start_extra_judge) and an admitted-keys file that also names $AIRLOCK_ADMIN_SECRET, since a key no replay admitted is asked of no model, while the stack's judge was stopped. So the differences between the two runs are the refusal itself and that admission. BROKER_JUDGE_TEST_SKIP_CHECKS is no control for this check and was not used: it leaves Create's choice and the transaction guard standing, so the request would still be its person's or its approval refused."
+	control "the control is a broker built from a copy of this module's source under $tree with the three independent administrator exclusions removed: Create's choice of a person (machine_state.go, judgeKey), the held answer's admin fact (judge_held.go, from JudgePolicy), and currentPolicyAdmits' guard of the judge's verdict (machine_state.go). It also overrides Set.JudgeSeconds only for the admin source, which remains human tier in the unchanged store, rather than reviving numeric-tag authority. It runs on the stack's own database, profiles file, memory store and identities with both fronts pointed at it. A separate judge uses the stack judge's environment and an admitted-keys file naming $AIRLOCK_ADMIN_SECRET; the stack judge is stopped. BROKER_JUDGE_TEST_SKIP_CHECKS is not used: it would leave Create's choice, canonical eligibility and the transaction guard standing."
 	control "the same --ttl 15m request for $AIRLOCK_ADMIN_SECRET at that broker was $control_state after ${AWAIT_SECONDS}s, decided by '$control_decider', with the stand asked $control_asked time(s) and $control_grants grant(s) made; its judged row: $(judged_summary "$control_id")"
 	assert "$([ "$control_state" = granted ] && [ "$control_decider" = "$JUDGE_ACTOR" ] && [ "$control_asked" -ge 1 ] && echo 0 || echo 1)" \
 		"negative control: with the admin refusal taken out of Create, the held facts and the decision transaction, the same request is granted by judge:<model id>" \
@@ -1914,7 +1919,7 @@ check_k10g() {
 # about a key the file names by its guidance's digest now.
 k43_guidance() { # <stack name> <store suffix> <judge seconds> <guidance>
 	set_fake_tags "${STACK_SECRETS_PREFIX}$2" \
-		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$3" --arg g "$4" '{owner: $o, tier: "human", judge: $j, guidance: $g}')"
+		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$3" --arg g "$4" '{owner: $o, tier: "judge", "max-grant": ($j+"s"), guidance: $g}')"
 	reread_all "$1" || return 1
 	admit "$AIRLOCK_JUDGE_ADMITTED_FILE" "$1" "$4"
 }
@@ -2272,13 +2277,13 @@ runtime_restart_judge() { # <label>
 runtime_source_profile_replay() {
 	local source=RUNTIME_REPLAY_SOURCE profile=RUNTIME_REPLAY_PROFILE before after
 	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-replay-source" \
-		"$(jq -nc --arg owner "$AIRLOCK_APPROVER" '{owner:$owner,tier:"human",judge:"900",guidance:"grant runtime check requests",target:"github-repository",proxy:"judged"}')" \
+		"$(jq -nc --arg owner "$AIRLOCK_APPROVER" '{owner:$owner,tier:"judge","max-grant":"15m",guidance:"grant runtime check requests",target:"github-repository",proxy:"judged"}')" \
 		"runtime-replay-source-value"
 	reread_all "$source"
 	runtime_record_policy_head
 	runtime_seed "$source"
 	assert "$?" "scenario 1: source person history exists before a normal profile is installed" "31 daily decisions"
-	jq --arg name "$profile" --arg source "$source" '.generation=(.generation//0)+1|.profiles += [{name:$name,source:$source}]' \
+	jq --arg name "$profile" --arg source "$source" '.generation=(.generation//0)+1|.profiles += [{name:$name,source:$source,target:"github-repository"}]' \
 		"$AIRLOCK_PROFILES_FILE" >"$WORK_DIR/replay-profile.json"
 	start_extra_broker replay-profile "BROKER_PROFILES_FILE=$WORK_DIR/replay-profile.json"
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
@@ -2416,7 +2421,7 @@ runtime_target_setup() {
 	policy="$(jq -c -f "$SCRIPT_DIR/lib/ca-policy.jq" "$RUNTIME_PROFILES")"
 	curl -fsS -o /dev/null -X POST -H 'Content-Type: application/json' --data "$policy" "$PROXY_CA_URL/policy"
 	local tags login app
-	tags="$(jq -nc --arg owner "$AIRLOCK_APPROVER" '{owner:$owner,tier:"human",judge:"900",guidance:"grant runtime check requests",target:"github-repository",proxy:"runtimegithub"}')"
+	tags="$(jq -nc --arg owner "$AIRLOCK_APPROVER" '{owner:$owner,tier:"judge","max-grant":"15m",guidance:"grant runtime check requests",target:"github-repository",proxy:"runtimegithub"}')"
 	login="$(jq -r '.github_logins["acme-org"]' "$RUNTIME_STANDS")"
 	add_fake_secret "${STACK_SECRETS_PREFIX}runtime-login" "$tags" "$login"
 	app="$(jq -nc --rawfile key "$(jq -r .github_app_key_file "$RUNTIME_STANDS")" '{app_id:"123456",private_key:$key}')"

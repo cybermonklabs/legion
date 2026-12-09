@@ -282,7 +282,7 @@ func judgedDispatch() *proxyrulestest.DispatchStand {
 func judgeKeysOf(secrets []memory.Secret) []judgeKey {
 	var keys []judgeKey
 	for _, s := range secrets {
-		if s.Tags[policy.TagJudge] != "" {
+		if s.Tags[policy.TagTier] == policy.TierJudge {
 			keys = append(keys, judgeKey{name: strings.ToUpper(strings.ReplaceAll(strings.TrimPrefix(s.Name, testSecretsPrefix), "-", "_")), guidance: s.Tags[policy.TagGuidance]})
 		}
 	}

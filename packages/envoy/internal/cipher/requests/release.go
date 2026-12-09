@@ -301,7 +301,8 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		// The name's binding, nil for a name whose secret's proxy tag names no kind. Every kind
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
 		// back.
-		entry := rules.Lookup(g.name)
+		binding := rules.Lookup(g.name)
+		entry := binding
 		// A name bound by a dpop block is a capability the broker mints and holds, and never a
 		// stored secret's release: it is refused before anything of it is read.
 		if entry != nil && entry.Way == proxyrules.WayDPoP {
@@ -324,7 +325,8 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, version, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
+		azureAuth := m.azureMintAuth(checked, g, binding, want)
+		minted, from, version, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, azureAuth)
 		if err != nil {
 			return nil, err
 		}
@@ -345,6 +347,31 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 	}
 	return read, nil
+}
+
+// azureMintAuth consumes only a release that checkRelease has verified, never a decider marker
+// as a substitute for approval-chain verification. It changes neither the tier nor the approver.
+func (m *Machine) azureMintAuth(checked grantRelease, g requestedSecret, entry *proxyrules.Binding, want releaseRead) secrets.AzureAuth {
+	served := checked.set.Secrets[g.name]
+	if served.Type() != policy.TypeAzureLogin || g.decision != policy.Approval {
+		return secrets.AzureAuthNone
+	}
+	if served.Tier == policy.TierHuman {
+		return secrets.AzureAuthHumanTier
+	}
+	if _, eligible := m.judgeKey(checked.set, g.name); !eligible ||
+		entry == nil || entry.Way != proxyrules.WayExchange || want.narrowing != nil {
+		return secrets.AzureAuthNone
+	}
+	if g.target.Kind() == "" {
+		if _, judged := record.JudgeLogin(checked.decidedBy); judged {
+			return secrets.AzureAuthNone
+		}
+	} else if g.target.Resource.Kind != record.TargetAzureResourceGroup ||
+		g.target.Resource.Subscription == "" || g.target.Resource.Name == "" {
+		return secrets.AzureAuthNone
+	}
+	return secrets.AzureAuthScopedAirlock
 }
 
 // gitHubValueOf is the served profile's github.value, including app, or empty for a name

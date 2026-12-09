@@ -80,6 +80,8 @@ type gitHubAppAnswer struct {
 // Either way Create wrote nothing and asked nobody, and a release released nothing.
 func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 	switch {
+	case errors.Is(err, requests.ErrTargetRequired):
+		writeError(w, http.StatusBadRequest, "TARGET_REQUIRED", err.Error())
 	case errors.Is(err, requests.ErrTargetRepositoriesRefused):
 		writeError(w, http.StatusBadRequest, "TARGET_REPOSITORIES_REFUSED", err.Error())
 	case errors.Is(err, requests.ErrTargetRefused):

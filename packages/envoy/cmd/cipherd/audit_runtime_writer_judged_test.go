@@ -334,7 +334,7 @@ func (w *writerRun) judgedFlows(t *testing.T) {
 		r, j := w.writerJudgedRig(t, nil)
 		r.step("request-judged/not-applied", "hold the real model call; reread a judge tag below the lifetime; cipherd cannot make the posted grant", w.judgedSites(writerCommitSite), func() {
 			a := r.heldCall(j, "judged-not-applied", writerJudgedLifetime, func() {
-				r.retag(strings.ToLower(strings.ReplaceAll(writerJudgedLifetime, "_", "-")), policy.TagJudge, "60")
+				r.retag(strings.ToLower(strings.ReplaceAll(writerJudgedLifetime, "_", "-")), policy.TagMaxGrant, "60s")
 			})
 			r.ended(j, a, "wrote")
 			r.modelCalled(j, "request-judged/not-applied", writerJudgedLifetime)

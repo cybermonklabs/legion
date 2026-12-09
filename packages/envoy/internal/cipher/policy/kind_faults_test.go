@@ -212,7 +212,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 			map[string]string{policy.TagScopes: "devstorage.read_only cloud-platform", policy.TagProxy: "gcp"}),
 		policytest.Judged(plain("JUDGED_KEY"), 900, "grant the checks"),
 		tag(plain("SCOPES_BAD_KEY"), map[string]string{policy.TagScopes: "not/a/scope"}),
-		tag(plain("JUDGE_BAD_KEY"), map[string]string{policy.TagJudge: "forever"}),
+		tag(plain("JUDGE_BAD_KEY"), map[string]string{policy.TagTier: policy.TierJudge, policy.TagMaxGrant: "forever"}),
 		tag(federation("CAP_KEY"), map[string]string{policy.TagProxy: "anthropic", policy.TagMaxGrant: "1h"}),
 		tag(plain("UNKNOWN_KEY"), map[string]string{policy.TagProxy: "gitlab"}),
 		tag(plain("WAY_KEY"), map[string]string{policy.TagProxy: "anthropic", policy.TagMaxGrant: "1h"}),
@@ -260,7 +260,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		}
 		if got.Proxy != served.Proxy || got.Way != served.Way || got.ProxyNarrowed != served.ProxyNarrowed || got.MaxGrant != served.MaxGrant ||
 			got.SessionDefault != served.SessionDefault || got.Type() != served.Type() || got.ProfileDigest != served.ProfileDigest || got.Source != served.Source ||
-			got.Scopes != served.Scopes || got.Judge != served.Judge {
+			got.Scopes != served.Scopes || got.Tier != served.Tier || got.MaxGrant != served.MaxGrant {
 			t.Errorf("SecretOfTags(%s) = %+v; the load serves %+v", name, got, served)
 		}
 	}

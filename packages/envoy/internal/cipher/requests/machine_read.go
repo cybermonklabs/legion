@@ -664,8 +664,8 @@ func grantLocations(granted []requestedSecret) []string {
 // what it was minted from (mintedFrom), with the refusals every release answers: a name the store
 // no longer holds (ErrSecretNotInStore), a profile's scope the minter refused, which is logged as
 // a refused scope and handed back as it is, and any other failure named with the secret.
-func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, string, error) {
-	minted, from, version, err := m.release(ctx, g, served)
+func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, azureAuth secrets.AzureAuth) (secrets.Minted, mintedFrom, string, error) {
+	minted, from, version, err := m.release(ctx, g, served, azureAuth)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("%w: %s", ErrSecretNotInStore, g.name)
 	}
@@ -803,12 +803,11 @@ func (m *Machine) readSource(g requestedSecret, served policy.Secret) (secretTyp
 // (policy.Profiles.servedDigest), so where such a tag can be what moved the refusal names it beside
 // the entry: either may be what moved, and the fingerprint does not say which. The proxy tag can
 // be, where it is the source's tag and not the profile's own proxy string that puts the profile
-// behind its kind, since the kind it is behind is in the fingerprint; so can the judge tag of a
-// profile behind the proxy, whose judge seconds are in it, where the source carries one now or the
-// model judge decided the grant (decidedBy), so it carried one then; and so can the scopes tag of a
-// google-service-account source whose profile has no google block of its own, whose scopes it
-// mints at and holds in its fingerprint. A stored secret served by its own name behind the proxy
-// has its own proxy tag in its fingerprint, and no judge seconds; a google-service-account one has
+// behind its kind, since the kind is in the fingerprint; so can the tier and max-grant of a
+// judge profile, where the live policy still serves it as judge tier or the judge decided the
+// grant. The scopes tag of a google-service-account source is in the fingerprint when its profile
+// has no google block of its own. A stored secret served by its own name behind the proxy has
+// its own proxy tag in its fingerprint; a google-service-account one has
 // its own scopes tag in it, behind the proxy or not. The proxy-narrowed tag, which a fingerprint
 // behind the proxy holds too, is never named: a change of it refuses the name
 // (policy.ReasonProxyNarrowedProfiles, policy.ReasonProfileAllowNotNarrowed) rather than serve it
@@ -837,8 +836,9 @@ func profileChanged(set *policy.Set, name, decidedBy string) error {
 	if served.Proxy != "" && served.Profile.ProxyKind == "" {
 		tags = append(tags, policy.TagProxy)
 	}
-	if _, judged := record.JudgeLogin(decidedBy); served.Proxy != "" && (served.Judge != 0 || judged) {
-		tags = append(tags, policy.TagJudge)
+	_, judgeKey := set.JudgeSeconds(name)
+	if _, judged := record.JudgeLogin(decidedBy); served.Proxy != "" && (judgeKey || judged) {
+		tags = append(tags, policy.TagTier, policy.TagMaxGrant)
 	}
 	if scoped && served.Profile.Google == nil {
 		tags = append(tags, policy.TagScopes)
@@ -901,7 +901,7 @@ func judgedAdminSecret(name string) error {
 // away meanwhile refuses it all the same, under the release's bound and not its caller's
 // cancellation (withoutCaller). A deleted secret stops releasing once the policy drops it:
 // `agent-secrets secret delete` rereads the name at once.
-func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, string, error) {
+func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, azureAuth secrets.AzureAuth) (secrets.Minted, mintedFrom, string, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, "", err
@@ -914,7 +914,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{Value: m.trimmedValue(stored.Text, g.name)}, mintedFrom{}, stored.Version, nil
 	}
 	if secretType == policy.TypeAzureLogin && g.decision != policy.Approval {
-		return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("%w: %w: Azure login requires a person's approval", ErrMintFailed, secrets.ErrMintRefused)
+		return secrets.Minted{}, mintedFrom{}, "", fmt.Errorf("%w: %w: Azure login requires verified approval", ErrMintFailed, secrets.ErrMintRefused)
 	}
 	mint := m.Minters[secretType]
 	if mint == nil {
@@ -936,7 +936,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, "", err
 	}
 	spend := m.trimmedValue(value.Text, g.name)
-	token, err := mint(ctx, mintRequest(g.name, secretType, served, spend, scope))
+	token, err := mint(ctx, mintRequest(g.name, secretType, served, spend, scope, azureAuth))
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
 		return secrets.Minted{}, mintedFrom{}, "", err
 	}
@@ -1081,7 +1081,7 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 // (the profile's google block, else its source's scopes tag). Create's check builds its request
 // here too and sets Check on it (checkMint), which is the whole worth of the check: it asks GitHub
 // about the same profile, with the same scope, as the release it stands for.
-func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope) secrets.MintRequest {
+func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope, azureAuth secrets.AzureAuth) secrets.MintRequest {
 	source := name
 	if served.Profile != nil {
 		source = served.Profile.Source
@@ -1090,7 +1090,7 @@ func mintRequest(name, secretType string, served policy.Secret, value string, sc
 		Name:         name,
 		Source:       source,
 		Type:         secretType,
-		HumanTier:    served.Tier == policy.TierHuman,
+		AzureAuth:    azureAuth,
 		Value:        value,
 		GoogleScopes: served.ScopeURLs(),
 		GitHub:       scope,
@@ -1285,8 +1285,8 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 // tag taken off the secret, or lowered below what this grant holds, refuses it. A release meets
 // that refusal first in the chain check, which ends the grant for good there (record.MayJudge,
 // endJudgedGrant); this arm holds a caller that re-checks a grant without the chain to the same
-// rule. The tag is in the policy version (policy.Secret.Judge), so the release reaches this arm
-// whenever it moved.
+// rule. The effective tier and max-grant are in the policy version, so the release reaches
+// this arm whenever either moves.
 //
 // The admin tag is read first, because it outranks whatever the judge tag says: the admin tag's
 // promise is that a person approves every release of the credential (policy.TagAdmin), and a

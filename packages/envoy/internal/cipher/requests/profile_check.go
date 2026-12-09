@@ -292,7 +292,7 @@ func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, serve
 	defer cancel()
 	// The request the release of this name would make, of the name's own type, which its minter
 	// counts this attempt under.
-	request := mintRequest(name, served.Type(), served, value, scope)
+	request := mintRequest(name, served.Type(), served, value, scope, secrets.AzureAuthNone)
 	request.Check = true
 	_, err := mint(bounded, request)
 	if err != nil && bounded.Err() != nil {

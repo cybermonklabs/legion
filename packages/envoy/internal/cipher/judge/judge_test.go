@@ -854,13 +854,13 @@ func TestASlowIssueReadStillWritesItsJudgedRow(t *testing.T) {
 // hold is two whole runs long at least, so only a lost run is ever ended by it. The judge's own
 // bounds are cipherd's: the Dispatch bound (requests.JudgeDispatchBound), the reserve the verdict
 // is posted in (requests.JudgeRowReserve) and the longest lifetime the class allows
-// (policy.MaxJudgeSeconds).
+// (policy.MaxJudgeGrant).
 func TestARunEndsWellInsideTheJudgesHold(t *testing.T) {
 	if 2*runBudget > requests.JudgeHold {
 		t.Fatalf("runBudget is %s and requests.JudgeHold %s; want the hold to cover two runs", runBudget, requests.JudgeHold)
 	}
-	if dispatchBound != requests.JudgeDispatchBound || rowReserve != requests.JudgeRowReserve || maxJudgedLifetime != policy.MaxJudgeSeconds*time.Second {
-		t.Errorf("dispatchBound %s, rowReserve %s and maxJudgedLifetime %s; want cipherd's %s, %s and %s", dispatchBound, rowReserve, maxJudgedLifetime, requests.JudgeDispatchBound, requests.JudgeRowReserve, policy.MaxJudgeSeconds*time.Second)
+	if dispatchBound != requests.JudgeDispatchBound || rowReserve != requests.JudgeRowReserve || maxJudgedLifetime != policy.MaxJudgeGrant {
+		t.Errorf("dispatchBound %s, rowReserve %s and maxJudgedLifetime %s; want cipherd's %s, %s and %s", dispatchBound, rowReserve, maxJudgedLifetime, requests.JudgeDispatchBound, requests.JudgeRowReserve, policy.MaxJudgeGrant)
 	}
 	if outcomeAutomatic != policy.Automatic || outcomeApproval != policy.Approval || outcomeDeny != policy.Deny ||
 		answerHandedOver != requests.JudgedHandedOver || answerUnknown != requests.AppliedUnknown {

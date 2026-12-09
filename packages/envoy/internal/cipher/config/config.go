@@ -540,10 +540,11 @@ type Config struct {
 	// projected token, for example AZURE_LOGIN. Empty (the default) disables azure-login
 	// releases. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
 	// names the stored secret, never a profile: a profile of that secret releases the token under
-	// its own name too. That secret or profile must be human tier in the policy snapshot checked
-	// for each release, with a person's approval recorded for that name in its grant. Another
-	// secret with type=azure-login, a profile of one, the named secret retagged to agent tier, or
-	// an automatic grant releases no token.
+	// its own name too. A human-tier approved release is authorized as before. An effective
+	// judge-tier release requires a verified approval chain, exchange-only airlock delivery and
+	// an Azure group target for a judge decision. Owner handover preserves its signed group,
+	// or uses the configured scope rules with no target if none was named. Other sources,
+	// direct agent-tier releases and automatic grants release no token.
 	AzureLoginSecret string
 	// BROKER_DIRECTORY_URL: the base URL of the Directory API the broker reads each group's
 	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a

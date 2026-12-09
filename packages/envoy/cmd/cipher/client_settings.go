@@ -30,9 +30,8 @@ type Settings struct {
 	SecretsPrefix          string `json:"secrets_prefix"`
 	GoogleExchangeAudience string `json:"google_exchange_audience,omitempty"`
 	SecretTypeTag          bool   `json:"secret_type_tag,omitempty"`
-	// JudgeKeys is each key whose judge tag gives the model judge seconds of it, with those
-	// seconds and its guidance tag; absent where no key carries one. `secret show` reads it to
-	// say who decides a request for a key and what the judge will look for.
+	// JudgeKeys lists effective judge-tier scopes with their caps in seconds and guidance.
+	// `secret show` reads it to say who decides a request and what instruction the judge reads.
 	JudgeKeys map[string]JudgeKey `json:"judge_keys,omitempty"`
 	// ApproverFields is the broker's own field, true where it takes a machine login's approver
 	// account in a decision (api.settingsResponse.ApproverFields). No form reads it; it is held

@@ -23,8 +23,8 @@
 # issuer's judge token and an admitted-keys file naming each judge key of the stack by its
 # guidance's digest, while no broker gets a model setting or the skip-checks switch and each lists
 # the callers judge and access-review, and that the banner names the judge's pid and log;
-# that the judge's five human-tier secrets are in the store, tagged as they must be for it to
-# decide three of them, leave the fourth and refuse the administrator's fifth; that the profiles
+# that the store's judge-tier fixtures have explicit grant caps and guidance, while the
+# unjudged and administrator fixtures stay human tier; that the profiles
 # file is in the kinds form - every kind with a host, no profile with a proxy object, every
 # secret but the plain github-app source behind a kind of the file by its proxy tag - and holds
 # every github-app secret's profile with a github block on each; that the anthropic kind is the
@@ -608,7 +608,7 @@ digest_of() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1
 want_admitted="$(jq -cn --arg model "$judge_model" --arg prompt "sha256:$(printf '%064d' 7)" \
   --arg a "$(exported AIRLOCK_JUDGED_SECRET)" --arg ad "$(digest_of "$(store_guidance airlock-judged-token)")" \
   --arg b "$(exported AIRLOCK_SECOND_JUDGED_SECRET)" --arg bd "$(digest_of "$(store_guidance airlock-second-judged-token)")" \
-  --arg c "$(exported AIRLOCK_SHARED_SECRET)" --arg cd "$(digest_of "")" \
+  --arg c "$(exported AIRLOCK_SHARED_SECRET)" --arg cd "$(digest_of "$(store_guidance airlock-shared-token)")" \
   --arg d "$(exported AIRLOCK_PROBE_SECRET)" --arg dd "$(digest_of "$(store_guidance airlock-judge-probe)")" \
   --arg e "$(exported AIRLOCK_RUM_SECRET)" --arg ed "$(digest_of "$(store_guidance datadog-dispatch-rum-read)")" \
   '{version: 1, keys: [[$a, $ad], [$b, $bd], [$c, $cd], [$d, $dd], [$e, $ed]] | map({name: .[0], guidance_digest: .[1], model: $model, prompt_digest: $prompt, report_sha256: ""})}')"
@@ -619,12 +619,10 @@ if [[ "$got_admitted" != "$want_admitted" || "$(store_guidance airlock-judged-to
 fi
 printf 'PASS: the admitted-keys file names the stack'"'"'s five judge keys, each by its guidance'"'"'s digest, with the model and the judge'"'"'s prompt digest\n'
 
-# The judged secrets: their judge tags give the judge seconds of four of them and nothing of the
-# fifth, no proxy block names a judge any more, and the memory store holds all five at human tier -
-# four the approver's and one owned by nobody - so each waits for a person unless the judge
-# decides it first. One of the approver's four is an administrator's secret, which the judge must
-# refuse although its judge tag gives it the same seconds: the stack writes that tag on purpose,
-# so a check can see the refusal come from the broker and not from a key that left the judge out.
+# Judge authority comes from judge tier, its explicit grant cap and guidance. The shared key
+# and the approver's judged keys carry those fields; the unjudged and administrator keys stay
+# human tier. Proxy kinds carry no judge authority, and the administrator's own requester and
+# max-grant constraints remain checked below.
 judged_secret="$(exported AIRLOCK_JUDGED_SECRET)"
 unjudged_secret="$(exported AIRLOCK_UNJUDGED_SECRET)"
 shared_secret="$(exported AIRLOCK_SHARED_SECRET)"
@@ -636,13 +634,13 @@ second_judge_seconds="$(exported AIRLOCK_SECOND_JUDGE_SECONDS)"
 fake_secrets="$(exported AIRLOCK_MEMORY_SECRETS_FILE)"
 approver="$(exported AIRLOCK_APPROVER)"
 for want in "airlock-judged-token=$judge_seconds" "airlock-second-judged-token=$second_judge_seconds" \
-  "airlock-shared-token=$judge_seconds" "airlock-admin-token=$judge_seconds" "airlock-unjudged-token=null" \
+  "airlock-shared-token=$judge_seconds" "airlock-admin-token=null" "airlock-unjudged-token=null" \
   "airlock-judge-probe=$judge_seconds" "datadog-dispatch-rum-read=$second_judge_seconds"; do
   name="${want%=*}"
   seconds="${want#*=}"
-  got="$(jq -r --arg name "$name" '.secrets[] | select(.name | endswith($name)) | .tags.judge // "null"' "$fake_secrets")"
+  got="$(jq -r --arg name "$name" '.secrets[] | select(.name | endswith($name)) | if .tags.tier == "judge" then (.tags["max-grant"] | rtrimstr("s")) else "null" end' "$fake_secrets")"
   if [[ -z "$seconds" || "$got" != "$seconds" ]]; then
-    echo "FAIL: the store's judge tag of $name is ${got:-nothing}; want ${seconds:-a value the banner exported}" >&2
+    echo "FAIL: the store's effective judge seconds of $name are ${got:-nothing}; want ${seconds:-a value the banner exported}" >&2
     exit 1
   fi
 done
@@ -652,8 +650,8 @@ if [[ -n "$proxy_judges" ]]; then
   exit 1
 fi
 guidances="$(jq -r '[.secrets[] | select(.tags.guidance != null) | .name | sub("^.*/"; "")] | join(" ")' "$fake_secrets")"
-if [[ "$guidances" != "airlock-judged-token airlock-second-judged-token airlock-judge-probe datadog-dispatch-rum-read" ]]; then
-  echo "FAIL: the store's guidance tags are on [$guidances]; want the four judge keys of the approver's alone" >&2
+if [[ "$guidances" != "airlock-judged-token airlock-shared-token airlock-second-judged-token airlock-judge-probe datadog-dispatch-rum-read" ]]; then
+  echo "FAIL: the store's guidance tags are on [$guidances]; want every judge-tier key" >&2
   exit 1
 fi
 # The three judge keys the judge decides declare the target kind the banner exported (R12), and
@@ -669,9 +667,13 @@ for want in "airlock-judged-token=$approver" "airlock-second-judged-token=$appro
   "airlock-shared-token=shared" "airlock-admin-token=$approver" "airlock-judge-probe=$approver" "datadog-dispatch-rum-read=$approver"; do
   name="${want%=*}"
   owner="${want#*=}"
+  tier=judge
+  case "$name" in
+    airlock-admin-token | airlock-unjudged-token) tier=human ;;
+  esac
   got="$(jq -r --arg name "$name" '.secrets[] | select(.name | endswith($name)) | "\(.tags.owner) \(.tags.tier) \(.tags.type // "none") \(.tags.proxy // "untagged") \(.value | length > 0)"' "$fake_secrets")"
-  if [[ "$got" != "$owner human none judged true" ]]; then
-    echo "FAIL: the store holds $name as [$got]; want it owned by $owner at human tier, with no type, behind the judged kind and with a value" >&2
+  if [[ "$got" != "$owner $tier none judged true" ]]; then
+    echo "FAIL: the store holds $name as [$got]; want it owned by $owner at $tier tier, with no type, behind the judged kind and with a value" >&2
     exit 1
   fi
 done
@@ -687,8 +689,8 @@ if [[ "$admin_tags" != "true $approver $service $admin_max_grant" ]]; then
   echo "FAIL: the store holds the admin secret's tags as [$admin_tags]; want admin true, requesters naming $approver and the stack's service, and a max-grant of $admin_max_grant" >&2
   exit 1
 fi
-printf 'PASS: the judge has %s, %s and %s to decide (%s seconds each) and %s (%s seconds), each by its own judge tag, and %s to leave alone, all five human tier, one of them owned by nobody and one of them an administrator'"'"'s secret the judge must refuse (admin true, requesters %s %s, max-grant %s)\n' \
-  "$judged_secret" "$shared_secret" "$admin_secret" "$judge_seconds" "$second_judged_secret" "$second_judge_seconds" "$unjudged_secret" \
+printf 'PASS: judge-tier %s and %s have %s-second caps, %s has a %s-second cap, and %s plus administrator %s stay human tier (admin true, requesters %s %s, max-grant %s)\n' \
+  "$judged_secret" "$shared_secret" "$judge_seconds" "$second_judged_secret" "$second_judge_seconds" "$unjudged_secret" "$admin_secret" \
   "$approver" "$service" "$admin_max_grant"
 
 # The judge's issue check (R10) decides only a request whose reason names an open issue of a

@@ -22,7 +22,7 @@ const ownerMe = "me"
 // checkOwnerTier answers the owner --owner names - me, shared, a person's email, lowercased,
 // which must be one the broker accepts as a person owner (policy.ValidPersonOwner), or a group as
 // group: and its lowercase email (policy.ValidGroupOwner) - and refuses any other --owner and a
-// --tier that is neither agent nor human; "" passes either, for a form where it is optional. A
+// --tier outside agent, judge and human; "" passes either, for a form where it is optional. A
 // group is refused rather than lowercased when it holds an upper-case letter, as a requesters
 // entry naming it is (policy.ErrRequestersEntry): a group-owned google-service-account secret's
 // list names its owner group exactly as the owner tag does (policy.RequesterRule), so the two are
@@ -38,8 +38,8 @@ func checkOwnerTier(owner, tier string) (string, error) {
 	default:
 		errs = append(errs, fmt.Errorf("--owner is %s, %s, a person's email or group:EMAIL, a group's lowercase email %s", ownerMe, policy.OwnerShared, valueNotPrinted))
 	}
-	if tier != "" && tier != policy.TierAgent && tier != policy.TierHuman {
-		errs = append(errs, fmt.Errorf("--tier is %s or %s %s", policy.TierAgent, policy.TierHuman, valueNotPrinted))
+	if tier != "" && tier != policy.TierAgent && tier != policy.TierJudge && tier != policy.TierHuman {
+		errs = append(errs, fmt.Errorf("--tier is %s, %s or %s %s", policy.TierAgent, policy.TierJudge, policy.TierHuman, valueNotPrinted))
 	}
 	if len(errs) > 0 {
 		return "", usageErr{errors.Join(errs...)}
@@ -66,7 +66,7 @@ func ruleOf(err error, rules ...error) string {
 }
 
 // tagNone is the value of --type, --github-owners, --requesters, --scopes, --admin, --project,
-// --project-channels, --max-grant, --default-grant, --judge, --guidance, --target-kind, --proxy
+// --project-channels, --max-grant, --default-grant, --guidance, --target-kind, --proxy
 // and --proxy-narrowed that removes the tag, the one the broker refuses as a github-owners login
 // (policy.TagRemoved).
 const tagNone = policy.TagRemoved
@@ -266,26 +266,6 @@ func checkProjectChannels(channels string, orNone bool) error {
 	return usageErr{fmt.Errorf("--project-channels is %s %s, or the broker refuses the secret as %s; leave --project-channels off for a secret no project's owner limits", policy.ProjectChannelsSlack, valueNotPrinted, policy.ReasonProjectChannelsMalformed)}
 }
 
-// checkJudge is --judge's rule, the broker's own (policy.ParseJudge): whole seconds from 1 to
-// policy.MaxJudgeSeconds, in digits alone, or none where orNone allows it (retag) to remove the
-// tag. Any other value — 1800, 0, 15m, a sign, and on create the word none — is refused here,
-// before anything is read or written, as the broker refuses it on the reread,
-// policy.ReasonJudgeOutOfRange, named as the broker names it: a judge tag the broker cannot read as
-// such a bound refuses the secret to everyone. The value it refuses is not printed
-// (valueNotPrinted).
-func checkJudge(judge string, orNone bool) error {
-	if judge == "" || (orNone && judge == tagNone) {
-		return nil
-	}
-	if _, err := policy.ParseJudge(judge); err == nil {
-		return nil
-	}
-	if orNone {
-		return usageErr{fmt.Errorf("--judge is whole seconds from 1 to %d or %s %s, or the broker refuses the secret as %s", policy.MaxJudgeSeconds, tagNone, valueNotPrinted, policy.ReasonJudgeOutOfRange)}
-	}
-	return usageErr{fmt.Errorf("--judge is whole seconds from 1 to %d %s, or the broker refuses the secret as %s; leave --judge off for a secret a person decides", policy.MaxJudgeSeconds, valueNotPrinted, policy.ReasonJudgeOutOfRange)}
-}
-
 // checkGuidance is --guidance's rule: text of at most policy.MaxGuidanceRunes runes, the whole of
 // what the model judge shows its model, as the broker refuses a longer one on the reread
 // (policy.ReasonGuidanceTooLong), or none where orNone allows it (retag) to remove the tag. On
@@ -314,7 +294,7 @@ func guidanceTooLong(guidance string) error {
 // as request's --target takes, and on create the word none — is refused here, before anything is
 // read or written, as the broker refuses it on the reread, policy.ReasonTargetMalformed, named as
 // the broker names it. The value it refuses is not printed (valueNotPrinted). Whether the secret
-// needs a kind at all turns on its judge tag and its name, which checkTagsFor weighs.
+// needs a kind at all turns on its effective tier and its name, which checkTagsFor weighs.
 func checkTargetKind(kind string, orNone bool) error {
 	if kind == "" || (orNone && kind == tagNone) || slices.Contains(record.TargetKinds, kind) {
 		return nil
@@ -360,9 +340,7 @@ func checkTargetKind(kind string, orNone bool) error {
 // ParseRequesterShapes rather than ParseRequesters: the rule it feeds, the one refusing a
 // service on a secret bound to a dev-<name> account, is the broker's to apply on that reread.
 //
-// The judge decides a secret whose judge tag stands on a key no person approves every release
-// of (policy.Secret.PersonApprovesEveryRelease): one with no admin mark and of no
-// anthropic-federation type, which the set holds, so an administrator's key needs no kind.
+// The judge decides effective judge-tier scopes, never administrator or federation credentials.
 func checkTagsFor(name string, tags map[string]string) error {
 	duration, _ := policy.ParseMaxGrant(tags[policy.TagMaxGrant])
 	requesters, _, _ := policy.SplitGuards(tags[policy.TagRequesters])
@@ -376,11 +354,13 @@ func checkTagsFor(name string, tags map[string]string) error {
 		Admin:        tags[policy.TagAdmin] == adminTrue,
 		MaxGrant:     duration,
 		Guidance:     tags[policy.TagGuidance],
+		Proxy:        tags[policy.TagProxy],
+		TargetKind:   tags[policy.TagTarget],
 	}
 	if err := tagRefusal(policy.TagRules(set), set, tags); err != nil {
 		return err
 	}
-	judged := tags[policy.TagJudge] != "" && !set.Admin && set.Type != policy.TypeAnthropicFederation
+	judged := set.Tier == policy.TierJudge && !set.Admin && set.Type != policy.TypeAnthropicFederation
 	if policy.JudgeScopeLacksTarget(name, judged, tags[policy.TagTarget]) {
 		return usageErr{fmt.Errorf("a secret the model judge decides declares the kind of target a request for it names, which its judged grants are held to: write --target-kind with one of %s, or the broker refuses it as %s", strings.Join(record.TargetKinds, ", "), policy.ReasonJudgeScopeNoTarget)}
 	}
@@ -446,12 +426,8 @@ func guardTags() string {
 // tagRefusal says one cross-tag refusal as the flag that fixes it: reason is what
 // policy.TagRules answered for set, and tags is the map set was built from. It answers nil for
 // "", the answer for a secret the rules allow, and a usage error for every other reason, so it
-// is this CLI's whole mirror of TagRules: an arm for
-// policy.ReasonScopesType, policy.ReasonAdminTier, policy.ReasonAdminRequesters,
-// policy.ReasonTypeHumanTier, policy.ReasonMaxGrantRequired, policy.ReasonRequestersNotOwner and
-// policy.ReasonGuidanceTooLong,
-// and one fallback refusal
-// after the switch, which quotes the reason TagRules gave. That reason is this binary's own
+// is this CLI's mirror of TagRules, with a field-specific message for each reason and a
+// fallback refusal after the switch for any reason this binary does not map. That reason is this binary's own
 // TagRules answer, so a reason, or a requesters fault, with no arm here is a gap in this build
 // of agent-secrets, which the fallback refuses the write for rather than leave it to be written
 // and refused on the reread (TestTagRefusalRefusesAReasonNoArmNames). A broker newer than this
@@ -522,6 +498,14 @@ func tagRefusal(reason string, set policy.TagSet, tags map[string]string) error 
 		}
 	case policy.ReasonGuidanceTooLong:
 		return guidanceTooLong(set.Guidance)
+	case policy.ReasonGuidanceRequired:
+		return usageErr{fmt.Errorf("--tier judge requires nonblank --guidance; the broker refuses it as %s", reason)}
+	case policy.ReasonJudgeMaxGrantRequired:
+		return usageErr{fmt.Errorf("--tier judge requires an explicit --max-grant from 1s to 15m; the broker refuses it as %s", reason)}
+	case policy.ReasonAzureLoginJudgeTier:
+		return usageErr{fmt.Errorf("--type azure-login --tier judge requires --proxy and --target-kind azure-resource-group; the broker resolves the proxy kind and exchange way, or refuses it as %s", reason)}
+	case policy.ReasonServiceOwnerHumanTier:
+		return usageErr{fmt.Errorf("a service-owned key requires --tier agent, not an approval tier; change --owner or --tier, or the broker refuses it as %s", reason)}
 	}
 	// Two things reach here: a reason no case above names, and a policy.RequesterFault no case of
 	// the inner switch names, policy.RequesterFaultServiceOnDevAccount among them. That fault
@@ -547,7 +531,6 @@ type tagFlags struct {
 	ProjectChannels string
 	MaxGrant        string
 	DefaultGrant    string
-	Judge           string
 	Guidance        string
 	TargetKind      string
 	Proxy           string
@@ -575,7 +558,6 @@ var tagFlagTable = []tagFlag{
 	{"--project-channels", policy.TagProjectChannels, func(f *tagFlags) *string { return &f.ProjectChannels }},
 	{"--max-grant", policy.TagMaxGrant, func(f *tagFlags) *string { return &f.MaxGrant }},
 	{"--default-grant", policy.TagDefaultGrant, func(f *tagFlags) *string { return &f.DefaultGrant }},
-	{"--judge", policy.TagJudge, func(f *tagFlags) *string { return &f.Judge }},
 	{"--guidance", policy.TagGuidance, func(f *tagFlags) *string { return &f.Guidance }},
 	{"--target-kind", policy.TagTarget, func(f *tagFlags) *string { return &f.TargetKind }},
 	{"--proxy", policy.TagProxy, func(f *tagFlags) *string { return &f.Proxy }},

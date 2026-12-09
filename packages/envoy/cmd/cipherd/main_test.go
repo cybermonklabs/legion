@@ -470,7 +470,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 	}
 	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	minted, err := m.Minters[policy.TypeAnthropicFederation](t.Context(), secrets.MintRequest{
-		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, HumanTier: true, Value: storedVal,
+		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, Value: storedVal,
 	})
 	if err != nil || minted.Value != standIn {
 		t.Fatalf("the anthropic-federation minter answered a value of %d bytes, %v; want the stand-in exchange's token", len(minted.Value), err)

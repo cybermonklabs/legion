@@ -56,12 +56,12 @@ func tagPairs(tags map[string]string) string {
 }
 
 // cmdSecretRetag changes a secret's owner, tier, type, GitHub owners, requesters, scopes, admin
-// mark, project, project channels, max grant, default grant, judge, guidance, target kind, proxy
+// mark, project, project channels, max grant, default grant, guidance, target kind, proxy
 // kind or proxy narrowing, in one cloud write; a removal that moves the project tags' rollback
 // guard writes the requesters tag in a second write after it (guardRetag, writeGuardRewrite). A
 // retag that names none (--type none, --github-owners none, --requesters none, --scopes none,
 // --admin none, --project none, --project-channels none, --max-grant none, --default-grant none,
-// --judge none, --guidance none, --target-kind none, --proxy none, --proxy-narrowed none) removes
+// --guidance none, --target-kind none, --proxy none, --proxy-narrowed none) removes
 // those tags and sets none of the user's; --type none also removes the old kind tag and the
 // rollback guard written with the type. Any other retag sets tags. A retag that does both is
 // refused before anything is read or written: AWS removes tags only with UntagResource, so it
@@ -101,7 +101,7 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
 	newOwner := flags.String("owner", "", "the new owner: me (the email of the person your AWS or Google sign-in names), shared, a person's email, or group: and a Google group's lowercase email")
-	newTier := flags.String("tier", "", "the new tier: agent or human")
+	newTier := flags.String("tier", "", "the new tier: agent, judge or human")
 	// f is every tag flag's value, each registered straight into its field, so the tags the retag
 	// sets and removes read the flags themselves (tagFlagTable), and the checks below write each
 	// value's canonical form back into it.
@@ -115,7 +115,6 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	flags.StringVar(&f.ProjectChannels, "project-channels", "", "slack (a session or pod whose credential names a private Dispatch project spends the secret only through the airlock, on a Slack post to a channel that project's owner named) or none")
 	flags.StringVar(&f.MaxGrant, "max-grant", "", "the longest grant duration this secret allows, or none")
 	flags.StringVar(&f.DefaultGrant, "default-grant", "", "session (no --ttl lasts until the session ends) or none (12 hours)")
-	flags.StringVar(&f.Judge, "judge", "", "whole seconds from 1 to 900, the longest grant the model judge makes of this secret when it decides a request for it against its guidance, or none: a person decides it")
 	flags.StringVar(&f.Guidance, "guidance", "", "the instruction the model judge follows when it decides a request for this secret, in at most 2000 characters (on AWS Secrets Manager at most 256, of letters, digits, spaces and _ . : / = + - @), or none")
 	flags.StringVar(&f.TargetKind, "target-kind", "", "the kind of target a request for this secret names, one of "+strings.Join(record.TargetKinds, ", ")+", which a secret the model judge decides declares, or none")
 	flags.StringVar(&f.Proxy, "proxy", "", "the kind of the broker's profiles file this secret is served behind, one lowercase word such as github or anthropic, or none: the secret is then released as its value")
@@ -156,9 +155,6 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	}
 	if err == nil {
 		err = checkDefaultGrant(f.DefaultGrant, true)
-	}
-	if err == nil {
-		err = checkJudge(f.Judge, true)
 	}
 	if err == nil {
 		err = checkGuidance(f.Guidance, true)

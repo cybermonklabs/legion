@@ -13,9 +13,9 @@ import (
 // its source's proxy tag: tag the key with the same kind, drop the string from the file, roll. Each
 // request records the digest of the profile it was decided under (request_secrets.airlock_digest),
 // and checkRelease ends a grant whose digest moved (machine_read.go, profileChanged), so a digest
-// that moved with the string would end every live grant of the profile at the deploy, as no change
-// of where its credential may go calls for. The judged rows hold it with the source's judge tag in
-// the digest too. The control row moves the kind instead, and the digest moves with it.
+// that moved with the string would end every live grant of the profile at the deploy. This
+// holds both ordinary keys and keys with effective judge-tier authority. Moving the kind
+// itself instead is the control: its digest must change.
 func TestAProfileKeepsItsDigestWhenItsProxyStringMovesToItsSourcesTag(t *testing.T) {
 	served := func(t *testing.T, tag, judge, profile string) string {
 		t.Helper()
@@ -24,8 +24,7 @@ func TestAProfileKeepsItsDigestWhenItsProxyStringMovesToItsSourcesTag(t *testing
 			source = policytest.Proxied(source, tag)
 		}
 		if judge != "" {
-			source.Tags[policy.TagJudge] = judge
-			source.Tags[policy.TagGuidance] = "grant a reason that holds k14-grant"
+			source = policytest.Judged(source, 900, "grant a reason that holds k14-grant")
 		}
 		set := policytest.ProfiledCurrent(t, memory.New(source), policytest.KindsFile(profile)).Get()
 		secret, ok := set.Secrets["AIRLOCK_JUDGE_PROBE"]
@@ -38,8 +37,8 @@ func TestAProfileKeepsItsDigestWhenItsProxyStringMovesToItsSourcesTag(t *testing
 		return secret.ProfileDigest
 	}
 	const (
-		withString = `{"name": "AIRLOCK_JUDGE_PROBE", "proxy": "github"}`
-		bare       = `{"name": "AIRLOCK_JUDGE_PROBE"}`
+		withString = `{"name": "AIRLOCK_JUDGE_PROBE", "proxy": "github", "target":"github-repository"}`
+		bare       = `{"name": "AIRLOCK_JUDGE_PROBE", "target":"github-repository"}`
 	)
 	for _, judge := range []string{"", "900"} {
 		t.Run("judge "+judge, func(t *testing.T) {

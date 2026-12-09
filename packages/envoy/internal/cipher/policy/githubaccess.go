@@ -10,9 +10,11 @@ const (
 	// profile of a dotted App's own name, or an uppercase github-app secret that no profile names,
 	// or a dotted one of a first label other than github that none does. A dotted github-app
 	// secret of the first label github is served through its five access words (AccessWords)
-	// rather than by its own name, so its own-name refusal lives in profileRefused alone and never
-	// enters Set.Refused; an uppercase one, or a dotted one of another first label, keeps the rule
-	// that refuses it in Set.Refused while no profile names it.
+	// rather than by its own name, so normally its own-name refusal lives in profileRefused alone.
+	// A human App with a judge or candidate profile and a second explicit file profile is also
+	// refused by store id in Set.Refused, with this reason; its profiles get
+	// ReasonProxyNarrowedProfiles. An uppercase App, or a dotted one of another first label,
+	// keeps the rule that refuses it in Set.Refused while no profile names it.
 	ReasonGitHubAppByName = "github-app-by-name"
 	// ReasonNameIsAccessWord: a stored secret or a profiles-file entry whose name has the shape of
 	// a GitHub access word (WordName): dotted, first label github, three or more labels, and last

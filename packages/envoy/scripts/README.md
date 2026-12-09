@@ -697,8 +697,8 @@ behind the API front, the script starts one `cipher-judge serve`, which reads th
 brokers hold for it at `GET /v1/judge/held` through that front and posts its verdicts there, as
 the caller `judge`, with the token `dev-oidc-issuer` keeps for it. The brokers list that caller,
 and the caller `access-review` whose token `cipher-judge replay` reads the grant log with, in
-`BROKER_API_ACCOUNTS`, which is what makes each of them hold for the judge a human-tier request
-whose key's judge tag gives it seconds; no broker gets a model setting or
+`BROKER_API_ACCOUNTS`, which makes each broker hold eligible judge-tier requests under their
+effective max-grant caps; no broker gets a model setting or
 `BROKER_JUDGE_TEST_SKIP_CHECKS`. The judge gets the model's settings pointed at the model stand,
 its own Dispatch pair, `GCE_METADATA_HOST` at the metadata stand, and an admitted-keys file
 (`JUDGE_ADMITTED_FILE`) the script writes: each judge key of the stack by the digest of its
@@ -745,6 +745,12 @@ resolves to the Admin API stand on 127.0.0.6 (`BROKER_AIRLOCK_TEST_RESOLVE`), an
 broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL`,
 `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL`); a POST of `{"expires_in": <seconds>}` to
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
+
+The Azure fixture stays human tier to retain the existing person-approved flow.
+Judge-tier Azure additionally needs an exchange binding and the `azure-resource-group` target kind.
+The broker verifies the live grant, its approval chain and current policy before authorizing a release.
+Judge decisions require a signed group; owner handover preserves the group, or carries none when the request named none and uses the configured scope rules.
+Federation material stays in the airlock, and the session receives placeholders.
 
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),

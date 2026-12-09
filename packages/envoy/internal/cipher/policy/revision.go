@@ -95,7 +95,8 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	effective := loader.Profiles.apply(set, loader.Configuration.Prefix, loader.Configuration.UppercaseNamesOff)
 	fields := make(map[string]policyrev.Fields, len(effective.Secrets))
 	for name, secret := range effective.Secrets {
-		fields[name] = policyrev.Fields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: secret.Judge}
+		seconds, _ := effective.JudgeSeconds(name)
+		fields[name] = policyrev.Fields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: seconds}
 	}
 	kinds := make([]proxyrules.Kind, len(effective.Kinds()))
 	for i, kind := range effective.Kinds() {

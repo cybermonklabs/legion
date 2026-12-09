@@ -31,12 +31,11 @@ import (
 const exportJudgedEntries = 2000
 
 // exportJudgedFixture is the oversized request.judged row. Its source state is real: the brokers
-// serve exportJudgedEntries memory-store keys with a judge tag, and the real CLI asks for all of
-// them in one request, which stays pending, since no broker the fixture starts runs a judge
-// (prepare). The row is fixture data: one typed audit.RequestJudged event with a prepared failed
-// call for each key, which the test writes itself through store.AppendAudit, the broker's one
-// audit writer, in one transaction of the fixture database (commit). Its entries are no
-// observation of model calls.
+// serve exportJudgedEntries keys at judge tier with explicit caps and guidance. The real CLI
+// asks for all of them in one request, which stays pending because no fixture broker runs a
+// judge (prepare). The row is fixture data: one typed audit.RequestJudged event with a prepared
+// failed call for each key, written through store.AppendAudit in one fixture transaction
+// (commit). Its entries are no observation of model calls.
 type exportJudgedFixture struct {
 	keys    []string
 	secrets string
@@ -101,7 +100,7 @@ func newExportJudgedFixture(t *testing.T) *exportJudgedFixture {
 		// A key the judge decides declares the kind of target it takes, or the loader refuses it
 		// (policy.JudgeScopeLacksTarget); a request that names no target is refused nowhere for
 		// it (requests' checkTarget), so prepare's request still stays pending.
-		secrets = append(secrets, secret{Name: testSecretsPrefix + fmt.Sprintf("audit-j%04d", i), Tags: map[string]string{"owner": "audit-owner@example.com", "tier": "human", "judge": "900", "target": record.TargetGitHubRepository}, Value: "synthetic-judge-value"})
+		secrets = append(secrets, secret{Name: testSecretsPrefix + fmt.Sprintf("audit-j%04d", i), Tags: map[string]string{"owner": "audit-owner@example.com", "tier": "judge", "max-grant": "900s", "guidance": "read the synthetic audit fixture request", "target": record.TargetGitHubRepository}, Value: "synthetic-judge-value"})
 	}
 	body, err := json.Marshal(map[string]any{"secrets": secrets})
 	if err != nil {

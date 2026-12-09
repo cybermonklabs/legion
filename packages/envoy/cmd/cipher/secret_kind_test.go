@@ -863,7 +863,7 @@ func refusedTypeValues(t *testing.T) []refusedTypeValue {
 // client's refusal of the same value must carry.
 func mintRefusal(t *testing.T, secretType, value string) string {
 	t.Helper()
-	req := secrets.MintRequest{Name: "TYPE_KEY", Source: "TYPE_KEY", HumanTier: true, Value: value, GitHub: &secrets.GitHubScope{
+	req := secrets.MintRequest{Name: "TYPE_KEY", Source: "TYPE_KEY", AzureAuth: secrets.AzureAuthHumanTier, Value: value, GitHub: &secrets.GitHubScope{
 		Accounts: []string{"acme-org"}, Permissions: map[string]string{"metadata": "read"}, Value: githubname.ValueInstallations,
 	}}
 	var err error

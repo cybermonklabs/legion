@@ -140,6 +140,9 @@ func checkTarget(set *policy.Set, names []string, target record.Target) error {
 		if !ok {
 			continue
 		}
+		if served.Candidate() && target.Kind() == "" {
+			return fmt.Errorf("%w: %s is a candidate and requires its signed target", ErrTargetRequired, name)
+		}
 		switch kind := target.Kind(); {
 		case kind == "":
 		case served.TargetKind != "" && kind != served.TargetKind:

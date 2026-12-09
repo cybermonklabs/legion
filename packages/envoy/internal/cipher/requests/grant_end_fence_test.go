@@ -212,9 +212,11 @@ func staleEndRows() []staleEndRow {
 			local := fixtureStore(m)
 			// The old process serves DEEL_API_KEY as an administrator's secret, listed for its
 			// owner as such a secret must be (deelAsAdmin), whose every release a person approves;
-			// the new one serves it listed and judged, without the admin tag.
+			// the new one serves it listed and judged at judge tier, without the admin tag.
 			retag(t, m, deelAsAdmin())
-			young := twoGenerations(t, m, plain, false, func() { local.Put(withoutTag(t, local, "DEEL_API_KEY", policy.TagAdmin)) })
+			young := twoGenerations(t, m, plain, false, func() {
+				local.Put(policytest.Judged(withoutTag(t, local, "DEEL_API_KEY", policy.TagAdmin), 900, ""))
+			})
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			dec, err := young.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, young.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil || dec.GrantID == "" {
@@ -256,7 +258,7 @@ func staleEndRows() []staleEndRow {
 			// which the judge granted 600. The old process's chain check refuses that grant and
 			// calls for its end (endJudgedGrant).
 			policytest.JudgeTags(t, local, m.Policy, "DEEL_API_KEY", 300, "")
-			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagJudge, "900")) })
+			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagMaxGrant, "900s")) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			dec, err := young.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, young.scopeForDecision(t.Context(), *req.RecordID))
 			if err != nil || dec.GrantID == "" {

@@ -53,6 +53,7 @@ go_test(
         "groups_test.go",
         "headidentity_test.go",
         "judge_digest_rollout_test.go",
+        "judge_profile_test.go",
         "judge_tags_test.go",
         "kind_allow_digest_test.go",
         "kind_faults_test.go",

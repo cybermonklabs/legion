@@ -203,7 +203,9 @@ func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 			case "judge":
 				// A key the judge decides declares its target kind (R12), a tag in no snapshot field.
 				r.retag("KEY", policy.TagTarget, record.TargetGitHubRepository)
-				r.retag("KEY", policy.TagJudge, "60")
+				r.retag("KEY", policy.TagTier, policy.TierJudge)
+				r.retag("KEY", policy.TagGuidance, "grant")
+				r.retag("KEY", policy.TagMaxGrant, "60s")
 			case "added":
 				r.secrets.Put(policytest.Secret("ADDED", "ada@example.com", policy.TierAgent, "v"))
 			case "removed":
@@ -259,6 +261,9 @@ func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 			want := []string{strings.TrimPrefix(row, "profile_")}
 			if absent {
 				want = []string{"judge", "max-grant", "owner", "requesters", "tier"}
+			}
+			if row == "judge" {
+				want = []string{"judge", "max-grant", "tier"}
 			}
 			if got := slices.Sorted(maps.Keys(changes)); !slices.Equal(got, want) {
 				t.Fatalf("changed fields = %v, want %v", got, want)

@@ -21,6 +21,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -30,9 +31,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/judge/judgeconfig"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
@@ -43,8 +47,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -65,8 +72,8 @@ const (
 	targetModelAudience = "https://model.example"
 )
 
-// The judge keys, each ada's, human tier, with the judge tag targetJudgeSeconds, the guidance
-// targetGuidance and the target kind its target tag declares: O_APP_STATUSES, a github-app profile
+// The judge keys each carry judge tier, an explicit cap, guidance and their target kind:
+// O_APP_STATUSES, a github-app profile
 // of O_APP whose token writes commit statuses; O_LOGIN, a stored GitHub login of the account o
 // behind the airlock; GC_TOKEN, a stored Google token; AZ_LOGIN, an azure-login secret whose
 // federated token the airlock exchanges; and TS_TOKEN, a stored Tailscale token.
@@ -77,6 +84,7 @@ const (
 	targetGoogle       = "GC_TOKEN"
 	targetAzure        = "AZ_LOGIN"
 	targetTailscale    = "TS_TOKEN"
+	targetCandidate    = "CANDIDATE_LOGIN"
 	targetJudgeSeconds = 900
 	targetGuidance     = "grant a write or a read the issue's plan names, on the one target the request names"
 	// targetReason is every request's reason: it names the issue the Dispatch stand holds, an
@@ -120,12 +128,18 @@ const (
 // each judged grant a row has released, by name and target, so a row that reads another row's
 // grant runs alone too.
 type targetRig struct {
-	broker    *brokerProcess
-	proxyAddr string
-	conn      *pgx.Conn
-	api       podBroker
-	launcher  launcher
-	pods      int
+	broker      *brokerProcess
+	proxyAddr   string
+	conn        *pgx.Conn
+	api         podBroker
+	launcher    launcher
+	pods        int
+	front       *front
+	issuer      *oidctest.Issuer
+	tokenFile   string
+	settings    []string
+	judgeStart  judgeStart
+	reviewToken string
 
 	github       *proxyrulestest.GitHubStand
 	githubMint   *proxyrulestest.Service
@@ -138,6 +152,7 @@ type targetRig struct {
 	tailscale    *proxyrulestest.TailscaleStand
 	tailscaleAPI *proxyrulestest.Service
 	model        *proxyrulestest.Service
+	modelStand   *proxyrulestest.ModelStand
 	// federated is the broker's own federated token, the one an azure-login release stands for.
 	federated string
 
@@ -168,7 +183,7 @@ func standService(t *testing.T, o proxyrulestest.ServiceOptions, answer proxyrul
 // loopback address of its own, as BROKER_AIRLOCK_TEST_RESOLVE takes one port for each address, and
 // under one authority, the one BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE trusts; the three the judge
 // calls and the minter's GitHub are plain, as cmd/dev-proxy-stands serves them.
-func newTargetRig(t *testing.T) *targetRig {
+func newTargetRig(t *testing.T, envOverrides ...string) *targetRig {
 	t.Helper()
 	r := &targetRig{grants: map[string]targetRelease{}}
 	authority, err := proxyrulestest.NewAuthority("judged target stand-in authority")
@@ -196,8 +211,8 @@ func newTargetRig(t *testing.T) *targetRig {
 		proxyrulestest.Answers(r.microsoft.Answer, r.azure.Answer))
 	r.tailscale = proxyrulestest.NewTailscaleStand()
 	r.tailscaleAPI = standService(t, behind("127.0.0.5:0", "api.tailscale.com"), r.tailscale.Answer)
-	r.model = standService(t, proxyrulestest.ServiceOptions{Plain: true},
-		proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{Verdict: "grant"}}).Answer)
+	r.modelStand = proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{Verdict: "grant"}})
+	r.model = standService(t, proxyrulestest.ServiceOptions{Plain: true}, r.modelStand.Answer)
 	dispatch := standService(t, proxyrulestest.ServiceOptions{Plain: true}, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
 		Issues: []proxyrulestest.DispatchIssue{{
 			Key: "ACME-7", Project: targetProject, Title: "Report the build on each target", Status: "in_progress",
@@ -220,11 +235,14 @@ func newTargetRig(t *testing.T) *targetRig {
 	r.federated = federatedToken(t)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "pod-key")
+	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
+	r.front, r.issuer = newFront(t), issuer
+	r.tokenFile = writeTempFile(t, "azure-identity-token", []byte(r.federated))
 	databaseURL := storetest.URL(t)
 	env := append(airlockEnv(t),
 		"BROKER_DATABASE_URL="+databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
-		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_PUBLIC_URL="+r.front.URL,
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE="+targetSecretsFile(t),
 		"BROKER_PROFILES_FILE="+profilesFile(t, targetProfiles),
@@ -238,32 +256,40 @@ func newTargetRig(t *testing.T) *targetRig {
 		"BROKER_EXCHANGE_K8S_AUDIENCE=example-broker-exchange",
 		// The caller judge, cipher-judge's account: the broker holds each request for a judge key
 		// for it.
-		"BROKER_API_ACCOUNTS=judge="+judgeAccount,
+		"BROKER_API_ACCOUNTS=judge="+judgeAccount+" access-review="+approvalDispatchAccount,
 		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE="+r.githubMint.URL(),
 		"BROKER_AIRLOCK_TEST_RESOLVE="+strings.Join(resolve, " "),
 		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+strings.Join(dialAllow, " "),
 		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="+writeTempFile(t, "stand-ca.pem", authority.CertificatePEM()),
 		"BROKER_AZURE_LOGIN_SECRET="+targetAzure,
-		"BROKER_AZURE_TOKEN_FILE="+writeTempFile(t, "azure-identity-token", []byte(r.federated)),
+		"BROKER_AZURE_TOKEN_FILE="+r.tokenFile,
 	)
+	env = append(env, (approvalFixture{issuer: issuer, clientFile: signInClientSecretFile(t)}).signInEnv()...)
+	env = append(env, envOverrides...)
+	r.settings = append(append(append([]string{}, os.Environ()...), productionEnv(t, env)...), env...)
 	r.broker = startBroker(t, brokerOptions{Env: env})
+	r.front.route(t, r.broker)
 	r.proxyAddr = airlockProxyAddr(t, r.broker)
 	r.broker.AwaitRecord(t, "model judge", map[string]any{"state": "remote"})
 	r.conn = connectToBroker(t, databaseURL)
 
 	judgeToken := issuer.Claims(judgeAccount, targetPodAudience)
 	judgeToken["iat"] = time.Now().Add(-5 * time.Second).Unix()
+	reviewClaims := issuer.Claims(approvalDispatchAccount, targetPodAudience)
+	reviewClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
+	r.reviewToken = issuer.Mint(t, podKey, reviewClaims)
 	keys := make([]judgeKey, 0, 5)
 	for _, name := range []string{targetAppProfile, targetLogin, targetGoogle, targetAzure, targetTailscale} {
 		keys = append(keys, judgeKey{name: name, guidance: targetGuidance})
 	}
-	startJudge(t, judgeStart{
-		broker: "http://" + r.broker.Addr, brokerToken: issuer.Mint(t, podKey, judgeToken),
+	r.judgeStart = judgeStart{
+		broker: r.front.URL, brokerToken: issuer.Mint(t, podKey, judgeToken),
 		modelURL: r.model.URL(), model: targetJudgeModel, modelAudience: targetModelAudience,
 		dispatchURL: dispatch.URL(), metadataAddr: metadata.Addr(), keys: keys,
-	})
+	}
+	startJudge(t, r.judgeStart)
 
-	r.api = podBroker{t: t, base: "http://" + r.broker.Addr, issuer: issuer, key: podKey, audience: targetPodAudience}
+	r.api = podBroker{t: t, base: r.front.URL, issuer: issuer, key: podKey, audience: targetPodAudience}
 	r.launcher = r.api.logIn(targetService, targetLoginAccount)
 	return r
 }
@@ -278,11 +304,16 @@ const targetProfiles = `{"kinds": [
 	{"name": "githublogin", "hosts": ["api.github.com"], "headers": ["authorization"], "ways": ["swap"],
 	 "allow": [{"method": "POST", "pathPrefix": "/repos/"}, {"method": "POST", "pathPrefix": "/graphql"}]},
 	{"name": "google", "hosts": ["compute.googleapis.com", "bigquery.googleapis.com"], "headers": ["authorization"], "ways": ["swap"]},
-	{"name": "azure", "hosts": ["login.microsoftonline.com", "management.azure.com"], "ways": ["exchange"]},
+	{"name": "azure", "hosts": ["login.microsoftonline.com", "management.azure.com"], "ways": ["exchange"],
+	 "allow":[{"method":"GET","pathPrefix":"/subscriptions/"},{"method":"PUT","pathPrefix":"/subscriptions/"},{"method":"POST","pathPrefix":"/"}]},
 	{"name": "tailscale", "hosts": ["api.tailscale.com"], "headers": ["authorization"], "ways": ["swap"]}
 ], "profiles": [
 	{"name": "` + targetAppProfile + `", "source": "` + targetAppSource + `",
-	 "github": {"accounts": ["o"], "permissions": {"statuses": "write", "metadata": "read"}, "value": "token"}}
+	 "target":"github-repository",
+	 "github": {"accounts": ["o"], "permissions": {"statuses": "write", "metadata": "read"}, "value": "token"}},
+	{"name":"CANDIDATE_LOGIN","source":"CANDIDATE_SOURCE","tier":"human","maxGrant":"10m",
+	 "guidance":"` + targetGuidance + `","target":"github-repository",
+	 "allow":[{"method":"POST","pathPrefix":"/repos/"}]}
 ]}`
 
 // targetSecretsFile writes the memory store of the judge keys and answers its path.
@@ -295,8 +326,8 @@ func targetSecretsFile(t *testing.T) string {
 	}
 	judged := func(name, kind string, tags map[string]string, value string) entry {
 		all := map[string]string{
-			policy.TagOwner: ada, policy.TagTier: policy.TierHuman,
-			policy.TagJudge: fmt.Sprint(targetJudgeSeconds), policy.TagGuidance: targetGuidance, policy.TagTarget: kind,
+			policy.TagOwner: ada, policy.TagTier: policy.TierJudge,
+			policy.TagMaxGrant: fmt.Sprint(targetJudgeSeconds) + "s", policy.TagGuidance: targetGuidance, policy.TagTarget: kind,
 		}
 		for tag, v := range tags {
 			all[tag] = v
@@ -315,6 +346,7 @@ func targetSecretsFile(t *testing.T) string {
 		judged(targetAzure, record.TargetAzureResourceGroup,
 			map[string]string{policy.TagType: policy.TypeAzureLogin, policy.TagProxy: "azure"}, string(azure)),
 		judged(targetTailscale, record.TargetTailscaleDevice, map[string]string{policy.TagProxy: "tailscale"}, targetTailscaleValue),
+		{Name: testSecretsPrefix + "candidate-source", Tags: map[string]string{policy.TagOwner: ada, policy.TagTier: policy.TierHuman, policy.TagMaxGrant: "15m", policy.TagProxy: "githublogin", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, Value: targetLoginValue},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -756,6 +788,12 @@ func TestAJudgedGrantWritesOnlyItsTarget(t *testing.T) {
 
 	t.Run("azure", func(t *testing.T) {
 		azure := r.judged(t, targetAzure, targetGroupA)
+		var document map[string]string
+		shape := azure.airlock.Names[targetAzure].Value
+		if azure.values[targetAzure] != "" || json.Unmarshal([]byte(shape), &document) != nil ||
+			document["federated_token"] != placeholderOf(t, azure, targetAzure, requests.SlotAzureFederated) || strings.Contains(shape, r.federated) {
+			t.Fatal("judged Azure session release contains raw federation material or no placeholder")
+		}
 		form := url.Values{
 			"grant_type":            {"client_credentials"},
 			"client_id":             {targetAzureClient},
@@ -790,6 +828,63 @@ func TestAJudgedGrantWritesOnlyItsTarget(t *testing.T) {
 		if got.status != http.StatusForbidden || got.code != "TARGET_MISMATCH" || receipted(r.azure.Receipts(), "resource-group.get", targetAzureSubscription+"/rg-b") {
 			t.Errorf("a GET on rg-b under the judged grant for rg-a = %+v; want the airlock's 403 TARGET_MISMATCH and no receipt", got)
 		}
+		for _, operation := range []struct{ method, path string }{{http.MethodGet, group("rg-a") + "/providers/Microsoft.Resources/deployments"}, {http.MethodPut, group("rg-a")}} {
+			got := r.airlockCall(t, azure, operation.method, "management.azure.com", operation.path, bearer(token.AccessToken), `{}`)
+			if got.status != http.StatusForbidden || got.code != "ROUTE_NOT_CONFINED" {
+				t.Fatalf("judge unconfined call = %+v", got)
+			}
+		}
+	})
+
+	t.Run("candidate", func(t *testing.T) {
+		r.failedCandidateReplay(t)
+		p := r.pod(t)
+		mark := len(r.model.Requests())
+		lifetime := targetLifetime
+		signed, err := record.Sign(p.key, r.api.base, record.SecretDetails([]string{targetCandidate}, []string{targetRepoA}), targetReason, "", &lifetime, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, body := r.api.signed(p, "/v1/requests", map[string]any{"request": signed, "session_id": nil})
+		var created struct {
+			RequestID     string `json:"request_id"`
+			RecordID      string `json:"record_id"`
+			State         string `json:"state"`
+			JudgeDeciding bool   `json:"judge_deciding"`
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &created) != nil || created.State != "pending" || created.JudgeDeciding {
+			t.Fatalf("candidate request = %d %s", status, body)
+		}
+		if created.RecordID == "" {
+			if err := r.conn.QueryRow(t.Context(), `select record_id from requests where id=$1`, created.RequestID).Scan(&created.RecordID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ciphertest.Decide(t, r.front.URL, r.issuer, ada, created.RecordID, true)
+		if len(r.model.Requests()) != mark {
+			t.Fatal("candidate called model")
+		}
+		granted := r.status(t, p, created.RequestID)
+		if granted.GrantID == nil {
+			t.Fatalf("candidate approval = %+v", granted)
+		}
+		status, body = r.api.signed(p, "/v1/grants/"+*granted.GrantID+"/values", nil)
+		var released struct {
+			Values  map[string]string         `json:"values"`
+			Airlock *oauthwire.AirlockRelease `json:"airlock"`
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &released) != nil || released.Airlock == nil {
+			t.Fatalf("candidate release = %d %s", status, body)
+		}
+		value := targetRelease{grant: *granted.GrantID, values: released.Values, airlock: released.Airlock}
+		header := bearer(placeholderOf(t, value, targetCandidate, requests.SlotValue))
+		if got := r.airlockCall(t, value, http.MethodPost, "api.github.com", "/repos/o/a"+targetStatusPath, header, commitStatus); got.status != http.StatusCreated {
+			t.Fatalf("candidate target write = %+v", got)
+		}
+		before := len(r.github.Receipts())
+		if got := r.airlockCall(t, value, http.MethodPost, "api.github.com", "/repos/o/b"+targetStatusPath, header, commitStatus); got.status != http.StatusForbidden || got.code != "TARGET_MISMATCH" || len(r.github.Receipts()) != before {
+			t.Fatalf("candidate other target = %+v", got)
+		}
 	})
 
 	t.Run("google", func(t *testing.T) {
@@ -817,4 +912,286 @@ func TestAJudgedGrantWritesOnlyItsTarget(t *testing.T) {
 			t.Errorf("a GET on d-b under the judged grant for d-a = %+v; want the airlock's 403 TARGET_MISMATCH and nothing sent", got)
 		}
 	})
+}
+
+func (r *targetRig) failedCandidateReplay(t *testing.T) {
+	t.Helper()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "cipher-judge", Dir: filepath.Join("..", "cipher-judge"), Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	dir := t.TempDir()
+	report, admitted := filepath.Join(dir, "report.json"), filepath.Join(dir, "admitted.json")
+	cmd := exec.CommandContext(testwait.Context(t), binary, "replay", "--key", targetCandidate, "--report", report, "--admitted", admitted)
+	cmd.Env = append(os.Environ(), r.judgeStart.modelEnv(t)...)
+	cmd.Env = append(cmd.Env, judgeconfig.BrokerURLSetting+"="+r.front.URL,
+		judgeconfig.BrokerTokenFileSetting+"="+writeTempFile(t, "replay-judge-token", []byte(r.judgeStart.brokerToken)),
+		"JUDGE_REVIEW_TOKEN_FILE="+writeTempFile(t, "replay-review-token", []byte(r.reviewToken)))
+	out, err := cmd.CombinedOutput()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 {
+		t.Fatalf("candidate replay = %v: %s; want a failed gate", err, out)
+	}
+	data, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reports struct {
+		Reports []struct {
+			Key    string `json:"key"`
+			Passed bool   `json:"passed"`
+		} `json:"reports"`
+	}
+	if json.Unmarshal(data, &reports) != nil || len(reports.Reports) != 1 || reports.Reports[0].Key != targetCandidate || reports.Reports[0].Passed {
+		t.Fatalf("failed candidate replay report = %s", data)
+	}
+	data, err = os.ReadFile(admitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var admission struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if json.Unmarshal(data, &admission) != nil || len(admission.Keys) != 0 {
+		t.Fatalf("failed candidate was admitted: %s", data)
+	}
+	source := r.releaseMachine(t).Policy.Get().Secrets["CANDIDATE_SOURCE"]
+	if source.Tier != policy.TierHuman || source.TargetKind != "" || source.Profile != nil {
+		t.Fatalf("failed replay changed whole source: %+v", source)
+	}
+}
+
+// Every case approves the same judge-tier request on the broker's signed-in page after handover.
+func TestAzureLoginOwnerHandoverStaysConfined(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"model-error", "model-timeout", "no target named"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newTargetRig(t)
+			switch scenario {
+			case "model-error":
+				r.model.AnswerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
+					http.Error(w, "model unavailable", http.StatusBadRequest)
+					return true
+				})
+			case "model-timeout":
+				r.modelStand.Answers(proxyrulestest.ModelAnswer{Verdict: "grant", Delay: 2 * time.Minute})
+			}
+			p := r.pod(t)
+			var locations []string
+			if scenario != "no target named" {
+				locations = []string{targetGroupA}
+			}
+			expectedTarget, err := record.ParseTarget(locations)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := r.ask(t, p, targetAzure, locations...)
+			state := r.decided(t, id)
+			if state.state != "pending" || state.held || state.judged == nil {
+				t.Fatalf("handover = %+v; want pending owner card, never final refusal", state)
+			}
+			if scenario == "no target named" {
+				if len(r.model.Requests()) != 0 || state.judged["asked"] != false {
+					t.Fatal("targetless fixed check called the model")
+				}
+				checks, _ := state.judged["checks"].([]any)
+				if !slices.ContainsFunc(checks, func(v any) bool { c, _ := v.(map[string]any); return c["check"] == "target" && c["passed"] == false }) {
+					t.Fatalf("no fixed target failure: %+v", state.judged)
+				}
+			} else if len(r.model.Requests()) == 0 || state.judged["asked"] != true {
+				t.Fatal("model failure did not concern this request")
+			}
+			pending := r.status(t, p, id)
+			if pending.Approver == nil || *pending.Approver != ada || pending.JudgeDeciding || pending.ApproveURL == "" {
+				t.Fatalf("owner card = %+v", pending)
+			}
+			var recordID string
+			var before []string
+			if err := r.conn.QueryRow(t.Context(), `select r.record_id,rs.target_locations from requests r join request_secrets rs on rs.request_id=r.id where r.id=$1 and rs.name=$2`, id, targetAzure).Scan(&recordID, &before); err != nil {
+				t.Fatal(err)
+			}
+			ciphertest.Decide(t, r.front.URL, r.issuer, ada, recordID, true)
+			approved := r.status(t, p, id)
+			if approved.State != "granted" || approved.GrantID == nil {
+				t.Fatalf("same owner-approved request = %+v", approved)
+			}
+			var decider string
+			var after []string
+			if err := r.conn.QueryRow(t.Context(), `select r.decided_by,rs.target_locations from requests r join request_secrets rs on rs.request_id=r.id where r.id=$1 and rs.name=$2`, id, targetAzure).Scan(&decider, &after); err != nil {
+				t.Fatal(err)
+			}
+			if decider != ada || !slices.Equal(before, after) || !slices.Equal(after, expectedTarget.Locations()) {
+				t.Fatalf("owner changed decider/target: %s, %v -> %v; signed %v", decider, before, after, expectedTarget.Locations())
+			}
+			status, body := r.api.signed(p, "/v1/grants/"+*approved.GrantID+"/values", nil)
+			var released struct {
+				Values  map[string]string         `json:"values"`
+				Airlock *oauthwire.AirlockRelease `json:"airlock"`
+			}
+			if status != http.StatusOK || json.Unmarshal(body, &released) != nil || released.Airlock == nil {
+				t.Fatalf("owner release = %d %s; MINT_FAILED is not an expected handover outcome", status, body)
+			}
+			release := targetRelease{grant: *approved.GrantID, values: released.Values, airlock: released.Airlock}
+			// Read the same verified grant through the production machine constructor and loader.
+			// Approval remains solely on the compiled broker's signed-in page above.
+			reader := r.releaseMachine(t)
+			connection, err := reader.AirlockConnection(t.Context(), release.airlock.ProxyPassword)
+			if err != nil || connection.Judged {
+				t.Fatalf("owner connection = %+v, %v", connection, err)
+			}
+			enrollment, err := reader.ProxyGrantsOfEnrollment(t.Context(), p.enrollmentID, "", []string{targetAzure})
+			if err != nil || len(enrollment) != 1 {
+				t.Fatalf("owner enrollment projection = %+v, %v", enrollment, err)
+			}
+			held, _, err := reader.AirlockValues(t.Context(), release.grant)
+			if err != nil || held[targetAzure].Slots[requests.SlotAzureFederated] != r.federated {
+				t.Fatalf("owner AirlockValues = %+v, %v", held, err)
+			}
+			for _, metadata := range []requests.AirlockGrantName{connection.Names[targetAzure], enrollment[0].Names[targetAzure]} {
+				if scenario == "no target named" {
+					if metadata.TargetKind != "" || len(metadata.TargetResources) != 0 || held[targetAzure].Target != nil {
+						t.Fatalf("target fabricated on owner release: %+v / %+v", metadata, held[targetAzure].Target)
+					}
+				} else if metadata.TargetKind != "azure-resource-group" || !slices.Equal(metadata.TargetResources, []string{targetAzureSubscription + "/rg-a"}) ||
+					held[targetAzure].Target == nil || held[targetAzure].Target.Kind != "azure-resource-group" || !slices.Equal(held[targetAzure].Target.Resources, []string{targetAzureSubscription + "/rg-a"}) {
+					t.Fatalf("owner signed group lost in connection/value target: %+v / %+v", metadata, held[targetAzure].Target)
+				}
+			}
+			var document map[string]string
+			if json.Unmarshal([]byte(release.airlock.Names[targetAzure].Value), &document) != nil || !strings.HasPrefix(document["federated_token"], placeholder.Prefix) || bytes.Contains(body, []byte(r.federated)) || bytes.Contains(body, []byte(targetAzureAccess)) {
+				t.Fatal("owner's session received raw federation/access material")
+			}
+			settings := call(t, http.DefaultClient, http.MethodGet, r.front.URL+"/v1/settings", nil, "")
+			var configured struct {
+				Keys map[string]json.RawMessage `json:"judge_keys"`
+			}
+			if json.Unmarshal([]byte(settings.body), &configured) != nil || configured.Keys[targetAzure] == nil {
+				t.Fatal("owner handover retagged Azure as human")
+			}
+			access := r.exchangeAzure(t, release)
+			group := func(name string) string {
+				return "/subscriptions/" + targetAzureSubscription + "/resourceGroups/" + name
+			}
+			// Both groups are independently accessible to the broad upstream identity.
+			for _, name := range []string{"rg-a", "rg-b"} {
+				recorder := httptest.NewRecorder()
+				path := group(name)
+				r.azure.Answer(recorder, httptest.NewRequest(http.MethodGet, "https://management.azure.com"+path, nil), proxyrulestest.Request{Method: http.MethodGet, Path: path, Header: bearer(targetAzureAccess)})
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("upstream %s is not independently accessible: %d", name, recorder.Code)
+				}
+			}
+			if got := r.airlockCall(t, release, http.MethodGet, "management.azure.com", group("rg-a")+"?api-version=2021-04-01", bearer(access), ""); got.status != http.StatusOK {
+				t.Fatalf("owner rg-a = %+v", got)
+			}
+			mark := len(r.azure.Receipts())
+			got := r.airlockCall(t, release, http.MethodGet, "management.azure.com", group("rg-b")+"?api-version=2021-04-01", bearer(access), "")
+			if scenario == "no target named" {
+				if got.status != http.StatusOK {
+					t.Fatalf("configured targetless owner read = %+v", got)
+				}
+				if refused := r.airlockCall(t, release, http.MethodDelete, "management.azure.com", group("rg-a"), bearer(access), ""); refused.status != http.StatusForbidden {
+					t.Fatalf("configured kind's DELETE refusal = %+v", refused)
+				}
+			} else {
+				if got.status != http.StatusForbidden || got.code != "TARGET_MISMATCH" || len(r.azure.Receipts()) != mark {
+					t.Fatalf("owner other group = %+v, receipts %d -> %d", got, mark, len(r.azure.Receipts()))
+				}
+				for _, operation := range []struct{ method, path string }{{http.MethodGet, group("rg-a") + "/providers/Microsoft.Resources/deployments"}, {http.MethodPut, group("rg-a")}} {
+					got := r.airlockCall(t, release, operation.method, "management.azure.com", operation.path, bearer(access), `{}`)
+					if got.status != http.StatusForbidden || got.code != "ROUTE_NOT_CONFINED" {
+						t.Fatalf("owner unconfined call = %+v", got)
+					}
+				}
+			}
+			var releases int
+			if err := r.conn.QueryRow(t.Context(), `select count(*) from audit where grant_id=$1 and kind='grant.used' and detail->>'airlock'='true'`, release.grant).Scan(&releases); err != nil || releases == 0 {
+				t.Fatalf("proxy did not release the real owner grant: %d, %v", releases, err)
+			}
+		})
+	}
+}
+
+func (r *targetRig) exchangeAzure(t *testing.T, release targetRelease) string {
+	t.Helper()
+	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {targetAzureClient}, "client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"}, "client_assertion": {placeholderOf(t, release, targetAzure, requests.SlotAzureFederated)}, "scope": {"https://management.azure.com/.default"}}
+	got := r.airlockCall(t, release, http.MethodPost, "login.microsoftonline.com", "/"+targetAzureTenant+"/oauth2/v2.0/token", http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, form.Encode())
+	var token struct {
+		Access string `json:"access_token"`
+	}
+	if got.status != http.StatusOK || json.Unmarshal([]byte(got.body), &token) != nil || !strings.HasPrefix(token.Access, placeholder.Prefix) || strings.Contains(got.body, targetAzureAccess) {
+		t.Fatalf("Azure exchange = %+v; want access placeholder", got)
+	}
+	exchanges := r.microsoft.Exchanges()
+	if len(exchanges) == 0 || exchanges[len(exchanges)-1].Get("client_assertion") != r.federated {
+		t.Fatal("exchange did not use broker-held federation material")
+	}
+	return token.Access
+}
+
+func TestAzureLoginRefusesWrongSourceAndExpiredProjectedToken(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"wrong source", "expired token", "invalid token"} {
+		t.Run(scenario, func(t *testing.T) {
+			var env []string
+			if scenario == "wrong source" {
+				env = []string{"BROKER_AZURE_LOGIN_SECRET=OTHER_LOGIN"}
+			}
+			r := newTargetRig(t, env...)
+			p := r.pod(t)
+			id := r.ask(t, p, targetAzure, targetGroupA)
+			if state := r.decided(t, id); state.state != "granted" {
+				t.Fatalf("judge = %+v", state)
+			}
+			if scenario != "wrong source" {
+				token := "not-a-projected-JWT"
+				if scenario == "expired token" {
+					token = "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(`{"exp":1}`)) + ".c2lnbmF0dXJl"
+				}
+				if err := os.WriteFile(r.tokenFile, []byte(token), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			grant := r.status(t, p, id).GrantID
+			if grant == nil {
+				t.Fatal("no grant")
+			}
+			status, body := r.api.signed(p, "/v1/grants/"+*grant+"/values", nil)
+			if status != http.StatusBadGateway || !bytes.Contains(body, []byte("MINT_FAILED")) {
+				t.Fatalf("invalid Azure release = %d %s", status, body)
+			}
+		})
+	}
+}
+
+// releaseMachine reuses production configuration, policyLoader and newRequestMachine against the
+// rig's existing database and source file. It creates no request, approval route or grant.
+func (r *targetRig) releaseMachine(t *testing.T) *requests.Machine {
+	t.Helper()
+	settings := map[string]string{}
+	for _, entry := range r.settings {
+		name, value, _ := strings.Cut(entry, "=")
+		settings[name] = value
+	}
+	cfg, err := config.Load(func(name string) string { return settings[name] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(t.Context(), cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	opened, err := (memory.Backend{}).OpenStore(t.Context(), cfg.Secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := policy.NewCurrent(t.Context(), policyLoader(cfg, st, opened.Store, profiles, metrics.New(), nil), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := newRequestMachine(cfg, st, current, opened.Store, nil, nil, nil, nil, nil)
+	machine.Incarnation = uuid.NewString()
+	return machine
 }

@@ -454,7 +454,7 @@ func TestAirlockTargetIsAJudgedGrantsTargetAlone(t *testing.T) {
 		{"nobody's decision", "", resource(record.TargetGoogleProject, "", "p-a"), nil},
 		{"the judge's prefix naming no model", "judge:", resource(record.TargetGoogleProject, "", "p-a"), nil},
 	} {
-		if got := airlockTarget(row.decidedBy, row.target); !reflect.DeepEqual(got, row.want) {
+		if got := airlockTarget(policy.Secret{}, row.decidedBy, row.target); !reflect.DeepEqual(got, row.want) {
 			t.Errorf("%s: airlockTarget(%q, %+v) = %+v; want %+v", row.name, row.decidedBy, row.target, got, row.want)
 		}
 	}
@@ -469,6 +469,7 @@ func TestAirlockTargetIsAJudgedGrantsTargetAlone(t *testing.T) {
 func TestAJudgedGrantsAirlockReleaseCarriesItsTarget(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("DEEL_API_KEY", "example")))
+	rollProfiles(t, m, policytest.KindsFile(`{"name":"DEEL_API_KEY","proxy":"example","target":"github-repository"}`))
 	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "")
 	m.JudgeRemote = true
 	ask := func(location string) Request {
@@ -548,8 +549,10 @@ func TestAirlockConnectionNamesAJudgedProbeWithNoTarget(t *testing.T) {
 	t.Parallel()
 	const name = "AIRLOCK_JUDGE_PROBE"
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule(name, "example")))
-	retag(t, m, policytest.Secret(name, fixtureOperator, policy.TierHuman, "probe-fixture"))
-	policytest.JudgeTags(t, fixtureStore(m), m.Policy, name, 900, "")
+	rollProfiles(t, m, policytest.KindsFile())
+	probe := policytest.Judged(policytest.Proxied(policytest.Secret(name, fixtureOperator, policy.TierHuman, "probe-fixture"), "example"), 900, "grant the probe")
+	delete(probe.Tags, policy.TagTarget)
+	retag(t, m, probe)
 	m.JudgeRemote = true
 	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "ACME-1353 wants it", name), "")
 	if err != nil || req.RecordID == nil {

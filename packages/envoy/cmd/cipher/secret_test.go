@@ -1705,14 +1705,14 @@ func TestSecretShowSaysWhoDecidesAndOnWhatGuidance(t *testing.T) {
 			"SHARED_JUDGED_KEY":     {Seconds: 300},
 		}
 		startSecretBrokerWith(t, settings, rig.answer)
-		const person = "judge: -\nguidance: -\ndecides: a person, on the broker page\n"
+		const person = "guidance: -\ndecides: a person, on the broker page\n"
 		for name, want := range map[string]string{
-			"JUDGED_KEY":            "judge: 900\nguidance: grant for the release job named in the reason\ndecides: the model judge, up to 15m0s, against its guidance; the key's person only if the judge cannot decide\n",
+			"JUDGED_KEY":            "guidance: grant for the release job named in the reason\ndecides: the model judge, up to 15m0s, against its guidance; the key's person only if the judge cannot decide\n",
 			"PAGE_KEY":              person,
-			"ADMIN_JUDGED_KEY":      "judge: 900\nguidance: grant for anything\ndecides: a person, on the broker page: an administrator's key, which the judge never decides\n",
-			"FEDERATION_JUDGED_KEY": "judge: 900\nguidance: grant for anything\ndecides: a person, on the broker page: an Anthropic federation key, which the judge never decides\n",
-			"SHARED_JUDGED_KEY":     "judge: 300\nguidance: -\ndecides: the model judge, up to 5m0s, against its guidance; the key's person only if the judge cannot decide\n",
-			"AGENT_KEY":             "judge: -\nguidance: -\ndecides: nobody, for a session its tags allow; otherwise a person, on the broker page\n",
+			"ADMIN_JUDGED_KEY":      "guidance: grant for anything\ndecides: a person, on the broker page: an administrator's key, which the judge never decides\n",
+			"FEDERATION_JUDGED_KEY": "guidance: grant for anything\ndecides: a person, on the broker page: an Anthropic federation key, which the judge never decides\n",
+			"SHARED_JUDGED_KEY":     "guidance: grant the work described in the reason\ndecides: the model judge, up to 5m0s, against its guidance; the key's person only if the judge cannot decide\n",
+			"AGENT_KEY":             "guidance: -\ndecides: nobody, for a session its tags allow; otherwise a person, on the broker page\n",
 		} {
 			stdout, stderr, code := runSecretOn(t, rig.store.stores(), "show", name)
 			if code != 0 || !strings.Contains(stdout, want) {
@@ -1740,8 +1740,8 @@ func TestSecretShowPrintsTheKeysJudgeTagsAndItsJudgedProfiles(t *testing.T) {
 		}
 		startSecretBrokerWith(t, settings, rig.answer)
 		for name, want := range map[string]string{
-			"RELEASE_PAT":  "judge: 900\nguidance: grant for the release job named in the reason\ndecides: the model judge, up to 15m0s, for the profiles made from this key (RELEASE_READ, RELEASE_WRITE), against its guidance; the key's person only if the judge cannot decide\n",
-			"UNSERVED_KEY": "judge: 600\nguidance: -\ndecides: a person, on the broker page: the broker gives the judge nothing of this key now\n",
+			"RELEASE_PAT":  "guidance: grant for the release job named in the reason\ndecides: the model judge, up to 15m0s, for the profiles made from this key (RELEASE_READ, RELEASE_WRITE), against their guidance; the key's person only if the judge cannot decide\n",
+			"UNSERVED_KEY": "guidance: grant the work described in the reason\ndecides: a person, on the broker page: the broker gives the judge nothing of this key now\n",
 		} {
 			stdout, stderr, code := runSecretOn(t, rig.store.stores(), "show", name)
 			if code != 0 || !strings.Contains(stdout, want) {

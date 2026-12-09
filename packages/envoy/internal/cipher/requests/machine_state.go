@@ -174,6 +174,9 @@ var (
 	// release mints nothing for it (gitHubScope). Its returned error names the profile's accounts
 	// and repositories.
 	ErrTargetRefused = errors.New("the request's target is refused")
+	// ErrTargetRequired is a targetless candidate request, refused before anybody is asked.
+	// It belongs to the target-refusal family and the API names it TARGET_REQUIRED.
+	ErrTargetRequired = fmt.Errorf("%w: target-required", ErrTargetRefused)
 	// ErrTargetRepositoriesRefused is the refusal of a target that names repositories of a profile
 	// served from a github-installations secret (policy.TypeGitHubInstallations): that profile's
 	// tokens were minted for each installation whole, ahead of any request, and a token cannot be
@@ -203,7 +206,7 @@ func (notOwnerError) Is(target error) bool { return target == ErrNotYours }
 var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrMintFailed,
-	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrRequestPending, ErrTargetRefused, ErrTargetRequired, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -2307,10 +2310,8 @@ func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judg
 	return m.applyDecision(ctx, recordID, false, who)
 }
 
-// judgeKey reports whether the model judge decides a request for name, and for how long: its
-// judge tag gives the judge seconds of it (policy.Set.JudgeSeconds), and it is no secret a person
-// approves every release of — one tagged admin, or an anthropic-federation secret
-// (policy.Secret.PersonApprovesEveryRelease) — whatever the judge tag says.
+// judgeKey reads canonical effective judge eligibility and its cap, with the administrator and
+// federation exclusions applied independently of the tier.
 func (m *Machine) judgeKey(set *policy.Set, name string) (uint32, bool) {
 	seconds, judged := set.JudgeSeconds(name)
 	if !judged || set.Secrets[name].PersonApprovesEveryRelease() {

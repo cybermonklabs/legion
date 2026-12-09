@@ -663,7 +663,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
 	_, conn.Judged = record.JudgeLogin(decidedBy)
-	held, err := m.proxyPlaceholdersOf(ctx, conn.GrantID, conn.RequestID, decidedBy)
+	held, err := m.proxyPlaceholdersOf(ctx, set, conn.GrantID, conn.RequestID, decidedBy)
 	if err != nil {
 		return AirlockConnection{}, err
 	}
@@ -801,7 +801,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		held := grants[len(grants)-1].held
 		entry := held[name]
 		if entry.Slots == nil {
-			entry, err = proxyGrantName(row.decidedBy, account, repositories, locations)
+			entry, err = proxyGrantName(set.Secrets[name], row.decidedBy, account, repositories, locations)
 			if err != nil {
 				return nil, err
 			}
@@ -852,7 +852,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 
 // proxyPlaceholdersOf reads the target beside each name's existing placeholder read, so an
 // early refusal has the same grant facts as a request that reaches AirlockValues.
-func (m *Machine) proxyPlaceholdersOf(ctx context.Context, grantID, requestID, decidedBy string) (map[string]AirlockGrantName, error) {
+func (m *Machine) proxyPlaceholdersOf(ctx context.Context, set *policy.Set, grantID, requestID, decidedBy string) (map[string]AirlockGrantName, error) {
 	rows, err := m.Store.Pool.Query(ctx, `select p.name, p.slot, p.placeholder,
 		coalesce(rs.target_account, ''), rs.target_repositories, rs.target_locations
 		from airlock_placeholders p join request_secrets rs on rs.request_id=$2 and rs.name=p.name
@@ -870,7 +870,7 @@ func (m *Machine) proxyPlaceholdersOf(ctx context.Context, grantID, requestID, d
 		}
 		entry := names[name]
 		if entry.Slots == nil {
-			entry, err = proxyGrantName(decidedBy, account, repositories, locations)
+			entry, err = proxyGrantName(set.Secrets[name], decidedBy, account, repositories, locations)
 			if err != nil {
 				return nil, err
 			}
@@ -881,16 +881,13 @@ func (m *Machine) proxyPlaceholdersOf(ctx context.Context, grantID, requestID, d
 	return names, rows.Err()
 }
 
-func proxyGrantName(decidedBy, account string, repositories, locations []string) (AirlockGrantName, error) {
+func proxyGrantName(served policy.Secret, decidedBy, account string, repositories, locations []string) (AirlockGrantName, error) {
 	entry := AirlockGrantName{Slots: map[string]string{}}
-	if _, judged := record.JudgeLogin(decidedBy); !judged {
-		return entry, nil
-	}
 	target, err := storedTarget(account, repositories, locations)
 	if err != nil {
 		return entry, err
 	}
-	if target := airlockTarget(decidedBy, target); target != nil {
+	if target := airlockTarget(served, decidedBy, target); target != nil {
 		entry.TargetKind, entry.TargetResources = target.Kind, audit.TargetResourcesOf(target.Resources)
 	}
 	return entry, nil
@@ -985,16 +982,13 @@ type AirlockSecret struct {
 	Target *proxyrules.Target
 }
 
-// airlockTarget is the target the airlock holds a name's calls to, for a grant decided by
-// decidedBy (the request's decided_by) whose request recorded target for that name
-// (request_secrets, storedTarget): the target as proxyrules reads it - its kind and each resource
-// of it, a GitHub target's repositories as account/name, an Azure resource group as its
-// subscription, "/" and its name, a Google project's or a Tailscale device's id - where the model
-// judge decided the grant (record.JudgeLogin), and nil otherwise: a person's decision of a GitHub
-// target is held to it by the installation token the release cuts to it (gitHubScope), as before
-// R12. A judged GitHub target of the account form names no repository, so its calls reach none.
-func airlockTarget(decidedBy string, target record.Target) *proxyrules.Target {
-	if _, judged := record.JudgeLogin(decidedBy); !judged || target.Kind() == "" {
+// airlockTarget projects the signed target of judged grants, candidates and effective judge-tier
+// Azure scopes. Owner handover preserves Azure confinement without changing the true decider.
+// Other owner-approved types retain their existing mint-time target behavior.
+func airlockTarget(served policy.Secret, decidedBy string, target record.Target) *proxyrules.Target {
+	_, judged := record.JudgeLogin(decidedBy)
+	azure := served.Type() == policy.TypeAzureLogin && served.Tier == policy.TierJudge && !served.PersonApprovesEveryRelease()
+	if target.Kind() == "" || !judged && !azure && !served.Candidate() {
 		return nil
 	}
 	if target.Resource.Kind == "" {
@@ -1094,7 +1088,7 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 		// The target the request recorded for this name, among the granted names readRelease
 		// read it from in the same order.
 		if i := slices.IndexFunc(checked.granted, func(g requestedSecret) bool { return g.name == released.name }); i >= 0 {
-			value.Target = airlockTarget(checked.decidedBy, checked.granted[i].target)
+			value.Target = airlockTarget(checked.set.Secrets[released.name], checked.decidedBy, checked.granted[i].target)
 		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {

@@ -45,8 +45,8 @@
 #     the API front and posts its verdicts there, calling as the caller judge with the issuer's
 #     judge token. The brokers list that caller (and the caller access-review, whose token
 #     cipher-judge replay reads the grant log with) in BROKER_API_ACCOUNTS, which is what makes
-#     each of them hold a human-tier request whose key's judge tag gives the judge seconds of it,
-#     so the model decides it rather than a person. The judge's settings are its own and no
+#     each of them hold eligible judge-tier requests within the keys' explicit grant caps,
+#     so the model decides them rather than a person. The judge's settings are its own and no
 #     broker's: the model's (BROKER_JUDGE_MODEL_*) pointed at the model stand, its Dispatch pair
 #     at the Dispatch stand, GCE_METADATA_HOST at the metadata stand, and the admitted-keys file
 #     (JUDGE_ADMITTED_FILE) this script writes, which names each judge key of the stack with the
@@ -64,13 +64,12 @@
 #     with GET /read alone; ghapp and glogin, a github-app and a google-login secret's minted
 #     token bound to S; azure, kind azure's exchange at the Microsoft stand-in and the stand-in
 #     resource host; aws, a stored AWS key pair signed again for the AWS stand-in; judged, the
-#     judge's five human-tier secrets bound to S; and anthropic, exactly as the spec writes it.
+#     five approval fixtures bound to S; and anthropic, exactly as the spec writes it.
 #     Each secret is behind the proxy because its proxy tag in the memory store names one of them.
-#     The judge's five: two whose judge tags give the judge 900 and 600 seconds, each with a
-#     guidance tag of its own, one with no judge tag, one owned by nobody that anyone approves,
-#     and one tagged an administrator's whose judge tag gives the judge 900 seconds of it all the
-#     same, which the judge must refuse because the tag says a person approves every release of
-#     it. The two anthropic-federation secrets are an administrator's, each bound to a Google
+#     The five approval fixtures: two judge-tier keys with 900- and 600-second caps and their
+#     own guidance, one human-tier key, a shared judge-tier key, and a human-tier administrator.
+#     The administrator always needs a person's approval, independently of the tier.
+#     The two anthropic-federation secrets are an administrator's, each bound to a Google
 #     account of its own (BROKER_SERVICE_ACCOUNT_SECRETS): AIRLOCK_ANTHROPIC_NARROWED carries
 #     proxy-narrowed=true and one profile with ANTHROPIC_ADMIN_HDO's three allow rows, and
 #     AIRLOCK_ANTHROPIC_KIND has no profile, so the kind's allow alone bounds it. The file's
@@ -304,16 +303,11 @@ ANTHROPIC_MAX_GRANT="1h"
 # The three allow rows the anthropic kind and the narrowed secret's profile share: GET, POST and
 # DELETE under /v1/organizations/, the Admin API.
 ANTHROPIC_ALLOW='[{"method": "GET", "pathPrefix": "/v1/organizations/"}, {"method": "POST", "pathPrefix": "/v1/organizations/"}, {"method": "DELETE", "pathPrefix": "/v1/organizations/"}]'
-# The five the model judge is asked about. Each is human tier, so each waits for a person
-# unless the judge decides it first, and each is a stored value with no type: what the judge is
-# about is who may approve a request, and a type's minting is another check's subject.
-# JUDGED_SECRET is the one whose judge tag gives the judge seconds of it; UNJUDGED_SECRET the one
-# with no judge tag, which must still wait for its person; SHARED_SECRET the one
-# nobody owns, which anyone signed in approves and which the judge therefore approves in
-# anyone's place; ADMIN_SECRET the administrator's credential, which carries the same judge
-# tag as JUDGED_SECRET and which the judge must refuse all the same - the stack writes
-# exactly the tags the defect allowed, so a check can see the refusal come from the broker
-# rather than from the absence of a judge.
+# The five approval fixtures are stored values with no type: provider minting is another
+# check's subject. JUDGED_SECRET and SECOND_JUDGED_SECRET have judge tier, explicit caps and
+# their own guidance. SHARED_SECRET is a shared judge-tier key: the judge may approve in
+# anyone's place. UNJUDGED_SECRET and ADMIN_SECRET stay human tier and need a person.
+# The administrator's independent exclusion is tested without numeric-tag authority.
 #
 # ADMIN_SECRET carries two tags the others do not, because the policy refuses an admin secret
 # without them (policy.TagRules): a requesters list, which must name this stack's own service
@@ -324,16 +318,16 @@ UNJUDGED_SECRET="AIRLOCK_UNJUDGED_TOKEN"
 SHARED_SECRET="AIRLOCK_SHARED_TOKEN"
 ADMIN_SECRET="AIRLOCK_ADMIN_TOKEN"
 # SECOND_JUDGED_SECRET is a second judge key of the approver's, bound to S as JUDGED_SECRET is,
-# with a shorter judge tag and guidance of its own. A request for it beside JUDGED_SECRET is two
+# with a shorter judge-tier cap and guidance of its own. A request for it beside JUDGED_SECRET is two
 # judge keys of a target kind, and a request of two names signs no target, so the judge hands it
 # to its person at the target check (R12); PROBE_SECRET and RUM_SECRET below are the pair the judge
-# decides together, each against its own guidance, for at most the shorter of the two judge tags.
+# decides together, each against its own guidance, for at most the shorter of their judge-tier caps.
 SECOND_JUDGED_SECRET="AIRLOCK_SECOND_JUDGED_TOKEN"
 ADMIN_MAX_GRANT="1h"
-# The seconds the judge tags let the judge decide of the judge keys, which is also the longest
-# lifetime a request for one of them may sign, and the lifetime a request naming none gets:
-# JUDGE_SECONDS for JUDGED_SECRET, SHARED_SECRET and ADMIN_SECRET, SECOND_JUDGE_SECONDS for
-# SECOND_JUDGED_SECRET.
+# The effective grant caps in seconds: JUDGE_SECONDS for JUDGED_SECRET, SHARED_SECRET and
+# PROBE_SECRET; SECOND_JUDGE_SECONDS for SECOND_JUDGED_SECRET and RUM_SECRET.
+# With --ttl omitted, the broker uses the smallest needed judge-tier cap.
+# ADMIN_SECRET stays human tier with ADMIN_MAX_GRANT instead.
 JUDGE_SECONDS=900
 SECOND_JUDGE_SECONDS=600
 # The guidance tags of JUDGED_SECRET and of SECOND_JUDGED_SECRET: the key owner's instruction,
@@ -357,7 +351,7 @@ JUDGE_API_HOST="api.github.com"
 # by its own name alone (policy's judgeScopesWithNoTarget). They are the approver's, bound to S as
 # JUDGED_SECRET is, with the judge seconds of JUDGED_SECRET and SECOND_JUDGED_SECRET and guidance of
 # their own, so a request for the two together still reaches the model: one call for each key,
-# against its own guidance, for the shorter of the two judge tags.
+# against its own guidance, for the shorter of the two judge-tier caps.
 PROBE_SECRET="AIRLOCK_JUDGE_PROBE"
 RUM_SECRET="DATADOG_DISPATCH_RUM_READ"
 PROBE_GUIDANCE="grant the stack probe runs that name the run in the reason"
@@ -653,7 +647,7 @@ RESOLVE="${S_HOST}=${S_ADDRESS%:*} ${JUDGE_API_HOST}=${S_ADDRESS%:*} ${T_HOST}=$
 
 # --- The profiles file, in the kinds form. Its kinds say where a credential of each kind may go
 # and in which headers; a secret is behind the proxy when its proxy tag in the memory store below
-# names one of them, and who decides a request for it is its key's own judge tag there. The
+# names one of them, and its effective tier and grant cap decide who may approve it. The
 # anthropic kind is the spec's own: its host, its one header, its variable, its way, its longest
 # grant and its three allow rows. The other kinds are this stack's test kinds, each with the
 # hosts and headers the stack's secrets had before kinds, none with a variable, since a check
@@ -701,17 +695,11 @@ echo "dev-airlock: the ca stand's policy names $POLICY" >&2
 # which names its kind; the one is the plain github-app source, which a control needs released
 # as its value. The two stored secrets, the github-app and the google-login secret are owned
 # by the service the enrolled pod runs as, so a request for one is granted at once; the
-# azure-login secret is human tier and owned by the approver, because the broker releases its
-# projected Azure token only for a human-tier name a person approved. The judge's five are
-# human tier too, so each waits for a person: four of them the approver's own, and one
-# owned by nobody (the owner tag "shared", policy.OwnerShared), which anyone signed in
-# approves and which the judge therefore approves in anyone's place. Four of them carry a judge
-# tag (policy.TagJudge) and two a guidance tag (policy.TagGuidance): the judge decides those
-# four, the administrator's among them by its tag but never in fact. The three the judge does
-# decide declare their target kind (policy.TagTarget), as the broker demands of a judge key, and
-# the administrator's needs none, since a person decides it. Two more judge keys, PROBE_SECRET and
-# RUM_SECRET, the approver's, carry judge and guidance tags and no target tag, which the broker
-# serves of those two names alone. One of the approver's is
+# azure-login is human tier here to retain the human approval flow. Azure also supports verified
+# judge-tier exchange grants: their signed group survives judge or owner approval, and an owner
+# handover naming none uses the configured kind rules with no target fabricated.
+# The judged fixtures use tier judge, nonblank guidance and explicit max-grant caps.
+# The unjudged and administrator fixtures stay human tier. Probe and RUM alone omit a target.
 # the approver's administrator's credential (admin: "true"), which carries the requesters list
 # and the hour's cap that tag demands of a secret: a list naming the approver and this stack's
 # service, since the enrolled pod acts for that service and a list no requester is on is
@@ -758,21 +746,21 @@ jq -n \
       value: ({access_key_id: $awskey, secret_access_key: $awssecret,
                session_token: $awssession} | tojson)},
      {name: ($prefix + "airlock-judged-token"),
-      tags: {owner: $approver, tier: "human", judge: $judge, guidance: $guidance, target: $target, proxy: "judged"}, value: $judged},
+      tags: {owner: $approver, tier: "judge", "max-grant": ($judge+"s"), guidance: $guidance, target: $target, proxy: "judged"}, value: $judged},
      {name: ($prefix + "airlock-unjudged-token"),
       tags: {owner: $approver, tier: "human", proxy: "judged"}, value: $unjudged},
      {name: ($prefix + "airlock-shared-token"),
-      tags: {owner: "shared", tier: "human", judge: $judge, target: $target, proxy: "judged"}, value: $shared},
+      tags: {owner: "shared", tier: "judge", "max-grant": ($judge+"s"), guidance: $guidance, target: $target, proxy: "judged"}, value: $shared},
      {name: ($prefix + "airlock-admin-token"),
       tags: {owner: $approver, tier: "human", admin: "true",
-             requesters: ($approver + " " + $service), "max-grant": $maxgrant, judge: $judge, proxy: "judged"},
+             requesters: ($approver + " " + $service), "max-grant": $maxgrant, proxy: "judged"},
       value: $admin},
      {name: ($prefix + "airlock-second-judged-token"),
-      tags: {owner: $approver, tier: "human", judge: $secondjudge, guidance: $secondguidance, target: $target, proxy: "judged"}, value: $second},
+      tags: {owner: $approver, tier: "judge", "max-grant": ($secondjudge+"s"), guidance: $secondguidance, target: $target, proxy: "judged"}, value: $second},
      {name: ($prefix + "airlock-judge-probe"),
-      tags: {owner: $approver, tier: "human", judge: $judge, guidance: $probeguidance, proxy: "judged"}, value: $probe},
+      tags: {owner: $approver, tier: "judge", "max-grant": ($judge+"s"), guidance: $probeguidance, proxy: "judged"}, value: $probe},
      {name: ($prefix + "datadog-dispatch-rum-read"),
-      tags: {owner: $approver, tier: "human", judge: $secondjudge, guidance: $rumguidance, proxy: "judged"}, value: $rum},
+      tags: {owner: $approver, tier: "judge", "max-grant": ($secondjudge+"s"), guidance: $rumguidance, proxy: "judged"}, value: $rum},
      {name: ($prefix + "airlock-anthropic-narrowed"),
       tags: {owner: $approver, tier: "human", admin: "true", type: "anthropic-federation",
              requesters: ($approver + " " + $service), "max-grant": $anthropicgrant,
@@ -980,7 +968,7 @@ PROMPT_DIGEST="$("$JUDGE_BIN" prompt-digest)"
 jq -n --arg model "$JUDGE_MODEL" --arg prompt "$PROMPT_DIGEST" \
   --arg judged "$JUDGED_SECRET" --arg judged_digest "$(guidance_digest "$JUDGE_GUIDANCE")" \
   --arg second "$SECOND_JUDGED_SECRET" --arg second_digest "$(guidance_digest "$SECOND_JUDGE_GUIDANCE")" \
-  --arg shared "$SHARED_SECRET" --arg shared_digest "$(guidance_digest "")" \
+  --arg shared "$SHARED_SECRET" --arg shared_digest "$(guidance_digest "$JUDGE_GUIDANCE")" \
   --arg probe "$PROBE_SECRET" --arg probe_digest "$(guidance_digest "$PROBE_GUIDANCE")" \
   --arg rum "$RUM_SECRET" --arg rum_digest "$(guidance_digest "$RUM_GUIDANCE")" \
   'def admit($name; $digest): {name: $name, guidance_digest: $digest, model: $model, prompt_digest: $prompt, report_sha256: ""};
@@ -1176,7 +1164,7 @@ $BROKER_BANNER
                        (done) and $DISPATCH_OTHER_ISSUE (another project) at $JUDGE_DISPATCH_URL,
                        and the ask $DISPATCH_ANSWERED_ASK on $DISPATCH_OPEN_ISSUE, answered by
                        $APPROVER_LOGIN. The judge mints its model credential at $METADATA_ADDRESS.
-                       Who decides each key is its own judge tag: the judge decides up to
+                       Each key's effective tier and cap decide who approves: the judge may grant up to
                        $JUDGE_SECONDS seconds of $JUDGED_SECRET and $SECOND_JUDGE_SECONDS of
                        $SECOND_JUDGED_SECRET (owned by $APPROVER_LOGIN, each against its guidance
                        tag) and $JUDGE_SECONDS of $SHARED_SECRET (owned by nobody), each declaring
@@ -1185,10 +1173,10 @@ $BROKER_BANNER
                        none. A request for one of the first three alone that names a target of its
                        kind, or for the last two, is the judge's: no approve_url,
                        a read-only page, never listed; granted, or refused for good. No request
-                       has to cite anything. $ADMIN_SECRET carries the same $JUDGE_SECONDS-second judge tag
-                       and is an administrator's secret (admin: "true", requesters $APPROVER_LOGIN
-                       and $SERVICE, max-grant $ADMIN_MAX_GRANT), and $UNJUDGED_SECRET carries no
-                       judge tag: each is $APPROVER_LOGIN's card, and so is any request with one of
+                       has to cite anything. $ADMIN_SECRET stays human tier and is an administrator's
+                       secret (admin: "true", requesters $APPROVER_LOGIN and $SERVICE,
+                       max-grant $ADMIN_MAX_GRANT). $UNJUDGED_SECRET also stays human tier:
+                       each is $APPROVER_LOGIN's card, and so is any request with one of
                        them beside a judge key. Ask with
                        agent-secrets request $JUDGED_SECRET --target $JUDGE_TARGET --ttl 10m --reason "<what, naming the stack check run>"
   approver:            $APPROVER_LOGIN, who approves $AZURE_SECRET, $ANTHROPIC_NARROWED_SECRET and

@@ -585,7 +585,7 @@ func TestTheScopesAnswerHoldsAJudgeOrCandidateNameAlone(t *testing.T) {
 		}
 	}
 
-	profiled := newProfiledTestServer(t, policytest.KindsFile(`{"name": "DEEL_READ", "source": "DEEL_API_KEY", "proxy": "example"}`), func(d *api.Deps) {
+	profiled := newProfiledTestServer(t, policytest.KindsFile(`{"name": "DEEL_READ", "source": "DEEL_API_KEY", "proxy": "example", "target":"github-repository"}`), func(d *api.Deps) {
 		d.Machine.Secrets.(*memory.Store).Put(policytest.Judged(policytest.Secret("DEEL_API_KEY", testApprover, policy.TierHuman, "deel-v1"), 900, deelGuidance))
 		if err := d.Policy.Refresh(t.Context()); err != nil {
 			t.Fatalf("policy refresh: %v", err)
@@ -597,6 +597,29 @@ func TestTheScopesAnswerHoldsAJudgeOrCandidateNameAlone(t *testing.T) {
 	if got := decode[wire.JudgeKey](t, body); status != http.StatusOK || got != want {
 		t.Errorf("the scope of the profile DEEL_READ = %d %s; want %+v, naming its source", status, body, want)
 	}
+
+	t.Run("candidate", func(t *testing.T) {
+		const guidance = "grant a status write named by the plan"
+		candidate := newProfiledJudgeRig(t, policytest.KindsFile(`{"name":"CANDIDATE","source":"PERSON_SOURCE","maxGrant":"10m","guidance":"`+guidance+`","target":"github-repository","allow":[{"method":"POST","pathPrefix":"/repos/"}]}`), func(d *api.Deps) {
+			source := policytest.Proxied(policytest.Secret("PERSON_SOURCE", testApprover, policy.TierHuman, "candidate-value"), "example")
+			source.Tags[policy.TagProxyNarrowed] = policy.ProxyNarrowedTrue
+			source.Tags[policy.TagMaxGrant] = "15m"
+			d.Machine.Secrets.(*memory.Store).Put(source)
+			if err := d.Policy.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+		status, body := scope(t, candidate.testServer, candidate.judgeToken, "CANDIDATE")
+		want := wire.JudgeKey{Name: "CANDIDATE", Source: "PERSON_SOURCE", Tier: policy.TierHuman, Guidance: guidance, GuidanceDigest: requests.GuidanceDigest(guidance), TargetKind: record.TargetGitHubRepository, MaxGrantSeconds: 600}
+		if got := decode[wire.JudgeKey](t, body); status != http.StatusOK || got != want {
+			t.Fatalf("candidate scope = %d %s; want %+v", status, body, want)
+		}
+		enrollment, key := candidate.newSessionEnrollment(t, "candidate-"+uuid.NewString(), testApprover)
+		status, _, body = candidate.createFor(t, key, enrollment, "ACME-1: review the candidate", 600, "CANDIDATE")
+		if status != http.StatusBadRequest || decode[wireError](t, body).Code != "TARGET_REQUIRED" {
+			t.Fatalf("targetless candidate = %d %s; want TARGET_REQUIRED", status, body)
+		}
+	})
 }
 
 // TestAVerdictOfAChangedScopeGoesToThePerson: a grant and a refusal each commit at the record's

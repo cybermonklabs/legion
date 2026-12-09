@@ -31,6 +31,7 @@ func TestGrantUsedNamesTheIncarnation(t *testing.T) {
 	t.Parallel()
 	t.Run("an airlock release names the releasing process", func(t *testing.T) {
 		m, enr, key, _ := newPlaceholderFixture(t, bound(rule("DEEL_API_KEY", "example")))
+		rollProfiles(t, m, policytest.KindsFile(`{"name":"DEEL_API_KEY","proxy":"example","target":"github-repository"}`))
 		policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "")
 		m.JudgeRemote = true
 		m.Incarnation = "12345678-1234-4234-8234-123456789abc"

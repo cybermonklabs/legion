@@ -190,12 +190,8 @@ func (m *Machine) JudgeScope(_ context.Context, name string) (wire.JudgeKey, err
 	return m.judgeKeyOf(set, name), nil
 }
 
-// judgeCandidate reports whether name is a candidate (R11): a human-tier profile whose own entry
-// in the profiles file holds guidance, which a replay decides again before the name moves to tier
-// judge. The policy holds no profile's own guidance until its loader reads one (INFRA-7129's t8,
-// after INFRA-7994), so no name is a candidate until then, and the scopes route answers each one
-// 404 as it answers any other human-tier name.
-func judgeCandidate(*policy.Set, string) bool { return false }
+// judgeCandidate identifies admitted human profiles whose guidance only scopes/replay may read.
+func judgeCandidate(set *policy.Set, name string) bool { return set.Secrets[name].Candidate() }
 
 // judgeKeyOf is name's entry of a held request's keys, off set: its tier (wire.JudgeTier for a key
 // the judge decides, else its policy tier, "" for a name set does not serve), its guidance and that
@@ -209,6 +205,9 @@ func (m *Machine) judgeKeyOf(set *policy.Set, name string) wire.JudgeKey {
 		key.Tier, key.MaxGrantSeconds = wire.JudgeTier, int64(seconds)
 	case served:
 		key.Tier = secret.Tier
+		if secret.Candidate() {
+			key.MaxGrantSeconds = int64(secret.MaxGrant / time.Second)
+		}
 	}
 	if secret.Profile != nil && secret.Profile.Source != "" && secret.Profile.Source != name {
 		key.Source = secret.Profile.Source

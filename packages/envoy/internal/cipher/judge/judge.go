@@ -1,6 +1,6 @@
 // Package judge is the secrets broker's model judge, run as cipher-judge, a program of its own
-// beside cipherd (R1): the run that decides a pending request for keys whose tags let it decide —
-// every key that needs a decision carries a judge tag, and none an administrator's tag. A key the
+// beside cipherd (R1): the run that decides a pending request for effective judge-tier keys,
+// under their max-grant caps, never administrator keys. A key the
 // session gets at once may stand beside them; it needs no decision, so the judge decides nothing of
 // it and its grant releases it with the rest. cipherd holds such a request for the judge
 // (requests.judge_until): it is on no person's list and no person may decide it while the hold
@@ -11,7 +11,7 @@
 // final, and a run that cannot decide hands the request to its person, once.
 //
 // One run is one request. It makes six checks of its own before any model is asked, each on the
-// facts the held answer gives of each name (wire.JudgeKeyChecks) — the judge tag of every key it
+// facts the held answer gives of each name (wire.JudgeKeyChecks) — the eligibility of every key it
 // decides, the request's lifetime against each of those keys' judge seconds, the tag policy as
 // cipherd read it for the answer (a key it decides must still need approval, and a key the session
 // got at once must still need none), whether a key has become an administrator's, what the session
@@ -99,9 +99,8 @@ const dispatchBound = 5 * time.Second
 // cipherd's requests.JudgeRowReserve.
 const rowReserve = time.Second
 
-// maxJudgedLifetime is the longest grant lifetime the judge decides, whatever a key's judge tag
-// says: the bound of the class itself, which the policy load holds every judge tag to
-// (policy.MaxJudgeSeconds).
+// maxJudgedLifetime is the class bound the policy loader holds every judge-tier cap to.
+// Keep this bound local: the standalone judge links neither broker policy nor its store.
 const maxJudgedLifetime = 15 * time.Minute
 
 // notFound is the state an issue or an ask is shown to the model in when Dispatch holds none

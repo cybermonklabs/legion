@@ -993,3 +993,180 @@ func TestARereadMovesTheNamesOfAMintedSourceOnlyWhenItMovesItsValueVersion(t *te
 		})
 	}
 }
+
+func TestJudgeTierProfileNarrowing(t *testing.T) {
+	for _, c := range []struct {
+		name, sourceTier, fields, reason string
+	}{
+		{"inherited-guidance", "judge", "", ""},
+		{"inherited-cap", "judge", "", ""},
+		{"inherited-owner-requesters-provider-project-proxy", "judge", "", ""},
+		{"tier-agent-inherit", "agent", "", ""},
+		{"tier-judge-inherit", "judge", "", ""},
+		{"tier-human-inherit", "human", "", ""},
+		{"tier-agent-judge", "agent", `,"tier":"judge"`, ""},
+		{"tier-agent-human", "agent", `,"tier":"human"`, ""},
+		{"tier-judge-human", "judge", `,"tier":"human"`, ""},
+		{"no narrowing", "human", `,"tier":"judge","guidance":"grant the deployment"`, "judge-profile-not-narrowed"},
+		{"tier-human-agent", "human", `,"tier":"agent"`, policy.ReasonProfileLooser},
+		{"tier-judge-agent", "judge", `,"tier":"agent"`, policy.ReasonProfileLooser},
+		{"wider-cap", "judge", `,"maxGrant":"11m"`, policy.ReasonProfileLooser},
+		{"wider-requesters", "judge", `,"requesters":["bob@example.com"]`, policy.ReasonProfileLooser},
+		{"wider-provider", "judge", `,"google":{"scopes":["bigquery"]}`, policy.ReasonProfileBlockMismatch},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := policytest.Proxied(policytest.TypeSecret("JUDGE_SOURCE", appOwner, c.sourceTier, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)), "example")
+			s.Tags[policy.TagMaxGrant], s.Tags[policy.TagGuidance] = "10m", "grant the deployment"
+			s.Tags[policy.TagScopes] = "cloud-platform"
+			s.Tags[policy.TagProject] = "ACME"
+			if c.sourceTier == policy.TierJudge {
+				s.Tags[policy.TagTarget] = "github-repository"
+			}
+			if c.name == "wider-requesters" {
+				delete(s.Tags, policy.TagType)
+				delete(s.Tags, policy.TagScopes)
+			}
+			loader := policytest.Loader(memory.New(s))
+			loader.Configuration.ProjectChecks = true
+			loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name":"JUDGE_PROFILE","source":"JUDGE_SOURCE","target":"github-repository"`+c.fields+`}`))
+			cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			set := cur.Get()
+			if c.reason != "" {
+				refusedProfile(t, set, "JUDGE_PROFILE", c.reason)
+				return
+			}
+			got := servedProfile(t, set, "JUDGE_PROFILE")
+			wantTier := c.sourceTier
+			if strings.Contains(c.fields, `"tier":"judge"`) {
+				wantTier = "judge"
+			}
+			if strings.Contains(c.fields, `"tier":"human"`) {
+				wantTier = "human"
+			}
+			wantGuidance := s.Tags[policy.TagGuidance]
+			if c.sourceTier == policy.TierHuman {
+				wantGuidance = ""
+			}
+			if got.Tier != wantTier || got.Guidance != wantGuidance || got.MaxGrant != 10*time.Minute || got.Owner != appOwner || got.Requesters != appOwner || got.Scopes != "cloud-platform" || got.Type() != policy.TypeGoogleServiceAccount || got.Project != "ACME" || got.Proxy != "example" {
+				t.Fatalf("effective profile = %+v; want inherited source policy with tier %s", got, wantTier)
+			}
+		})
+	}
+	for _, field := range []string{"admin"} {
+		t.Run("own-"+field+"-refused", func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFile(`{"name":"JUDGE_PROFILE","source":"JUDGE_SOURCE","` + field + `":"private-profile-text"}`)))
+			if err == nil || !strings.Contains(err.Error(), field) || strings.Contains(err.Error(), "private-profile-text") {
+				t.Fatalf("ParseProfiles = %v; want field-specific refusal without its value", err)
+			}
+		})
+	}
+	for _, c := range []struct{ name, guidance, sourceCap, profileCap, reason string }{
+		{"inherited-missing-guidance", "", "10m", "", "guidance-required"},
+		{"inherited-blank-guidance", "\u2003", "10m", "", "guidance-required"},
+		{"inherited-missing-cap", "grant", "", "", "judge-max-grant-required"},
+		{"inherited-long-cap", "grant", "1h", "", "judge-max-grant-required"},
+		{"inherited-overridden-cap", "grant", "1h", "10m", ""},
+		{"inherited-explicit-cap", "grant", "", "10m", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := policytest.Proxied(policytest.Secret("JUDGE_SOURCE", appOwner, policy.TierAgent, "v"), "example")
+			s.Tags[policy.TagGuidance] = c.guidance
+			if c.sourceCap != "" {
+				s.Tags[policy.TagMaxGrant] = c.sourceCap
+			}
+			field := ""
+			if c.profileCap != "" {
+				field = `,"maxGrant":"` + c.profileCap + `"`
+			}
+			cur, _ := profiled(t, []memory.Secret{s}, `{"name":"JUDGE_PROFILE","source":"JUDGE_SOURCE","tier":"judge","target":"github-repository"`+field+`}`)
+			if c.reason != "" {
+				refusedProfile(t, cur.Get(), "JUDGE_PROFILE", c.reason)
+			} else {
+				servedProfile(t, cur.Get(), "JUDGE_PROFILE")
+			}
+		})
+	}
+}
+
+func TestJudgeProfilePreservesAutomaticSourceUse(t *testing.T) {
+	for _, form := range []string{"plain", "proxied", "own-name", "existing-narrowing", "github-words", "proxy-narrowed", "withheld"} {
+		t.Run(form, func(t *testing.T) {
+			s := policytest.Secret("SOURCE_KEY", appOwner, policy.TierAgent, "v")
+			name := "SOURCE_KEY"
+			if form == "github-words" {
+				s, name = aliceApp(policy.TierAgent), "github.alice"
+			}
+			s.Tags[policy.TagGuidance], s.Tags[policy.TagMaxGrant] = "grant the deployment", "10m"
+			proxy := `"proxy":"example"`
+			profileName := "JUDGE_PROFILE"
+			if form == "github-words" {
+				proxy += `,` + acmeRead
+			}
+			if form == "proxied" || form == "proxy-narrowed" {
+				s = policytest.Proxied(s, "example")
+			}
+			if form == "own-name" {
+				profileName = name
+			}
+			if form == "proxy-narrowed" {
+				s = policytest.Narrowed(s)
+				proxy += `,"allow":[{"method":"GET","pathPrefix":"/v1/"}]`
+			}
+			before := policytest.ProfiledCurrent(t, memory.New(s), policytest.KindsFile()).Get().Secrets[name]
+			rows := []string{`{"name":"` + profileName + `","source":"` + name + `","tier":"judge","target":"github-repository",` + proxy + `}`}
+			if form == "existing-narrowing" {
+				rows = append(rows, `{"name":"HUMAN_PROFILE","source":"`+name+`","tier":"human","proxy":"example"}`)
+			}
+			cur, _ := profiled(t, []memory.Secret{s}, rows...)
+			set := cur.Get()
+			servedProfile(t, set, profileName)
+			r := policy.Requester{Operator: appOwner}
+			if form == "github-words" {
+				r.Operator = alice
+				for _, word := range policy.AccessWords() {
+					wordName := name + "." + word
+					d, err := set.Evaluate(wordName, r)
+					if err != nil || d.Outcome != policy.Automatic {
+						t.Fatalf("existing access word %s = %+v, %v; want automatic", wordName, d, err)
+					}
+				}
+			}
+			decision, err := set.Evaluate(profileName, r)
+			if err != nil || decision.Outcome != policy.Approval {
+				t.Fatalf("judge profile = %+v, %v; want approval", decision, err)
+			}
+			d, err := set.Evaluate(name, r)
+			switch form {
+			case "existing-narrowing", "github-words", "proxy-narrowed":
+				if err == nil {
+					t.Fatalf("source = %+v; want existing source restriction preserved", d)
+				}
+			case "own-name":
+				if err != nil || d.Outcome != policy.Approval {
+					t.Fatalf("own-name profile = %+v, %v", d, err)
+				}
+			default:
+				if err != nil || d.Outcome != policy.Automatic {
+					t.Fatalf("source = %+v, %v; want automatic", d, err)
+				}
+				if got := set.Secrets[name]; got != before || got.Profile != nil {
+					t.Fatalf("source authority changed: before %+v, after %+v", before, got)
+				}
+			}
+			if form == "withheld" {
+				for _, held := range []string{name, profileName} {
+					r.Withheld = []string{held}
+					for _, asked := range []string{name, profileName} {
+						d, err := set.Evaluate(asked, r)
+						if err != nil || d.Outcome != policy.Approval || !set.Withholds(r, asked) {
+							t.Fatalf("withheld %s: %s = %+v, %v", held, asked, d, err)
+						}
+					}
+				}
+			}
+		})
+	}
+}

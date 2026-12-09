@@ -604,11 +604,17 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	if p.MaxGrant != 0 {
 		maxGrant = p.MaxGrant.String()
 	}
+	guidance := "absent"
+	if strings.TrimSpace(p.Guidance) != "" {
+		guidance = "present"
+	}
 	report := &entryReport{fields: []reportField{
 		textField("source", p.Source),
 		textField("tier", cmp.Or(p.Tier, sourcesWord)),
 		listOr("requesters", p.Requesters, sourcesWord),
 		textField("maxGrant", maxGrant),
+		textField("guidance", guidance),
+		textField("target", cmp.Or(p.Target, noneWord)),
 		textField("proxy", cmp.Or(p.ProxyKind, noneWord)),
 		allowField("allow", p.Allow, noneWord),
 	}}

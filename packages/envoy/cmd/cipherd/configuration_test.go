@@ -190,7 +190,7 @@ func servedOutcome(name, id string) func(*testing.T, configurationBoot) string {
 func mintOutcome(t *testing.T, b configurationBoot) string {
 	var answers []string
 	for _, secretType := range []string{policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation} {
-		_, err := b.machine.Minters[secretType](t.Context(), secrets.MintRequest{Name: devBoundSecret, Source: devBoundSecret, Type: secretType, HumanTier: true, Value: policytest.TypeValue(secretType)})
+		_, err := b.machine.Minters[secretType](t.Context(), secrets.MintRequest{Name: devBoundSecret, Source: devBoundSecret, Type: secretType, Value: policytest.TypeValue(secretType)})
 		switch {
 		case errors.Is(err, secrets.ErrMintNotBound) && strings.Contains(err.Error(), "binds no Google service account"):
 			answers = append(answers, secretType+" unbound")

@@ -31,7 +31,7 @@ func judgedGrantEvidence(set *policy.Set, requested []requestedSecret, who decid
 			name.Delivery = audit.DeliveryAirlock
 		}
 		if served.TargetKind != "" {
-			if target := airlockTarget(who.actor(), granted.target); target != nil {
+			if target := airlockTarget(served, who.actor(), granted.target); target != nil {
 				name.TargetKind, name.TargetResources = target.Kind, audit.TargetResourcesOf(target.Resources)
 			}
 		}

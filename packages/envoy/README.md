@@ -63,8 +63,11 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
   releases JSON with `tenant_id`, `client_id`, `federated_token` and `expires_at` (RFC3339 UTC, from the token's JWT `exp`).
   Set `BROKER_AZURE_LOGIN_SECRET` to the one agent-secret name allowed to release that token; unset, every Azure release is refused.
   It names the stored secret, and a profile of that secret releases the token under its own name too; a profile of another secret never does.
-  The configured secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant.
-  Retagging another secret to `azure-login`, or retagging the configured secret to agent tier, releases no Azure token.
+  A verified human-tier approval releases it as before.
+  An effective judge-tier source or profile requires an exchange proxy and `target: azure-resource-group`; only the broker holds its federation material, and sessions receive placeholders.
+  A judge decision requires the request's signed group; verified owner approval after whole-request handover preserves that exact group, or uses the configured scope rules with no target when the request named none.
+  The tier and real approver never change during handover.
+  Another source, a direct agent-tier release, an automatic grant or an invalid approval chain releases no Azure token.
   Each release reads the broker pod's projected ServiceAccount token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
   Unreadable, malformed or expired tokens refuse the release; token bytes never enter an error or log.
   Mount the token read-only in the broker container alone, with audience `api://AzureADTokenExchange` and a one-hour lifetime.

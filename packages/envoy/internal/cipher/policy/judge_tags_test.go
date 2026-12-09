@@ -3,7 +3,6 @@ package policy_test
 import (
 	"context"
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,192 +13,166 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestAKeysJudgeAndGuidanceAreItsOwnTags: who decides a key's requests is written on the key. A
-// judge tag of whole seconds from 1 to 900 makes it a key the model judge may decide for that
-// long, its guidance tag is what the judge reads, and Set.JudgeSeconds answers the seconds for a
-// served key that carries the tag and nothing for one that does not, or for a name not served.
-func TestAKeysJudgeAndGuidanceAreItsOwnTags(t *testing.T) {
-	judged := policytest.Secret("JUDGED_KEY", owner, policy.TierHuman, "v")
-	judged.Tags[policy.TagJudge] = "900"
-	judged.Tags[policy.TagTarget] = record.TargetGitHubRepository
-	judged.Tags[policy.TagGuidance] = "grant for the release job named in the reason"
-	shortest := policytest.Secret("SHORTEST_KEY", owner, policy.TierHuman, "v")
-	shortest.Tags[policy.TagJudge] = "1"
-	shortest.Tags[policy.TagTarget] = record.TargetGoogleProject
-	plain := policytest.Secret("PLAIN_KEY", owner, policy.TierHuman, "v")
+func judgeSource(tier string) memory.Secret {
+	s := policytest.Secret("JUDGED_KEY", owner, tier, "v")
+	s.Tags[policy.TagGuidance] = "grant for the release job"
+	s.Tags[policy.TagMaxGrant] = "15m"
+	s.Tags[policy.TagTarget] = record.TargetGitHubRepository
+	return s
+}
 
-	set, err := policytest.Loader(memory.New(judged, shortest, plain)).Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(set.Refused) != 0 {
-		t.Fatalf("refused %+v, want every key served", set.Refused)
-	}
-	for name, want := range map[string]struct {
-		seconds  uint32
-		judged   bool
-		guidance string
+func TestJudgeTierRequiresGuidanceAndExplicitCap(t *testing.T) {
+	for _, c := range []struct {
+		name, field, value, reason string
+		absent                     bool
 	}{
-		"JUDGED_KEY":   {900, true, "grant for the release job named in the reason"},
-		"SHORTEST_KEY": {1, true, ""},
-		"PLAIN_KEY":    {0, false, ""},
-		"NO_SUCH_KEY":  {0, false, ""},
+		{"guidance-absent", "guidance", "", "guidance-required", true},
+		{"guidance-empty", "guidance", "", "guidance-required", false},
+		{"guidance-whitespace", "guidance", " \t\n\u2003\u00a0", "guidance-required", false},
+		{"guidance-2000", "guidance", strings.Repeat("é", 2000), "", false},
+		{"guidance-2001", "guidance", strings.Repeat("é", 2001), "guidance-too-long", false},
+		{"cap-absent", "max-grant", "", "judge-max-grant-required", true},
+		{"cap-malformed", "max-grant", "private-rejected-duration", "max-grant-malformed", false},
+		{"cap-zero", "max-grant", "0s", "max-grant-malformed", false},
+		{"cap-subsecond", "max-grant", "999ms", "max-grant-malformed", false},
+		{"cap-1s", "max-grant", "1s", "", false},
+		{"cap-1.5s", "max-grant", "1.5s", "", false},
+		{"cap-10m", "max-grant", "10m", "", false},
+		{"cap-15m", "max-grant", "15m", "", false},
+		{"cap-15m1s", "max-grant", "15m1s", "judge-max-grant-required", false},
 	} {
-		seconds, judged := set.JudgeSeconds(name)
-		if seconds != want.seconds || judged != want.judged {
-			t.Errorf("JudgeSeconds(%s) = %d, %v; want %d, %v", name, seconds, judged, want.seconds, want.judged)
+		t.Run(c.name, func(t *testing.T) {
+			s := judgeSource("judge")
+			if c.absent {
+				delete(s.Tags, c.field)
+			} else {
+				s.Tags[c.field] = c.value
+			}
+			set, err := policytest.Loader(memory.New(s)).Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.reason != "" {
+				r := set.Refused[policytest.ID("JUDGED_KEY")]
+				if r.Reason != c.reason {
+					t.Fatalf("refusal = %+v; want %s for %s", r, c.reason, c.field)
+				}
+				if strings.Contains(r.Detail, "private-rejected") || strings.Contains(r.Detail, "é") {
+					t.Fatalf("refusal echoes rejected text: %+v", r)
+				}
+				return
+			}
+			got, ok := set.Secrets["JUDGED_KEY"]
+			if !ok || got.Tier != "judge" || got.Guidance != s.Tags[policy.TagGuidance] {
+				t.Fatalf("served = %+v, refusals %+v", got, set.Refused)
+			}
+			cap, _ := time.ParseDuration(s.Tags[policy.TagMaxGrant])
+			if seconds, eligible := set.JudgeSeconds("JUDGED_KEY"); !eligible || seconds != uint32(cap/time.Second) || got.MaxGrant != cap {
+				t.Fatalf("JudgeSeconds = %d, %t, max-grant %s; want %s", seconds, eligible, got.MaxGrant, cap)
+			}
+		})
+	}
+}
+
+func TestServiceOwnedApprovalTierIsRefused(t *testing.T) {
+	for _, tier := range []string{"human", "judge"} {
+		t.Run("source-"+tier, func(t *testing.T) {
+			s := judgeSource(tier)
+			s.Tags[policy.TagOwner] = daemonService
+			set, err := policytest.Loader(memory.New(s), daemonService).Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := set.Refused[policytest.ID("JUDGED_KEY")]; got.Reason != policy.ReasonServiceOwnerHumanTier {
+				t.Fatalf("refusal = %+v; want service-owned approval tier refused", got)
+			}
+		})
+		t.Run("profile-"+tier, func(t *testing.T) {
+			s := judgeSource("agent")
+			s.Tags[policy.TagOwner] = daemonService
+			cur, _ := profiled(t, []memory.Secret{s}, `{"name":"JUDGED_PROFILE","source":"JUDGED_KEY","tier":"`+tier+`","proxy":"example"}`)
+			refusedProfile(t, cur.Get(), "JUDGED_PROFILE", policy.ReasonServiceOwnerHumanTier)
+		})
+	}
+}
+
+func TestNumericJudgeTagIsIgnoredByTheLoader(t *testing.T) {
+	for _, tier := range []string{"agent", "human"} {
+		for _, value := range []string{"900", "0", "malformed", "", "-1"} {
+			t.Run(tier+"-"+value, func(t *testing.T) {
+				s := policytest.Secret("STALE_KEY", owner, tier, "v")
+				s.Tags["judge"] = value
+				s.Tags[policy.TagGuidance] = "guidance alone chooses nothing"
+				set, err := policytest.Loader(memory.New(s)).Load(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, ok := set.Secrets["STALE_KEY"]; !ok || got.Tier != tier {
+					t.Fatalf("source = %+v; refused %+v", got, set.Refused)
+				}
+				if seconds, eligible := set.JudgeSeconds("STALE_KEY"); eligible || seconds != 0 {
+					t.Fatalf("stale numeric tag selects judge: %d, %t", seconds, eligible)
+				}
+			})
 		}
-		if got := set.Secrets[name].Guidance; got != want.guidance {
-			t.Errorf("%s's guidance = %q, want %q", name, got, want.guidance)
-		}
 	}
 }
 
-// TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey holds the judge's bound at the policy
-// load: a judge tag that is not a whole number of seconds from 1 to 900 refuses its key, as
-// ReasonJudgeOutOfRange, and the first load's line names that key. A judge of 900 seconds is the
-// bound itself and refuses nothing.
-func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
-	store := memory.New()
-	want := map[string]policy.Refusal{}
-	for name, value := range map[string]string{
-		"JUDGE_1800":     "1800",
-		"JUDGE_901":      "901",
-		"JUDGE_ZERO":     "0",
-		"JUDGE_NEGATIVE": "-1",
-		"JUDGE_PLUS":     "+900",
-		"JUDGE_WORD":     "fifteen",
-		"JUDGE_DURATION": "15m",
-		"JUDGE_SECONDS":  "900s",
-		"JUDGE_SPACED":   " 900",
-		"JUDGE_EMPTY":    "",
-		"JUDGE_HUGE":     "4294968196",
-	} {
-		s := policytest.Secret(name, owner, policy.TierHuman, "v")
-		s.Tags[policy.TagJudge] = value
-		store.Put(s)
-		want[policytest.ID(name)] = policy.Refusal{Reason: policy.ReasonJudgeOutOfRange, Owner: owner}
-	}
-	bound := policytest.Secret("JUDGE_900", owner, policy.TierHuman, "v")
-	bound.Tags[policy.TagJudge] = "900"
-	bound.Tags[policy.TagTarget] = record.TargetGitHubRepository
-	store.Put(bound)
-
-	logged := policytest.CaptureLog(t)
-	loader := policytest.Loader(store)
-	set, err := loader.Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if !maps.Equal(set.Refused, want) {
-		t.Errorf("Load refused\n%+v\nwant each key whose judge tag is outside 1 to 900 refused judge-out-of-range\n%+v", set.Refused, want)
-	}
-	if seconds, judged := set.JudgeSeconds("JUDGE_900"); len(set.Secrets) != 1 || seconds != 900 || !judged {
-		t.Errorf("served %+v with JudgeSeconds(JUDGE_900) = %d, %v; want the 900-second key alone, judged for 900", set.Secrets, seconds, judged)
-	}
-
-	if _, err := policy.NewCurrent(t.Context(), loader, time.Hour); err != nil {
-		t.Fatalf("NewCurrent: %v", err)
-	}
-	var lines strings.Builder
-	for _, id := range slices.Sorted(maps.Keys(want)) {
-		lines.WriteString(refusedLine(id, policy.ReasonJudgeOutOfRange, owner, true, ""))
-	}
-	lines.WriteString(noProfilesLine)
-	if logged.String() != lines.String() {
-		t.Errorf("the first load logged:\n%s\nwant one line naming each refused key:\n%s", logged, lines.String())
-	}
-}
-
-// TestAGuidanceTagLongerThanTheJudgeReadsIsRefused: the judge shows a key's guidance whole to its
-// model, so a guidance tag past MaxGuidanceRunes refuses the key rather than reach the model cut.
-// Runes are counted, not bytes.
-func TestAGuidanceTagLongerThanTheJudgeReadsIsRefused(t *testing.T) {
-	atBound := policytest.Secret("GUIDED_AT_BOUND", owner, policy.TierHuman, "v")
-	atBound.Tags[policy.TagJudge] = "300"
-	atBound.Tags[policy.TagTarget] = record.TargetGitHubRepository
-	atBound.Tags[policy.TagGuidance] = strings.Repeat("é", policy.MaxGuidanceRunes)
-	over := policytest.Secret("GUIDED_TOO_LONG", owner, policy.TierHuman, "v")
-	over.Tags[policy.TagJudge] = "300"
-	over.Tags[policy.TagTarget] = record.TargetGitHubRepository
-	over.Tags[policy.TagGuidance] = strings.Repeat("a", policy.MaxGuidanceRunes+1)
-
-	set, err := policytest.Loader(memory.New(atBound, over)).Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	want := map[string]policy.Refusal{policytest.ID("GUIDED_TOO_LONG"): {Reason: policy.ReasonGuidanceTooLong, Owner: owner}}
-	if !maps.Equal(set.Refused, want) {
-		t.Errorf("Load refused %+v, want %+v", set.Refused, want)
-	}
-	if _, served := set.Secrets["GUIDED_AT_BOUND"]; !served {
-		t.Errorf("a guidance of exactly %d runes was refused", policy.MaxGuidanceRunes)
-	}
-	if reason := policy.TagRules(policy.TagSet{Owner: owner, Tier: policy.TierHuman, Guidance: over.Tags[policy.TagGuidance]}); reason != policy.ReasonGuidanceTooLong {
-		t.Errorf("TagRules of the long guidance = %q, want %q, so a create or retag refuses it before it writes", reason, policy.ReasonGuidanceTooLong)
-	}
-}
-
-// TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot: the judge seconds decide what a live judged
-// grant may still be (requests' judgeStillDecides), so a judge tag added, lowered or removed moves
-// the policy version and each grant of the key is checked again at its next release. Guidance tells
-// the judge how to decide requests to come and changes no live grant, so it moves nothing, and nor
-// does the target tag a key the judge decides carries beside its judge tag. A key
-// with a judge tag ends its line with "\tjudge=<seconds>", and one without writes the bytes it
-// always did, so no deployed version shifts. The expected values are the SHA-256 of the lines
-// printed by hand:
-// printf 'A_B\tada@example.com\thuman\t<arn>/a-b\nA0\tada@example.com\tagent\t<arn>/a0\n
-// DEEL_API_KEY\tshared\thuman\t<arn>/deel-api-key\nGOLDEN_JUDGED\tada@example.com\thuman\t
-// <arn>/golden-judged<tail>\n' | sha256sum, with <arn>
-// arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets and <tail> empty or
-// "\t0s\t\tjudge=900".
-func TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot(t *testing.T) {
+func TestJudgeTierAuthorityExcludesGuidance(t *testing.T) {
 	version := func(tags map[string]string) string {
 		t.Helper()
-		store := goldenFixture()
-		s := policytest.Secret("GOLDEN_JUDGED", "ada@example.com", policy.TierHuman, "v1")
+		s := judgeSource("judge")
 		maps.Copy(s.Tags, tags)
-		store.Put(s)
-		set, err := policytest.Loader(arnSourced{store}).Load(context.Background())
-		if err != nil {
-			t.Fatalf("Load: %v", err)
-		}
-		if len(set.Refused) != 0 {
-			t.Fatalf("refused %+v", set.Refused)
+		set, err := policytest.Loader(memory.New(s)).Load(context.Background())
+		if err != nil || len(set.Refused) != 0 {
+			t.Fatalf("Load: %v; refused %+v", err, set.Refused)
 		}
 		return set.Version
 	}
-	const (
-		untagged = "3acd51b9ea6efc763192e9e5fc16177a6b9dcb9791d7967e6d85d4aa3e34e308"
-		judged   = "b81cd49e8910f31160a2cc9e08def5220ac10397226e3fb37d8f8e842ab556eb"
-	)
-	if got := version(nil); got != untagged {
-		t.Errorf("Version with no judge tag = %s, want the golden %s", got, untagged)
+	base := version(nil)
+	if version(map[string]string{policy.TagGuidance: "another valid instruction"}) != base {
+		t.Error("guidance moved Version")
 	}
-	if got := version(map[string]string{policy.TagJudge: "900", policy.TagTarget: record.TargetGitHubRepository}); got != judged {
-		t.Errorf("Version with judge 900 = %s, want the golden %s", got, judged)
+	if version(map[string]string{policy.TagMaxGrant: "10m"}) == base {
+		t.Error("cap did not move Version")
 	}
-	if got := version(map[string]string{policy.TagGuidance: "grant for the release job"}); got != untagged {
-		t.Errorf("a guidance tag alone moved the version to %s, want %s", got, untagged)
+	if version(map[string]string{policy.TagTier: "human"}) == base {
+		t.Error("tier did not move Version")
 	}
-	if got := version(map[string]string{policy.TagJudge: "900", policy.TagTarget: record.TargetTailscaleDevice, policy.TagGuidance: "grant for the release job"}); got != judged {
-		t.Errorf("guidance beside the judge tag moved the version to %s, want %s", got, judged)
-	}
-	if got := version(map[string]string{policy.TagJudge: "600", policy.TagTarget: record.TargetGitHubRepository}); got == judged || got == untagged {
-		t.Errorf("a judge of 600 gave the version %s, want one of its own", got)
+	for form, row := range map[string]string{
+		"kind":   `{"name":"JUDGE_PROFILE","source":"JUDGED_KEY","proxy":"example","target":"github-repository"}`,
+		"legacy": `{"name":"JUDGE_PROFILE","source":"JUDGED_KEY","target":"github-repository","proxy":{"hosts":["api.example.com"]}}`,
+	} {
+		t.Run(form, func(t *testing.T) {
+			read := func(tags map[string]string) policy.Secret {
+				t.Helper()
+				s := judgeSource("judge")
+				maps.Copy(s.Tags, tags)
+				file := policytest.KindsFile(row)
+				if form == "legacy" {
+					file = policytest.ProfilesFile(row)
+				}
+				cur := policytest.ProfiledCurrent(t, memory.New(s), file)
+				return servedProfile(t, cur.Get(), "JUDGE_PROFILE")
+			}
+			before := read(nil)
+			if got := read(map[string]string{policy.TagGuidance: "another instruction"}); got.ProfileDigest != before.ProfileDigest {
+				t.Error("guidance moved profile authority")
+			}
+			for _, edit := range []map[string]string{{policy.TagTier: "human"}, {policy.TagMaxGrant: "10m"}} {
+				if got := read(edit); got.ProfileDigest == before.ProfileDigest {
+					t.Errorf("%v did not move effective profile authority", edit)
+				}
+			}
+		})
 	}
 }
 
-// TestAProfileTakesItsSourcesJudgeAndGuidance: a profile has no judge field of its own, so a
-// profile is decided as its source is: by the judge seconds and guidance the source key's tags
-// carry, as it takes the source's admin tag.
+// Profiles keep the source identity but declare their own target and guidance.
 func TestAProfileTakesItsSourcesJudgeAndGuidance(t *testing.T) {
-	source := policytest.Secret("RELEASE_PAT", owner, policy.TierHuman, "v")
-	source.Tags[policy.TagJudge] = "600"
-	source.Tags[policy.TagTarget] = record.TargetAzureResourceGroup
-	source.Tags[policy.TagGuidance] = "grant for the release job"
+	source := policytest.Judged(policytest.Secret("RELEASE_PAT", owner, policy.TierHuman, "v"), 600, "source instruction")
 	set := policytest.ProfiledCurrent(t, memory.New(source), policytest.KindsFile(
-		`{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github"}`,
+		`{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github", "guidance":"grant for the release job", "target":"azure-resource-group"}`,
 	)).Get()
 	profile, served := set.Secrets["RELEASE_READ"]
 	if !served {
@@ -219,15 +192,15 @@ func TestAProfileTakesItsSourcesJudgeAndGuidance(t *testing.T) {
 // source's kind.
 func TestAJudgeTierKeyDeclaresItsTargetKind(t *testing.T) {
 	judged := func(name, target string) memory.Secret {
-		s := policytest.Secret(name, owner, policy.TierHuman, "v")
-		s.Tags[policy.TagJudge] = "600"
+		s := policytest.Judged(policytest.Secret(name, owner, policy.TierHuman, "v"), 600, "grant")
+		delete(s.Tags, policy.TagTarget)
 		if target != "" {
 			s.Tags[policy.TagTarget] = target
 		}
 		return s
 	}
 	admin := policytest.ListedSecret("ADMIN_JUDGED", owner, policy.TierHuman, owner, "v")
-	admin.Tags[policy.TagAdmin], admin.Tags[policy.TagMaxGrant], admin.Tags[policy.TagJudge] = policy.AdminTrue, "1h", "600"
+	admin.Tags[policy.TagAdmin], admin.Tags[policy.TagMaxGrant] = policy.AdminTrue, "1h"
 	kinded := policytest.Secret("PERSON_KINDED", owner, policy.TierHuman, "v")
 	kinded.Tags[policy.TagTarget] = record.TargetTailscaleDevice
 	unknown := policytest.Secret("PERSON_UNKNOWN_KIND", owner, policy.TierHuman, "v")
@@ -248,7 +221,7 @@ func TestAJudgeTierKeyDeclaresItsTargetKind(t *testing.T) {
 		admin, kinded, unknown,
 	)
 	set := policytest.ProfiledCurrent(t, store, policytest.KindsFile(
-		`{"name": "GOOGLE_READ", "source": "GOOGLE_SOURCE", "proxy": "github"}`,
+		`{"name": "GOOGLE_READ", "source": "GOOGLE_SOURCE", "proxy": "github", "target":"google-project"}`,
 	)).Get()
 	wantRefused := map[string]policy.Refusal{
 		policytest.ID("JUDGED_NO_TARGET"):    {Reason: policy.ReasonJudgeScopeNoTarget, Owner: owner},
@@ -271,36 +244,18 @@ func TestAJudgeTierKeyDeclaresItsTargetKind(t *testing.T) {
 	}
 }
 
-// TestAProfileBehindTheProxyCarriesItsSourcesJudgeInItsDigest: a profile behind the proxy is served
-// with its source key's judge seconds in its fingerprint, where its proxy block held them before
-// the judge became the key's tag, so a judge tag added, changed or taken off its source ends the
-// profile's grants (requests' profileChanged), as an edit of the block's judge did. A profile
-// served from a source with no judge tag keeps its file's own fingerprint (Profiles.Digest). The
-// merge base's digests of these entries were their proxy blocks'; behind a kind, an entry's digest
-// is its new form's, which the move to kinds changes once.
-func TestAProfileBehindTheProxyCarriesItsSourcesJudgeInItsDigest(t *testing.T) {
-	const file = `{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/"}]}`
-	digest := func(judge int) string {
-		t.Helper()
-		source := policytest.Narrowed(policytest.Secret("RELEASE_PAT", owner, policy.TierHuman, "v"))
-		if judge != 0 {
-			source = policytest.Judged(source, judge, "grant for the release job")
+func TestGuidanceAloneDoesNotSelectJudge(t *testing.T) {
+	for _, tier := range []string{policy.TierAgent, policy.TierHuman} {
+		s := judgeSource(tier)
+		set, err := policytest.Loader(memory.New(s)).Load(t.Context())
+		if err != nil {
+			t.Fatal(err)
 		}
-		set := policytest.ProfiledCurrent(t, memory.New(source), policytest.KindsFile(file)).Get()
-		served, ok := set.Secrets["RELEASE_READ"]
-		if !ok {
-			t.Fatalf("RELEASE_READ was not served: %+v", set.Refused)
+		if _, ok := set.Secrets["JUDGED_KEY"]; !ok {
+			t.Fatalf("guidance-only source refused: %+v", set.Refused)
 		}
-		return served.ProfileDigest
-	}
-	plain, judged300, judged600 := digest(0), digest(300), digest(600)
-	if own := policytest.Profiles(t, policytest.KindsFile(file)).Digest("RELEASE_READ"); plain == own {
-		t.Errorf("RELEASE_READ, from a source tagged proxy-narrowed, is served with its file's own digest %s; want the tag in it", own)
-	}
-	if judged300 == plain || judged600 == plain || judged300 == judged600 {
-		t.Errorf("RELEASE_READ's digests under no judge, 300 and 600 = %s, %s, %s; want three", plain, judged300, judged600)
-	}
-	if again := digest(300); again != judged300 {
-		t.Errorf("RELEASE_READ under judge 300 is served with %s and then %s; want one digest", judged300, again)
+		if seconds, eligible := set.JudgeSeconds("JUDGED_KEY"); eligible || seconds != 0 {
+			t.Fatalf("guidance alone selects judge: %d, %t", seconds, eligible)
+		}
 	}
 }
