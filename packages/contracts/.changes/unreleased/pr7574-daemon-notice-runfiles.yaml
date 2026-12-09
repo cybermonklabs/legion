@@ -1,0 +1,5 @@
+kind: Fixed
+body: Include daemon notice fixtures in the Bazel runfiles used by the Pi Envoy and Pi Legion controller tests.
+time: 2026-12-09T06:07:09Z
+custom:
+  Issue: pr7574

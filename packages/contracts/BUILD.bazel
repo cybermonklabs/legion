@@ -156,6 +156,10 @@ filegroup(
     name = "reads_pi_envoy",
     srcs = [
         "fixtures/command-reply-outcomes.json",
+        "fixtures/daemon-notice/controller-alert.json",
+        "fixtures/daemon-notice/controller-architect-escalation.json",
+        "fixtures/daemon-notice/controller-escalation.json",
+        "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -171,6 +175,7 @@ filegroup(
     srcs = [
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
+        "fixtures/daemon-notice/controller-wake.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
