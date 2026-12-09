@@ -78,12 +78,15 @@ func (s changesSuperseded) Error() string {
 // is the one read the delivery of a notice (readNoticeTree) and the publish of a relay to the
 // controller (controllerNotice) make before they publish.
 func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow, payload record.OutboxPayload) error {
-	leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+	state, err := r.records.OutboxSendState(ctx, tx, row.ID, row.LeaseToken)
 	if err != nil {
 		return err
 	}
-	if !leased {
+	if !state.Leased {
 		return errNoticeRowGone
+	}
+	if state.Ended {
+		return record.ErrNoticeEnded
 	}
 	request, asks := record.ChangesRequest(payload)
 	if !asks {

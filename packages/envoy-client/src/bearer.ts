@@ -8,6 +8,9 @@ import {
 } from "./envoy-config";
 import { readSecretFile, sendable } from "./secret-file";
 
+/** The resource server's complete coded 401 for a broker presentation it no longer holds live. */
+export const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
+
 /** A bearer written in an envoy.json, and the server written beside it: the only server it may go
  * to. */
 export interface FileBearer {

@@ -283,6 +283,75 @@ func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
 			t.Fatalf("second expedite of the row at %s = moved, want not moved", now)
 		}
 	})
+	// A caller's stale row cannot erase a current server floor or postpone an expiry evaluation
+	// that already stands before that floor.
+	floor := now.Add(2 * time.Minute)
+	for _, test := range []struct {
+		name      string
+		due, want time.Time
+		moved     bool
+	}{
+		{"clamp-to-current-floor", now.Add(3 * time.Minute), floor, true},
+		{"keep-earlier-expiry", now.Add(time.Minute), now.Add(time.Minute), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			inTx(t, st, func(tx pgx.Tx) {
+				_, err := tx.Exec(ctx, `update outbox set next_at=$2, retry_after_at=$3 where id=$1`, row.ID, test.due, floor)
+				must(t, err)
+				moved, err := records.ExpediteOutbox(ctx, tx, row, now)
+				must(t, err)
+				var due time.Time
+				must(t, tx.QueryRow(ctx, `select next_at from outbox where id=$1`, row.ID).Scan(&due))
+				if moved != test.moved || !due.Equal(test.want) {
+					t.Fatalf("expedite = moved %t, due %s, want %t, %s", moved, due, test.moved, test.want)
+				}
+			})
+		})
+	}
+}
+
+// Enqueue and EnqueueID write a row the same way: a CreatedAt the caller names is the row's
+// creation time as given, and a zero one is the column's default, the transaction's now().
+func TestEnqueueAndEnqueueIDKeepTheCreatedAtARowNames(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	named := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	writes := []struct {
+		name  string
+		write func(pgx.Tx, OutboxRow) int64
+	}{
+		{"Enqueue", func(tx pgx.Tx, row OutboxRow) int64 {
+			must(t, records.Enqueue(ctx, tx, row))
+			var id int64
+			must(t, tx.QueryRow(ctx, `select max(id) from outbox`).Scan(&id))
+			return id
+		}},
+		{"EnqueueID", func(tx pgx.Tx, row OutboxRow) int64 {
+			id, err := records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			return id
+		}},
+	}
+	for _, w := range writes {
+		for _, createdAt := range []time.Time{named, {}} {
+			inTx(t, st, func(tx pgx.Tx) {
+				row, err := NewOutboxRow("LEGION-208", MessagePost{Body: "A row to date."}, named.Add(time.Minute))
+				must(t, err)
+				row.CreatedAt = createdAt
+				id := w.write(tx, row)
+				var stored, txNow time.Time
+				must(t, tx.QueryRow(ctx, `select created_at, now() from outbox where id=$1`, id).Scan(&stored, &txNow))
+				want := createdAt
+				if want.IsZero() {
+					want = txNow
+				}
+				if !stored.Equal(want) {
+					t.Errorf("%s of a row created at %v stored created_at %v, want %v", w.name, createdAt, stored, want)
+				}
+			})
+		}
+	}
 }
 
 // Every kind of status row has a constructor of its own, and no constructor leaves Kind empty:

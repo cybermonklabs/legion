@@ -1069,7 +1069,6 @@ filegroup(
         "//packages/envoy/internal/verify:all_files",
         "//packages/envoy/internal/webhook:all_files",
         "//packages/envoy/internal/weborigin:all_files",
-        "//packages/envoy/internal/wirecheck:all_files",
         "//packages/envoy/legiontasks:all_files",
         "//packages/envoy/listenerwire:all_files",
         "//packages/envoy/listenfd:all_files",

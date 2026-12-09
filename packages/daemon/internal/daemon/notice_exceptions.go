@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -176,7 +177,8 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // forward the listener's own NATS grant denies, a notice the message bus stream refuses
 // (notify.ErrStreamRefused: a notice past the stream's maxima, or a sealed stream), and every
 // other answer the listener gives the notice however often it is sent (notify.FinalRefusal: a
-// 4xx but a 408, a 429 sender_rate_limited and the 404 of a role with no live holder) refuse every
+// 4xx except a 408, any 429, a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation
+// the broker token transport invalidated, and the 404 of a role with no live holder) refuse every
 // attempt until something outside this daemon changes, so each finishes undelivered with one
 // ERROR line rather than holding every later notice to that architect behind the fence
 // (refusedForGood). A holder only unresponsive — its session past the listener's live window and
@@ -238,15 +240,15 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case errors.As(published, &refused):
 		r.log.Error("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
-		return nil
+		return noticeEndedLocally{}
 	case errors.As(published, &denied):
 		r.log.Error("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message, "error", published)
-		return nil
+		return noticeEndedLocally{}
 	case r.refusedForGood(published, "outbox notice finished undelivered: the message bus stream refused the notice to its architect",
 		"outbox notice finished undelivered: the listener refuses the notice to its architect however often it is sent",
 		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect):
-		return nil
+		return noticeEndedLocally{}
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the notice for %s waits for its architect %s, whose session the listener reports %s: %w",
 			row.Issue, architect, notify.StateUnresponsive, published)
@@ -278,7 +280,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
-		return nil
+		return noticeEndedLocally{}
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
@@ -362,7 +364,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
-			return nil
+			return r.endReportedNotice(ctx, reported)
 		}
 	}
 	if notice.Resends >= len(noticeReholdDelays) {
@@ -374,9 +376,11 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		// (lingering, out of the workflow, waiting for its slot), nothing is written and the
 		// decisions wait KEPT for the root's next start or ready to name (CatchUpTheTreesOwed).
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
-			return r.spentKept(ctx, issue, reported.claims, key)
+			if err := r.spentKept(ctx, issue, reported.claims, key); err != nil {
+				return err
+			}
 		}
-		return nil
+		return r.endReportedNotice(ctx, reported)
 	}
 	due := r.now().Add(noticeReholdDelays[notice.Resends])
 	if copyDueAtOnce(held.Claim, notice.Resends, recipient) {
@@ -390,16 +394,41 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return fmt.Errorf("the copy is a notice the outbox refuses: %w", err)
 	}
 	superseded := false
+	ended := false
 	// The re-hold is its own transaction, so it owns the commit hook the row's write registers
 	// (projectRecords, store.OnCommit), as ApplyFact does for a fact's rows, and the hook that
 	// logs the copy it queued.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
+			if err := intake.SerializeFacts(ctx, tx); err != nil {
+				return err
+			}
+			if err := record.LockKeptClaims(ctx, tx, reported.claims); err != nil {
+				return err
+			}
+		}
+		if err := record.LockNoticeSend(ctx, tx, reported.row); err != nil {
+			return err
+		}
+		state, err := record.NoticeSendState(ctx, tx, reported.row)
+		if err != nil {
+			return err
+		}
+		if state.Ended {
+			ended = true
+			return nil
+		}
+		row.RetryAfterAt = state.RetryAfterAt
 		if notice.CatchUp != nil {
 			recorded, err := r.records.Issue(ctx, tx, issue)
 			if err != nil {
 				return err
 			}
 			if superseded = catchUpSuperseded(*notice.CatchUp, held.Claim, recorded); superseded {
+				if err := record.EndNoticeSend(ctx, tx, reported.row, r.now().UTC()); err != nil {
+					return err
+				}
+				store.OnCommit(ctx, func() { r.wake(issue, record.OutboxKindNotice) })
 				return nil
 			}
 		}
@@ -424,6 +453,12 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return r.records.Enqueue(ctx, tx, row)
 	}); err != nil {
 		return err
+	}
+	if ended {
+		if reported.claims != 0 {
+			return record.ErrNoticeEnded
+		}
+		return nil
 	}
 	if superseded {
 		// The copy this re-hold would have queued is the only thing that would have taken the row's

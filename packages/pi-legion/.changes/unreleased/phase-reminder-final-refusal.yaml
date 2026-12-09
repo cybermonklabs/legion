@@ -8,9 +8,11 @@ body: |-
   answer's status and code. A 4xx whose body could not be read is not a final refusal or a
   no-holder answer: the notice stays pending and the run's next reminder publishes it under the
   same key, until an acceptance settles it or a complete refusal decides it. A 429 keeps the
-  run's key and a not-before time (`reportNotBefore`, saved with the reminder's transcript entry
-  and restored with it): reminders to the worker are not delayed, and the notice is published
-  again at the first reminder at or after the answer's `Retry-After`. A 401
+  run's key and a monotonic not-before time (`reportNotBefore`, saved with the reminder's
+  transcript entry and restored with it): overlapping replies for the same key merge positive
+  waits by maximum, no-wait failures and keyed keeps preserve a live floor, replies for a settled
+  or retired key are ignored before mutating state or logging, reminders to the worker are not
+  delayed, and the notice is published again at the first reminder at or after the floor. A 401
   `BROKER_TOKEN_NOT_ACTIVE` whose token the session's refreshable credential dropped is pending
   the same way.
 time: 2026-12-07T22:35:18Z

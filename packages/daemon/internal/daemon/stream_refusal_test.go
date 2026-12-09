@@ -64,12 +64,13 @@ func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
 		_, _ = io.WriteString(w, `{"code":"`+listenerwire.CodeStreamRefused+`","error":"`+streamRefusal+`"}`)
 	}))
 	t.Cleanup(listener.Close)
-	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
-	row.ID = 63
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
 	logs := &syncBuffer{}
 	// The publisher sends on the server's own transport, whose connections no other test's server
 	// closes (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-	runner := &outbox{log: jsonLogger(logs), notices: notify.NewWithTransport(listener.URL, listener.Client().Transport)}
+	runner := &outbox{pool: pool, records: records, log: jsonLogger(logs), notices: notify.NewWithTransport(listener.URL, listener.Client().Transport)}
 
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("execute a role message the stream refused = %v, want the row ended: the stream refuses it however often it is sent", err)

@@ -14,12 +14,14 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { competingReminderEntry } from "../../pi-shared/test/phase-reminder-replies"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
   PHASE_HOOK_TOOL_NAME,
   type PhaseHookEndpoint,
+  type PhaseHookDeps,
   paneReminderLog,
   phaseHookToolDefinition,
   phaseStallFile,
@@ -115,6 +117,7 @@ async function harness(
     readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
     /** What the daemon answers `claims/activity`: the empty 204, unless given. */
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
+    readonly scheduler?: Pick<PhaseHookDeps, "now" | "armTimer">
   } = {},
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -180,6 +183,7 @@ async function harness(
     },
     env: { LEGION_PROJECT: "legion", ...QUICK_LIMITS, ...options.env },
     log: paneReminderLog((line) => lines.push(line)),
+    ...options.scheduler,
   })
   return {
     endpoint,
@@ -1369,55 +1373,50 @@ test("the architect notice a resumed worker's reminder earns names what the work
     await after.close()
   }
 
-  // Restoring a record carrying a keyed reportNotBefore in the future keeps the worker reminder
-  // running without publishing before that deadline, then publishes under the same key once due.
-  const deferredKey = "22222222-2222-4222-8222-222222222222"
+  // Two competing replies wrote this entry; each resumed endpoint reads it through the atomic
+  // JSON path. Only the scheduler clock is injected: no record is rewritten to shorten its floor.
+  const produced = await competingReminderEntry(1_793_000_000_000)
+  const floor = produced.reportNotBefore
+  if (floor === undefined) throw new Error("the competing replies lost their floor")
+  let clock = floor - 1
+  const timers: (() => void | Promise<void>)[] = []
+  const scheduler = {
+    now: () => clock,
+    armTimer: (callback: () => void | Promise<void>) => { timers.push(callback) },
+  }
   const deferred = await harness({
-    record: JSON.stringify({
-      state: "active",
-      count: 2,
-      reported: false,
-      reportKey: deferredKey,
-      reportNotBefore: Date.now() + 60_000,
-      lastMessage: "Paused by rate limit.",
-    }),
-    claim: implementer,
-    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+    record: JSON.stringify(produced), claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" }, scheduler,
   })
+  let persisted: string
   try {
     deferred.boot()
-    await waitFor(
-      async () => deferred.inbox.length === 1,
-      "the worker reminder before reportNotBefore",
-    )
+    await waitFor(async () => timers.length === 1, "the restored worker's armed reminder")
+    await timers[0]?.()
+    expect(deferred.inbox).toEqual([REMINDER])
     expect(deferred.published).toEqual([])
-    expect(await deferred.record()).toMatchObject({
-      reported: false,
-      reportKey: deferredKey,
+    const saved = await deferred.record()
+    expect(saved).toMatchObject({
+      reported: false, reportKey: produced.reportKey, reportNotBefore: floor,
     })
+    persisted = JSON.stringify(saved)
   } finally {
     await deferred.close()
   }
-
+  clock = floor
+  timers.length = 0
   const ready = await harness({
-    record: JSON.stringify({
-      state: "active",
-      count: 2,
-      reported: false,
-      reportKey: deferredKey,
-      reportNotBefore: Date.now() - 1_000,
-      lastMessage: "Paused by rate limit.",
-    }),
-    claim: implementer,
-    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+    record: persisted, claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" }, scheduler,
   })
   try {
     ready.boot()
-    await waitFor(
-      async () => ready.published.length === 1,
-      "the architect notice after reportNotBefore",
-    )
-    expect(ready.published[0]?.idempotencyKey).toBe(deferredKey)
+    await waitFor(async () => timers.length === 1, "the eligible worker's armed reminder")
+    await timers[0]?.()
+    expect(ready.inbox).toEqual([REMINDER])
+    expect(ready.published).toHaveLength(1)
+    expect(ready.published[0]?.idempotencyKey).toBe(produced.reportKey)
+    expect(await ready.record()).toMatchObject({ reported: true, reportKey: produced.reportKey })
   } finally {
     await ready.close()
   }

@@ -220,7 +220,7 @@ func RetryAfter(err error, now time.Time) time.Duration {
 	}
 	wait := httpwait.ParseRetryAfter(ra.Header, now)
 	if ra.BodySeconds > 0 {
-		if bodyWait := time.Duration(ra.BodySeconds) * time.Second; bodyWait > wait {
+		if bodyWait := httpwait.Seconds(uint64(ra.BodySeconds)); bodyWait > wait {
 			wait = bodyWait
 		}
 	}

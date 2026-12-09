@@ -180,7 +180,7 @@ func retryKeptStart(t *testing.T, pool *pgxpool.Pool, id int64) {
 		t.Fatalf("could not claim start %d to schedule its retry", id)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().RetryOutbox(t.Context(), tx, id, row.LeaseToken, fixedNow, "retry the delivery", nil); err != nil {
+		if err := record.NewStore().RetryOutbox(t.Context(), tx, id, row.LeaseToken, record.OutboxRetry{NextAt: fixedNow, LastError: "retry the delivery"}); err != nil {
 			t.Fatalf("schedule the retry of start %d: %v", id, err)
 		}
 	})

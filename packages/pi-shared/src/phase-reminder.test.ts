@@ -11,6 +11,7 @@ import {
 } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
+import { reminderRateLimit, reminderReplies } from "../test/phase-reminder-replies";
 import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
@@ -1390,7 +1391,7 @@ test("a notice the listener failed is published again by the run's next reminder
     await fireLast(timers);
     expect(published).toHaveLength(2);
     expect(published[1]?.idempotencyKey).toBe(keyK);
-    expect(entries.at(-1)?.reportNotBefore).toBeUndefined();
+    expect(entries.at(-1)?.reportNotBefore).toBe(BASE + 30_000);
 
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
     await fireLast(timers);
@@ -1473,6 +1474,84 @@ test("a notice the listener failed is published again by the run's next reminder
     buildGate.resolve();
     await pendingFire;
     expect(buildRig.published).toHaveLength(0);
+  }
+
+  // Competing replies belong to one logical report. Neither a smaller wait nor an older
+  // failure/keep may erase the longest live floor; settled and retired reports ignore late news.
+  for (const row of [
+    { name: "longer-then-shorter", firstWait: 60, secondWait: 5, reverse: false },
+    { name: "shorter-then-longer", firstWait: 5, secondWait: 60, reverse: false },
+    { name: "429-then-late-503", firstWait: 60, secondWait: undefined, reverse: true },
+    { name: "429-then-transport-error", firstWait: 60, secondWait: undefined, reverse: false },
+    { name: "429-then-kept", firstWait: 60, secondWait: "kept", reverse: true },
+  ] as const) {
+    const base = 1_793_000_000_000;
+    const run = await reminderReplies(base);
+    const older = run.fire();
+    await run.entered(0);
+    const newer = run.fire();
+    await run.entered(1);
+    const first = row.reverse ? 1 : 0;
+    const second = 1 - first;
+    run.reply(first).reject(reminderRateLimit(row.firstWait));
+    await (first === 0 ? older : newer);
+    if (row.secondWait === "kept") {
+      run.reply(second).resolve({ kept: true, keptUntil: base + 3_600_000 });
+    } else {
+      run.reply(second).reject(
+        row.secondWait === undefined
+          ? row.name === "429-then-late-503"
+            ? listenerAnswered(503, { error: "the listener restarted" })
+            : new TypeError("connection lost")
+          : reminderRateLimit(row.secondWait)
+      );
+    }
+    await (second === 0 ? older : newer);
+    const key = run.published[0]?.idempotencyKey;
+    expect(run.published[1]?.idempotencyKey, row.name).toBe(key);
+    expect(run.entries.at(-1), row.name).toMatchObject({
+      reported: false, reportKey: key, reportNotBefore: base + 60_000,
+    });
+    const reminded = run.sent.length;
+    run.setTime(base + 59_999);
+    await run.fire();
+    expect(run.sent.length, row.name).toBe(reminded + 1);
+    expect(run.published.length, row.name).toBe(2);
+    run.setTime(base + 60_000);
+    const eligible = run.fire();
+    await run.entered(2);
+    run.reply(2).resolve({});
+    await eligible;
+    expect(run.entries.at(-1), row.name).toMatchObject({ reported: true, reportKey: key });
+    expect(run.entries.at(-1)?.reportNotBefore, row.name).toBeUndefined();
+  }
+  for (const reset of [false, true]) {
+    for (const late of [
+      reminderRateLimit(60),
+      listenerAnswered(409, { error: "stream refused", code: "stream_refused" }),
+      listenerAnswered(404, { reason: "unclaimed", error: "nobody holds the role" }),
+      new TypeError("late transport error"),
+    ]) {
+      const run = await reminderReplies(1_793_000_000_000);
+      const older = run.fire();
+      await run.entered(0);
+      if (reset) {
+        run.reminder.apply({ kind: "tool-call" });
+        await run.reminder.settle(said("New work."));
+      }
+      const newer = run.fire();
+      await run.entered(1);
+      run.reply(1).resolve({});
+      await newer;
+      const saved = run.entries.at(-1);
+      const lines = [...run.lines];
+      run.reply(0).reject(late);
+      await older;
+      expect(run.entries.at(-1)).toEqual(saved);
+      expect(run.lines).toEqual(lines);
+      await run.fire();
+      expect(run.published).toHaveLength(2);
+    }
   }
 });
 

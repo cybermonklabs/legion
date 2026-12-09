@@ -23,13 +23,18 @@ func ParseRetryAfter(raw string, now time.Time) time.Duration {
 	value := strings.TrimSpace(raw)
 	// ParseUint takes digits alone, no sign; ErrRange is a number of them past uint64's range.
 	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
-		if seconds > uint64(math.MaxInt64/time.Second) {
-			return math.MaxInt64
-		}
-		return time.Duration(seconds) * time.Second
+		return Seconds(seconds)
 	}
 	if at, err := http.ParseTime(value); err == nil {
 		return max(at.Sub(now), 0)
 	}
 	return 0
+}
+
+// Seconds converts an unsigned server wait without wrapping time.Duration.
+func Seconds(seconds uint64) time.Duration {
+	if seconds > uint64(math.MaxInt64/time.Second) {
+		return math.MaxInt64
+	}
+	return time.Duration(seconds) * time.Second
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -5098,36 +5097,31 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 // try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
 // are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, retry_after_at`
 
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	if !json.Valid(row.Payload) {
-		return fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
-	}
-	var err error
-	if row.CreatedAt.IsZero() {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil)
-	} else {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.CreatedAt, row.LeaseToken, row.LeaseUntil)
-	}
-	if err != nil {
-		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
-	}
-	return nil
+	_, err := insertOutbox(ctx, tx, row)
+	return err
 }
 
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
+	return insertOutbox(ctx, tx, row)
+}
+
+// insertOutbox is Enqueue's and EnqueueID's one insert of row. A zero CreatedAt takes the
+// column's default (now(), the transaction's start); any other is stored as given.
+func insertOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
+	var created *time.Time
+	if !row.CreatedAt.IsZero() {
+		created = &row.CreatedAt
+	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, retry_after_at)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10) returning id`,
+		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, created, row.LeaseToken, row.LeaseUntil, row.RetryAfterAt).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	return id, nil
@@ -6028,7 +6022,23 @@ func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, statu
 }
 
 func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where id = any($1)", rows); err != nil {
+	if err := lockNoticeRows(ctx, tx, rows); err != nil {
+		return err
+	}
+	// Re-read after the key locks: a successful finish that committed while we waited is not a
+	// telling drop and must not suppress its legitimate later exception.
+	keys, err := noticeKeysOfRows(ctx, tx, rows)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := endLogicalNotice(ctx, tx, key, 0, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where id = any($1) and (kind <> 'notice'
+		or (not exists(select 1 from parked_decisions where claimed_by=outbox.id)
+			and not exists(select 1 from readmitted_approvals where claimed_by=outbox.id)))`, rows); err != nil {
 		return fmt.Errorf("delete the outbox rows %v: %w", rows, err)
 	}
 	return nil
@@ -6067,20 +6077,50 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	// copies, or a copy of either) holds a claim (a lease token) is kept, whatever its lease_until
 	// says: a lane runs the row it claimed to its settle even past its lease, and the decisions
 	// this one claims are that telling's to settle.
-	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
+	eligible := `kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live
 			where live.kind = outbox.kind and live.issue = outbox.issue
 			and coalesce((live.payload->>'resend_of')::bigint, live.id) = coalesce((outbox.payload->>'resend_of')::bigint, outbox.id)
-			and live.lease_token <> ''))
-		returning id`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix)
+			and live.lease_token <> ''))`
+	args := []any{string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix}
+	// Decide which groups are eligible before taking their keys. In particular, never wait for a
+	// finishing leased kept telling's key while the caller holds the decisions that finish needs.
+	candidates, err := tx.Query(ctx, `select id from outbox where `+eligible+` order by id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	picked, err := pgx.CollectRows(candidates, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	if err := lockNoticeRows(ctx, tx, picked); err != nil {
+		return nil, err
+	}
+	args = append(args, picked)
+	rows, err := tx.Query(ctx, `delete from outbox where `+eligible+` and id=any($5)
+		returning id, `+noticeLogicalID, args...)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued catch-ups of %s: %w", issue, err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	type droppedNotice struct{ id, logical int64 }
+	dropped, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (droppedNotice, error) {
+		var dropped droppedNotice
+		err := row.Scan(&dropped.id, &dropped.logical)
+		return dropped, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the dropped catch-ups of %s: %w", issue, err)
+	}
+	ids := make([]int64, 0, len(dropped))
+	for _, row := range dropped {
+		// Every key was taken before the DELETE, so this writes no marker for a group skipped
+		// by the actual delete and takes no new lock after an outbox-row lock.
+		if err := endLogicalNotice(ctx, tx, row.logical, row.id, time.Now().UTC()); err != nil {
+			return nil, err
+		}
+		ids = append(ids, row.id)
 	}
 	return ids, nil
 }
@@ -6150,7 +6190,8 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 }
 
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
+	tag, err := tx.Exec(ctx, `update outbox set next_at = greatest($2::timestamptz, retry_after_at)
+		where id = $1 and next_at > greatest($2::timestamptz, retry_after_at)`, row.ID, now)
 	if err != nil {
 		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
 	}
@@ -6258,6 +6299,9 @@ func heldUnder(p string) string {
 // delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
 // enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
+	if _, err := lockNoticeRow(ctx, tx, id, true); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
@@ -6338,26 +6382,6 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
 	return row.NextAt, false, nil
-}
-
-// RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease
-// an enqueue marked queued again (queuedAgainMark) included: one more attempt, its lease cleared,
-// and lastErr as its last error. The run failed whatever it carried, so a row queued again waits
-// its backoff as any other. lastErr is a far side's error text, so the row holds
-// storetext.FarSideError of it, and the caller logs the whole text (storetext.LogWhole).
-//
-// awaitsPodAt is the moment, by the daemon's clock, of a try that ended in a wait for the issue's
-// pod (runtime.ErrAwaitsPodUpdate), nil for a try that ended any other way. The same statement
-// writes the row's awaits_pod_since from it: a first wait sets the column to awaitsPodAt, a later
-// one keeps the moment the first set, and any other end clears it. That column, and never the
-// text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL).
-func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
-		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
-		return fmt.Errorf("retry outbox row %d: %w", id, err)
-	}
-	return nil
 }
 
 // RoleRun reads one claim's run of issue as the store holds it (RunKey): the claim with token, and
@@ -6711,7 +6735,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx, &out.RetryAfterAt}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)

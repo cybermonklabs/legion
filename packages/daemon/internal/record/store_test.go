@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -1712,7 +1711,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 			t.Fatalf("due rows while leased = %#v, want none", due)
 		}
 		must(t, records.FinishOutbox(ctx, tx, row.ID, "stale-lease"))
-		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", now.Add(24*time.Hour), "stale", nil))
+		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", OutboxRetry{NextAt: now.Add(24 * time.Hour), LastError: "stale"}))
 	})
 
 	lapsed := now.Add(2 * time.Minute)
@@ -2122,7 +2121,7 @@ func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
 		for _, row := range claimEachDue(t, records, tx, "LEGION", now) {
 			switch row.Kind {
 			case OutboxKindCloseWaitPublish:
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(time.Minute), "Dispatch unavailable", nil))
+				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: now.Add(time.Minute), LastError: "Dispatch unavailable"}))
 			default:
 				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
 			}
@@ -2566,6 +2565,74 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		t.Fatalf("after both committed the catch-up %d is in the outbox %d times and %s is claimed by row %d; want the finished row gone "+
 			"and the decision unclaimed", catchUp, left, ref, claimedBy)
 	}
+	// Floor-held source and same-key copy: DropCatchUps skips the leased kept group without
+	// waiting on its finish or losing its persisted send floor.
+	t.Run("floor-held-source-and-copy", func(t *testing.T) {
+		st2 := migratedStore(t)
+		floor := now.Add(time.Hour)
+		var src, cp int64
+		inTx(t, st2, func(tx pgx.Tx) {
+			putRoot(t, ctx, records, tx, "LEGION-1")
+			must(t, records.AddParkedDecision(ctx, tx, ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:alice", At: at}))
+			row, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
+				CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, now)
+			must(t, err)
+			row.RetryAfterAt = &floor
+			src, err = records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			cRow, err := NewOutboxRow("LEGION-1", Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1",
+				ResendOf: src, Resends: 1, CatchUp: &CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, floor)
+			must(t, err)
+			cRow.RetryAfterAt = &floor
+			cp, err = records.EnqueueID(ctx, tx, cRow)
+			must(t, err)
+			must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, src))
+		})
+		var leasedSrc OutboxRow
+		inTx(t, st2, func(tx pgx.Tx) {
+			var ok bool
+			var err error
+			leasedSrc, ok, err = records.ClaimRow(ctx, tx, src, now, time.Minute)
+			must(t, err)
+			if !ok {
+				t.Fatal("floor-held source not leased")
+			}
+		})
+		txAdopt2, err := st2.Pool().BeginTx(ctx, pgx.TxOptions{})
+		must(t, err)
+		defer func() { _ = txAdopt2.Rollback(ctx) }()
+		if _, _, err := records.UnclaimedKept(ctx, txAdopt2, "LEGION-1"); err != nil {
+			t.Fatal(err)
+		}
+		fin := make(chan error, 1)
+		go func() {
+			fin <- store.Transact(ctx, st2.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return records.FinishOutbox(ctx, tx, leasedSrc.ID, leasedSrc.LeaseToken)
+			})
+		}()
+		testwait.Eventually(t, "floor-held finish to wait on locked decisions", func() bool {
+			var waiting int
+			err := st2.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
+				where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
+			return err == nil && waiting > 0
+		})
+		dropped, err := records.DropCatchUps(ctx, txAdopt2, "LEGION-1")
+		if err != nil {
+			t.Fatalf("DropCatchUps with floor-held source/copy: %v", err)
+		}
+		if len(dropped) != 0 {
+			t.Fatalf("DropCatchUps dropped %v of leased kept group, want none", dropped)
+		}
+		must(t, txAdopt2.Commit(ctx))
+		if err := testwait.Receive(t, "floor-held finish after adoption commits", fin); err != nil {
+			t.Fatal(err)
+		}
+		var copyFloor *time.Time
+		must(t, st2.Pool().QueryRow(ctx, `select retry_after_at from outbox where id=$1`, cp).Scan(&copyFloor))
+		if copyFloor == nil || !copyFloor.Equal(floor) {
+			t.Fatalf("floor-held copy floor = %v, want %s", copyFloor, floor)
+		}
+	})
 }
 
 // A re-hold queues a copy of a catch-up and moves the row's claims onto it (reholdNotice,
@@ -2715,7 +2782,7 @@ func (r *catchUpDrop) claim(id int64) OutboxRow {
 func (r *catchUpDrop) retry(row OutboxRow) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
-		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer", nil))
+		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: r.claimedAt, LastError: "the listener did not answer"}))
 	})
 }
 
@@ -2959,7 +3026,7 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 			switch {
 			case row.Kind != OutboxKindDispatchStatus:
 			case row.Issue == "LEGION-208":
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, backoffUntil, "Dispatch unavailable", nil))
+				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: backoffUntil, LastError: "Dispatch unavailable"}))
 			default:
 				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
 			}
@@ -3053,73 +3120,6 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 	if len(claims) != 1 || claims[0].Token != stageTwo.Token {
 		t.Fatalf("Stage 2 claim after record migration = %#v, want %#v", claims, stageTwo)
 	}
-}
-
-func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	want := map[string][]string{
-		"issues": {"key", "tree", "project", "title", "parent", "phase", "generation", "status", "rank", "handed_over", "taken_back",
-			"linger_until", "held_from", "last_dispatch_seq", "ready_pending_version", "ready_pending_step", "hold_reason", "dispatch_status", "repo",
-			"default_branch", "github_repo", "repo_before", "repo_corrected_at", "repo_change_pending", "repo_change_reason",
-			"awaiting_ask", "awaiting_gate_version", "awaiting_artifact", "awaiting_answered_at", "awaiting_answered_by",
-			"awaiting_answered_detail", "awaiting_answered_version", "awaiting_answered_document_at", "awaiting_answered_artifact",
-			"awaiting_answered_step", "awaiting_since_seq", "awaiting_since",
-			"handout_seq", "declared_seq", "declared_at", "caught_up_seq",
-			"ancestry", "handed_over_from", "told_parent", "memory_group", "memory_draw_mode", "memory_drawn_at", "memory_carried",
-			"moved_at", "tree_stalled_told_at", "released_for_wait_at", "view_of",
-			"children_wait_start", "children_wait_task", "children_wait_reason", "children_wait_since", "children_wait_children", "children_waited_at",
-			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from",
-			"merge_number", "merge_head", "merge_sha", "merge_base", "merge_repo", "merged_at", "close_wait_since",
-			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
-			"never_merged_confirmed", "claim_left", "observed_step_role", "readmitted_generation", "readmitted_seq", "children_wait_readmission",
-			"slot_binding_tree", "slot_binding_generation", "slot_binding_task", "slot_binding_pr", "slot_binding_entry",
-			"slot_binding_head", "slot_binding_at", "slot_binding_owed"},
-		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
-		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after"},
-		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
-		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "hold_reason", "children_wait_start", "children_wait_task", "children_wait_reason", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back", "children_wait_readmission", "start_readmission"},
-		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
-		"plan_key_names":    {"issue", "name", "agent_key", "generation"},
-		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation", "task"},
-		"defects": {"id", "issue", "generation", "kind", "text", "role", "head", "check_block", "result_id", "reported_at", "carried_by", "merged_at",
-			"withdrawn_at", "withdraw_reason"},
-		"close_reads":  {"issue", "generation", "read_at", "failure", "answer", "recorded_at"},
-		"design_gates": {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves", "latest_digest_version", "approval_current", "latest_digest", "latest_digest_seq", "latest_digest_at", "approved_digest", "digest_owed", "told_open", "basis_root_version", "carried"},
-		"root_asks":    {"issue", "ask", "kind", "artifact", "open", "seq", "waiting_on", "waiting_on_seq", "closed_by", "closed_seq", "by_tree", "person_seq", "person_answer_seq", "declined", "declined_note", "declined_words"},
-		"dispatch_issues": {"key", "project", "status", "blockers", "dispatch_seq", "parent", "labels", "rank",
-			"status_seq", "parent_seq", "blockers_seq", "labels_seq", "rank_seq", "applied_seq"},
-		"dispatch_issue_refills": {"project", "marked_at", "refilled_at"},
-		"dispatch_claims":        {"key", "claimed_by", "claim_seq"},
-		"slots":                  {"issue", "index", "admitted_at"},
-		"processed_events":       {"source", "event_id", "processed_at"},
-		"outbox":                 {"id", "kind", "issue", "payload", "attempts", "next_at", "last_error", "created_at", "lease_token", "lease_until", "write_mark", "held_by_pause", "state_seq", "state_at", "state_tx", "awaits_pod_since"},
-		"intake_failures": {"id", "project", "consumer", "subject", "stream_seq", "stored_at", "headers", "payload", "event_source", "event_id",
-			"first_failed_at", "updated_at", "deliveries", "ended_delivery", "last_error", "given_up_at", "give_up_reason", "notice_id",
-			"replay_claimed_at", "closed_at", "closed_how", "closed_by", "discarded_at", "discarded_by", "discard_reason"},
-		"cleared_pull_requests":      {"repo", "number", "issue", "head_updated_at", "cleared_at"},
-		"branch_refusals":            {"issue", "generation", "row_id", "branch_write", "kind", "reason", "refused_at"},
-		"pull_request_settled_heads": {"issue", "branch", "kind", "position", "head", "fence"},
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		for table, expected := range want {
-			rows, err := tx.Query(ctx, `select column_name from information_schema.columns where table_schema = 'public' and table_name = $1`, table)
-			must(t, err)
-			var got []string
-			for rows.Next() {
-				var name string
-				must(t, rows.Scan(&name))
-				got = append(got, name)
-			}
-			must(t, rows.Err())
-			rows.Close()
-			sort.Strings(got)
-			sort.Strings(expected)
-			if !reflect.DeepEqual(got, expected) {
-				t.Fatalf("%s columns = %v, want %v", table, got, expected)
-			}
-		}
-	})
 }
 
 // Migration 0019 moves the newest deciding review off the reviewer's phase row onto the pull

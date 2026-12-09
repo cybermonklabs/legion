@@ -422,16 +422,19 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // still be a live process the daemon no longer manages, and the Envoy listener does not yet
 // withhold the role from it, so the daemon withholds its own messages. A topic of no claim this
 // daemon supervises, and every other topic, is published as made.
-func (r *outbox) publish(ctx context.Context, topic, message string, payload any, dedupeKey string) error {
-	_, err := r.publishTo(ctx, topic, message, payload, dedupeKey)
+func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) error {
+	_, err := r.publishTo(ctx, row, topic, message, payload, dedupeKey)
 	return err
 }
 
 // publishTo is publish answering the session the listener stored the message for, "" where its
 // answer names none (notify.Publisher.Publish): the one evidence of who was told at the write, which
 // a held message bound to its role's launch reads (deliverHeld).
-func (r *outbox) publishTo(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
+func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) (string, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
+		return "", err
+	}
+	if err := r.beforeRoleSend(ctx, row); err != nil {
 		return "", err
 	}
 	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
@@ -440,8 +443,11 @@ func (r *outbox) publishTo(ctx context.Context, topic, message string, payload a
 // publishKept is publish with keep (notify.Publisher.PublishKept), the publish every kept role
 // message makes through publishKeptToRole, held as publish is: a topic heldBack refuses is not
 // published, kept or not, and answers the gate's notify.ErrNoHolder.
-func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
+func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) (bool, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
+		return false, err
+	}
+	if err := r.beforeRoleSend(ctx, row); err != nil {
 		return false, err
 	}
 	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
@@ -566,6 +572,16 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // retried or finished refused, and the whole text is in the log even where the retry's or the
 // finish's own write then fails.
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
+	if errors.Is(err, record.ErrOutboxLeaseLost) {
+		return
+	}
+	if errors.Is(err, record.ErrNoticeEnded) {
+		var endedHere noticeEndedLocally
+		if finishErr := r.finishEndedNotice(ctx, row, !errors.As(err, &endedHere)); finishErr != nil {
+			r.log.Error("outbox notice terminal end not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr)
+		}
+		return
+	}
 	if err != nil {
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
@@ -600,7 +616,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			}
 			return
 		}
-		if err := r.retry(ctx, row, err); err != nil {
+		if err := r.retry(ctx, row, err); errors.Is(err, record.ErrNoticeEnded) {
+			if finishErr := r.finishEndedNotice(ctx, row, true); finishErr != nil {
+				r.log.Error("outbox notice terminal end not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr)
+			}
+		} else if err != nil {
 			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -1016,21 +1036,27 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
-	listenerWait := notify.RetryAfter(cause, now)
-	if listenerWait > delay {
-		delay = listenerWait
+	retry := record.OutboxRetry{NextAt: now.Add(delay)}
+	if listenerWait := notify.RetryAfter(cause, now); listenerWait > 0 {
+		retry.RetryAfterAt = new(now.Add(listenerWait))
 	}
-	nextAt := now.Add(delay)
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
-		nextAt = at.UTC()
-		if listenerWait > 0 {
-			if floor := now.Add(listenerWait); floor.After(nextAt) {
-				nextAt = floor
-			}
-		}
-		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
+		due := at.UTC()
+		retry.NextAt = due
+		retry.EvaluateAt = &due
+		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", at)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	var deferred sendDeferred
+	if errors.As(cause, &deferred) {
+		retry.NextAt = deferred.at
+		retry.EvaluateAt = &deferred.at
+	}
+	var bounded boundedRoleRetry
+	if errors.As(cause, &bounded) && bounded.at.After(now) &&
+		(retry.EvaluateAt == nil || bounded.at.Before(*retry.EvaluateAt)) {
+		retry.EvaluateAt = &bounded.at
+	}
+	return r.retryAt(ctx, row, retry, cause)
 }
 
 // retryAt returns row to the outbox, due again at nextAt, with cause as its last error. The row
@@ -1041,14 +1067,13 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 // is a wait for the issue's pod (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store
 // now by the outbox's clock, which the row keeps as the moment its wait began; any other cause
 // hands none, and the store clears the wait (record.Store.RetryOutbox).
-func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
-	var awaitsPodAt *time.Time
+func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, retry record.OutboxRetry, cause error) error {
+	retry.LastError = cause.Error()
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
-		now := r.now().UTC()
-		awaitsPodAt = &now
+		retry.AwaitsPodAt = new(r.now().UTC())
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, retry)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}
@@ -2520,11 +2545,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if errors.As(err, &superseded) {
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
 			"version", payload.Version, "approved", superseded.approved)
-		return nil
+		return noticeEndedLocally{}
 	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
-		return nil
+		return noticeEndedLocally{}
 	}
 	if err != nil {
 		return err
@@ -2552,7 +2577,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			}
 			r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
 				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
-			return nil
+			return noticeEndedLocally{}
 		}
 		// A child out of the workflow (record.InWorkflow: by its status, or done, as a parked child
 		// stays when a person writes a running status on it without a todo) has its architect
@@ -2566,7 +2591,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) && !record.InWorkflow(issue) {
 			r.log.Info("outbox catch-up finished undelivered: its issue is out of the workflow", "row", row.ID, "issue", row.Issue,
 				"status", issue.Status, "phase", issue.Phase, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
-			return nil
+			return noticeEndedLocally{}
 		}
 		delivered := *payload.CatchUp
 		delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
@@ -2580,7 +2605,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if payload.StoppedBy == architect {
 		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
-		return nil
+		return noticeEndedLocally{}
 	}
 	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
 	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
@@ -2602,7 +2627,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if !runs {
 			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
-			return nil
+			return noticeEndedLocally{}
 		}
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
@@ -2618,7 +2643,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return nil
+		return noticeEndedLocally{}
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -2674,7 +2699,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if payload.OwnerStep != nil {
 		told = r.supervisedClaim(architect).Claim
 	}
-	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	recipient, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err
@@ -2691,9 +2716,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // the message's delivery mode (notify.ErrRefusedByHolder), the listener's own NATS grant denying
 // the forward (notify.ErrPublishDenied), the message bus stream refusing the message itself
 // (notify.ErrStreamRefused), and every other answer the listener gives the message however often
-// it is sent (notify.FinalRefusal: a 4xx but a 408, a 429 sender_rate_limited and the 404 of a
-// role with no live holder) end the row with one ERROR line, since each refuses every attempt
-// until a session or an operator changes something (refusedForGood). A holder that did not
+// it is sent (notify.FinalRefusal: a 4xx except a 408, any 429, a complete coded 401
+// BROKER_TOKEN_NOT_ACTIVE whose exact presentation the broker token transport invalidated, and the
+// 404 of a role with no live holder) end the row with one ERROR line, since each refuses every
+// attempt until a session or an operator changes something (refusedForGood). A holder that did not
 // confirm in time (notify.ErrNotDelivered) is retried on the row's backoff as any failed publish
 // is. So is a holder the listener calls only unresponsive (notify.ErrHolderUnresponsive): its
 // session is past the listener's live window but still holds the role, so the message is kept for
@@ -2757,7 +2783,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			return nil
 		}
 	}
-	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
+	err := r.publish(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
 	if errors.Is(err, notify.ErrHolderUnresponsive) {
 		// A wait, not a failure: settle logs a wait.ErrWaiting at INFO, then DEBUG, and at WARN
 		// from attempt waitWarnAttempts on, rather than ERROR on every attempt, as the notice
@@ -3005,8 +3031,9 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // can pass: it can take the prompt on the next attempt. A prompt the message bus stream refuses
 // (notify.ErrStreamRefused), and every other answer the listener gives it however often it is sent
 // (notify.FinalRefusal: a holder that does not advertise the delivery mode and a forward the
-// listener's own NATS grant denies among them), end the row with one ERROR line: a retry would
-// only repeat the refusal until a session or an operator changes something (publishKeptToRole).
+// listener's own NATS grant denies among them), end the row with one ERROR line and post the
+// hook prompt's undelivered issue message (publishKeptToRole, finishRefused): a retry would only
+// repeat the refusal until a session or an operator changes something.
 func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload record.HookPrompt) error {
 	if r.notices == nil {
 		return errors.New("hook prompt executor has no Envoy publisher")
@@ -3126,8 +3153,8 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // since a retry could only repeat the
 // refusal, and the sweep's next reading of the round asks again. Every other failure of the
 // publish keeps the ordinary retry under the row's own key: a holder that did not confirm in time,
-// a holder the listener calls unresponsive, a 5xx, a transport error, a 408 and a 429
-// sender_rate_limited can each go through on a later attempt. A mark the store did not take keeps
+// a holder the listener calls unresponsive, a 5xx, a transport error, a 408, any 429 and a
+// broker-invalidated coded 401 can each go through on a later attempt. A mark the store did not take keeps
 // the row too, and the next attempt writes it and publishes nothing.
 func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk) error {
 	if r.notices == nil {
@@ -3223,7 +3250,7 @@ func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role)
 // failure is returned as the publisher gave it, and the row keeps its retry. The answer is true
 // when the publisher took the message.
 func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic, message, noHolder, streamRefused, refused string, fields ...any) (bool, error) {
-	err := r.publish(ctx, topic, message, message, record.OutboxKey(row.ID))
+	err := r.publish(ctx, row, topic, message, message, record.OutboxKey(row.ID))
 	if errors.Is(err, notify.ErrNoHolder) {
 		r.log.Info(noHolder, append(fields, "error", err)...)
 		return false, nil
@@ -3363,7 +3390,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 		return err
 	}
 	topic := notify.RoleTopicPrefix + string(role)
-	err := r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), record.Notice(payload), record.OutboxKey(row.ID))
+	err := r.publish(ctx, row, topic, noticeSummary(payload.Kind, row.Issue), record.Notice(payload), record.OutboxKey(row.ID))
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)

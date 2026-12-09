@@ -13,7 +13,7 @@ body: |-
     connection are still sent again under the row's own key on its backoff, a 429 no earlier than
     the `Retry-After` of its answer, and the no-holder 404 keeps each row's own answer to it.
     A hook prompt the listener refuses however often it is sent also posts its issue message, as
-    the other role-message rows' final refusals do. Before, the daemon sent
+    a hook prompt's other undelivered ends do. Before, the daemon sent
     the stream's refusal, which an older listener answered 503 or 504, again without end, and every
     one of these rows sent every other 4xx again on its backoff too; the architect notice and the
     role message ended only a 403 capability or publish denial. The phase-ended notice and the hook

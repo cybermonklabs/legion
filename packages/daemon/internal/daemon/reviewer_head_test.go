@@ -177,7 +177,7 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
-	runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
+	runner, sup, pool := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
 	recorded := &pullRequestHead{head: "sha-2"}
 	sup.deps.ReviewHead = recorded.read
 	sup.deps.Specs = headSpecs{recorded: recorded}
@@ -196,7 +196,7 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 
 	payload := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: phase.Reviewing, PullRequest: 86}
-	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
+	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing}
 	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the merge-forward landed message of LEGION-208",
 		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},

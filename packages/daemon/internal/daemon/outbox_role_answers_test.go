@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -31,11 +32,13 @@ import (
 
 // Every outbox kind that publishes a role message on the daemon's own behalf meets each answer the
 // listener's publish route gives: a 200 that stored the message and a 202 that kept it end the row
-// delivered; a 5xx, a 504 delivery_failed, a transport
-// error, a 408 and a 429 sender_rate_limited send the row again under its own key
-// (record.OutboxKey); a 404 that says no live session holds the role and nothing was kept keeps
-// the kind's own answer and ends no row with an ERROR; and a 409 stream_refused, like every other
-// 4xx, is final, and ends the row with exactly one ERROR line.
+// delivered; a 5xx, a 504 delivery_failed, a transport error, a 408, any 429 (no earlier than its
+// Retry-After floor) and a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation the
+// broker token transport invalidated send the row again under its own key (record.OutboxKey); a
+// 404 that says no live session holds the role and nothing was kept keeps the kind's own answer
+// and ends no row with an ERROR; and a 409 stream_refused, like every other 4xx (including a
+// fixed-bearer or absent-credential coded 401), is final and ends the row with exactly one ERROR
+// line (and, for hook_prompt, also queues its undelivered issue message).
 //
 // Each row is a row of the real store, run by the outbox's own drain (RunOnce) through the daemon's
 // own publisher (notify.HTTPPublisher) against a listener that answers as the real one writes each
@@ -108,6 +111,22 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 	t.Run("429_retry_after_timing", func(t *testing.T) {
 		t.Parallel()
 		run429RetryAfterTimingRows(t)
+	})
+	t.Run("kept_role_floor_local_ends", func(t *testing.T) {
+		t.Parallel()
+		runKeptRoleSendFloorEnds(t)
+	})
+	t.Run("drop_while_429_in_flight", func(t *testing.T) {
+		t.Parallel()
+		runDroppedInFlightNoticeFloor(t)
+	})
+	t.Run("floored_stopped_by_and_clear_generation", func(t *testing.T) {
+		t.Parallel()
+		runFlooredTerminalNoticeCases(t)
+	})
+	t.Run("surviving_kept_claims_sibling_hands_over", func(t *testing.T) {
+		t.Parallel()
+		runSurvivingKeptClaimsSibling(t)
 	})
 }
 
@@ -674,14 +693,7 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	listener.mu.Lock()
 	listener.holder = rig.holder
 	listener.mu.Unlock()
-	var id int64
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
-		return err
-	}); err != nil {
-		t.Fatalf("enqueue the %s row: %v", flow.kind, err)
-	}
+	id := enqueueRoleAnswerRow(t, rig, issue, payload, time.Now().Add(-time.Minute))
 	key := record.OutboxKey(id)
 
 	drainAt(t, rig.runner, 0, "the row's first attempt")
@@ -850,14 +862,7 @@ func runBrokerModeInactiveTokenRow(t *testing.T) {
 	}
 	logs := &syncBuffer{}
 	rig, issue, payload := noticeFlowRig(t, cred.publisher(server.URL), jsonLogger(logs))
-	var id int64
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
-		return err
-	}); err != nil {
-		t.Fatalf("enqueue broker 401 row: %v", err)
-	}
+	id := enqueueRoleAnswerRow(t, rig, issue, payload, time.Now().Add(-time.Minute))
 	key := record.OutboxKey(id)
 
 	drainAt(t, rig.runner, 0, "first broker 401 attempt")
@@ -907,14 +912,7 @@ func runFixedBearerInactiveTokenRow(t *testing.T) {
 	}
 	logs := &syncBuffer{}
 	rig, issue, payload := noticeFlowRig(t, cred.publisher(server.URL), jsonLogger(logs))
-	var id int64
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
-		return err
-	}); err != nil {
-		t.Fatalf("enqueue fixed bearer 401 row: %v", err)
-	}
+	id := enqueueRoleAnswerRow(t, rig, issue, payload, time.Now().Add(-time.Minute))
 
 	drainAt(t, rig.runner, 0, "first fixed-bearer 401 attempt")
 	if outboxRowStands(t, rig.pool, id) {
@@ -935,13 +933,14 @@ func runFixedBearerInactiveTokenRow(t *testing.T) {
 
 func run429RetryAfterTimingRows(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		header       func(now time.Time) string
-		body         string
-		cutBody      bool
-		preFailures  int
-		beforeOffset time.Duration
-		atOffset     time.Duration
+		name           string
+		header         func(now time.Time) string
+		body           string
+		cutBody        bool
+		preFailures    int
+		beforeOffset   time.Duration
+		atOffset       time.Duration
+		ready, restart bool
 	}{
 		{
 			name:         "header longer than backoff",
@@ -949,6 +948,14 @@ func run429RetryAfterTimingRows(t *testing.T) {
 			body:         `{"error":"too many access tokens checked from this address"}`,
 			beforeOffset: 59 * time.Second,
 			atOffset:     60 * time.Second,
+		},
+		{
+			name: "ready release preserves floor", header: func(time.Time) string { return "60" },
+			body: `{"error":"too many requests"}`, beforeOffset: 59 * time.Second, atOffset: 60 * time.Second, ready: true,
+		},
+		{
+			name: "restart then ready preserves floor", header: func(time.Time) string { return "60" },
+			body: `{"error":"too many requests"}`, beforeOffset: 59 * time.Second, atOffset: 60 * time.Second, ready: true, restart: true,
 		},
 		{
 			name:         "header shorter than backoff",
@@ -1042,38 +1049,37 @@ func run429RetryAfterTimingRows(t *testing.T) {
 
 			logs := &syncBuffer{}
 			rig, issue, payload := noticeFlowRig(t, notify.NewWithTransport(server.URL, server.Client().Transport), jsonLogger(logs))
-			var id int64
-			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, baseNow.Add(-5*time.Minute)))
-				return err
-			}); err != nil {
-				t.Fatalf("enqueue 429 timing row: %v", err)
-			}
+			id := enqueueRoleAnswerRow(t, rig, issue, payload, baseNow.Add(-5*time.Minute))
 			key := record.OutboxKey(id)
-			drainAtTime := func(at time.Time, what string) {
-				rig.runner.now = func() time.Time { return at }
-				if err := rig.runner.RunOnce(t.Context()); err != nil {
-					t.Fatalf("%s: %v", what, err)
-				}
-			}
 			cur := baseNow.Add(-2 * time.Minute)
 			for i := range tc.preFailures {
-				drainAtTime(cur, fmt.Sprintf("pre-failure %d", i+1))
+				drainAtTime(t, rig.runner, cur, fmt.Sprintf("pre-failure %d", i+1))
 				cur = cur.Add(time.Minute)
 			}
-			drainAtTime(baseNow, "429 attempt")
+			drainAtTime(t, rig.runner, baseNow, "429 attempt")
 			if !outboxRowStands(t, rig.pool, id) {
 				t.Fatalf("429 ended the row; want it queued")
 			}
-			drainAtTime(baseNow.Add(tc.beforeOffset), "drain strictly before permitted time")
+			if tc.restart {
+				old := rig.runner
+				rig.runner = &outbox{log: old.log, pool: old.pool, dispatchProject: old.dispatchProject,
+					records: record.NewStore(), notices: old.notices, supervisor: old.supervisor,
+					project: old.project, now: old.now}
+			}
+			if tc.ready {
+				rig.runner.now = func() time.Time { return baseNow.Add(tc.beforeOffset) }
+				if err := rig.runner.releaseWaiting(t.Context(), mustClaimToken(t, "LEGION-1", claim.RoleArchitect)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drainAtTime(t, rig.runner, baseNow.Add(tc.beforeOffset), "drain strictly before permitted time")
 			mu.Lock()
 			beforeCount := len(keys)
 			mu.Unlock()
 			if beforeCount != tc.preFailures+1 {
 				t.Fatalf("publishes before permitted time = %d, want %d", beforeCount, tc.preFailures+1)
 			}
-			drainAtTime(baseNow.Add(tc.atOffset), "drain at permitted time")
+			drainAtTime(t, rig.runner, baseNow.Add(tc.atOffset), "drain at permitted time")
 			if outboxRowStands(t, rig.pool, id) {
 				t.Fatalf("row still queued after permitted retry at +%s; logs: %s", tc.atOffset, logs.String())
 			}

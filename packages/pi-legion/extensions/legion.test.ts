@@ -72,6 +72,7 @@ import {
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
+import { competingReminderEntry } from "../../pi-shared/test/phase-reminder-replies";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -2085,6 +2086,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     }) => {
       let owed = options.owed ?? owesWork;
       process.env.LEGION_STALL_ARCHITECT_AFTER = String(options.architectAfter ?? 99);
+      // The pane's workspace is a jj repository: handoff_complete
       // finds the commit it reports there with PATH's jj. REPO-43 stands at retro, a phase that
       // writes no handoff, so the commit is the one the workspace stands on.
       const workspace = await createJjWorkspace();
@@ -3886,24 +3888,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await fires(resumedCounting);
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
 
-      // A resumed worker whose restored transcript entry carries a keyed reportNotBefore in the
-      // future keeps sending worker reminders without publishing to the architect before that time.
+      // Restore the entry written by two overlapping replies: the newer 429's 60-second floor
+      // survives the older request's no-wait error. The transcript is the real host reader.
+      const produced = await competingReminderEntry(1_793_000_000_000);
+      const floor = produced.reportNotBefore;
+      if (floor === undefined) throw new Error("the competing replies lost their floor");
       const futurePublishes: unknown[] = [];
-      const futureKey = "11111111-1111-4111-8111-111111111111";
-      const futureBranch = [
-        {
-          type: "custom",
-          customType: PHASE_STALL_ENTRY,
-          data: {
-            state: "active",
-            count: 2,
-            reported: false,
-            reportKey: futureKey,
-            reportNotBefore: Date.now() + 60_000,
-            lastMessage: "Still waiting on rate limit.",
-          },
-        },
-      ];
+      const futureBranch = [{ type: "custom", customType: PHASE_STALL_ENTRY, data: produced }];
+      const clock = spyOn(Date, "now").mockReturnValue(floor - 1);
+      try {
       const resumedDeferred = await bootStalling({
         branch: futureBranch,
         architectAfter: 2,
@@ -3916,7 +3909,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
               source_event_id: "agent.ses_stall.evt-1",
               source_session: "ses_stall",
               topic: "notifications.role.legion-omp-repo-42-architect",
-              dedupe_key: "publish.k",
+              dedupe_key: `publish.${typeof body === "object" && body !== null && "idempotency_key" in body ? body.idempotency_key : ""}`,
               issued_at: 1,
               payload_summary: "stalled",
               trace_id: "t-1",
@@ -3930,6 +3923,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await fires(resumedDeferred);
       expect(steered(resumedDeferred)).toEqual([steeredReminder(STALL_REMINDER)]);
       expect(futurePublishes).toEqual([]);
+      clock.mockReturnValue(floor);
+      expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
+      await fires(resumedDeferred);
+      expect(futurePublishes).toHaveLength(1);
+      expect(futurePublishes[0]).toMatchObject({ idempotency_key: produced.reportKey });
+      expect(restorePhaseStallEntry(resumedDeferred.entries)).toMatchObject({
+        reported: true, reportKey: produced.reportKey,
+      });
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     test("a sub-architect is never reminded", async () => {

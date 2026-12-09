@@ -147,7 +147,7 @@ import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/cont
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
-import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
+import { type ApproveRoute, BROKER_TOKEN_NOT_ACTIVE, credentialDeadline, type RequestCredential } from "./bearer";
 import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
@@ -1505,12 +1505,6 @@ function bodyInterruption(
   };
 }
 
-/**
- * Dispatch's refusal of a broker token the secrets broker does not hold as live: unknown to it,
- * lapsed, or ended by a revoke before it lapsed (`brokerTokenActor`,
- * packages/envoy/internal/dispatch/api/broker_token.go).
- */
-const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
 /**
  * Whether `response` is Dispatch's `401 BROKER_TOKEN_NOT_ACTIVE`, read by its JSON's code alone,

@@ -228,7 +228,7 @@ func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue s
 func (r *startsRig) heldWake(role claim.Role) error {
 	r.t.Helper()
 	const number, head = 42, "head"
-	removal := mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock)
+	removal := leasedOutboxRow(r.t, r.pool, r.records, mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock))
 	if role == claim.RoleMerger {
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: startsRoot,

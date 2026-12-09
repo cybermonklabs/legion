@@ -1237,14 +1237,7 @@ test("a notice with any HTTP 429 is sent again after its named wait and then sto
     {
       name: "cut 429 body with usable Retry-After header",
       response: () =>
-        new Response(
-          new ReadableStream({
-            pull(controller) {
-              controller.error(new TypeError("body lost"));
-            },
-          }),
-          { status: 429, headers: { "Retry-After": "7" } }
-        ),
+        unreadableResponse(429, { "Retry-After": "7" }),
       wantWaitMs: 7 * SECOND,
     },
   ]) {
@@ -1391,14 +1384,7 @@ test("an unread refusal body does not finish a stall notice", async () => {
                   { status }
                 );
               }
-              return new Response(
-                new ReadableStream({
-                  pull(controller) {
-                    controller.error(new TypeError("body lost"));
-                  },
-                }),
-                { status }
-              );
+              return unreadableResponse(status);
             },
           }).publish,
       });
@@ -1798,3 +1784,14 @@ test("an overdue notice whose call returns while it is sent again is sent no mor
     },
   ]);
 });
+
+function unreadableResponse(status: number, headers?: Record<string, string>): Response {
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        controller.error(new TypeError("body lost"));
+      },
+    }),
+    headers === undefined ? { status } : { status, headers }
+  );
+}

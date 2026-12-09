@@ -106,26 +106,27 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
 // or retired role is never published to.
-func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageUndelivered, time.Time, error) {
 	start := row.CreatedAt
 	if wake.machine != nil {
 		if supervise.FailedOrRetired(wake.view.State) {
 			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, nil
+				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, time.Time{}, nil
 		}
 		coming, err := r.wakeComing(ctx, row.Issue, wake)
 		if err != nil || coming {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		if wake.view.LastReady.After(start) {
 			start = wake.view.LastReady
 		}
 	}
-	if r.now().Sub(start) >= keptRoleMessageHoldBound {
+	bound := start.Add(keptRoleMessageHoldBound)
+	if !r.now().Before(bound) {
 		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
-			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, nil
+			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, time.Time{}, nil
 	}
-	return nil, nil
+	return nil, bound, nil
 }
 
 // publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage). Each attempt
@@ -216,18 +217,19 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	if err != nil {
 		return nil, err
 	}
-	if ended, err := r.keptRoleMessageEnded(ctx, row, wake, m); err != nil || ended != nil {
+	ended, bound, err := r.keptRoleMessageEnded(ctx, row, wake, m)
+	if err != nil || ended != nil {
 		return ended, err
 	}
 	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {
-		return nil, err
+		return nil, boundedRoleRetry{err: err, at: bound}
 	} else if !turn.IsZero() {
-		return nil, r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.subject, m.role, turn.UTC().Format(time.RFC3339)))
+		return nil, boundedRoleRetry{at: bound, err: r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			m.subject, m.role, turn.UTC().Format(time.RFC3339)))}
 	} else if waits {
-		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
+		return nil, boundedRoleRetry{at: bound, err: wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)}
 	}
-	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	keeps, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
 	switch {
 	case err == nil:
 		if keeps {
@@ -235,7 +237,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		}
 		return nil, nil
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
+		return nil, boundedRoleRetry{at: bound, err: wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)}
 	case r.refusedForGood(err, m.streamRefused, m.refused, m.fields...):
 		if m.refusalUndelivered {
 			return &keptRoleMessageUndelivered{
@@ -246,7 +248,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		}
 		return nil, nil
 	}
-	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)
+	return nil, boundedRoleRetry{at: bound, err: fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)}
 }
 
 func keptRoleMessageRefusalWhy(err error) string {

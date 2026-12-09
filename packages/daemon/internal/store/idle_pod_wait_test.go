@@ -40,7 +40,7 @@ func queueTriedStart(t *testing.T, st *Store, id int64, role claim.Role, lastErr
 		awaitsPodAt = &now
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().RetryOutbox(ctx, tx, id, "tried", time.Now().UTC(), lastError, awaitsPodAt)
+		return record.NewStore().RetryOutbox(ctx, tx, id, "tried", record.OutboxRetry{NextAt: time.Now().UTC(), LastError: lastError, AwaitsPodAt: awaitsPodAt})
 	}); err != nil {
 		t.Fatal(err)
 	}

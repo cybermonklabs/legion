@@ -331,7 +331,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 	}
 	topic := notify.RoleTopicPrefix + string(m.token)
-	holder, published := r.publishTo(ctx, topic, m.message, m.message, record.OutboxKey(row.ID))
+	holder, published := r.publishTo(ctx, row, topic, m.message, m.message, record.OutboxKey(row.ID))
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",

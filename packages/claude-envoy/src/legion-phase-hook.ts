@@ -15,6 +15,7 @@ import {
   createPhaseReminder,
   type EnvoyPublish,
   type PhaseReminderLog,
+  type PhaseReminderDeps,
 } from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
 import {
@@ -207,6 +208,9 @@ export interface PhaseHookDeps {
    * `LEGION_WORKSPACE_RECREATED`. */
   readonly env: Readonly<Record<string, string | undefined>>
   readonly log: PhaseReminderLog
+  /** The shared scheduler's clock and timer seam; the channel server uses the defaults. */
+  readonly now?: PhaseReminderDeps["now"]
+  readonly armTimer?: PhaseReminderDeps["armTimer"]
 }
 
 /** `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<session id>.json`, the path the Go bridge built while
@@ -432,6 +436,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   }
   const armTimer = (callback: () => void | Promise<void>, delayMs: number): void => {
     dropTimer()
+    if (deps.armTimer !== undefined) {
+      deps.armTimer(callback, delayMs)
+      return
+    }
     timer = setTimeout(() => {
       timer = undefined
       void callback()
@@ -524,6 +532,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     project: configuredValue(deps.env["LEGION_PROJECT"]),
     limits,
     log: deps.log,
+    ...(deps.now === undefined ? {} : { now: deps.now }),
   })
   reminder.restore(restored.entry)
 

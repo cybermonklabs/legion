@@ -1031,23 +1031,7 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 	logs := &syncBuffer{}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	t.Cleanup(transport.CloseIdleConnections)
-	rig, issue, payload := flow.rig(t, notify.NewWithTransport(control, transport), jsonLogger(logs))
-	var started rpStarted
-	rpCall(t, control, http.MethodPost, "/begin", rpBegin{rpCase: scenario, Publisher: flow.name, Topic: rig.topic, Holder: rig.holder}, &started)
-	t.Cleanup(func() { rpCall(t, control, http.MethodPost, "/finish", map[string]string{"id": started.ID}, nil) })
-	var id int64
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// Every isolated flow database otherwise starts at the same row ID. The
-		// real listener shares one dedupe window across all of them.
-		if _, err := tx.Exec(ctx, `select setval(pg_get_serial_sequence('outbox', 'id'), $1)`, started.OutboxIDFloor); err != nil {
-			return err
-		}
-		var err error
-		id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	rig, id, started := rpStartDaemonCase(t, control, flow, scenario, notify.NewWithTransport(control, transport), logs)
 	drainAt(t, rig.runner, 0, "the first live publish")
 	standing := outboxRowStands(t, rig.pool, id)
 	var first rpObserved
@@ -1073,15 +1057,11 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 		}
 		rpCall(t, control, http.MethodPost, "/release", map[string]string{"id": started.ID}, nil)
 	}
+	followUp := rpHookFollowUp(t, rig, flow, scenario.Row == "b" || scenario.Row == "c")
 	drainAt(t, rig.runner, 2*time.Minute, "the live row after its backoff")
 	var observed rpObserved
 	rpCall(t, control, http.MethodGet, "/observed?id="+started.ID, nil, &observed)
-	for _, send := range observed.Sends {
-		if send.Key != record.OutboxKey(id) || send.Topic != rig.topic || send.Source != "" {
-			t.Errorf("publish = %+v, want topic %s, key %s and no source session", send, rig.topic, record.OutboxKey(id))
-		}
-	}
-	errorsLogged := loggedLines(t, logs.String(), `"level":"ERROR"`)
+	observed, errorsLogged := rpOriginalObservation(t, rig, id, followUp, scenario, observed, logs)
 	switch scenario.Row {
 	case "a":
 		if len(observed.Sends) != 2 || observed.Sends[1].Status != 200 || outboxRowStands(t, rig.pool, id) {
@@ -1162,4 +1142,141 @@ func rpDeliveredOnce(t *testing.T, control string, started rpStarted, holder str
 	if len(observed.Stored) != 1 || len(observed.Delivered) != 1 || observed.Delivered[0].Session != holder {
 		t.Fatalf("stored/delivered copies = %+v, want one on holder %s's subject and one relay delivery", observed, holder)
 	}
+}
+
+// rpStartDaemonCase shares only the fixture contract: real flow construction, control lifetime,
+// globally unique outbox key and enqueue. Each driver's own response assertions remain at its call.
+func rpStartDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase, publisher outboxNotices, logs *syncBuffer) (roleRig, int64, rpStarted) {
+	t.Helper()
+	rig, issue, payload := flow.rig(t, publisher, jsonLogger(logs))
+	var started rpStarted
+	rpCall(t, control, http.MethodPost, "/begin", rpBegin{rpCase: scenario, Publisher: flow.name, Topic: rig.topic, Holder: rig.holder}, &started)
+	t.Cleanup(func() { rpCall(t, control, http.MethodPost, "/finish", map[string]string{"id": started.ID}, nil) })
+	var id int64
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select setval(pg_get_serial_sequence('outbox', 'id'), $1)`, started.OutboxIDFloor); err != nil {
+			return err
+		}
+		var err error
+		id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return rig, id, started
+}
+
+func rpHookFollowUp(t *testing.T, rig roleRig, flow roleFlow, refused bool) int64 {
+	t.Helper()
+	if flow.kind != record.OutboxKindHookPrompt || !refused {
+		return 0
+	}
+	var id int64
+	if err := rig.pool.QueryRow(t.Context(), `select id from outbox where kind='notice' and payload->>'kind'=$1`,
+		string(record.HookPromptUndeliveredNotice)).Scan(&id); err != nil {
+		t.Fatalf("the refused hook queued no separately keyed architect notice: %v", err)
+	}
+	if messages := issueMessages(t, rig.pool); len(messages) != 1 {
+		t.Fatalf("the refused hook's issue-message rows = %v, want its one undelivered message", messages)
+	}
+	return id
+}
+
+// rpOriginalObservation keeps original-row assertions exact without discarding the required hook
+// follow-up. Every other send must be that notice, on its own topic and key, with its own outcome.
+func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, scenario rpCase, observed rpObserved, logs *syncBuffer) (rpObserved, []map[string]any) {
+	t.Helper()
+	original := observed
+	original.Sends = nil
+	var follows []rpSend
+	for _, send := range observed.Sends {
+		switch send.Key {
+		case record.OutboxKey(id):
+			if send.Topic != rig.topic || send.Source != "" {
+				t.Errorf("original publish = %+v, want topic %s and no source", send, rig.topic)
+			}
+			original.Sends = append(original.Sends, send)
+		case record.OutboxKey(followUp):
+			if followUp == 0 || send.Topic != architectTopic(t, "LEGION-208") || send.Source != "" {
+				t.Fatalf("hook follow-up identity = %+v, want its own architect topic/key and no source", send)
+			}
+			follows = append(follows, send)
+		default:
+			t.Fatalf("unexpected extra publish: %+v", send)
+		}
+	}
+	var errorsLogged []map[string]any
+	followErrors := 0
+	for _, line := range loggedLines(t, logs.String(), `"level":"ERROR"`) {
+		switch fmt.Sprint(line["row"]) {
+		case strconv.FormatInt(id, 10):
+			errorsLogged = append(errorsLogged, line)
+		case strconv.FormatInt(followUp, 10):
+			if followUp == 0 {
+				t.Fatalf("unattributed ERROR: %v", line)
+			}
+			followErrors++
+		default:
+			t.Fatalf("unexpected ERROR outside the original and hook follow-up: %v", line)
+		}
+	}
+	if followUp != 0 {
+		wantStatus, wantCode := scenario.ExpectedStatus, scenario.ExpectedCode
+		switch scenario.ExpectedStatus {
+		case http.StatusConflict, http.StatusForbidden:
+			// No session holds this distinct architect role. Role-sensitive faults therefore
+			// reach the no-holder answer, not the original hook holder's capability/stream.
+			wantStatus, wantCode = http.StatusNotFound, "unclaimed"
+		}
+		if len(follows) != 1 || follows[0].Status != wantStatus || follows[0].Code != wantCode || outboxRowStands(t, rig.pool, followUp) {
+			t.Fatalf("hook follow-up = %+v, queued %t; want one %d/%s outcome on its own key", follows, outboxRowStands(t, rig.pool, followUp), wantStatus, wantCode)
+		}
+		wantErrors := 1
+		if wantStatus == http.StatusNotFound {
+			wantErrors = 0
+		}
+		if followErrors != wantErrors {
+			t.Fatalf("hook follow-up ERROR count = %d, want %d", followErrors, wantErrors)
+		}
+		fmt.Printf("PUBLISHERS hook-follow-up row=%s variant=%s key=%s topic=%s status=%d code=%s PASS\n",
+			scenario.Row, scenario.Variant, follows[0].Key, follows[0].Topic, follows[0].Status, follows[0].Code)
+	}
+	return original, errorsLogged
+}
+
+// The real attempt clock advances through preflight, credential acquisition, introspection and
+// body receipt. At the publisher's return it records a representable response time; settlement
+// sees that same reading. Tests derive F from this observation and the wire wait, never next_at.
+type rpResponseClock struct {
+	fixed    atomic.Pointer[time.Time]
+	response time.Time
+}
+
+func (c *rpResponseClock) now() time.Time {
+	if at := c.fixed.Load(); at != nil {
+		return *at
+	}
+	return time.Now().UTC()
+}
+
+type rpClockPublisher struct {
+	outboxNotices
+	clock *rpResponseClock
+}
+
+func (p rpClockPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+	p.clock.fixed.Store(nil)
+	holder, err := p.outboxNotices.Publish(ctx, topic, message, payload, key)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	p.clock.response = at
+	p.clock.fixed.Store(&at)
+	return holder, err
+}
+func (p rpClockPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+	p.clock.fixed.Store(nil)
+	kept, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	p.clock.response = at
+	p.clock.fixed.Store(&at)
+	return kept, err
 }

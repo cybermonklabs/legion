@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { outage, retryAfterMs } from "@legion/contracts/http-status";
+import { outage } from "@legion/contracts/http-status";
 import type { LegionOwed } from "@legion/contracts/legion-api";
-import type { RequestCredential } from "@legion/envoy-client/bearer";
+import type { EnabledEnvoySettings } from "@legion/envoy-client/envoy-settings";
 import { messageFor } from "@legion/envoy-client/errors";
 import { createEnvoyClient, EnvoyApiError, type EnvoyFetch } from "@legion/envoy-client/transport";
 import type { OwedInput } from "@legion/pi-shared/daemon-client";
@@ -50,11 +50,8 @@ export interface StallTellerLog extends StallWatchdogLog {
 /** Minimal Envoy settings shape needed by the production notice and stall publisher factories. */
 export type StallPublisherEnvoy =
   | { readonly enabled: false }
-  | {
-      readonly enabled: true;
-      readonly url: string;
-      readonly credential?: RequestCredential | undefined;
-    };
+  | (Pick<EnabledEnvoySettings, "enabled" | "url"> &
+      Partial<Pick<EnabledEnvoySettings, "credential">>);
 
 /**
  * Production factory for a stall notice's one-attempt (`retry: false`) Envoy publisher.
@@ -155,12 +152,6 @@ const CALL_ENDED = "legion: the stall notice is not sent again, because its tool
 const STOP_SUPERSEDES =
   "legion: the stall notice is not sent again, because the ladder's stop notice supersedes it";
 
-/** The wait an HTTP `Retry-After` header asks for at `now`, in milliseconds, or 0 where the answer
- * carried none (`EnvoyApiError.retryAfterHeader` keeps it even where the body did not arrive). */
-function httpRetryAfterMs(error: EnvoyApiError, now: number): number {
-  if (error.retryAfterHeader === undefined) return 0;
-  return retryAfterMs(new Headers({ "Retry-After": error.retryAfterHeader }), now);
-}
 
 /**
  * The wait a refusal for this session's send rate asks for, or undefined for any other failure.
@@ -176,7 +167,7 @@ function rateLimitedWaitMs(error: unknown, now: number): number | undefined {
   if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
   if (error.details.status !== 429 || error.reason !== "sender_rate_limited") return undefined;
   if (error.retryAfterSeconds === undefined) return undefined;
-  return Math.max(error.retryAfterSeconds * 1_000, httpRetryAfterMs(error, now));
+  return error.retryAfterMs(now);
 }
 
 /**
@@ -193,9 +184,7 @@ function rateLimitedWaitMs(error: unknown, now: number): number | undefined {
 function refusedForGood(error: unknown): boolean {
   if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return false;
   const { status } = error.details;
-  if (status === 401 && error.code === "BROKER_TOKEN_NOT_ACTIVE" && error.tokenInvalidated) {
-    return false;
-  }
+  if (error.tokenInvalidated) return false;
   return status >= 400 && !outage(status);
 }
 
@@ -454,7 +443,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       }
       const minWaitMs =
         error instanceof EnvoyApiError && error.details.status === 429
-          ? httpRetryAfterMs(error, deps.now())
+          ? error.retryAfterMs(deps.now())
           : 0;
       return {
         kind: "failed",

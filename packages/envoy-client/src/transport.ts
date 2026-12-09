@@ -12,11 +12,11 @@ import {
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
-import { mayHaveReachedServer } from "@legion/contracts/http-status";
+import { mayHaveReachedServer, retryAfterMs } from "@legion/contracts/http-status";
 import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
-import { credentialDeadline, type RequestCredential } from "./bearer";
+import { BROKER_TOKEN_NOT_ACTIVE, credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID } from "./machine";
@@ -993,6 +993,19 @@ export class EnvoyApiError extends Error {
     this.retryAfterHeader = shown.retryAfterHeader;
     this.tokenInvalidated = shown.tokenInvalidated ?? false;
   }
+
+  /** The valid 429 wait at the reply-processing clock: the longer of the HTTP header and a
+   * complete sender-rate body's compatible wait. Other statuses add no server wait. */
+  retryAfterMs(at: number): number {
+    if (this.details.status !== 429) return 0;
+    const header = this.retryAfterHeader === undefined
+      ? 0
+      : retryAfterMs(new Headers({ "Retry-After": this.retryAfterHeader }), at);
+    const body = !this.bodyReadFailed && this.reason === "sender_rate_limited"
+      ? Math.max(0, this.retryAfterSeconds ?? 0) * 1_000
+      : 0;
+    return Math.max(header, body);
+  }
 }
 
 /**
@@ -1469,7 +1482,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           } catch {
             // Non-JSON 401 is never a coded inactive-token refusal.
           }
-          if (parsedCode === "BROKER_TOKEN_NOT_ACTIVE") {
+          if (parsedCode === BROKER_TOKEN_NOT_ACTIVE) {
             try {
               tokenInvalidated =
                 credential.stale(options.actingSession, outcome.presented) === true;

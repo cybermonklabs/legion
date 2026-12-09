@@ -3301,14 +3301,17 @@ type OutboxRow struct {
 	// pause's stop of a claim of another project's issue (SuperviseRequest.Issue) — and the same
 	// split_part(issue, '-', 1) that scopes an issue's row to its own daemon answers that key
 	// itself, since a project key holds no hyphen.
-	Issue      string
-	Payload    json.RawMessage
-	Attempts   int
-	NextAt     time.Time
-	LastError  string
-	CreatedAt  time.Time
-	LeaseToken string
-	LeaseUntil *time.Time
+	Issue    string
+	Payload  json.RawMessage
+	Attempts int
+	NextAt   time.Time
+	// RetryAfterAt is the persisted server send floor. NextAt is only the next evaluation;
+	// terminal and expiry checks may run earlier without granting permission to publish.
+	RetryAfterAt *time.Time
+	LastError    string
+	CreatedAt    time.Time
+	LeaseToken   string
+	LeaseUntil   *time.Time
 	// HeldByPause is the id of the project pause that held the row, and 0 for a row no pause
 	// held. The resume writes it, in its own transaction, on every row the pause it ends holds
 	// (Postgres.MarkPauseHeldRows), whatever the row's kind or due time, and nothing else writes it:
@@ -3327,6 +3330,25 @@ type OutboxRow struct {
 	StateSeq int64
 	StateAt  time.Time
 	StateTx  int64
+}
+
+// OutboxRetry settles one leased evaluation. NextAt preserves ordinary backoff. RetryAfterAt
+// is a newly observed positive server floor, nil when this evaluation observed none. EvaluateAt
+// is an explicit earlier local evaluation (expiry or a typed floor deferral), never permission
+// to send. A retry without a new floor keeps the stored one.
+type OutboxRetry struct {
+	NextAt       time.Time
+	LastError    string
+	AwaitsPodAt  *time.Time
+	RetryAfterAt *time.Time
+	EvaluateAt   *time.Time
+}
+
+// OutboxSendState is the current lease, logical end and send floor read together just before HTTP.
+type OutboxSendState struct {
+	Leased       bool
+	Ended        bool
+	RetryAfterAt *time.Time
 }
 
 // StatePublication is a project's counter of its state events (state_publication, migration
@@ -4751,7 +4773,11 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
-	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, retry OutboxRetry) error
+	OutboxSendState(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (OutboxSendState, error)
+	// EndNotice records a pre-send/refused logical end while row's lease still holds. Successful
+	// publication uses FinishOutbox alone and does not suppress its legitimate later rehold.
+	EndNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -4794,8 +4820,8 @@ type Store interface {
 	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error
 	// WaitingNotices is every notice row of project's issues not yet due at now, oldest first.
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)
-	// ExpediteOutbox makes row due at now if it was due later, returning whether it moved the row.
-	// It takes the row, not its id, so a caller that wakes the row's lane has its issue and kind.
+	// ExpediteOutbox moves next_at earlier only to max(now, the database's current server floor).
+	// Its moved result is false when that clamped target would postpone an earlier evaluation.
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
 	// DropCatchUps deletes every catch-up notice row of issue the outbox still holds, a re-held copy
 	// and a row the runner has leased included, but for two a drop would lose a person's decision

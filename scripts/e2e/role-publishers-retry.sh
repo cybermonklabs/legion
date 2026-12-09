@@ -37,7 +37,14 @@ unset ROLE_PUBLISH_AUTH_ONLY
 if [ "$auth_only" = true ]; then export ROLE_PUBLISH_AUTH_ONLY=1; fi
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-work=${ROLE_PUBLISH_WORK:-$(mktemp -d "${TMPDIR:?set TMPDIR to a scratch volume}/role-publishers.XXXXXX")}
+if [ -n "${ROLE_PUBLISH_WORK:-}" ]; then
+  work=$ROLE_PUBLISH_WORK
+else
+  if [ -z "${TMPDIR:-}" ] || ! work=$(mktemp -d "$TMPDIR/role-publishers.XXXXXX") || [ -z "$work" ]; then
+    echo "role-publishers: set ROLE_PUBLISH_WORK or TMPDIR to a writable scratch volume" >&2
+    exit 2
+  fi
+fi
 evidence=${ROLE_PUBLISH_EVIDENCE:-$work/evidence}
 timeout_hook=
 db_host='' control_pid='' listener_port='' open_port='' load_sampler_pid=''
@@ -525,8 +532,8 @@ run_driver() {
   fi
 }
 daemon_driver() {
-  (cd "$root/packages/daemon" && go_low test -tags e2e -count=1 -timeout=10m -v \
-    -run '^TestRolePublishersLive$' ./internal/daemon/)
+  (cd "$root/packages/daemon" && flock "$go_lock" env GOGC=20 GOMAXPROCS=2 GOFLAGS=-p=1 \
+    "$work/bin/publishers.test" -test.count=1 -test.timeout=10m -test.v -test.run '^TestRolePublishersLive$')
 }
 # bun_driver PACKAGE [TEST_NAME_PATTERN] runs packages/PACKAGE's live driver of the rows,
 # scripts/role-publishers-live.e2e.ts, or only the tests of it whose names the pattern matches.
@@ -573,12 +580,69 @@ unit_tests() {
   status=${PIPESTATUS[0]}
   [ "$status" = 0 ] && grep -q " $4 pass" "$5" && grep -q ' 0 fail' "$5" || failed=1
 }
-if [ "$auth_only" = false ]; then
-  unit_tests pi-legion src/stall-teller.test.ts 'a 4xx refusal is final, and only a failure no rule decides is sent again' \
-    1 "$evidence/teller-unit.log"
-  unit_tests pi-shared src/phase-reminder.test.ts 'is published again by the run|refuses with a final 4xx is not published again' \
-    3 "$evidence/reminder-unit.log"
-fi
+# Companion contract tests run in both modes. They do not begin another live row.
+unit_tests pi-legion src/stall-teller.test.ts 'sent again|sent no more|corrects the teller|rate limited 4 times|past four minutes' \
+  13 "$evidence/teller-selected.log"
+unit_tests pi-shared src/phase-reminder.test.ts 'is published again by the run|refuses with a final 4xx is not published again' \
+  3 "$evidence/reminder-unit.log"
+unit_tests pi-legion src/stall-teller.test.ts '^a 4xx refusal is final, and only a failure no rule decides is sent again$' \
+  1 "$evidence/teller-finality.log"
+unit_tests pi-legion src/stall-teller.test.ts '^a notice refused for the send rate with a 503 among the refusals keeps its one key and named waits, and is stored after them$' \
+  1 "$evidence/teller-mixed-failures.log"
+unit_tests pi-legion src/stall-teller.test.ts '^an unread refusal body does not finish a stall notice$' \
+  1 "$evidence/teller-cut-body.log"
+unit_tests pi-legion src/stall-teller.test.ts '^a credential wait cannot start an expired or obsolete notice request$' \
+  1 "$evidence/teller-credential-wait.log"
+unit_tests pi-legion src/stall-teller.test.ts '^the production notice client checks its guard after credential acquisition$' \
+  1 "$evidence/teller-factory.log"
+unit_tests pi-legion src/stall-teller.test.ts '^a broker-backed stall notice recovers from an inactive token while fixed credentials stay final$' \
+  1 "$evidence/teller-broker.log"
+unit_tests pi-shared src/phase-reminder.test.ts '^an unread refusal body leaves an architect reminder pending$' \
+  1 "$evidence/reminder-cut-body.log"
+unit_tests pi-shared src/phase-reminder.test.ts '^a broker-backed architect notice recovers from an inactive token while fixed credentials stay final$' \
+  1 "$evidence/reminder-broker.log"
+unit_tests pi-shared src/phase-stall.test.ts '^a record an earlier build wrote, with no last message, still reads$' \
+  1 "$evidence/reminder-parser.log"
+unit_tests envoy-client src/__tests__/transport.test.ts '^an inactive token is dropped only by its own refreshable credential$' \
+  1 "$evidence/transport-broker.log"
+unit_tests envoy-client src/__tests__/transport.test.ts '^an HTTP rate limit keeps Retry-After even when its body is unread$' \
+  1 "$evidence/transport-retry-after.log"
+unit_tests envoy-client src/__tests__/transport.test.ts 'a publish refusal with an unread body stays distinguishable without changing its status$' \
+  1 "$evidence/transport-cut-body.log"
+unit_tests envoy-client src/__tests__/transport.test.ts 'a refusal whose body does not arrive is still the listener.s refusal, sent once$|a 409 whose body does not arrive stays a typed API error, sent once$' \
+  2 "$evidence/transport-cut-compatibility.log"
+unit_tests envoy-client src/__tests__/transport.test.ts 'retries a send answered 408 under the same key, and the second attempt delivers it$' \
+  1 "$evidence/transport-408.log"
+unit_tests envoy-client src/__tests__/transport.test.ts 'a publish whose sender is rate limited is that refusal, with its wait, after one request$' \
+  1 "$evidence/transport-body-wait.log"
+unit_tests envoy-client src/__tests__/broker-credential.test.ts '^stale\(\)' \
+  2 "$evidence/credential-stale-presentations.log"
+unit_tests pi-legion extensions/legion.test.ts 'a resumed worker restores its reminder.s rhythm from the transcript entries it wrote, and the daemon says what it owes$' \
+  1 "$evidence/omp-transcript-restore.log"
+unit_tests claude-envoy tests/legion-phase-hook.test.ts '^the architect notice a resumed worker.s reminder earns names what the worker last said before its relaunch$' \
+  1 "$evidence/claude-file-restore.log"
+
+go_companion() {
+  local package=$1 name=$2 log=$3 binary status=0
+  binary="$work/bin/${package##*/}.test"
+  if [ "$package" = internal/daemon ]; then binary="$work/bin/publishers.test"; fi
+  if [ ! -f "$binary" ]; then
+    (cd "$root/packages/daemon" && go_low test -c -o "$binary" "./$package/") || { failed=1; return; }
+  fi
+  (cd "$root/packages/daemon/$package" && flock "$go_lock" env GOGC=20 GOMAXPROCS=2 GOFLAGS=-p=1 \
+    "$binary" -test.count=1 -test.timeout=30m -test.v -test.run "^$name$") 2>&1 | tee "$log"
+  status=${PIPESTATUS[0]}
+  [ "$status" = 0 ] && go_tests_passed "$log" "$name" || failed=1
+}
+go_companion internal/daemon TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer "$evidence/outbox-answers-floors.log"
+go_companion internal/daemon TestAReadyArchitectReleasesOnlyItsOwnNotices "$evidence/outbox-ready.log"
+go_companion internal/daemon TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions "$evidence/outbox-rehold.log"
+go_companion internal/daemon TestANoticeItsArchitectsSessionDidNotConfirmIsQueuedAgainOnTheReholdSchedule "$evidence/outbox-successful-rehold.log"
+go_companion internal/record TestExpediteOutboxReportsWhetherItMovedARow "$evidence/outbox-expedite.log"
+go_companion internal/record TestOutboxSendFloorsSurviveLogicalSendTransitions "$evidence/outbox-logical-transitions.log"
+go_companion internal/record TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting "$evidence/outbox-drop-finish.log"
+go_companion internal/store TestTheOutboxRetryFloorMigrationPreservesPendingLogicalSends "$evidence/outbox-floor-upgrade.log"
+go_companion internal/notify TestHTTPPublisherTellsTheConfirmedSendAnswersApart "$evidence/notify-answers.log"
 
 load_mark rig "stop"
 curl --max-time 10 -fsS -X POST "$control_url/stop" >/dev/null || failed=1

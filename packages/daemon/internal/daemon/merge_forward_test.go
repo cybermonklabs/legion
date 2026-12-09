@@ -361,8 +361,7 @@ func TestAMergeForwardMessageTheStreamRefusesEndsTheRow(t *testing.T) {
 
 	cause := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"}
 	publisher.err = fmt.Errorf("publish notice to the implementer's topic: %w", cause)
-	row := mustOutboxRow(t, "LEGION-208", ask, time.Now())
-	row.ID = id + 1
+	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now()))
 	if err := runner.execute(context.Background(), row); !errors.Is(err, cause) {
 		t.Fatalf("the merge-forward message its implementer did not confirm = %v, want the answer as a failure, retried", err)
 	}

@@ -1,6 +1,6 @@
 # role-publishers-retry.sh
 
-- `role-publishers-retry.sh`
+## Publishers and rows
 
   Runs the daemon's ten role-message flows over nine outbox kinds, the stall teller and the phase reminder against this checkout's listener and a three-server JetStream cluster.
   The conflict notice is a separate `role_message` flow; `conflict_confirm` publishes no message.
@@ -24,17 +24,22 @@
   - `broker-401-recovers`: the broker ends the token before the publisher's first attempt.
     The real listener answers `401 BROKER_TOKEN_NOT_ACTIVE`, the credential drops that presentation, and the owning publisher retries under the same key with a newly traded token.
     The daemon's controller notice reads its role first, so its lookup meets the refusal before its publish, which then presents the replacement token.
+
   - `broker-429-recovers`: the control exhausts the listener's introspection bucket immediately before forwarding the first publish.
     A cached affirmative introspection is allowed to expire first; the daemon's preflight can have populated it.
     The listener answers `429` with `Retry-After`, the publisher waits no less than that floor, and its retry presents the same token under the same key.
+
   - `fixed-401-final` and `absent-401-final`: the listener's plain 401 ends a publish without a trade or resend.
     A controller notice's refused preflight keeps its row pending and publishes nothing, as that flow already specifies.
+
   - `broker-403-final`: a request for a delivery mode its holder does not advertise reaches the listener under a valid broker credential and is refused with 403, without a resend or another trade.
 
   Request faults and NATS state changes make the real listener write the answers; the gateway forwards responses without replacing them.
   The daemon names no source session and is not sender-rate limited.
   The teller and reminder receive `202 kept`, not 404, for an unheld role; its next holder receives the kept copy once through its durable consumer.
   Four named product contract tests cover the no-holder 404 this live listener does not give those publishers.
+
+## Running the proof
 
   Run `bash scripts/e2e/role-publishers-retry.sh` in a builds Job with a PostgreSQL 18 pgvector sidecar, never in an issue pod.
   Set `LEGION_TEST_PG_DSN` to that disposable loopback test server, with permission to create and drop databases, and `TMPDIR` to the Job's scratch volume.
@@ -53,7 +58,11 @@
   Load samples decide no verdict.
   Each driver preserves its command's exit status and requires a verdict for every listed case; a build failure, skip or missing case is not a pass.
 
-  `bash scripts/e2e/role-publishers-retry.sh --auth-only` runs row f alone with the same real listener and cluster.
-  The runner drives no other row or contract test, the control lists and begins no other row, and the Bun fixture refuses another row.
-  Normal mode includes row f as well as a to e and the four product contract tests.
-  Exit 0 requires every selected case and contract test to pass.
+## Auth-only proof and companions
+
+`bash scripts/e2e/role-publishers-retry.sh --auth-only` drives only live row f with the same real listener and cluster.
+The control lists and begins no other live row, and the Bun fixture refuses another live row.
+Both modes also run the named companion tests: transport invalidation and stale replies, fixed and absent credentials, shared parsing, overlapping reminder replies, HTTP-date/body-only/cut-body waits, cap and expiry, both host restores, and durable outbox ready/restart/rehold/expiry and migration behavior.
+These contract tests are not additional live rows.
+Normal mode includes row f as well as a to e and the four no-holder product contract tests.
+Exit 0 requires every selected live case and companion test to pass.

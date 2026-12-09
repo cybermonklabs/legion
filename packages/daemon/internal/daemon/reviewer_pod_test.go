@@ -223,7 +223,7 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 	rig.settle(reviewer)
 	hold := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 		PullRequest: 42, Why: record.ConflictCheckNotGreen}
-	row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
+	row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now()))
 	held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 		token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
 		message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},

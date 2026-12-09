@@ -34,10 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -413,24 +410,8 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 	}
 	// A flow that reads before it publishes meets the refusal at its read, which no publish records.
 	readsFirst := flow.name == "controller_notice" && scenario.ExpectedStatus == http.StatusUnauthorized
-	rig, issue, payload := flow.rig(t, publisher, jsonLogger(logs))
-	var started rpStarted
-	rpCall(t, control, http.MethodPost, "/begin", rpBegin{rpCase: scenario, Publisher: flow.name, Topic: rig.topic, Holder: rig.holder}, &started)
-	t.Cleanup(func() { rpCall(t, control, http.MethodPost, "/finish", map[string]string{"id": started.ID}, nil) })
-	var id int64
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// Every isolated flow database otherwise starts at the same row ID. The real listener
-		// shares one dedupe window across all of them.
-		if _, err := tx.Exec(ctx, `select setval(pg_get_serial_sequence('outbox', 'id'), $1)`, started.OutboxIDFloor); err != nil {
-			return err
-		}
-		var err error
-		id, err = rig.runner.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, payload, time.Now().Add(-time.Minute)))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	key := record.OutboxKey(id)
+	clock := &rpResponseClock{}
+	rig, id, started := rpStartDaemonCase(t, control, flow, scenario, rpClockPublisher{outboxNotices: publisher, clock: clock}, logs)
 	if scenario.Variant == rpBrokerRecovers401 {
 		var ended struct {
 			Ended int `json:"ended"`
@@ -443,7 +424,10 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 	if broker {
 		time.Sleep(rpIntrospectionCacheWait)
 	}
-	drainAt(t, rig.runner, 0, "the first live publish")
+	rig.runner.now = clock.now
+	if err := rig.runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("the first live publish: %v", err)
+	}
 	standing := outboxRowStands(t, rig.pool, id)
 	var first rpObserved
 	rpCall(t, control, http.MethodGet, "/observed?id="+started.ID, nil, &first)
@@ -459,6 +443,8 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 			t.Fatalf("listener answered %d %q, want %d %q: %+v", got.Status, got.Code, scenario.ExpectedStatus, scenario.ExpectedCode, first)
 		}
 	}
+	followUp := rpHookFollowUp(t, rig, flow, !broker && !readsFirst)
+	retriedAtFloor := false
 	retryAfter := 0
 	switch {
 	case scenario.Variant == rpBrokerRecovers429:
@@ -470,15 +456,29 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 		if !standing {
 			t.Fatalf("the row the 429 refused is finished, want it queued until its Retry-After; logs %s", logs.String())
 		}
-		// The row's next attempt is no earlier than the wait, so a drain now makes no publish.
-		drainAt(t, rig.runner, 0, "the drain before the 429's Retry-After")
+		// An independent response-time clock determines both sides of the exact send floor.
+		floor := clock.response.Add(max(time.Duration(seconds)*time.Second, record.RetryBackoff(0)))
+		rig.runner.now = func() time.Time { return floor.Add(-time.Nanosecond) }
+		if err := rig.runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		var waiting rpObserved
 		rpCall(t, control, http.MethodGet, "/observed?id="+started.ID, nil, &waiting)
 		if len(waiting.Sends) != 1 {
 			t.Fatalf("a drain before the 429's Retry-After made %d publishes in all, want the first alone: %+v", len(waiting.Sends), waiting)
 		}
-		// The listener's introspection bucket refills in real time, as the wait it named says.
-		time.Sleep(time.Duration(seconds)*time.Second + 250*time.Millisecond)
+		// This timer waits the actual listener's named bucket refill, not an absence window.
+		if remaining := time.Until(floor); remaining > 0 {
+			timer := time.NewTimer(remaining)
+			defer timer.Stop()
+			testwait.Receive(t, "the actual listener's Retry-After floor", timer.C)
+		}
+		clock.fixed.Store(&floor)
+		rig.runner.now = clock.now
+		if err := rig.runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		retriedAtFloor = true
 	case broker || readsFirst:
 		if !standing {
 			t.Fatalf("the row the listener refused is finished, want it queued for its next permitted attempt; logs %s", logs.String())
@@ -488,15 +488,12 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 			t.Fatalf("the row the listener refused for good is queued, want it finished; logs %s", logs.String())
 		}
 	}
-	drainAt(t, rig.runner, 2*time.Minute, "the live row after its backoff")
+	if !retriedAtFloor {
+		drainAt(t, rig.runner, 2*time.Minute, "the live row after its backoff")
+	}
 	var observed rpObserved
 	rpCall(t, control, http.MethodGet, "/observed?id="+started.ID, nil, &observed)
-	for _, send := range observed.Sends {
-		if send.Key != key || send.Topic != rig.topic || send.Source != "" {
-			t.Errorf("publish = %+v, want topic %s, key %s and no source session", send, rig.topic, key)
-		}
-	}
-	errorsLogged := loggedLines(t, logs.String(), `"level":"ERROR"`)
+	observed, errorsLogged := rpOriginalObservation(t, rig, id, followUp, scenario, observed, logs)
 	trades := rpTrades(t, control, session)
 	switch {
 	case broker:

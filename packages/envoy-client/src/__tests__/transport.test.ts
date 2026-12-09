@@ -1366,12 +1366,7 @@ describe("EnvoyClient", () => {
       baseUrl: "http://listener",
       fetch: async () => {
         calls += 1;
-        const body = new ReadableStream({
-          pull(controller) {
-            controller.error(new TypeError("body lost"));
-          },
-        });
-        return new Response(body, { status: 409 });
+        return unreadableResponse(409);
       },
     });
 
@@ -2680,14 +2675,7 @@ describe("EnvoyClient", () => {
           fetch: async () => {
             calls += 1;
             if (!unread) return Response.json({ error: "the publish was refused" }, { status });
-            return new Response(
-              new ReadableStream({
-                pull(controller) {
-                  controller.error(new TypeError("body lost"));
-                },
-              }),
-              { status }
-            );
+            return unreadableResponse(status);
           },
         });
         const error: unknown = await client
@@ -2741,12 +2729,7 @@ describe("EnvoyClient", () => {
       baseUrl: "http://listener",
       fetch: async () => {
         calls += 1;
-        const body = new ReadableStream({
-          pull(controller) {
-            controller.error(new TypeError("body lost"));
-          },
-        });
-        return new Response(body, { status: 409 });
+        return unreadableResponse(409);
       },
     });
 
@@ -3672,14 +3655,7 @@ test("an inactive token is dropped only by its own refreshable credential", asyn
       credential,
       fetch: async () => {
         if (!cut) return Response.json({ error: "unauthorized" }, { status: 401 });
-        return new Response(
-          new ReadableStream({
-            pull(controller) {
-              controller.error(new TypeError("body lost"));
-            },
-          }),
-          { status: 401 }
-        );
+        return unreadableResponse(401);
       },
     });
     const err: unknown = await c
@@ -3777,14 +3753,7 @@ test("an HTTP rate limit keeps Retry-After even when its body is unread", async 
             { status: 429, headers }
           );
         }
-        return new Response(
-          new ReadableStream({
-            pull(controller) {
-              controller.error(new TypeError("body lost"));
-            },
-          }),
-          { status: 429, headers }
-        );
+        return unreadableResponse(429, headers);
       },
     });
     const error: unknown = await client
@@ -3803,3 +3772,14 @@ test("an HTTP rate limit keeps Retry-After even when its body is unread", async 
     });
   }
 });
+
+function unreadableResponse(status: number, headers?: HeadersInit): Response {
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        controller.error(new TypeError("body lost"));
+      },
+    }),
+    headers === undefined ? { status } : { status, headers }
+  );
+}

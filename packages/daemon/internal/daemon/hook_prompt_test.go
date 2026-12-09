@@ -105,15 +105,17 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	pool0 := isolatedOutboxPool(t)
+	records0 := record.NewStore()
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
 	// The row was made now, inside the hour the kept role message waits (keptRoleMessageEnded).
-	row.ID, row.CreatedAt = 64, time.Now()
+	row.CreatedAt = time.Now()
+	row = leasedOutboxRow(t, pool0, records0, row)
 	streamErr := fmt.Errorf("publish notice to the implementer's topic: listener returned 409 Conflict: %w",
 		notify.ErrStreamRefused{Message: streamRefusal})
 	publisher := &outboxPublisher{err: streamErr}
 	logs := &syncBuffer{}
-	runner := &outbox{project: "legion", notices: publisher, log: jsonLogger(logs), now: time.Now}
-
+	runner := &outbox{project: "legion", pool: pool0, records: records0, notices: publisher, log: jsonLogger(logs), now: time.Now}
 	err := runner.execute(ctx, row)
 	if !permanentRefusal(row, err) {
 		t.Fatalf("the hook prompt the stream refused = %v (permanent=%t), want *keptRoleMessageUndelivered so finishRefused posts the issue message", err, permanentRefusal(row, err))
@@ -228,10 +230,13 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 func TestAHookPromptRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
-	row.ID, row.CreatedAt = 61, time.Now()
+	row.CreatedAt = time.Now()
+	row = leasedOutboxRow(t, pool, records, row)
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now}
+	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name  string
@@ -643,11 +648,17 @@ func parkTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role) *p
 func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) time.Time {
 	t.Helper()
 	at := time.Now().Add(ahead).UTC()
+	drainAtTime(t, runner, at, what)
+	return at
+}
+
+// drainAtTime is the exact-clock drain shared by the clock-bound publisher tests.
+func drainAtTime(t *testing.T, runner *outbox, at time.Time, what string) {
+	t.Helper()
 	runner.now = func() time.Time { return at }
 	if err := runner.RunOnce(testwait.Context(t)); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
-	return at
 }
 
 // waiting is the row as its last attempt left it: how often it has run, what it last waited on,

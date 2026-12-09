@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
-import { retryAfterMs } from "@legion/contracts/http-status";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -251,31 +250,10 @@ function finalRefusal(
   if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
   const { status } = error.details;
   if (status < 400 || status >= 500 || status === 408 || status === 429) return undefined;
-  if (status === 401 && error.code === "BROKER_TOKEN_NOT_ACTIVE" && error.tokenInvalidated) {
-    return undefined;
-  }
+  if (error.tokenInvalidated) return undefined;
   return { status, code: error.code ?? error.reason };
 }
 
-/** How long a failed publish keeps its report key from being published again: the later of an
- * HTTP 429's `Retry-After` (a delay or a date, which `EnvoyApiError.retryAfterHeader` keeps even
- * where the body did not arrive) and the sender-rate body's `retry_after_seconds`; 0 for any other
- * failure. */
-function rateLimitWaitMs(error: unknown, at: number): number {
-  if (!(error instanceof EnvoyApiError) || error.details.status !== 429) return 0;
-  const headerMs =
-    error.retryAfterHeader === undefined
-      ? 0
-      : retryAfterMs(new Headers({ "Retry-After": error.retryAfterHeader }), at);
-  const bodyMs =
-    !error.bodyReadFailed &&
-    error.reason === "sender_rate_limited" &&
-    error.retryAfterSeconds !== undefined &&
-    error.retryAfterSeconds > 0
-      ? error.retryAfterSeconds * 1_000
-      : 0;
-  return Math.max(headerMs, bodyMs);
-}
 
 /** What `claim` owes, asked through `readOwed` with the claim's own credential and bounded by
  * `ms` (`withBound` in `src/daemon-client.ts`, which also bounds the turn-end activity report).
@@ -509,10 +487,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // A run whose claim has ended or whose report key is waiting out a 429 Retry-After builds no
     // publisher and sends nothing, without delaying worker reminders.
     if (deps.claim() === undefined || reportWaitActive()) return;
+    const buildingFor = reportKey;
     // The worker's own turn may end the run, its claim may end, or a deadline may be restored
     // while the publisher is built. Recheck immediately before publishing.
     const publish = await deps.publisher();
-    if (!architectDue() || reportWaitActive()) return;
+    if (reportKey !== buildingFor || !architectDue() || reportWaitActive()) return;
     const claim = deps.claim();
     if (claim === undefined) return;
     if (publish === undefined) {
@@ -523,9 +502,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       return;
     }
     reportKey ??= randomUUID();
-    if (reportNotBefore !== undefined && now() >= reportNotBefore) {
-      reportNotBefore = undefined;
-    }
     const key = reportKey;
     writeEntry();
     const reminders = stall.count;
@@ -555,7 +531,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // The publish has no deadline of its own, so the worker's own turn may have reset the count
       // while it was in flight, and a later run may have begun. That run has a key of its own, or
       // none yet: this acceptance is not its notice.
-      if (reportKey !== key) return;
+      if (reportKey !== key || reported) return;
       // Another sender's message already holds the key, so the listener stored nothing and told
       // no architect: the key is cleared, so the next attempt mints a new one.
       if ("keyTaken" in answer) {
@@ -582,9 +558,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // no time and answers a repeat inside its stream's duplicate window as the first copy, which
       // it may have dropped already: the key is cleared, so the next attempt mints a new one.
       if (answer.kept === true) {
-        reportNotBefore = undefined;
         if (answer.keptUntil === undefined) {
           reportKey = undefined;
+          reportNotBefore = undefined;
         }
         writeEntry();
         deps.log.debug("legion: the listener kept the architect notice; telling it again later", {
@@ -597,6 +573,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       reportNotBefore = undefined;
       writeEntry();
     } catch (error) {
+      if (reportKey !== key || reported) return;
+      const repliedAt = now();
       if (roleUnheld(error)) {
         deps.log.debug("legion: no session holds the architect role; telling it again later", {
           issue: claim.issue,
@@ -621,16 +599,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
             error: messageFor(error),
           }
         );
-        if (reportKey === key) {
-          reported = true;
-          reportNotBefore = undefined;
-          writeEntry();
-        }
+        reported = true;
+        reportNotBefore = undefined;
+        writeEntry();
         return;
       }
-      if (reportKey === key) {
-        const waitMs = rateLimitWaitMs(error, now());
-        reportNotBefore = waitMs > 0 ? now() + waitMs : undefined;
+      const waitMs = error instanceof EnvoyApiError ? error.retryAfterMs(repliedAt) : 0;
+      if (waitMs > 0) {
+        reportNotBefore = Math.max(reportNotBefore ?? 0, repliedAt + waitMs);
         writeEntry();
       }
       // Any other failure — a 5xx, a 504, a 408, any 429, a broker-invalidated 401, a timeout, a

@@ -512,6 +512,32 @@ func TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions(t *testing.T)
 			}
 		})
 	}
+	t.Run("floor-preserved-across-rehold", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		floor := now.Add(5 * time.Minute)
+		publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_stopped")}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+		row := mustOutboxRow(t, "LEGION-2", notice, now)
+		row.RetryAfterAt = &floor
+		row = leasedOutboxRow(t, pool, records, row)
+		report := laneReport{"evt-floor", "receipt_timeout", architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, record.OutboxKey(row.ID), "ses_stopped"}
+		if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+			t.Fatalf("rehold under live floor: %v", err)
+		}
+		var copyFloor *time.Time
+		if err := pool.QueryRow(context.Background(), `select retry_after_at from outbox where id <> $1 and kind='notice'`, row.ID).Scan(&copyFloor); err != nil {
+			t.Fatalf("read copy floor: %v", err)
+		}
+		if copyFloor == nil || !copyFloor.Equal(floor) {
+			t.Fatalf("reheld copy floor = %v, want %s", copyFloor, floor)
+		}
+	})
 }
 
 // A listener that confirms a role message before it answers says when it could not forward a
@@ -980,6 +1006,39 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 	if fmt.Sprint(got) != "[LEGION-1 due=true LEGION-1 due=true LEGION-3 due=false LEGION-9 due=true]" {
 		t.Fatalf("notices %v; want the roots' three due now and the sub-architect's kept", got)
 	}
+	// A floor-held notice cannot be expedited earlier than its persisted floor, and an earlier
+	// evaluation time (before that floor) is never postponed by a ready release.
+	floor := now.Add(20 * time.Minute).UTC().Truncate(time.Microsecond)
+	earlierEval := now.Add(5 * time.Minute).UTC().Truncate(time.Microsecond)
+	laterEval := now.Add(30 * time.Minute).UTC().Truncate(time.Microsecond)
+	rowLater := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, laterEval)
+	rowLater.RetryAfterAt = &floor
+	rowEarlier := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, earlierEval)
+	rowEarlier.RetryAfterAt = &floor
+	var idLater, idEarlier int64
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if idLater, err = records.EnqueueID(ctx, tx, rowLater); err != nil {
+			return err
+		}
+		idEarlier, err = records.EnqueueID(ctx, tx, rowEarlier)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.releaseWaiting(context.Background(), architectTopicToken(t, "LEGION-1")); err != nil {
+		t.Fatalf("release floor-held notices: %v", err)
+	}
+	var gotLater, gotEarlier time.Time
+	if err := pool.QueryRow(context.Background(), `select next_at from outbox where id=$1`, idLater).Scan(&gotLater); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(context.Background(), `select next_at from outbox where id=$1`, idEarlier).Scan(&gotEarlier); err != nil {
+		t.Fatal(err)
+	}
+	if !gotLater.Equal(floor) || !gotEarlier.Equal(earlierEval) {
+		t.Fatalf("floor-held ready release: later=%s (want %s), earlier=%s (want %s)", gotLater, floor, gotEarlier, earlierEval)
+	}
 }
 
 // The ready route's hook only records a ready architect, so the agent's ready is answered without
@@ -1304,8 +1363,8 @@ func TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive(t *testing.T) {
 	}
 
 	state = "gone"
-	if dropped := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, refused()); dropped != nil {
-		t.Fatalf("answer to a holder that is gone = %v, want the notice finished undelivered", dropped)
+	if dropped := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, refused()); !errors.Is(dropped, record.ErrNoticeEnded) {
+		t.Fatalf("answer to a holder that is gone = %v, want the notice finished undelivered (ErrNoticeEnded)", dropped)
 	}
 }
 
@@ -1352,8 +1411,8 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
 		t.Fatalf("finish the architect's start: %v", err)
 	}
-	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); finished != nil {
-		t.Fatalf("answer for an architect with no claim and no start queued = %v, want the notice finished undelivered", finished)
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(finished, record.ErrNoticeEnded) {
+		t.Fatalf("answer for an architect with no claim and no start queued = %v, want the notice finished undelivered (ErrNoticeEnded)", finished)
 	}
 }
 
@@ -1403,8 +1462,8 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
 		t.Fatalf("finish the architect's start: %v", err)
 	}
-	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); finished != nil {
-		t.Fatalf("answer for a failed architect with no start queued = %v, want the notice finished undelivered", finished)
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(finished, record.ErrNoticeEnded) {
+		t.Fatalf("answer for a failed architect with no start queued = %v, want the notice finished undelivered (ErrNoticeEnded)", finished)
 	}
 }
 

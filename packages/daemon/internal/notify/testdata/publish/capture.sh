@@ -317,7 +317,7 @@ claim() {
 # capture <id> <listener URL> [capture flags...] makes one publish with the capture's bearer and
 # writes its fixture; a -token-file among the flags sends that file's bearer instead. It first
 # removes the fixture of id and its gzipped body from CAPTURE_OUT, so where this publish writes
-# no fixture, judge finds none, and no fixture an earlier run or try wrote passes for it.
+# no fixture, the capture is missing, rather than an earlier run's answer passing for it.
 capture() {
 	local id=$1 url=$2
 	shift 2
@@ -512,16 +512,15 @@ stored_forward() {
 	jq -r '.seq' <<<"$stored"
 }
 
-# forward_refused tries 400-forward-refused, which the test's list (capturedAnswerRules) does not
-# hold: a live holder whose session id makes an invalid agent subject (an empty token), which no
+# forward_refused tries 400-forward-refused, which no registered session can produce:
+# a live holder whose session id makes an invalid agent subject (an empty token), which no
 # route of the listener registers, so its session record and its claim are copies of a real
 # holder's, written with the nats CLI. nats.go refuses such a key itself (its keyValid refuses
 # ".."), so where nats kv put refuses it the record is published to the key's subject with nats pub
 # --jetstream, and the NATS server decides. Where the server takes no such record, or the listener
 # answers the publish with anything but the 400, no fixture is written, and the evidence stays in
 # the logs (400-forward-refused.*). Where the listener answers the 400, the fixture is written and
-# the run fails, since the test refuses a fixture of no answer of its list: that answer then
-# belongs in the list.
+# the run fails: the capture then exposes an additional reachable refusal.
 forward_refused() {
 	local dotted=ses_capture..dotted now record held
 	now=$(($(date +%s) * 1000))
@@ -542,7 +541,7 @@ forward_refused() {
 	capture 400-forward-refused "$main_url" -issue ACME-9007 -row 114
 	if jq -e '.response.status == 400 and ((.response.body | fromjson).error | contains("notifications.agent."))' \
 		"$out/400-forward-refused.json" >/dev/null 2>&1; then
-		echo "capture.sh: MISMATCH: 400-forward-refused answered $(jq -c '.response | {status, body}' "$out/400-forward-refused.json" | cut -c1-600), an answer capturedAnswerRules does not hold"
+		echo "capture.sh: MISMATCH: 400-forward-refused answered $(jq -c '.response | {status, body}' "$out/400-forward-refused.json" | cut -c1-600), an additional reachable refusal"
 		mismatched+=(400-forward-refused)
 	else
 		mv "$out/400-forward-refused.json" "$logs/400-forward-refused.json"
@@ -671,6 +670,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 	done
 	local try row
 	if wants 503-maybe-stored-in-process; then
+	local matched=0
 	for try in 1 2 3; do
 		until_true 300 "the stream and the buckets placed on n1" placed
 		row=$((1170 + try))
@@ -678,13 +678,22 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		kill -STOP "${cluster_pids[1]}" "${cluster_pids[2]}"
 		capture 503-maybe-stored-in-process http://127.0.0.1:19030 -issue ACME-9008 -row "$row" || true
 		kill -CONT "${cluster_pids[1]}" "${cluster_pids[2]}"
-		judge 503-maybe-stored-in-process && break
+		if jq -e '.answer == "503-maybe-stored-in-process" and .response.status == 503 and ((.response.body | fromjson? // {}).code == "maybe_stored")' \
+			"$out/503-maybe-stored-in-process.json" >/dev/null 2>&1; then
+			matched=1
+			break
+		fi
 		echo "capture.sh: 503-maybe-stored-in-process: try $try answered $(jq -c '.response | {status, body}' "$out/503-maybe-stored-in-process.json" 2>/dev/null | cut -c1-400)"
 		for i in 1 2 3; do
 			until_true 120 "n$i's JetStream answering again" nats_healthy "823$i"
 		done
 	done
-	expect 503-maybe-stored-in-process
+	if [ "$matched" = 1 ]; then
+		expect 503-maybe-stored-in-process
+	else
+		echo "capture.sh: MISMATCH: 503-maybe-stored-in-process did not answer 503 maybe_stored in 3 tries"
+		mismatched+=("503-maybe-stored-in-process")
+	fi
 	fi
 	if wants 503-keep-failed-maybe-stored; then
 		until_true 300 "the stream and the buckets placed on n1 before the keep" placed

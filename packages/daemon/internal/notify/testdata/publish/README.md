@@ -10,8 +10,7 @@ The fixtures come from live listeners: every answer the listener at
 the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's
 receipt, and three answers of the listener at the commit each of their fixtures names as its
 `base`: its 409 `stream_refused` and its two 503s of a keep that failed on the bus. That is 23
-answers, each answer the route's code can give that request (the files and functions
-`capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
+answers except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
 `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
@@ -32,8 +31,8 @@ with `Read`, which refuses a member the type does not hold.
   with the answer's status.
 - `<id>.request.json.gz`: the request body of a fixture whose body passes 256 KiB, gzipped, which
   the fixture's `request.body_gzip` names: `413-body` (a 4.5 MiB payload) and
-  `413-forward-too-large` (1.5 MiB). Every other fixture's request body is inline. The tests check
-  each body, inline or gzipped, against its `body_sha256`.
+  `413-forward-too-large` (1.5 MiB). Every other fixture's request body is inline.
+  The capture writer records each body's `body_sha256` from the bytes it sent.
 - `capture.sh`: makes the fixtures (below).
 - `../../publishcapture/main.go`: the capture program, outside `testdata/` so that `go build ./...`
   and `go vet ./...` compile it. It builds an owner-step notice, calls `Publish` of the daemon it

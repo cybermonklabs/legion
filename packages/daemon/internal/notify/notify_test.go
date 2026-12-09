@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -359,9 +360,9 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 // reason this daemon does not know — stays an ordinary failure.
 //
 // Every answer is also read by the one rule of which answers end a role message for good
-// (FinalRefusal): each 4xx is final, the 409 stream_refused among them, but a 408 and a 429
-// sender_rate_limited, which the same message sent again can pass; a 5xx, a 504 and a 503 that
-// carries the stream's words under another status are not. The final
+// (FinalRefusal): each 4xx is final, the 409 stream_refused among them, except a 408, any 429,
+// and a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation the broker token
+// transport invalidated; a 5xx, a 504 and a 503 that
 // refusal names the answer's status and the code its body names (its code, else its reason), which
 // the ERROR line that ends the row carries. The 404 that says no live session holds the role
 // keeps its caller's own answer (ErrNoHolder, ErrHolderUnresponsive), which
@@ -500,35 +501,36 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			{name: "delay seconds", header: "37", body: `{"error":"too many access tokens checked from this address"}`, wantWait: 37 * time.Second},
 			{name: "http date", header: now.Add(25 * time.Second).Format(http.TimeFormat), body: `{"error":"too many requests"}`, wantWait: 25 * time.Second},
 			{name: "body only sender rate", body: `{"error":"rate limited","reason":"sender_rate_limited","retry_after_seconds":9}`, wantWait: 9 * time.Second},
+			{name: "huge body only sender rate", body: `{"error":"rate limited","reason":"sender_rate_limited","retry_after_seconds":9223372036854775807}`, wantWait: math.MaxInt64},
 			{name: "header longer than body", header: "18", body: `{"error":"rate limited","reason":"sender_rate_limited","retry_after_seconds":3}`, wantWait: 18 * time.Second},
 			{name: "cut body preserves header", header: "45", body: `{"error":"partial`, cutBody: true, wantWait: 45 * time.Second},
 			{name: "missing header", body: `{"error":"too many requests"}`, wantWait: 0},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
+				var url string
+				var transport http.RoundTripper
+				if tc.cutBody {
+					h := http.Header{}
 					if tc.header != "" {
-						w.Header().Set("Retry-After", tc.header)
+						h.Set("Retry-After", tc.header)
 					}
-					if tc.cutBody {
-						w.Header().Set("Content-Length", "200")
+					url = cutAnswerWithHeaders(t, http.StatusTooManyRequests, h, tc.body)
+					transport = http.DefaultTransport.(*http.Transport).Clone()
+					t.Cleanup(transport.(*http.Transport).CloseIdleConnections)
+				} else {
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						if tc.header != "" {
+							w.Header().Set("Retry-After", tc.header)
+						}
 						w.WriteHeader(http.StatusTooManyRequests)
 						_, _ = io.WriteString(w, tc.body)
-						if f, ok := w.(http.Flusher); ok {
-							f.Flush()
-						}
-						if hj, ok := w.(http.Hijacker); ok {
-							if conn, _, err := hj.Hijack(); err == nil {
-								_ = conn.Close()
-							}
-						}
-						return
-					}
-					w.WriteHeader(http.StatusTooManyRequests)
-					_, _ = io.WriteString(w, tc.body)
-				}))
-				defer server.Close()
-				_, err := NewWithTransport(server.URL, server.Client().Transport).Publish(
+					}))
+					t.Cleanup(server.Close)
+					url = server.URL
+					transport = server.Client().Transport
+				}
+				_, err := NewWithTransport(url, transport).Publish(
 					context.Background(), "notifications.role.legion-demo-architect", "held", map[string]string{"kind": "held"}, "legion-outbox:9")
 				if err == nil {
 					t.Fatal("429 publish succeeded, want error")

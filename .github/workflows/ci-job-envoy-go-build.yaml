@@ -99,7 +99,6 @@ jobs:
         //packages/envoy/cmd/spec-check:spec-check_test
         //packages/envoy/cmd/ci-report:ci-report_test
         //packages/envoy/listenerwire:listenerwire_test
-        //packages/envoy/internal/wirecheck:wirecheck_test
         //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
         //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
         //packages/contracts:check_go

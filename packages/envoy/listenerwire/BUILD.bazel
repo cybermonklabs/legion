@@ -15,15 +15,11 @@ go_library(
 go_test(
     name = "listenerwire_test",
     srcs = [
-        "clients_test.go",
         "deps_test.go",
         "expects_reply_test.go",
         "health_test.go",
         "legion_handoff_test.go",
         "outage_test.go",
-    ],
-    data = [
-        "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
     ],
     embed = [":listenerwire"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

@@ -16,6 +16,12 @@ import (
 // then an unexpected end.
 func cutAnswer(t *testing.T, status int, body string) string {
 	t.Helper()
+	return cutAnswerWithHeaders(t, status, nil, body)
+}
+
+// cutAnswerWithHeaders is cutAnswer with additional response headers written before the cut body.
+func cutAnswerWithHeaders(t *testing.T, status int, headers http.Header, body string) string {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, out, err := w.(http.Hijacker).Hijack()
 		if err != nil {
@@ -23,8 +29,14 @@ func cutAnswer(t *testing.T, status int, body string) string {
 			return
 		}
 		defer conn.Close()
-		fmt.Fprintf(out, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
-			status, http.StatusText(status), len(body), body[:len(body)/2])
+		fmt.Fprintf(out, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n",
+			status, http.StatusText(status), len(body))
+		for k, vals := range headers {
+			for _, v := range vals {
+				fmt.Fprintf(out, "%s: %s\r\n", k, v)
+			}
+		}
+		fmt.Fprintf(out, "\r\n%s", body[:len(body)/2])
 		_ = out.Flush()
 	}))
 	t.Cleanup(server.Close)
