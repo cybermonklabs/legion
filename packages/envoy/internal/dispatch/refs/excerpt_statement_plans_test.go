@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -215,10 +216,10 @@ func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 		insertion := repairInsertion{statement: insertReferencesStatement, ready: ready, types: parameters, literals: literals, args: args}
 		if ready {
 			insertion.statement = insertReferencesWithExcerptsStatement
-			insertion.types = append(append([]string{}, parameters...), "integer", "text[]", "text[]")
-			insertion.literals = append(append([]string{}, literals...), strconv.Itoa(version)+"::integer",
-				nullableArray(blocks), nullableArray(texts))
-			insertion.args = append(append([]any{}, args...), version, blocks, texts)
+			insertion.types = slices.Concat(parameters, []string{"integer", "text[]", "text[]"})
+			insertion.literals = slices.Concat(literals, []string{strconv.Itoa(version) + "::integer",
+				nullableArray(blocks), nullableArray(texts)})
+			insertion.args = slices.Concat(args, []any{version, blocks, texts})
 		}
 		for _, generic := range []bool{false, true} {
 			run := insertion
@@ -277,8 +278,8 @@ func repairInsertionPlan(t *testing.T, conn *pgx.Conn, insertion repairInsertion
 		source, ids[0]).Scan(&before); err != nil {
 		t.Fatalf("read repair insertion survivor before explanation: %v", err)
 	}
-	t.Logf("reference excerpts: repair %s %s SQL identity (production constant):\n%s\nparameter types: %v\nbound arguments: %#v\nEXECUTE literals: %v",
-		name, mode, insertion.statement, insertion.types, insertion.args, insertion.literals)
+	t.Logf("reference excerpts: repair %s %s SQL identity (production constant):\n%s\nparameter types: %v\nbound values (as EXECUTE literals): %v",
+		name, mode, insertion.statement, insertion.types, insertion.literals)
 	explained, arguments := insertion.statement, insertion.args
 	if insertion.generic {
 		if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
