@@ -114,6 +114,16 @@ function withEarlier(
 
 /** No entry unread, while the list's marks are still read. */
 const NOTHING_UNREAD: ReadonlySet<string> = new Set();
+
+/** `held` with each entry of `unread` it lacks, or `held` itself where it lacks none, so a render
+ *  that adds no entry keeps the set it had. */
+function withUnread(held: ReadonlySet<string>, unread: ReadonlySet<string>): ReadonlySet<string> {
+  for (const id of unread) {
+    if (!held.has(id)) return new Set([...held, ...unread]);
+  }
+  return held;
+}
+
 interface Placed {
   readonly post: Post;
   readonly depth: number;
@@ -366,11 +376,26 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   // The unread entries by the rule the list's row counts its mark by, for a record the reader
-  // wrote in and for one they never wrote in alike, so the fold and the dots agree with the row.
+  // wrote in and for one they never wrote in alike, so the dots and the fold the record opens
+  // with agree with the row.
   const unread = useMemo(
     () => (marks === undefined ? NOTHING_UNREAD : recordUnread(record, marks)),
     [marks, record]
   );
+  // Which replies the fold holds is read from every reply this record has drawn unread since it
+  // opened, so a read mark that lands later folds nothing on screen: a node is folded only when
+  // the reader folds it (root R6), and nothing moves under the reader (INFRA-1196's architect on
+  // F004, dispatch://INFRA-6935/comment/f6c46cbf-cc0f-4d0d-a477-aae80161ac2b). A reply that
+  // arrives unread joins them, and shows. The fold's count of unread replies reads the current
+  // read state instead, as the dots do, so after a late read mark the fold names the replies it
+  // holds and none of them new (`foldedUnread` below; the architect,
+  // dispatch://INFRA-6935/comment/16ddf47f-9795-4bc3-a2e8-17b379494488). The reader's press on
+  // the fold alone starts the set again from what is unread then; a reopen or another record
+  // mounts this one anew (`ThreadsView` keys it by the record's id). The set grows during the
+  // render, as `asked` changes below, so no frame draws the fold of a smaller set.
+  const [seenUnread, setSeenUnread] = useState(unread);
+  const foldUnread = withUnread(seenUnread, unread);
+  if (foldUnread !== seenUnread) setSeenUnread(foldUnread);
   // The replies of the record's thread not read yet, which the fold names with those it holds
   // and its second control reads 200 at a time (`EarlierReplies`; the architect's ruling
   // dispatch://INFRA-6935/comment/93ab8745-d00b-4586-94f0-44693e6985f2). Until the record's own
@@ -411,7 +436,14 @@ export function OpenedRecord({
         setOpen(undefined);
         quoteInto(footKey, blocks);
       };
-  const layout = threadLayout<Post>({ collapse: true, order, replies: record.replies, unread });
+  const layout = threadLayout<Post>({
+    collapse: true,
+    order,
+    replies: record.replies,
+    unread: foldUnread,
+  });
+  // The replies the fold holds that are unread now, which its label counts as the dots mark them.
+  const foldedUnread = layout.folded.filter((post) => unread.has(post.id)).length;
   // Reveal a newly addressed folded reply before committing. Both the focus effect and the
   // parent's split placement must find it in that commit. Unchanged requests leave manual folds
   // alone.
@@ -583,7 +615,11 @@ export function OpenedRecord({
       controlClassName={THREADS_CONTROL_START}
       count={layout.folded.length}
       earlier={earlier}
-      onToggle={() => setExpanded((value) => !value)}
+      onToggle={() => {
+        // The reader acts on the fold, so from this press it folds by what is unread now.
+        setSeenUnread(unread);
+        setExpanded((value) => !value);
+      }}
       open={expanded}
       replies={(id) => (
         <>
@@ -594,7 +630,7 @@ export function OpenedRecord({
         </>
       )}
       repliesBeforeControl={layout.composerFirst}
-      unread={layout.foldedUnread}
+      unread={foldedUnread}
     />
   );
   const resolved =

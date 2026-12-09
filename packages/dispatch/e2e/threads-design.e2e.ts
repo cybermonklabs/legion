@@ -10,6 +10,7 @@ import { CONTROL } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS, DECLARED_WORDS, wordsIn } from "../web/src/features/issue-page/page-words";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { earlierRepliesLabel } from "../web/src/features/threads/thread-layout";
 import { pollAgentListEvery } from "./agents";
 import { createComment, createMessage, replyToMessageDelivery } from "./api";
 import { literal } from "./dashboard-support";
@@ -218,6 +219,7 @@ import {
   threadsPath,
   threadsView,
   toAgent,
+  UNREAD_DOT,
   URGENCY_WORDS,
   VIEW,
   VIEW_ORIGINAL_TEXT,
@@ -236,11 +238,12 @@ import { asUser } from "./users";
  * Threads' reviewed design (dispatch://INFRA-6935), read on the real stack: the inventory rows of
  * plan v21's "The tests named before code" (lines 88-117), each titled as the plan words it, the
  * six rows of c-built, each on the largest issue of R1 at its real thread count
- * (`seedLargestIssue`), in the block "the design and its states" the ten rows "the design: …",
- * the state table's rows and the `PaneDivider` case (plan lines 93-103, 138-163), and at the end
- * the five rows of c-picker (plan v26, "The rows of c-picker"), each on the issue of
- * `seedPickerAgents`. The row "every fault of R1 has its row" needs no browser and stands in
- * `e2e/__tests__/threads-faults.test.ts`.
+ * (`seedLargestIssue`), and between the reply-order row and the width row the c-built row of F004
+ * on the state table's issue (`seedStateIssue`), in the block "the design and its states" the ten
+ * rows "the design: …", the state table's rows and the `PaneDivider` case (plan lines 93-103,
+ * 138-163), and at the end the five rows of c-picker (plan v26, "The rows of c-picker"), each on
+ * the issue of `seedPickerAgents`. The row "every fault of R1 has its row" needs no browser and
+ * stands in `e2e/__tests__/threads-faults.test.ts`.
  *
  * The rows are written before the view and read it only through the contract
  * `e2e/threads-design.ts` states in its head comment. The rows of c-built and every file they
@@ -1080,6 +1083,93 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
         `${what} draws Newest first`
       ).toEqual(["reply 3", "reply 2", "reply 1"]);
     }
+  });
+});
+
+/** The replies under the reader's post `ordered` in F004's row, oldest first: the three that
+ *  `seedStateIssue` writes, then four the row writes as another person. All seven are unread, so
+ *  U3 shows the newest five, from the oldest unread reply among them on, and folds the oldest
+ *  `LATE_MARK_FOLDED`, each unread (`threadLayout`). */
+const LATE_MARK_REPLIES: readonly string[] = [
+  ...ORDER_REPLIES,
+  ...[4, 5, 6, 7].map((place) => `Reply ${place}, written after the three, names its place.`),
+];
+
+/** How many of `LATE_MARK_REPLIES` the record folds at its open. */
+const LATE_MARK_FOLDED = 2;
+
+/** The path of a thread's read mark, which the record sends as a PUT (`useMarkThreadRead`). */
+const READ_MARK = /^\/api\/v1\/me\/threads\/[^/]+\/read$/;
+
+// SLOW(>=2s): it seeds the state table's issue, then waits for the read mark, 1 s after the draw.
+test("c-built: a read mark that lands after the record draws folds nothing on screen", async ({
+  browser,
+  context,
+  page,
+}) => {
+  const seed = await seedStateIssue();
+  for (const body of LATE_MARK_REPLIES.slice(ORDER_REPLIES.length)) {
+    await createComment(seed.key, { body, reply_to: seed.records.ordered }, { login: OTHER });
+  }
+  await onPageAt({ browser, context, page }, 1440, async (on) => {
+    // The record's read mark is held until the record has drawn its five newest replies, each
+    // unread, under a fold over the two oldest, so it lands after the draw, as it landed 1.3 s
+    // after the draw in CI (F004 of #7291). The fold holds the replies it opened with until the
+    // reader acts on it: a node is folded only when the reader folds it (root R6), so nothing
+    // moves under the reader (INFRA-1196's architect,
+    // dispatch://INFRA-6935/comment/f6c46cbf-cc0f-4d0d-a477-aae80161ac2b). Its count of unread
+    // replies follows the read state, as the dots do (the architect,
+    // dispatch://INFRA-6935/comment/16ddf47f-9795-4bc3-a2e8-17b379494488).
+    const replies = LATE_MARK_REPLIES.map((words, index) => ({
+      place: index + 1,
+      reply: openedRecord(on).getByText(words),
+    }));
+    const folded = replies.slice(0, LATE_MARK_FOLDED);
+    const shown = replies.slice(LATE_MARK_FOLDED);
+    const dots = openedRecord(on).getByRole("img", { exact: true, name: UNREAD_DOT });
+    const gate = await gateRequests(on, "PUT", READ_MARK);
+    try {
+      await gotoThreads(on, threadsPath(seed.key, seed.records.ordered, { choice: "all" }));
+      for (const { place, reply } of shown) {
+        await expect(reply, `reply ${place} is drawn`).toBeVisible();
+      }
+      await expect.poll(gate.held, { message: "the read mark is held" }).toBeGreaterThan(0);
+      // Before the mark lands the record shows its five newest replies, each unread, and folds
+      // the two oldest, each unread. Its row holds the newest five alone (S9), so the fold names
+      // those two only once the record's own read holds all seven, and the checks that they are
+      // folded follow the fold's name.
+      await expect(dots, "the five shown replies are drawn unread").toHaveCount(shown.length);
+      await expect(foldControl(on), "the fold holds two replies, both unread").toHaveAccessibleName(
+        earlierRepliesLabel(LATE_MARK_FOLDED, LATE_MARK_FOLDED)
+      );
+      for (const { place, reply } of folded) {
+        await expect(reply, `reply ${place} is folded before the mark`).toBeHidden();
+      }
+
+      // The mark lands, and the render it causes takes the replies' unread dots.
+      const landed = on.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" && READ_MARK.test(new URL(response.url()).pathname)
+      );
+      gate.release();
+      expect((await landed).status(), "the read mark lands").toBe(204);
+    } finally {
+      gate.release();
+    }
+    await expect(dots, "the read mark's render takes the replies' unread dots").toHaveCount(0);
+
+    // That render moves no reply into the fold or out of it, and the fold's count of unread
+    // replies agrees with the dots. Each check is soft, so a failure names every reply the mark
+    // moved and the count the fold drew.
+    for (const { place, reply } of shown) {
+      await expect.soft(reply, `the read mark folded reply ${place} on screen`).toBeVisible();
+    }
+    for (const { place, reply } of folded) {
+      await expect.soft(reply, `the read mark unfolded reply ${place}`).toBeHidden();
+    }
+    await expect
+      .soft(foldControl(on), "the fold's count disagrees with the dots after the read mark")
+      .toHaveAccessibleName(earlierRepliesLabel(LATE_MARK_FOLDED));
   });
 });
 
