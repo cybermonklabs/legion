@@ -376,9 +376,10 @@ type Server struct {
 	url        string
 	// host is the server's own loopback address (testport.LoopbackIP): the relay listens there,
 	// and so do the server's own client and monitoring listeners, which a client that knows their
-	// port could reach as well as the relay's. keepShortFirstPing keeps the short first PING of a
-	// server with an auth callout on (KeepShortFirstPing).
-	host               string
+	// port could reach as well as the relay's.
+	host string
+	// keepShortFirstPing keeps the short first PING of a server with an auth callout on
+	// (KeepShortFirstPing), for every launch, Reload and restart of the server.
 	keepShortFirstPing bool
 	// name is the server_name StartCluster gives a member, "" for a lone server.
 	name string

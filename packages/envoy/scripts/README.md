@@ -848,16 +848,13 @@ Each package must also complete a selected top-level test with a pass or fail ev
 The script reads each package's events independently and replaces a skip-only package's `ok` with `FAIL`.
 
 `GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`.
-`forced-order.test.sh` checks twelve cases:
-seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
-`-C`, a module that replaces nats-server, a workspace that replaces a module with a directory,
-and a `-run` selection that names no test),
-verbose test output with no gotestsum summary, two passing packages with interleaved events,
-a skip-only package whose `ok` event follows another package's output chunk with no newline,
-a failing package whose `--- FAIL` event follows another package's output chunk with no newline,
-and an explicit `-run` selection of one passing non-`TestForcedOrder` test in the temporary mixed fixture.
-That case requires the selected test's `PASS` and no `TestForcedOrder` run; running all tests would fail on the fixture's `TestForcedOrderFails`.
-`ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
+`forced-order.test.sh` checks twelve cases.
+Seven are refusals: a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-C`, a module that replaces nats-server, a workspace that replaces a module with a directory, and a `-run` selection that names no test.
+Four read a run's output: verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+The remaining case is an explicit `-run` selection of one passing non-`TestForcedOrder` test in the temporary mixed fixture.
+That case requires the selected test's `PASS` and no `TestForcedOrder` run.
+Running all tests would fail on the fixture's `TestForcedOrderFails`.
+`ci.yaml`'s `envoy-go-race` job runs `forced-order.test.sh` and three forced-order targets.
 The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./cmd/listener/` and `./internal/dispatch/legion/`.
 The Legion package's two regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting` wait for an acknowledged message that the durable has not counted.

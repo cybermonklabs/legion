@@ -887,7 +887,7 @@ job_steps_test(
         "//packages/envoy:go.sum",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
-        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testpg:testpg.go",
         "//packages/envoy/scripts:forced-order.sh",
         "//tools:go.mod",

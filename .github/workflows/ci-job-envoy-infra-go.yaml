@@ -63,7 +63,8 @@ jobs:
     # ubuntu-24.04, whose entry was eleven days old and held no darwin objects. 1059 s and the
     # 206 s the race compile added at most come to 1265 s, about 21 minutes, and half again is
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
-    # the one it ran under.
+    # the one it ran under. No run has measured the nats-server 2.15.3 step below yet either, and
+    # the limit stays 32 minutes with it.
     timeout-minutes: 32
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

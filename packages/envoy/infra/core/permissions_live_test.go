@@ -50,24 +50,23 @@ var hubServerArgs = []string{"-js", "--store_dir", "/data", "-m", "8222"}
 // Subscription) and the subject it names.
 var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
-// natsServer reads everything a test's NATS server has logged, whether it runs in this process
-// or in a container.
-type natsServer func(*testing.T) string
+// natsServer reads everything a test's NATS server has logged so far under ctx, whether it runs
+// in this process or in a container.
+type natsServer func(ctx context.Context) (string, error)
 
-// containerLog returns a callback that reads the container's logs under the test context and
-// fails the test if a read fails.
+// containerLog returns a natsServer that reads the container's logs under ctx. The reader is
+// closed once ctx ends, so a log body that stops arriving ends the read rather than hang it.
 func containerLog(logs func(context.Context) (io.ReadCloser, error)) natsServer {
-	return func(t *testing.T) string {
-		t.Helper()
-		ctx := testwait.Context(t)
+	return func(ctx context.Context) (string, error) {
 		reader, err := logs(ctx)
-		require.NoError(t, err)
+		if err != nil {
+			return "", err
+		}
 		defer reader.Close()
 		stop := context.AfterFunc(ctx, func() { _ = reader.Close() })
 		defer stop()
 		text, err := io.ReadAll(reader)
-		require.NoError(t, err)
-		return string(text)
+		return string(text), err
 	}
 }
 
@@ -560,31 +559,42 @@ func healthzWithContext(ctx context.Context, port int) (int, string, error) {
 // listenerHealthy is the answer the listener's /healthz gives once its durable is bound.
 func listenerHealthy(_ int, body string) bool { return strings.Contains(body, `"status":"healthy"`) }
 
+// healthReading is one /healthz answer requireHealthy read, with the process's output beside it:
+// String formats them only for the failure of a wait that gave up.
+type healthReading struct {
+	status int
+	body   string
+	err    error
+	output *cmdtest.LockedBuffer
+}
+
+func (r healthReading) String() string {
+	return fmt.Sprintf("last status %d, body %q, error %v\n%s", r.status, r.body, r.err, r.output.String())
+}
+
 // requireHealthy waits for /healthz to answer a response healthy accepts and returns
 // that body, failing at once when process exits first.
 func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy func(status int, body string) bool) string {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var readyBody string
-	testwait.Until(t, "/healthz to answer healthy", func() (string, bool) {
+	return testwait.Until(t, "/healthz to answer healthy", func() (healthReading, bool) {
 		select {
 		case <-process.Exited:
 			t.Fatalf("the process exited before /healthz answered healthy:\n%s", process.Output.String())
 		default:
 		}
-		status, body, err := healthzWithContext(ctx, port)
-		if err == nil && healthy(status, body) {
-			readyBody = body
-			return body, true
+		reading := healthReading{output: process.Output}
+		reading.status, reading.body, reading.err = healthzWithContext(ctx, port)
+		if reading.err == nil && healthy(reading.status, reading.body) {
+			return reading, true
 		}
 		select {
 		case <-process.Exited:
 			t.Fatalf("the process exited before /healthz answered healthy:\n%s", process.Output.String())
 		default:
 		}
-		return fmt.Sprintf("last status %d, body %q, error %v\n%s", status, body, err, process.Output.String()), false
-	})
-	return readyBody
+		return reading, false
+	}).body
 }
 
 // requireFailedExitNeverHealthy waits for the process to exit, and requires that it exited
@@ -618,16 +628,9 @@ func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port 
 // answer.
 func postListener(t *testing.T, process *cmdtest.Process, port int, path, body string) string {
 	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	answer, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, resp.StatusCode, "POST %s: %s\n%s", path, answer, process.Output.String())
-	return string(answer)
+	status, answer := postListenerHost(t, port, path, body, "")
+	require.Equal(t, http.StatusOK, status, "POST %s: %s\n%s", path, answer, process.Output.String())
+	return answer
 }
 
 // nextRelayed returns the envelope of the next relay frame sub receives, answered as a session
@@ -642,8 +645,9 @@ func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscriptio
 }
 
 // postListenerHost posts body to one of the listener's routes over loopback under the request Host
-// host, and returns the status and the body it answered, requiring nothing: it is for the checks
-// that read the answer itself, the listener's host guard's and a route's own refusal alike.
+// host ("" sends the URL's own, 127.0.0.1:port), and returns the status and the body it answered,
+// requiring nothing: it is for the checks that read the answer itself, the listener's host guard's
+// and a route's own refusal alike.
 func postListenerHost(t *testing.T, port int, path, body, host string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
@@ -699,9 +703,11 @@ func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscripti
 // the violations it has logged, each as the matched text, its kind and its subject.
 func violationsOnceLogged(t *testing.T, server natsServer, subject string) [][]string {
 	t.Helper()
+	ctx := testwait.Context(t)
 	var logged [][]string
 	testwait.Until(t, fmt.Sprintf("the server to log a violation naming %s", subject), func() (string, bool) {
-		log := server(t)
+		log, err := server(ctx)
+		require.NoError(t, err)
 		logged = serverViolation.FindAllStringSubmatch(log, -1)
 		return log, slices.ContainsFunc(logged, func(v []string) bool { return v[2] == subject })
 	})

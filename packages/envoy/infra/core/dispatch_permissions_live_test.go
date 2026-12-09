@@ -212,7 +212,7 @@ func startDispatchServer(t *testing.T, grant core.Permissions) (dispatchSeeds, n
 	require.NoError(t, err)
 	server, uri := testnats.StartConfig(t, config, hubServerArgs, false)
 	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed},
-		func(*testing.T) string { return server.Log() }, uri
+		func(context.Context) (string, error) { return server.Log(), nil }, uri
 }
 
 // testClientPermissions is the grant of the live test's own NATS user: HostPermissions for a
@@ -315,11 +315,12 @@ func requireConsumerPushBound(t *testing.T, js natsgo.JetStreamContext, durable 
 }
 
 // requireConsumerMissing watches the durable for 20 s: every read must keep answering that no
-// such consumer exists.
+// such consumer exists. Each read waits at most 5 s for its answer, so a server that answers no
+// read fails the watch inside the 20 s.
 func requireConsumerMissing(t *testing.T, js natsgo.JetStreamContext, durable string) {
 	t.Helper()
 	require.Neverf(t, func() bool {
-		_, err := js.ConsumerInfo(bus.Stream, durable)
+		_, err := js.ConsumerInfo(bus.Stream, durable, natsgo.MaxWait(5*time.Second))
 		return !errors.Is(err, natsgo.ErrConsumerNotFound)
 	}, 20*time.Second, 100*time.Millisecond,
 		"consumer %s was created despite its missing permission, or its read failed", durable)
@@ -359,13 +360,12 @@ func requireIssueEventPublished(t *testing.T, process *cmdtest.Process, conn *na
 	subscription, err := conn.SubscribeSync("notifications.dispatch.issue.>")
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-	client := &http.Client{}
 	// Every project names the person its unowned work lands on, and the bearer these writes use
 	// acts for nobody, so the create names one itself; the login must be somebody who has signed
 	// in (internal/dispatch/api/projects.go, allowedLogin), which the dev sign-in records.
 	signInDispatchPerson(t, port)
-	postDispatchJSON(t, client, port, "/api/v1/projects", `{"key":"ACME","name":"Acme","default_assignee":"`+dispatchPerson+`","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
-	postDispatchJSON(t, client, port, "/api/v1/issues", `{"project":"ACME","title":"example","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
+	postDispatchJSON(t, port, "/api/v1/projects", `{"key":"ACME","name":"Acme","default_assignee":"`+dispatchPerson+`","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
+	postDispatchJSON(t, port, "/api/v1/issues", `{"project":"ACME","title":"example","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
 	envelope, _ := nextEnvelope(t, process, subscription)
 	require.True(t, strings.HasSuffix(envelope.Topic, ".issue.created"), "event topic %q", envelope.Topic)
 }
@@ -386,8 +386,8 @@ func signInDispatchPerson(t *testing.T, port int) http.CookieJar {
 	require.NoError(t, err)
 	response, err := human.Do(signin)
 	require.NoError(t, err)
+	defer response.Body.Close()
 	require.Equal(t, http.StatusFound, response.StatusCode)
-	_ = response.Body.Close()
 	return jar
 }
 
@@ -407,9 +407,8 @@ func signInDispatchPerson(t *testing.T, port int) http.CookieJar {
 // published frame, not duplicate detection.
 func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *natsgo.Conn, port int) {
 	t.Helper()
-	client := &http.Client{}
 	actor := `"actor":{"kind":"session","id":"` + dispatchSessionID + `"}`
-	answer := postDispatchJSON(t, client, port, "/api/v1/issues", `{"project":"ACME","title":"quiet example","force":true,`+actor+`}`)
+	answer := postDispatchJSON(t, port, "/api/v1/issues", `{"project":"ACME","title":"quiet example","force":true,`+actor+`}`)
 	var created struct {
 		Key string `json:"key"`
 	}
@@ -421,7 +420,7 @@ func requireCommentQuietPublished(t *testing.T, process *cmdtest.Process, conn *
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-	postDispatchJSON(t, client, port, "/api/v1/issues/"+created.Key+"/comments", `{"body":"example comment",`+actor+`}`)
+	postDispatchJSON(t, port, "/api/v1/issues/"+created.Key+"/comments", `{"body":"example comment",`+actor+`}`)
 
 	envelope, _ := nextEnvelope(t, process, subscription)
 	require.Equal(t, topic, envelope.Topic)
@@ -482,12 +481,10 @@ func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 }
 
 // requireAgentFrame reads the live socket past its heartbeats to the agent view's next frame, which
-// must be named event and carry data.
+// must be named event and carry data. Its reads take the socket's read deadline, which
+// requireAgentStreamRelayed sets at the test's give-up.
 func requireAgentFrame(t *testing.T, socket *websocket.Conn, event, data string) {
 	t.Helper()
-	if deadline, ok := testwait.GiveUpAt(t); ok {
-		require.NoError(t, socket.SetReadDeadline(deadline))
-	}
 	for {
 		var frame struct {
 			Type  string          `json:"type"`
@@ -545,13 +542,13 @@ func requireWebhookRedeliveryBucket(t *testing.T, conn *natsgo.Conn, js natsgo.J
 // postDispatchJSON posts body to one of Dispatch's write routes as the session bearer and returns
 // what it answered. Every route it is used for creates something, so an answer that is not 201
 // fails the call with the body Dispatch gave.
-func postDispatchJSON(t *testing.T, client *http.Client, port int, path, body string) []byte {
+func postDispatchJSON(t *testing.T, port int, path, body string) []byte {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, dispatchURL(port, path), strings.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+dispatchToken)
-	response, err := client.Do(request)
+	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
@@ -626,6 +623,8 @@ func (f *dispatchGitHub) requireCalled(t *testing.T, want string) {
 	testwait.Until(t, fmt.Sprintf("GitHub fake to receive %s", want), func() ([]string, bool) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return slices.Clone(f.paths), slices.Contains(f.paths, want)
+		// Record only appends, so the paths this slice holds never change: the reading needs
+		// no copy.
+		return f.paths, slices.Contains(f.paths, want)
 	})
 }

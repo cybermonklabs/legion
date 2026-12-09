@@ -3032,20 +3032,18 @@ envoy-infra-build checks the module's format, vets it, the files behind the live
 (pulumilive, natslive) included, as linux and as darwin compile them, and runs its unit tests
 under the race detector: builds, vets and fast tests, which a pull request runs (3.0 minutes).
 The unit tests start no container.
-envoy-infra-go runs the natslive files against real nats-server and Postgres.
+envoy-infra-go runs the natslive files against real nats-server and Postgres: a slow suite (14.0 minutes at the 90th percentile as the one job it was), held back behind its `envoy_infra_go` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 Some core rows use in-process NATS fixtures on the linked release.
-The container-backed rows use testnats.Image, testnats.HubImage and testpg.Image, pulled first
-for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
-percentile as the one job it was), held back behind its `envoy_infra_go` output
-(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request). That step runs only
-the tests the tag adds, in one Bazel run of the three packages' targets: envoy-infra-build's "Vet and race-test envoy-infra" step
+The container-backed rows use testnats.Image, testnats.HubImage and testpg.Image, pulled first for the reason .github/actions/pull-test-images gives.
+envoy-infra-go's natslive step runs only the tests the tag adds, in one Bazel run of the three packages' targets: envoy-infra-build's "Vet and race-test envoy-infra" step
 runs every untagged test of core, seed and gcp, so the `envoy-infra-go` unit derives its test
 filter at run time with `.github/scripts/go-tagged-tests.sh` (reading the tests' own build tags,
 not changed paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
 fires before the runner cancels this job at its 32-minute ceiling, so a hung test prints the dump
 that names it. The gcp natslive tests pull no image: they install helm, nats-server, the config
 reloader and the exporter with `go install`, at the versions the clustered hub runs, and render
-the bundled chart from the path in the hub's registration.
+the bundled chart from the path in the hub's registration. The per-target compile runs in the lint
+job's notices step.
 
 After that step, "Live tests of envoy-infra's in-process core rows on nats-server 2.15.3" keeps those rows covered on the clustered hub's release.
 It runs in packages/envoy/infra:
@@ -3064,8 +3062,6 @@ The harness also refuses a selection that names no test.
 packages/envoy/scripts/README.md describes all twelve cases.
 The job runs on ubuntu-24.04-arm with a 32-minute limit, and this step uses forced-order.sh's default 10-minute Go timeout.
 It sets no `GO*` environment variable.
-
-The per-target compile runs in the lint job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
