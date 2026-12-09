@@ -176,7 +176,7 @@ A real admission pass must hold the parent on C with no slot.
 These runs use `testwait` milestones and release blocked HTTP requests before daemon/database cleanup, including on failure.
 
 Only an actual changed-status event strictly after the record's applied sequence and at or below the listing's sequence can supply this history proof.
-`listedWrite` calls `EventsAfter(record.LastDispatchSeq)`, which reads through the log's current end in 200-event pages.
+`listedWrite` calls `EventsAfter(record.LastDispatchSeq)`, which reads through the log's current end.
 `intake.NewestStatusChange(events, listed.Seq)` then selects only a status change at or below the listing's sequence; that sequence does not bound the network read.
 Every newer listing of a record still in `record.InWorkflow` reads that history, even if the listed status matches or no marked-write identity is open, because the record can close before application.
 Comments, messages and claims can advance the log without advancing the issue record's `LastDispatchSeq`, so each qualifying issue can add a paged log walk at boot or retry.

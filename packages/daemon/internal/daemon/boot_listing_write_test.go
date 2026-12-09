@@ -32,7 +32,7 @@ import (
 // The board of the boot listing's preparation of a recorded issue's write (listedWrite): the root
 // writeRoot works in implementing, and its child writeChild stands in planning on its next change
 // 2, which admission promoted, the record at Dispatch sequence 1 with testing shown. The store
-// keeps the identity of the change's own todo write, read at that sequence, as each case says.
+// keeps the identity of the change's own todo write as each case says (writeIdentity).
 // writeTodo is a labelled todo root the daemon does not record, which every listing records, so a
 // listing that leaves the child out is seen to go on with the rest.
 const writeRoot, writeChild, writeTodo = "CAPTURE-870", "CAPTURE-871", "CAPTURE-880"
@@ -48,6 +48,10 @@ const (
 	// matchedIdentity: one the consumer matched at 2, the sequence of its event, which the record
 	// took then, with Dispatch's todo.
 	matchedIdentity
+	// openLaterIdentity: one read at 3 and not matched, where the outbox read the issue once a
+	// person had moved the child to backlog at 2 and back to testing at 3: open over
+	// parkedWriteChild, which took the backlog alone (record.Store.OpenStatusWrites).
+	openLaterIdentity
 )
 
 // writeEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves it,
@@ -134,8 +138,12 @@ func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, se
 		if identity == matchedIdentity {
 			matched = new(int64(2))
 		}
-		_, err := tx.Exec(ctx, `insert into status_write_ids (write_id, issue, outbox_row, read_seq, matched_seq) values ($1, $2, 900001, 1, $3)`,
-			writeID, writeChild, matched)
+		read := int64(1)
+		if identity == openLaterIdentity {
+			read = 3
+		}
+		_, err := tx.Exec(ctx, `insert into status_write_ids (write_id, issue, outbox_row, read_seq, matched_seq) values ($1, $2, 900001, $3, $4)`,
+			writeID, writeChild, read, matched)
 		return err
 	})
 	client := &eventLogDispatch{logs: map[string][]json.RawMessage{writeChild: log}, logErrs: map[string]error{writeChild: readErr}}
@@ -169,6 +177,17 @@ func closedWriteChild() record.Issue {
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
+// parkedWriteChild is writeChild as the record holds it once it took a person's backlog at
+// sequence 2 from planning on its next change 2, as workflow's leave and admission's observation
+// write it: at phase done with the backlog, out of the workflow and holding no close. A test puts
+// it over the child writeBoard records.
+func parkedWriteChild() record.Issue {
+	parent := writeRoot
+	return record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+		Generation: 2, NextChange: 2, NextChanges: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B", LastDispatchSeq: 2,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+}
+
 // writeMatchedAt is the sequence the identity writeID is matched at, 0 while it is not, and -1
 // where the store keeps none.
 func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
@@ -189,8 +208,8 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 // listing's (listedWrite), with that change's sequence, so admission and the engine take a listed
 // todo that is a next change's own todo write as they take that write's event: with no move, and
 // the identity matched at the write's sequence (workflow's ownNextChangeWrite). Every newer listing
-// of an issue in the workflow reads from the record's sequence through the log's current end in
-// 200-event pages, even when the listed status matches or no identity is open, because a close can
+// of an issue in the workflow reads from the record's sequence through the log's current end,
+// even when the listed status matches or no identity is open, because a close can
 // commit before the prepared fact applies. The listing's sequence bounds status-change selection,
 // not that read. TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange holds the read
 // of a record that already holds a close committed. Each case runs the whole boot reconcile, with
@@ -207,6 +226,11 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 //     prepared fact through admission and the person's move after it);
 //   - with no identity or an identity already matched, the log is read, and the listing keeps
 //     the consumer behavior, a re-entry and an edit respectively;
+//   - a parked child, out of the workflow with no close (parkedWriteChild), whose listing shows
+//     todo: its log is read only while an identity is open (record.Store.OpenStatusWrites); with
+//     none, nothing is read and the todo re-enters the child at generation 3; with one, read after
+//     a person's backlog and testing, the marked write is the newest status change, matched at its
+//     sequence, and the child stays parked, with Dispatch's todo at the listing's sequence;
 //   - a page the client cannot read (an *dispatch.EventLogError) and a log the daemon cannot decode:
 //     the child is left out of admission's decision, its record and its identity as they stand, with
 //     one ERROR line naming it, the event's place in the log and its sequence, and the listing goes
@@ -224,6 +248,19 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			if got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Planning || got.Status != "in_progress" || got.DispatchStatus != "todo" ||
 				got.LastDispatchSeq != seq {
 				t.Fatalf("%s after the listing = generation %d, change %d, %s with %s, Dispatch's %s at %d; want its change 2 in planning with in_progress, Dispatch's todo at %d",
+					writeChild, got.Generation, got.NextChange, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, seq)
+			}
+		}
+	}
+	// keptParked is the child as the listing must leave it where it takes the listed todo as the
+	// write's own over parkedWriteChild: parked at done with the backlog at its change's
+	// generation, with Dispatch's todo at seq.
+	keptParked := func(seq int64) func(*testing.T, *record.Issue) {
+		return func(t *testing.T, got *record.Issue) {
+			t.Helper()
+			if got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Done || got.Status != "backlog" || got.DispatchStatus != "todo" ||
+				got.LastDispatchSeq != seq {
+				t.Fatalf("%s after the listing = generation %d, change %d, %s with %s, Dispatch's %s at %d; want its change 2 at done with backlog, Dispatch's todo at %d",
 					writeChild, got.Generation, got.NextChange, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, seq)
 			}
 		}
@@ -257,6 +294,8 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		leftOut *unreadableLog
 		// fails is what a failed listing's error says beside the child's key.
 		fails string
+		// parked puts parkedWriteChild over the child writeBoard records.
+		parked bool
 	}{
 		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
@@ -271,6 +310,11 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: reentered},
 		{name: "the status source is read with a matched identity", identity: matchedIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
+		{name: "a parked child's log is not read without an identity", identity: noIdentity, parked: true, status: "todo", seq: 3,
+			log: []json.RawMessage{writeEvent(3, "person", "todo", "")}, reads: 0, matched: -1, child: reentered},
+		{name: "a parked child's log is read with an open identity", identity: openLaterIdentity, parked: true, status: "todo", seq: 5,
+			log:   []json.RawMessage{writeEvent(3, "person", "testing", ""), writeEvent(4, "daemon", "todo", write), commentEvent(5)},
+			reads: 1, matched: 4, child: keptParked(5)},
 		{name: "a page the client cannot read", identity: openIdentity, status: "todo", seq: 3,
 			readErr: &dispatch.EventLogError{Event: 2, Seq: 3, Err: errors.New("page issue events for " + writeChild + ": non-ascending sequence 3 after 3")},
 			reads:   1, matched: 0, child: untouched, leftOut: &unreadableLog{event: 2, seq: 3, cause: "non-ascending sequence 3 after 3"}},
@@ -287,6 +331,9 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, client, logs := writeBoard(t, tc.identity, write, tc.status, tc.seq, tc.log, tc.readErr)
+			if tc.parked {
+				putOutboxIssue(t, w.pool, w.records, parkedWriteChild())
+			}
 
 			err := w.reconcile(context.Background())
 

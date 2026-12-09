@@ -72,8 +72,8 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // only for a committed done/done record or an open marked-write identity
 // (record.Store.OpenStatusWrites). Equal or older sequenced listings read no log.
 //
-// EventsAfter reads after recorded.LastDispatchSeq through the log's current end, in pages of
-// 200, outside intake transactions. NewestStatusChange bounds the selected status change by
+// EventsAfter reads after recorded.LastDispatchSeq through the log's current end,
+// outside intake transactions. NewestStatusChange bounds the selected status change by
 // listed.Seq, not the network read. Comments, messages and claims can advance the log without
 // advancing recorded.LastDispatchSeq, adding a paged walk for an in-workflow issue at boot or
 // retry. A page the client cannot read, or an event the daemon cannot decode at or below
