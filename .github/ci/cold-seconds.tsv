@@ -168,14 +168,12 @@ arm64	//scripts/sessions:bun_test	3.5	run 47736009707, job 146359454251: its row
 arm64	//scripts/sessions:lint	0.2	run 47736009707, job 146359454251: its row (line 1466) PASSED in 0.3 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
 arm64	//scripts/sessions:typecheck	1.4	run 47736009707, job 146359454251: its row (line 1467) PASSED in 2.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
 arm64	//scripts:bun_test_semantic_line_breaks	5.3	run 47736009707, job 146359454251: its row (line 1446) PASSED in 8.3 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
-arm64	//scripts:bun_test_semantic_line_breaks_guides	2.1	run 47736009707, job 146359454251: its row (line 1447) PASSED in 3.3 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
 arm64	//scripts:bun_test_third_party_notices	0.3	run 47736009707, job 146359454251: its row (line 1448) PASSED in 0.4 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
 arm64	//scripts:daemon_contract_order_test	1.4	run 47736009707, job 146359454251: its row (line 1450) PASSED in 2.2 s of the group's 1085.3 test s, Elapsed 689.044 s (line 1427)
 arm64	//scripts:red_at_base_test	20.0	#6877 run 47738906071, job 146369378585: its row (line 1433) PASSED in 27.8 s (FAILED in run 47736009707), times arm64's ratio 0.720
-arm64-actionlint	//.github/ci/jobs:ci-filters_steps	0.2	run 47736009707, job 146359454257: its row (line 1391) PASSED in 0.3 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
-arm64-actionlint	//.github/scripts:actionlint	8.3	run 47736009707, job 146359454257: its row (line 1393) PASSED in 13.6 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
-arm64-actionlint	//.github/scripts:check_workflow_files	2.7	run 47736009707, job 146359454257: its row (line 1394) PASSED in 4.4 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
-arm64-actionlint	//.github/scripts:testcontainers_links	12.2	run 47736009707, job 146359454257: its row (line 1395) PASSED in 20 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
+arm64	//.github/ci/jobs:ci-filters_steps	0.2	run 47736009707, job 146359454257: its row (line 1391) PASSED in 0.3 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
+arm64	//.github/scripts:check_workflow_files	2.7	run 47736009707, job 146359454257: its row (line 1394) PASSED in 4.4 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
+arm64	//.github/scripts:testcontainers_links	12.2	run 47736009707, job 146359454257: its row (line 1395) PASSED in 20 s of the group's 38.9 test s, Elapsed 23.695 s (line 1388)
 arm64-base	//.github/scripts:check_ci_images_package	2.5	#6877 run 47738906071, job 146369378574: its row (line 777) PASSED in 3.5 s (FAILED in run 47736009707), times arm64's ratio 0.720
 arm64-envoy	//.github/ci/jobs:envoy-go_steps	4.2	run 47736009707, job 146359454257: its row (line 1535) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 4.169 s (line 1531)
 arm64-envoy	//packages/envoy/agentloop:agentloop_test	0.8	#6877 run 47738906071, job 146369380562: its row (line 1628) PASSED in 0.8 s, times arm64-envoy's ratio 0.973
