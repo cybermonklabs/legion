@@ -325,10 +325,7 @@ func removalRoomHold(artifact model.Artifact) []store.HoldStep {
 		store.HoldKeys().Then(func(ctx context.Context, q store.Queryer) error {
 			// The owner is held, so a plain read of it is the one the transaction makes under its
 			// lock.
-			read := func(ctx context.Context, _ store.Owner, sql string, args []any, dest ...any) error {
-				return q.QueryRow(ctx, sql, args...).Scan(dest...)
-			}
-			if _, open, err := ownerStatus(ctx, issueOwner(key), read); err != nil || !open {
+			if _, open, err := ownerStatus(ctx, issueOwner(key), pooledOwnerRead(q)); err != nil || !open {
 				return store.ErrHoldEnds
 			}
 			locked, err := scanArtifactOrNotFound(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts where id = $1`, artifact.ID))

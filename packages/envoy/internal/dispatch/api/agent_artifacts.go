@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -18,7 +17,8 @@ import (
 // owner beside an issue and a project, addressed dispatch://agent/<session id>/artifact/<slug>.
 // It holds no document, appends no event and takes no lock but its own. This file is what the
 // artifact routes (artifacts.go) do differently for it: its owner key, its upload's lock and
-// owner lookups, its upload's missing event, its read by slug, and its list.
+// owner lookups, its upload's missing event, and its list; artifactForRequest reads its file by
+// its slug alone.
 
 // agentOwnsFilesOnly is the refusal of a markdown document uploaded to an agent's conversation.
 const agentOwnsFilesOnly = "an agent's conversation holds files and images; a document belongs to an issue or a project"
@@ -93,17 +93,6 @@ func lockAgentArtifacts(ctx context.Context, tx pgx.Tx, session string) error {
 // file is the conversation's record of it.
 func (target artifactTarget) ownsEvents() bool {
 	return target.Session == ""
-}
-
-// loadAgentArtifact reads the artifact the request's session_id and slug name. A conversation
-// holds no document, so its artifacts are read by slug alone, with no filename falling back to a
-// document as an issue's or a project's reference does (loadArtifactByDocumentReference).
-func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
-	session, err := requestSessionID(r)
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	return s.loadArtifactByRefKey(ctx, q, agentOwnerKey(session)+"/"+r.PathValue("slug"))
 }
 
 // POST /api/v1/agents/{session_id}/artifacts

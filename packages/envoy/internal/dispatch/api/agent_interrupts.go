@@ -426,10 +426,14 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
 }
 
+// withdrawalOwners reads the issues the messages $1 name: the read lockWithdrawalOwners makes in
+// the withdrawal's transaction and withdrawalOwnersHold makes on the pool before it.
+const withdrawalOwners = `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`
+
 // lockWithdrawalOwners takes the owner locks of the issues the messages ids name, read in tx, before
 // the withdrawal's first row lock.
 func (s *server) lockWithdrawalOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
-	ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, ids)
+	ownerRows, err := tx.Query(ctx, withdrawalOwners, ids)
 	if err != nil {
 		return fmt.Errorf("read withdrawal owners: %w", err)
 	}
@@ -455,7 +459,7 @@ func (s *server) withdrawalOwnersHold(ctx context.Context, ids []string) store.H
 	if err != nil {
 		return store.HoldOwners()
 	}
-	rows, err := pool.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, ids)
+	rows, err := pool.Query(ctx, withdrawalOwners, ids)
 	if err != nil {
 		return store.HoldOwners()
 	}

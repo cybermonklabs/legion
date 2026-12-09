@@ -524,6 +524,10 @@ func (s *server) applyAskRewritePrepared(ctx context.Context, run askRewriteRun,
 	} else {
 		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
 	}
+	if errors.Is(err, docs.ErrPreparationStale) {
+		// WithPrepared prepares again and retries; no refusal, and no handler error to log.
+		return "", err
+	}
 	if reason := s.askRewriteRefusal(err); reason != "" {
 		return reason, nil
 	}

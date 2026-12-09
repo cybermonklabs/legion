@@ -427,7 +427,7 @@ func TestWindowPartPlansKeepTheirPrimaryKeyBounds(t *testing.T) {
 		if state.changeEmbedder {
 			var dropped int64
 			for _, kind := range coverageKinds {
-				if err := (coverStep{&dropped, dropForeignVectors, []any{kind, state.identity, coverageStatementRows}}).run(ctx, Deps{Store: database}, kind); err != nil {
+				if err := (coverStep{&dropped, dropForeignVectors, []any{kind, state.identity}, coverageStatementRows}).run(ctx, Deps{Store: database}, kind); err != nil {
 					t.Fatal(err)
 				}
 			}

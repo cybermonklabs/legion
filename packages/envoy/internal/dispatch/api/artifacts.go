@@ -1903,7 +1903,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	// The transaction resolves the artifact again; a newly discovered one is prepared on retry.
 	var prepare []string
 	if s.deps.Store != nil && s.deps.Store.Pool != nil {
-		if found, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r); err == nil && found.Kind == "doc" {
+		if found, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r); err == nil && found.Kind == "doc" {
 			prepare = []string{found.ID}
 		}
 	}
@@ -2498,12 +2498,44 @@ func parseArtifactID(id string) (string, error) {
 // by its slug, an issue's or a project's document by its slug or filename, whichever the route's
 // row names as the owner a slug is read among (routeRow.DocumentOwner), or an artifact by its id.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	return artifactForRequest(ctx, s, q, r,
+		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
+		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
+	)
+}
+
+// loadArtifactRowForRequest reads the own row of the artifact the request's path names, as
+// loadArtifactForRequest finds it, without the versions and the approval that read carries: a
+// read before the transaction opens that takes only the artifact's id, kind and owner.
+func (s *server) loadArtifactRowForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	return artifactForRequest(ctx, s, q, r,
+		func(refKey string) (model.Artifact, error) { return loadArtifactRowByRefKey(ctx, q, refKey) },
+		func(id string) (model.Artifact, error) { return loadArtifactRowByID(ctx, q, id) },
+	)
+}
+
+// artifactForRequest finds the artifact the request's path names through byRefKey, given its
+// ref_key, and byID, given its id. An agent conversation holds no document, so its file is read by
+// its slug alone, with no filename falling back to a document as an issue's or a project's
+// reference does (resolveDocumentReference).
+func artifactForRequest(
+	ctx context.Context,
+	s *server,
+	q queryer,
+	r *http.Request,
+	byRefKey func(refKey string) (model.Artifact, error),
+	byID func(id string) (model.Artifact, error),
+) (model.Artifact, error) {
 	if r.PathValue("session_id") != "" {
-		return s.loadAgentArtifact(ctx, q, r)
+		session, err := requestSessionID(r)
+		if err != nil {
+			return model.Artifact{}, err
+		}
+		return byRefKey(agentOwnerKey(session) + "/" + r.PathValue("slug"))
 	}
 	key := r.PathValue("key")
 	if key == "" {
-		return s.loadArtifact(ctx, q, r.PathValue("id"))
+		return byID(r.PathValue("id"))
 	}
 	var owner documentOwnerKind
 	if route, mounted := mountedRoute(r.Context()); mounted {
@@ -2511,23 +2543,14 @@ func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.
 	}
 	switch owner {
 	case documentOwnerIssue:
-		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{IssueKey: &key}, r.PathValue("slug"))
+		return resolveDocumentReference(ctx, s, q, artifactTarget{IssueKey: &key}, r.PathValue("slug"), byRefKey, byID)
 	case documentOwnerProject:
-		return s.loadArtifactByDocumentReference(ctx, q, artifactTarget{Project: key}, r.PathValue("slug"))
+		return resolveDocumentReference(ctx, s, q, artifactTarget{Project: key}, r.PathValue("slug"), byRefKey, byID)
 	}
 	return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
 }
 
 const documentHintLimit = 8
-
-// loadArtifactByDocumentReference reads an issue's or a project's artifact at slug reference, or
-// the one document whose filename it is.
-func (s *server) loadArtifactByDocumentReference(ctx context.Context, q queryer, target artifactTarget, reference string) (model.Artifact, error) {
-	return resolveDocumentReference(ctx, s, q, target, reference,
-		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
-		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
-	)
-}
 
 // resolveDocumentReference is the one resolution of an issue's or a project's document reference,
 // shared by the full read and the summary: the artifact at slug reference (byRefKey, given the
@@ -2775,6 +2798,15 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 
 func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
 	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, `
+		select `+docs.ArtifactColumns+`
+		from artifacts where ref_key = $1
+	`, refKey))
+}
+
+// loadArtifactRowByRefKey reads one artifact's own row by ref_key, without the versions and the
+// approval loadArtifactByRefKey carries.
+func loadArtifactRowByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
+	return scanArtifactOrNotFound(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts where ref_key = $1
 	`, refKey))
@@ -3404,13 +3436,13 @@ func (target artifactTarget) firstLock() store.HoldStep {
 
 // requestArtifactHold holds the owner of the document the request names, read on the pool before
 // its transaction begins: a document never moves to another owner. A document the read does not
-// find takes no hold, and the transaction's own read refuses it as before.
+// find takes no hold, and the transaction's own read refuses it.
 func (s *server) requestArtifactHold(r *http.Request) store.HoldStep {
 	pool, err := s.readyPool()
 	if err != nil {
 		return store.HoldOwners()
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), pool, r)
+	artifact, err := s.loadArtifactRowForRequest(r.Context(), pool, r)
 	if err != nil {
 		return store.HoldOwners()
 	}

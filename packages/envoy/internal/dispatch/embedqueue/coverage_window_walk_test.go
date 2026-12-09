@@ -19,7 +19,7 @@ import (
 // have only scalar arguments; change statements take the keys to change as an array. It records
 // those keys and the real changed counts returned by changes that retain vectors.
 type changeWatch struct {
-	coverQuerier
+	querier
 	before  func()
 	changes [][]string
 	changed []int64
@@ -42,12 +42,12 @@ func (w *changeWatch) changing(args []any) bool {
 
 func (w *changeWatch) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	w.changing(args)
-	return w.coverQuerier.Exec(ctx, sql, args...)
+	return w.querier.Exec(ctx, sql, args...)
 }
 
 func (w *changeWatch) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	changing := w.changing(args)
-	row := w.coverQuerier.QueryRow(ctx, sql, args...)
+	row := w.querier.QueryRow(ctx, sql, args...)
 	if changing {
 		return watchedChange{Row: row, watch: w}
 	}
@@ -101,7 +101,7 @@ func TestAStepWalksPastWindowsThatOweNothingToTheWorkAfterThem(t *testing.T) {
 		t.Fatalf("the late window is %+v, want one examined key and WALK-7's work", last)
 	}
 	var dropped int64
-	if err := (coverStep{&dropped, dropForeignVectors, []any{issueKind, configuredIdentity, 2}}).run(ctx, Deps{Store: database}, issueKind); err != nil {
+	if err := (coverStep{&dropped, dropForeignVectors, []any{issueKind, configuredIdentity}, 2}).run(ctx, Deps{Store: database}, issueKind); err != nil {
 		t.Fatalf("drop the vectors another identity made: %v", err)
 	}
 	if dropped != 1 {
@@ -129,7 +129,7 @@ func TestAStepWalksPastWindowsThatOweNothingToTheWorkAfterThem(t *testing.T) {
 		t.Fatalf("the insert's first window is %+v, want two examined keys through WALK-2 and no work", missing)
 	}
 	var added int64
-	if err := (coverStep{&added, insertMissingIssues, []any{issueKind, 2}}).run(ctx, Deps{Store: database}, issueKind); err != nil {
+	if err := (coverStep{&added, insertMissingIssues, []any{issueKind}, 2}).run(ctx, Deps{Store: database}, issueKind); err != nil {
 		t.Fatalf("insert the missing issue rows: %v", err)
 	}
 	if added != 1 {
@@ -165,12 +165,12 @@ func TestARepairKeepsATriggersWriteThatLandsBetweenItsFindAndItsChange(t *testin
 		})
 	}
 	restoreTitle("A title restored with its trigger off")
-	watch := &changeWatch{coverQuerier: database.Pool, before: func() {
+	watch := &changeWatch{querier: database.Pool, before: func() {
 		mustExec(t, database.Pool, `update issues set title = 'A title its trigger wrote meanwhile' where key = 'RCAS-1'`)
 		restoreTitle("A title restored again after the trigger's write")
 	}}
 	var repaired int64
-	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}}).walk(ctx, watch, func() {}, issueKind); err != nil {
+	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind}, coverageStatementRows}).walk(ctx, watch, func() {}, issueKind); err != nil {
 		t.Fatalf("repair: %v", err)
 	}
 	if len(watch.changes) != 1 || !slices.Equal(watch.changes[0], []string{"RCAS-1"}) {
@@ -217,7 +217,7 @@ func TestAReadmissionKeepsItsRowsVectorsWithinTheHNSWInsertBoundOfAStatement(t *
 		seedIssue(t, database, "READ", key, "Issue "+key+" dead under another identity")
 		updateRow(t, database.Pool, issueKind, key, `dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $3`, foreignIdentity)
 	}
-	watch := &changeWatch{coverQuerier: database.Pool, before: func() {
+	watch := &changeWatch{querier: database.Pool, before: func() {
 		// All six rows acquire a vector after find read them. Weighing that earlier snapshot
 		// would now write twelve HNSW entries in one statement.
 		for n := 1; n <= 6; n++ {
@@ -225,7 +225,7 @@ func TestAReadmissionKeepsItsRowsVectorsWithinTheHNSWInsertBoundOfAStatement(t *
 		}
 	}}
 	var readmitted int64
-	if err := (coverStep{&readmitted, readmitForeignDead, []any{issueKind, configuredIdentity, coverageStatementRows}}).walk(ctx, watch, func() {}, issueKind); err != nil {
+	if err := (coverStep{&readmitted, readmitForeignDead, []any{issueKind, configuredIdentity}, coverageStatementRows}).walk(ctx, watch, func() {}, issueKind); err != nil {
 		t.Fatalf("re-admit: %v", err)
 	}
 	if readmitted != 6 {
@@ -271,19 +271,28 @@ func TestARepairLeavesARowThatGainsAVectorDuringItsChangeToTheNextRepair(t *test
 		mustExec(t, q, `update issues set title = 'Restored: ' || title where project_key = 'RVEC'`)
 	})
 	committed := make(chan error, 1)
-	watch := &changeWatch{coverQuerier: database.Pool, before: func() {
+	watch := &changeWatch{querier: database.Pool, before: func() {
 		worker, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = worker.Rollback(context.Background()) })
 		for _, key := range keys {
 			embedRowAs(t, worker, issueKind, key, configuredIdentity)
 		}
 		// The worker commits once the change waits behind its row locks, after the change's
-		// snapshot, which saw no vector.
+		// snapshot, which saw no vector. A test that ends first, as when the repair fails, stops
+		// the worker's polling and waits for it, and the cleanup before rolls its transaction back.
+		polling, stop := context.WithCancel(testwait.Context(t))
+		stopped := make(chan struct{})
+		t.Cleanup(func() {
+			stop()
+			<-stopped
+		})
 		go func() {
+			defer close(stopped)
 			for {
-				waiters, err := storetest.LockWaiters(ctx, worker)
+				waiters, err := storetest.LockWaiters(polling, worker)
 				if err != nil {
 					_ = worker.Rollback(ctx)
 					committed <- err
@@ -298,7 +307,7 @@ func TestARepairLeavesARowThatGainsAVectorDuringItsChangeToTheNextRepair(t *test
 		}()
 	}}
 	var repaired int64
-	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}}).walk(ctx, watch, func() {}, issueKind); err != nil {
+	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind}, coverageStatementRows}).walk(ctx, watch, func() {}, issueKind); err != nil {
 		t.Fatalf("repair: %v", err)
 	}
 	if err := testwait.Receive(t, "the worker's commit of the three vectors", committed); err != nil {
@@ -307,8 +316,8 @@ func TestARepairLeavesARowThatGainsAVectorDuringItsChangeToTheNextRepair(t *test
 	if repaired != 0 {
 		t.Fatalf("the repair wrote %d rows a worker gave vectors during its change (%v), want none", repaired, watch.changed)
 	}
-	next := &changeWatch{coverQuerier: database.Pool}
-	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}}).walk(ctx, next, func() {}, issueKind); err != nil {
+	next := &changeWatch{querier: database.Pool}
+	if err := (coverStep{&repaired, repairStaleIssues, []any{issueKind}, coverageStatementRows}).walk(ctx, next, func() {}, issueKind); err != nil {
 		t.Fatalf("the next repair: %v", err)
 	}
 	for _, n := range next.changed {
@@ -352,7 +361,7 @@ func TestTheSourceRecorderAndEmptySettlerAdvanceAcrossCleanWindows(t *testing.T)
 		t.Fatalf("the recorder's first window is %+v, want two examined keys through LATE-2 and no work", window)
 	}
 	var recorded int64
-	if err := (coverStep{&recorded, recordIssueSources, []any{2}}).run(ctx, Deps{Store: database}, issueKind); err != nil {
+	if err := (coverStep{&recorded, recordIssueSources, nil, 2}).run(ctx, Deps{Store: database}, issueKind); err != nil {
 		t.Fatal(err)
 	}
 	if recorded != 1 || !sourceMatches(t, database, "LATE-7") {
@@ -370,7 +379,7 @@ func TestTheSourceRecorderAndEmptySettlerAdvanceAcrossCleanWindows(t *testing.T)
 	}
 	var settled int64
 	wakes := 0
-	if err := (coverStep{&settled, settleDeadNothingToEmbed, []any{issueKind, configuredIdentity, 2}}).walk(ctx, database.Pool, func() { wakes++ }, issueKind); err != nil {
+	if err := (coverStep{&settled, settleDeadNothingToEmbed, []any{issueKind, configuredIdentity}, 2}).walk(ctx, database.Pool, func() { wakes++ }, issueKind); err != nil {
 		t.Fatal(err)
 	}
 	if settled != 1 || wakes != 1 {
@@ -407,7 +416,7 @@ func TestAWindowLeavesLockedRowsForTheNextPassAndProcessesLaterKeys(t *testing.T
 		t.Fatal(err)
 	}
 	var changed int64
-	step := coverStep{&changed, readmitForeignDead, []any{issueKind, configuredIdentity, 1}}
+	step := coverStep{&changed, readmitForeignDead, []any{issueKind, configuredIdentity}, 1}
 	if err := step.run(ctx, Deps{Store: database}, issueKind); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +453,7 @@ func TestACoverageWalkIncludesAnEmptyPrimaryKeyOnlyOnce(t *testing.T) {
 		select 'document_block', id, 'text', 'hash', true, $1
 		from unnest(array['', 'next-key']) as ids(id)`, foreignIdentity)
 	var changed int64
-	if err := (coverStep{&changed, readmitForeignDead, []any{"document_block", configuredIdentity, 1}}).run(ctx, Deps{Store: database}, "document_block"); err != nil {
+	if err := (coverStep{&changed, readmitForeignDead, []any{"document_block", configuredIdentity}, 1}).run(ctx, Deps{Store: database}, "document_block"); err != nil {
 		t.Fatal(err)
 	}
 	if changed != 2 {

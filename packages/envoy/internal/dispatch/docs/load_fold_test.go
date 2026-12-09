@@ -25,7 +25,7 @@ import (
 // load (Load) and a cold read (LoadDocument) read the state the log makes: a single row as stored,
 // a folded log as its merge reads, a log with parked items keeping them, and a log the fold cannot
 // apply served merged, which a cold read refuses as ErrDocumentUnloadable.
-func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
+func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrFromASpool(t *testing.T) {
 	t.Parallel()
 	fixtures := readHistoryFixtures(t)
 	parked, lost, gone := parkedHistory(t)
@@ -240,7 +240,7 @@ func openTransactions(t *testing.T, database *store.Store) int {
 	return sessions
 }
 
-// A fold of rows read into memory ends with its context, as a fold that streams them does: a load
+// A fold of rows read into memory ends with its context, as a fold from a spool does: a load
 // or a cold read whose context ends once its read transaction has committed, before its fold
 // starts, returns the context's error and no state, and a fold whose context ends between two
 // updates applies none after it and returns that error.

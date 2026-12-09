@@ -609,7 +609,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string,
 // windowDocument writes the windows of the stored latest markdown, not an unsettled live edit.
 // It reads the source token before its preparatory reads and computes all windows outside a
 // transaction. When live text differs from the stored version, heldVersionBlocks reads back that
-// version's rendering and pairs it with the indexed block ids, as before. An unreadable version
+// version's rendering and pairs it with the indexed block ids. An unreadable version
 // is windowed as whole text under no block.
 //
 // Every write takes the document owner's advisory lock and re-checks the source token: the
@@ -706,10 +706,11 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 // windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs
 // across all its owners: 128 HNSW inserts at most, so an owner with more changed vectors than
 // that stays owed and resumes on a later tick. windowWorkTimeout is each window transaction's
-// whole-work deadline. A separate half-second budget is left for rollback.
+// whole-work deadline, and windowRollbackBudget the time left past it for its rollback.
 const (
 	windowPrewriteChunksPerTick = 32
 	windowWorkTimeout           = 3500 * time.Millisecond
+	windowRollbackBudget        = 500 * time.Millisecond
 )
 
 type windowPrewriteBudget struct {
@@ -731,7 +732,7 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 	if err != nil {
 		return false, err
 	}
-	rowsPerChunk := refs.WindowStatementInserts / refs.WindowHNSWInserts(kind)
+	rowsPerChunk := int(refs.WindowStatementRows(kind))
 	for start := 0; start < len(changed); start += rowsPerChunk {
 		if budget.left == 0 {
 			budget.cut = true
@@ -760,9 +761,9 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 	})
 }
 
-// windowTransaction bounds lock acquisition, reads, the write and commit together, with a
-// separate half-second rollback budget. No server-wide whole-transaction timeout backs these
-// client deadlines.
+// windowTransaction bounds lock acquisition, reads, the write and commit together
+// (windowWorkTimeout), with a separate rollback budget (windowRollbackBudget). No server-wide
+// whole-transaction timeout backs these client deadlines.
 // A false answer still commits: CheckItemWindows may have marked an unaligned item owed.
 func (s *Service) windowTransaction(ctx context.Context, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
 	started := time.Now()
@@ -773,7 +774,7 @@ func (s *Service) windowTransaction(ctx context.Context, write func(context.Cont
 		return false, err
 	}
 	defer func() {
-		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), started.Add(4*time.Second))
+		rollback, cancel := context.WithDeadline(context.WithoutCancel(ctx), started.Add(windowWorkTimeout+windowRollbackBudget))
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()

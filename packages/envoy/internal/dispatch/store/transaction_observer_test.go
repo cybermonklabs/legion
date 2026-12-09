@@ -283,6 +283,56 @@ func TestUnsettledObservationsStayIncompleteUntilSettledOrEnded(t *testing.T) {
 	}
 }
 
+// The observer never reads its own backend, so its own read still open at the first look is one
+// coverage record and stays counted incomplete over every acknowledgement until it ends: a later
+// span never passes while that read is unresolved.
+func TestAnOwnReadStaysIncompleteAcrossAcknowledgementsUntilItEnds(t *testing.T) {
+	t.Parallel()
+	text := &logtest.Buffer{}
+	watch := newTransactionWatch(slog.New(slog.NewTextHandler(text, nil)), time.Second)
+	watch.observer.lifecycle(longtx.StartedMessage)
+	conn := &watchedConn{watch: watch, pid: 1, own: true}
+	conn.begin()
+	t.Cleanup(func() {
+		conn.mu.Lock()
+		defer conn.mu.Unlock()
+		conn.finish()
+	})
+	for range 3 {
+		conn.mu.Lock()
+		conn.cand.due = time.Now()
+		conn.mu.Unlock()
+		conn.fire()
+		watch.observer.lifecycle(longtx.CoveredMessage)
+	}
+	coverage, covered := 0, 0
+	for _, line := range readLines(t, text.String(), time.Time{}, endOfTime) {
+		switch line.Kind {
+		case longtx.CoverageLine:
+			coverage++
+			if line.Reason != longtx.ReasonOwnRead {
+				t.Errorf("coverage %+v, want the observer's own read", line)
+			}
+		case longtx.CoveredLine:
+			covered++
+			if line.Incomplete != 1 {
+				t.Errorf("acknowledgement %+v while the own read is open, want one incomplete candidate", line)
+			}
+		}
+	}
+	if coverage != 1 || covered != 3 {
+		t.Errorf("the own read wrote %d coverage records and %d acknowledgements, want one and three", coverage, covered)
+	}
+	conn.mu.Lock()
+	conn.finish()
+	conn.mu.Unlock()
+	watch.observer.lifecycle(longtx.StoppedMessage)
+	lines := readLines(t, text.String(), time.Time{}, endOfTime)
+	if last := lines[len(lines)-1]; last.Kind != longtx.StoppedLine || last.Incomplete != 0 || watch.incomplete.Load() != 0 {
+		t.Errorf("ending the own read: stop %+v, count %d; want zero, zero", last, watch.incomplete.Load())
+	}
+}
+
 // The observer's own reads run on its own connection, which names itself, carries the watch like
 // every other and the server's statement_timeout, which ends a statement held past it at the
 // server. A read of the observer's own connection held past 4.5 s is a coverage record of its
@@ -359,7 +409,7 @@ func plainRole(t *testing.T, database string) (string, string) {
 	ctx := context.Background()
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
-	role := "r3_observer_" + hex.EncodeToString(suffix[:])
+	role := "observer_login_" + hex.EncodeToString(suffix[:])
 	password := hex.EncodeToString(suffix[:]) + "-pw"
 	admin, err := pgx.Connect(ctx, database)
 	if err != nil {
@@ -406,6 +456,9 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The test closes the store itself to read its stop record; this closes it where a step fails
+	// first, and does nothing after that close.
+	t.Cleanup(opened.Pool.Close)
 	ctx := context.Background()
 	for range 5 {
 		for _, way := range transactionWays {
@@ -440,6 +493,7 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(held.Pool.Close)
 	conn, err := held.Pool.Dedicated(ctx, dedicatedApplicationName)
 	if err != nil {
 		t.Fatal(err)

@@ -55,9 +55,9 @@ var ErrHoldEnds = errors.New("the hold ends at this step")
 // the caller's mistake, which it answers.
 var ErrHoldIncomplete = errors.New("an owner lock inside a held transaction is not the hold's next lock call")
 
-// HoldAttempts is how many times BeginHoldingAndLock reads and takes its hold before it answers
+// holdAttempts is how many times BeginHoldingAndLock reads and takes its hold before it answers
 // what the last attempt met.
-const HoldAttempts = 3
+const holdAttempts = 3
 
 // AdvisoryKey is one advisory lock in the three spellings a hold takes it in: Session, the
 // session-level lock a hold waits for outside the transaction; Xact, the transaction-level lock the
@@ -180,18 +180,28 @@ func ownerKey(owner Owner, shared bool) AdvisoryKey {
 	return key
 }
 
-// ownerHashKey is the owner lock of the key hash hash, one of a call of several owners.
-func ownerHashKey(hash int32, owners []string, shared bool) AdvisoryKey {
+// ownerHashKey is the owner lock of the key hash hash, one of a call of several owners, which what
+// names (ownerHashWhat).
+func ownerHashKey(hash int32, what string, shared bool) AdvisoryKey {
 	key := AdvisoryKey{
-		What:    fmt.Sprintf("lock owners %v", owners),
+		What:    what,
 		Session: ownerHashHold, Xact: ownerHashXact, Unlock: ownerHashUnlock,
 		Args: []any{OwnerLockNamespace, hash},
 	}
 	if shared {
-		key.What += " for share"
 		key.Session, key.Xact, key.Unlock = ownerHashHoldShared, ownerHashXactShared, ownerHashUnlockShared
 	}
 	return key
+}
+
+// ownerHashWhat names, in an error, the owner locks of one call of several owners, the owners by
+// their lock keys.
+func ownerHashWhat(owners []string, shared bool) string {
+	what := fmt.Sprintf("lock owners %v", owners)
+	if shared {
+		what += " for share"
+	}
+	return what
 }
 
 // heldOwners is the owners a held transaction's hold took, by lock key, each with whether it is
@@ -317,7 +327,7 @@ func (p *Pool) BeginHolding(ctx context.Context, options pgx.TxOptions, steps ..
 // on the pool and the transaction reads its locks again, and a row written between the two reads
 // can make the second name an owner the first did not (ErrHoldIncomplete), or a check of the hold
 // find what it was read from moved (ErrHoldStale). Then the transaction rolls back, which frees
-// everything, and the hold is read and taken again, HoldAttempts times in all; past that it answers
+// everything, and the hold is read and taken again, holdAttempts times in all; past that it answers
 // the last attempt's error. Any other error of the begin or of lock it answers as it is.
 func (p *Pool) BeginHoldingAndLock(
 	ctx context.Context, options pgx.TxOptions, hold func(context.Context) []HoldStep, lock func(context.Context, pgx.Tx) error,
@@ -332,7 +342,7 @@ func (p *Pool) BeginHoldingAndLock(
 			_ = tx.Rollback(rollback)
 			cancel()
 		}
-		if attempt == HoldAttempts || (!errors.Is(err, ErrHoldIncomplete) && !errors.Is(err, ErrHoldStale)) {
+		if attempt == holdAttempts || (!errors.Is(err, ErrHoldIncomplete) && !errors.Is(err, ErrHoldStale)) {
 			return nil, err
 		}
 	}
@@ -347,7 +357,6 @@ type holdRun struct {
 	release func()
 	held    []AdvisoryKey
 	owners  map[string]bool
-	taken   map[string]bool
 }
 
 // begin waits for every step's keys, runs each step's check, begins and takes the keys over into
@@ -417,7 +426,7 @@ waits:
 // (ownerHoldOrder). It refuses an owner held shared that a later step asks for exclusive.
 func (r *holdRun) resolve(ctx context.Context, steps []HoldStep) ([][]AdvisoryKey, [][]Owner, error) {
 	modes := map[string]bool{}
-	r.taken = map[string]bool{}
+	taken := map[string]bool{}
 	ownersOf := make([][]Owner, len(steps))
 	batch := &pgx.Batch{}
 	for index, step := range steps {
@@ -448,24 +457,26 @@ func (r *holdRun) resolve(ctx context.Context, steps []HoldStep) ([][]AdvisoryKe
 		case len(owners) == 1:
 			keys[index] = append(keys[index], ownerKey(owners[0], step.shared))
 		case len(owners) > 1:
+			names := lockKeys(owners)
 			rows, err := results.Query()
 			if err != nil {
-				return nil, nil, fmt.Errorf("order owners %v: %w", lockKeys(owners), err)
+				return nil, nil, fmt.Errorf("order owners %v: %w", names, err)
 			}
 			hashes, err := pgx.CollectRows(rows, pgx.RowTo[int32])
 			if err != nil {
-				return nil, nil, fmt.Errorf("order owners %v: %w", lockKeys(owners), err)
+				return nil, nil, fmt.Errorf("order owners %v: %w", names, err)
 			}
+			what := ownerHashWhat(names, step.shared)
 			for _, hash := range hashes {
-				keys[index] = append(keys[index], ownerHashKey(hash, lockKeys(owners), step.shared))
+				keys[index] = append(keys[index], ownerHashKey(hash, what, step.shared))
 			}
 		}
 		for _, key := range step.keys {
 			identity := key.Session + fmt.Sprint(key.Args...)
-			if r.taken[identity] {
+			if taken[identity] {
 				continue
 			}
-			r.taken[identity] = true
+			taken[identity] = true
 			keys[index] = append(keys[index], key)
 		}
 	}

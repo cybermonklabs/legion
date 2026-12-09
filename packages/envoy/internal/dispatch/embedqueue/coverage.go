@@ -185,8 +185,8 @@ var issueTextHash = contentHash(issueText)
 // changes would read again, in each statement, every key the statements before it had read and
 // left as they stand, growing with the square of the rows the step leaves (coverStep).
 //
-// find reads one window. Its parameters are the first findArgs of the step's own (coverStep.args
-// less its last, the window's size), then the window's size, its lower key and whether it is first.
+// find reads one window. Its parameters are the first findArgs of the step's own (coverStep.args),
+// then the window's size (coverStep.rows), its lower key and whether it is first.
 // It answers one row (coverFind): the last key of the window, null for an empty one, how many keys
 // it holds, and the keys of it the step owes a change, in key order, each with the content_hash
 // it was found at (seen, null where change takes none) and a vector flag used to size changes.
@@ -530,17 +530,18 @@ var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
 // under any plan; foreignRows says why the kinds are no parameter there.
 var coverageKindsIn = "kind in ('" + strings.Join(coverageKinds, "', '") + "')"
 
-// coverStep is one step of the coverage pass over one kind: its statement, its own arguments with
-// the window's size (coverageStatementRows) last, and the counter what it changes adds to.
+// coverStep is one step of the coverage pass over one kind: its statement, its own arguments, the
+// window's size (coverageStatementRows), and the counter what it changes adds to.
 type coverStep struct {
 	changed   *int64
 	statement coverStatement
 	args      []any
+	rows      int
 }
 
-// coverQuerier is what a step's statements run on: the store's pool, or a transaction a test
-// holds open around a step.
-type coverQuerier interface {
+// querier is what the pass's statements run on: the store's pool, or a transaction or connection a
+// test holds open around a step or writes its seed rows through.
+type querier interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -560,12 +561,8 @@ func (step coverStep) run(ctx context.Context, deps Deps, kind string) error {
 // read once a walk. A row a change skips (SKIP LOCKED), or finds no longer owed, is left to the
 // next pass. Each statement, a window's read and each of its changes, runs within statementBound,
 // the queue's work bound for one statement of its own.
-func (step coverStep) walk(ctx context.Context, q coverQuerier, changed func(), kind string) error {
-	own, size := step.args[:len(step.args)-1], step.args[len(step.args)-1]
-	limit, ok := size.(int)
-	if !ok {
-		return fmt.Errorf("coverage pass: %s: the window's size is %v, not a number of keys", kind, size)
-	}
+func (step coverStep) walk(ctx context.Context, q querier, changed func(), kind string) error {
+	own, limit := step.args, step.rows
 	var after *string
 	for {
 		window, err := step.statement.read(ctx, q, own, limit, after)
@@ -617,7 +614,7 @@ type coverWindow struct {
 // read reads at most limit keys following after, or from the beginning when after is nil.
 // An explicit first-window flag includes even an empty primary key once, without weakening the
 // index's lower bound on subsequent windows.
-func (s coverStatement) read(ctx context.Context, q coverQuerier, own []any, limit int, after *string) (coverWindow, error) {
+func (s coverStatement) read(ctx context.Context, q querier, own []any, limit int, after *string) (coverWindow, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementBound)
 	defer cancel()
 	lower := ""
@@ -657,7 +654,7 @@ func (window coverWindow) changeEnd(start int, kind string) int {
 // apply changes the owed keys of window in [start, end), within statementBound. A change that
 // keeps vectors returns its changed count and the first key past its HNSW insert budget, if any
 // (retainedVectorChange). Any other change consumes all the given keys.
-func (s coverStatement) apply(ctx context.Context, q coverQuerier, own []any, kind string, window coverWindow, start, end int) (int64, *string, error) {
+func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind string, window coverWindow, start, end int) (int64, *string, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementBound)
 	defer cancel()
 	// The largest change has four additional arguments: keys, hashes, budget and weight.
@@ -691,7 +688,7 @@ func (s coverStatement) apply(ctx context.Context, q coverQuerier, own []any, ki
 // loop scan again for nothing - a statement an idle Run is held to never making
 // (TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone).
 func recordSources(ctx context.Context, database *store.Store, recorded *int64) error {
-	return coverStep{recorded, recordIssueSources, []any{coverageStatementRows}}.run(ctx, Deps{Store: database}, issueKind)
+	return coverStep{recorded, recordIssueSources, nil, coverageStatementRows}.run(ctx, Deps{Store: database}, issueKind)
 }
 
 // foreignRowsExist reports whether any row of the covered kinds (coverageKinds) carries an
@@ -787,8 +784,8 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	}
 	for _, kind := range coverageKinds {
 		for _, step := range []coverStep{
-			{&result.dropped, dropForeignVectors, []any{kind, identity, coverageStatementRows}},
-			{&result.readmitted, readmitForeignDead, []any{kind, identity, coverageStatementRows}},
+			{&result.dropped, dropForeignVectors, []any{kind, identity}, coverageStatementRows},
+			{&result.readmitted, readmitForeignDead, []any{kind, identity}, coverageStatementRows},
 		} {
 			if err := step.run(ctx, deps, kind); err != nil {
 				return identityRun{}, err
@@ -839,14 +836,14 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	// builds (issueKind) takes the other three steps, since no statement here may invent a
 	// window.
 	for _, kind := range coverageKinds {
-		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity, coverageStatementRows}}
+		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity}, coverageStatementRows}
 		if err := step.run(ctx, deps, kind); err != nil {
 			return identityRun{}, err
 		}
 	}
 	for _, step := range []coverStep{
-		{&added, insertMissingIssues, []any{issueKind, coverageStatementRows}},
-		{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}},
+		{&added, insertMissingIssues, []any{issueKind}, coverageStatementRows},
+		{&repaired, repairStaleIssues, []any{issueKind}, coverageStatementRows},
 	} {
 		if err := step.run(ctx, deps, issueKind); err != nil {
 			return identityRun{}, err

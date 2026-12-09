@@ -272,9 +272,18 @@ func TestTwoProcessesPassesAtOnceLeaveEveryPartExact(t *testing.T) {
 		insertVersions(t, q, seed.document, partUUID(0x00, 1), partUUID(0x7f, 1), partUUID(0xff, 1))
 	})
 	second := storetest.SecondProcess(t, database)
+	// A recount that fails ends the test before close(stop): the cleanup then ends the writer's
+	// statements through its context and waits for it.
+	writing, stopWriting := context.WithCancel(testwait.Context(t))
 	stop := make(chan struct{})
 	written := make(chan error, 1)
+	writerEnded := make(chan struct{})
+	t.Cleanup(func() {
+		stopWriting()
+		<-writerEnded
+	})
 	go func() {
+		defer close(writerEnded)
 		written <- func() error {
 			for n := 0; ; n++ {
 				select {
@@ -283,17 +292,17 @@ func TestTwoProcessesPassesAtOnceLeaveEveryPartExact(t *testing.T) {
 				default:
 				}
 				id := []string{"20", "a0", "e0"}[n%3] + strings.Repeat("0", 6) + "#live"
-				if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash)
+				if _, err := database.Pool.Exec(writing, `insert into embeddings (kind, id, text_snapshot, content_hash)
 					values ('document_block', $1, 'A window written during the passes', 'live') on conflict do nothing`, id); err != nil {
 					return err
 				}
 				if n%2 == 1 {
-					if _, err := database.Pool.Exec(ctx, `delete from embeddings where kind = 'document_block' and id = $1`, id); err != nil {
+					if _, err := database.Pool.Exec(writing, `delete from embeddings where kind = 'document_block' and id = $1`, id); err != nil {
 						return err
 					}
 				}
 				version := partUUID([]int{0x10, 0x90, 0xf0}[n%3], n)
-				if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (id, artifact_id, number, markdown, authors)
+				if _, err := database.Pool.Exec(writing, `insert into artifact_versions (id, artifact_id, number, markdown, authors)
 					values ($1::uuid, $2::uuid, 1000 + $3::int, 'A version written during the passes', '[]')`, version, seed.document, n); err != nil {
 					return err
 				}

@@ -141,17 +141,6 @@ func OpenServer(ctx context.Context, databaseURL string, budget int) (*Store, er
 	return openStore(ctx, databaseURL, sizes, newTransactionWatch(nil, longtx.CoverageInterval))
 }
 
-// open is a store at sizes whose transaction watch writes its records to watchLog and writes no
-// lifecycle record, for a test that reads its own records beside other tests; a nil watchLog
-// opens Open's store, which no watch follows.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, watchLog *slog.Logger) (*Store, error) {
-	var watch *transactionWatch
-	if watchLog != nil {
-		watch = newTransactionWatch(watchLog, 0)
-	}
-	return openStore(ctx, databaseURL, sizes, watch)
-}
-
 // openStore is the store on databaseURL with each pool PoolSizes names at sizes, followed by
 // watch where it is not nil.
 func openStore(ctx context.Context, databaseURL string, sizes PoolSizes, watch *transactionWatch) (*Store, error) {

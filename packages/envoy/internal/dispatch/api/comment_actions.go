@@ -582,8 +582,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	// still decides the operation; discovery handles any document not found by this unlocked read.
 	var prepare []string
 	if s.deps.Store != nil && s.deps.Store.Pool != nil {
-		if read, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id")); err == nil && read.Anchor != nil {
-			prepare = []string{read.Anchor.ArtifactID}
+		var anchored *string
+		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select anchor->>'artifact_id' from comments where id = $1`, r.PathValue("id")).Scan(&anchored); err == nil && anchored != nil {
+			prepare = []string{*anchored}
 		}
 	}
 	if err := s.deps.Docs.WithPrepared(r.Context(), prepare, func(ctx context.Context) error {

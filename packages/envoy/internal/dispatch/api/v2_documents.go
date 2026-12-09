@@ -358,7 +358,7 @@ type projectArtifactsV2Query struct {
 type agentArtifactsV2Query struct {
 	pageQuery
 	// Slug keeps the one artifact at this slug: a conversation holds no document, so no file name
-	// is matched (loadAgentArtifact).
+	// is matched (artifactForRequest).
 	Slug string `query:"slug"`
 }
 

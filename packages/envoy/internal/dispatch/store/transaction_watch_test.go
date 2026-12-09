@@ -66,9 +66,9 @@ type watchedLog struct {
 	records *logtest.Recorder
 }
 
-// openWatched is a store on databaseURL opened as Open opens one (open), whose transaction watch
-// writes to a log of the store's own, and which closes when t ends. capture also writes its text
-// to the capture file, where one is named (transactionWatchCapture).
+// openWatched is a watched test store on databaseURL whose transaction watch writes to a logger of
+// the store's own and writes no lifecycle record, and which closes when t ends. capture also writes
+// its text to the capture file, where one is named (transactionWatchCapture).
 func openWatched(t *testing.T, databaseURL string, capture bool) (*Store, *watchedLog) {
 	t.Helper()
 	log := &watchedLog{text: &logtest.Buffer{}, records: &logtest.Recorder{}}
@@ -77,7 +77,7 @@ func openWatched(t *testing.T, databaseURL string, capture bool) (*Store, *watch
 		text = io.MultiWriter(log.text, capturedWriter{})
 	}
 	logger := slog.New(slog.NewMultiHandler(slog.NewTextHandler(text, nil), log.records))
-	store, err := open(context.Background(), databaseURL, productionPoolSizes, logger)
+	store, err := openStore(context.Background(), databaseURL, productionPoolSizes, newTransactionWatch(logger, 0))
 	if err != nil {
 		t.Fatalf("open a watched store: %v", err)
 	}
@@ -636,7 +636,7 @@ func checkOpenThenEnd(t *testing.T, run wayRun, lines []longtx.Line, hold time.D
 	}
 }
 
-// (a): a transaction held open 5.1 s and then committed has the line written after 5 s, with its
+// A transaction held open 5.1 s and then committed has the line written after 5 s, with its
 // id, path and age, and the end line with its length and end=commit (rollback for a read at a
 // cut, which the pool rolls back), on every way the server opens one. Each way runs beside the
 // others, on a store of its own, so the case takes the hold once.
@@ -647,7 +647,7 @@ func TestATransactionOpenPast5sThenCommittedLogsItsLineAndItsEnd(t *testing.T) {
 	}})
 }
 
-// (b): a transaction held open 5.1 s and then rolled back, or a statement, batch or copy sent alone
+// A transaction held open 5.1 s and then rolled back, or a statement, batch or copy sent alone
 // that fails after 5.1 s, has the line and the end line with end=rollback, on every way.
 func TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd(t *testing.T) {
 	t.Parallel()
@@ -656,7 +656,7 @@ func TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd(t *testing.T) 
 	}})
 }
 
-// (c): a transaction held open 4.9 s and then committed logs nothing, on every way.
+// A transaction held open 4.9 s and then committed logs nothing, on every way.
 func TestATransactionThatEndsWithin5sLogsNothing(t *testing.T) {
 	t.Parallel()
 	runTransactionCase(t, transactionCase{hold: 4900 * time.Millisecond, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
@@ -666,7 +666,7 @@ func TestATransactionThatEndsWithin5sLogsNothing(t *testing.T) {
 	}})
 }
 
-// (d): a transaction still open 6.2 s after it opened has its line in the log then, before it ends
+// A transaction still open 6.2 s after it opened has its line in the log then, before it ends
 // at 7 s, on every way, and its end line after.
 func TestATransactionStillOpenPast6sHasItsLineInTheLogBeforeItEnds(t *testing.T) {
 	t.Parallel()
@@ -679,7 +679,7 @@ func TestATransactionStillOpenPast6sHasItsLineInTheLogBeforeItEnds(t *testing.T)
 	}})
 }
 
-// (e): a transaction held open 16.2 s has a line at about 5 s, 10 s and 15 s, each with the one id
+// A transaction held open 16.2 s has a line at about 5 s, 10 s and 15 s, each with the one id
 // and its age, at its marks from the transaction's start, then its end line, on every way. The
 // reading program's read from 9 s to 14.5 s after it opened, which starts after its first line and
 // ends before its third, answers its line at about 10 s alone.
@@ -797,6 +797,7 @@ func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
 			return
 		}
 		if _, err := conn.Begin(context.Background()); err != nil {
+			conn.Release()
 			releasedErr = err
 			return
 		}
@@ -810,6 +811,7 @@ func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
 			return
 		}
 		if _, err := conn.Begin(context.Background()); err != nil {
+			_ = conn.Close(context.Background())
 			dedicatedErr = err
 			return
 		}
@@ -822,7 +824,8 @@ func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
 	}
 	for name, log := range map[string]*watchedLog{"released": releasedLog, "Dedicated": dedicatedLog} {
 		// The released connection's end is written at its release; the closed connection of
-		// Dedicated's is found by its timer at the transaction's next mark, 10 s.
+		// Dedicated's is found by the observation its Terminate asks for at once
+		// (watchedConn.terminating).
 		logtest.AwaitLogged(t, log.text, name+"'s end line", longtx.EndMessage)
 		lines := readLines(t, log.text.String(), time.Time{}, endOfTime)
 		if len(lines) != 2 || lines[0].Kind != longtx.OpenLine || lines[1].Kind != longtx.EndLine {

@@ -1437,7 +1437,7 @@ func WriteItemWindowSet(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID st
 	state.where += ` and s.xmin::text = $7::text`
 	state.args = append(state.args, source.blocksRow)
 	state.required = true
-	return writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID), windows, state, boundedWindowRows(kind.WindowKind()))
+	return writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID), windows, state, WindowStatementRows(kind.WindowKind()))
 }
 
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context

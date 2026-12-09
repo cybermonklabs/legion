@@ -15,21 +15,26 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // connectionSource is one entry of transactionSources: a function of Dispatch's server program
 // whose body opens connections to Postgres.
 type connectionSource struct {
 	// watched is the text the function's body holds that gives the connections it opens the
-	// transaction watch (store.transactionWatch), which writes R3's lines: the call that installs
-	// it on the shared pool's configuration, or the read of that configuration a copy starts
-	// from. Empty for a source whose transactions R3 leaves out, which reason says.
+	// transaction watch (store.transactionWatch), which writes the transaction log's lines: the
+	// call that installs it on the shared pool's configuration, or the read of that configuration
+	// a copy starts from. Empty for a source whose transactions the log leaves out, which reason
+	// says.
 	watched string
 	// what names the connections the function opens.
 	what string
-	// reason says why R3 leaves the source's transactions out, where watched is empty.
+	// reason says why the transaction log leaves the source's transactions out, where watched is
+	// empty.
 	reason string
-	// bound names the whole-transaction bound at the head, or explicitly says none and why.
+	// bound names the bound the function's whole transactions keep, or explicitly says none and
+	// why.
 	bound transactionBound
 }
 
@@ -45,7 +50,7 @@ type connectionSource struct {
 // statement, batch and copy sent on the connection, a transaction's begin and its end among them,
 // so it sees every transaction opened on it, an implicit one included. A source the server runs
 // either installs it or copies the configuration that holds it; every other source is a
-// subcommand's or the migration runner's, which R3 leaves out.
+// subcommand's or the migration runner's, which the transaction log leaves out.
 var transactionSources = map[string]connectionSource{
 	"internal/dispatch/store.openStore": {
 		watched: "watch.install(config.ConnConfig)",
@@ -87,23 +92,23 @@ var transactionSources = map[string]connectionSource{
 	},
 	"internal/pgmigrate.(Locking).watchExec": {
 		what:   "the migration runner's lock watch",
-		reason: "the migration runner's, which R3 leaves out",
+		reason: "the migration runner's, which the transaction log leaves out",
 		bound:  transactionBound{text: "none", why: "the migration runner is excluded; its watch and holder diagnosis have their own call deadlines, not one whole-transaction bound"},
 	},
 }
 
-// transactionWay is a way of opening a transaction, its R3 test opener and the bound its whole
-// transaction keeps at the head, or explicitly none and why.
+// transactionWay is a way of opening a transaction, the store test function that opens one that
+// way, and the bound its whole transaction keeps, or explicitly none and why.
 type transactionWay struct {
 	opener string
 	bound  transactionBound
 }
 
 // transactionWays is every way a transaction opens on a connection of the server, each with the
-// function of internal/dispatch/store/transaction_watch_test.go that opens one that way in each case
-// of R3's tests there, which run every way through each of them (transactionWatchCases). The
-// observer's own reads are their own way, which TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves
-// opens on its connection.
+// function of internal/dispatch/store/transaction_watch_test.go that opens one that way in each
+// case of the transaction log's tests there, which run every way through each of them
+// (transactionWatchCases). The observer's own reads are their own way, which
+// TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves opens on its connection.
 var transactionWays = map[string]transactionWay{
 	"Pool.Begin":        {opener: "beginOnPool", bound: callerTransactionBound},
 	"Pool.BeginTx":      {opener: "beginTxOnPool", bound: callerTransactionBound},
@@ -128,7 +133,7 @@ var transactionWays = map[string]transactionWay{
 	},
 }
 
-// transactionWatchCases is each case of R3's tests: each test of
+// transactionWatchCases is each case of the transaction log's tests: each test of
 // internal/dispatch/store/transaction_watch_test.go that runs every way of transactionWays, and the
 // cases of the observation contract beside them, in that file and in transaction_observer_test.go.
 var transactionWatchCases = []string{
@@ -186,8 +191,14 @@ type serverProgram struct {
 func readServerProgram(t *testing.T) serverProgram {
 	t.Helper()
 	form := `{{with .Module}}{{if and .Main (eq .Path "` + envoyModule + `")}}{{$.ImportPath}}{{"\t"}}{{$.Dir}}{{range $.GoFiles}}{{"\t"}}{{.}}{{end}}{{"\n"}}{{end}}{{end}}`
+	// Under Bazel envoyRoot is the runfiles copy, whose files are links, and go:embed refuses a
+	// link, so go list runs in the checkout's copy (testcheckout.Path), as runGoList does.
+	dir, err := testcheckout.Path(envoyRoot)
+	if err != nil {
+		t.Fatalf("find the checkout's copy of %s: %v", envoyRoot, err)
+	}
 	list := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", form, "./cmd/dispatch")
-	list.Dir = envoyRoot
+	list.Dir = dir
 	out, err := list.Output()
 	if err != nil {
 		var exit *exec.ExitError
@@ -219,11 +230,12 @@ func readServerProgram(t *testing.T) serverProgram {
 	return program
 }
 
-// Every connection Dispatch's server opens is in the inventory of R3, the log of each transaction
-// open longer than 5 s (transactionSources): each function of the server program whose body opens
-// a pool or a connection of its own is listed, and each listed one opens one. A listed source R3
-// covers holds the text that gives its connections the transaction watch; one it leaves out says
-// why. Each way a transaction opens is opened by a function of the store's R3 tests, and each case
+// Every connection Dispatch's server opens is in the inventory of the transaction log, the log of
+// each transaction open longer than 5 s (transactionSources): each function of the server program
+// whose body opens a pool or a connection of its own is listed, and each listed one opens one. A
+// listed source the log covers holds the text that gives its connections the transaction watch;
+// one it leaves out says why. Each way a transaction opens is opened by a function of the store's
+// transaction log tests, and each case
 // of those tests is there (transactionWays, transactionWatchCases). Each source and each way also
 // states its whole-transaction bound, or none with why. A missing entry or bound text no longer
 // held by its function fails; none does not fail. A pool or a connection added without an entry
@@ -238,9 +250,9 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 		source, listed := transactionSources[key]
 		switch {
 		case !listed:
-			faults = append(faults, fmt.Sprintf("%s opens a connection to Postgres and is not in transactionSources: name what it opens, and the text that gives it the transaction watch or why R3 leaves it out", key))
+			faults = append(faults, fmt.Sprintf("%s opens a connection to Postgres and is not in transactionSources: name what it opens, and the text that gives it the transaction watch or why the transaction log leaves it out", key))
 		case source.watched == "" && source.reason == "":
-			faults = append(faults, fmt.Sprintf("%s names neither the text that gives its connections the transaction watch nor why R3 leaves them out", key))
+			faults = append(faults, fmt.Sprintf("%s names neither the text that gives its connections the transaction watch nor why the transaction log leaves them out", key))
 		case source.watched != "" && !slices.ContainsFunc(bodies, func(body string) bool { return strings.Contains(body, source.watched) }):
 			faults = append(faults, fmt.Sprintf("%s (%s) does not hold %q, which gives its connections the transaction watch", key, source.what, source.watched))
 		}
@@ -257,7 +269,7 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 	for _, file := range transactionTests {
 		functions, err := declaredFunctions(filepath.Join(envoyRoot, file))
 		if err != nil {
-			faults = append(faults, fmt.Sprintf("no store test opens a transaction each way R3 covers: %v", err))
+			faults = append(faults, fmt.Sprintf("no store test opens a transaction each way the transaction log covers: %v", err))
 		}
 		for name := range functions {
 			declared[name] = true
@@ -278,7 +290,7 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 	}
 	if len(faults) > 0 {
 		slices.Sort(faults)
-		t.Fatalf("%d faults in the inventory of R3's transaction log:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
+		t.Fatalf("%d faults in the inventory of the transaction log:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -62,8 +63,8 @@ func connectApart(t *testing.T, s *Store) *pgx.Conn {
 // queueHolders takes lock with args on three connections of their own, each in a transaction it
 // keeps for queuedHolderSpan once Postgres grants the lock: the first at once, the second and the
 // third queued behind it in that order, each start waiting for the one before it to be granted or
-// queued. It answers once both are queued, with a channel that closes once the last has committed.
-func queueHolders(t *testing.T, s *Store, lock string, args ...any) <-chan struct{} {
+// queued. It returns once both are queued; the test's cleanup waits for the last to commit.
+func queueHolders(t *testing.T, s *Store, lock string, args ...any) {
 	t.Helper()
 	ctx := context.Background()
 	done := make(chan struct{})
@@ -105,7 +106,6 @@ func queueHolders(t *testing.T, s *Store, lock string, args ...any) <-chan struc
 		close(done)
 	}()
 	t.Cleanup(func() { testwait.Receive(t, "the queued holders to commit", done) })
-	return done
 }
 
 // backendWaits reports whether the backend pid of s's database waits on a lock.
@@ -122,16 +122,18 @@ func backendWaits(t *testing.T, s *Store, pid uint32) bool {
 
 // transactionSamples is what a sampler of the held waiter's backends (sampleWaiter) saw: the
 // longest a transaction of theirs had been open while it ran a hold's wait, and while it ran
-// anything else, and whether it saw a hold's wait at all.
+// anything else, whether it saw a hold's wait at all, and the first error a read of them met.
 type transactionSamples struct {
 	longestTry, longestOther time.Duration
 	sawTry                   bool
+	err                      error
 }
 
 // sampleWaiter reads, every 50 ms on a connection of its own, how long each transaction of a
 // backend named heldWaiterName has been open (clock_timestamp() - xact_start), until stop runs,
 // which answers the longest it saw while the backend ran a hold's wait (a statement naming
-// owner_lock_hold, or a room's session lock) and while it ran anything else.
+// owner_lock_hold, or a room's session lock) and while it ran anything else, and fails t where a
+// read failed. A test that ends before it calls stop has its cleanup stop the sampler.
 func sampleWaiter(t *testing.T, s *Store) (stop func() transactionSamples) {
 	t.Helper()
 	ctx := context.Background()
@@ -143,24 +145,8 @@ func sampleWaiter(t *testing.T, s *Store) (stop func() transactionSamples) {
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			rows, err := conn.Query(ctx, `
-				select query, clock_timestamp() - xact_start from pg_stat_activity
-				where datname = current_database() and application_name = $1 and xact_start is not null`, heldWaiterName)
-			if err == nil {
-				for rows.Next() {
-					var query string
-					var age time.Duration
-					if rows.Scan(&query, &age) != nil {
-						continue
-					}
-					if strings.Contains(query, "owner_lock_hold") || strings.Contains(query, "pg_advisory_lock(hashtext") {
-						samples.sawTry = true
-						samples.longestTry = max(samples.longestTry, age)
-					} else {
-						samples.longestOther = max(samples.longestOther, age)
-					}
-				}
-				rows.Close()
+			if err := samples.read(ctx, conn); err != nil && samples.err == nil {
+				samples.err = err
 			}
 			select {
 			case <-quit:
@@ -170,10 +156,41 @@ func sampleWaiter(t *testing.T, s *Store) (stop func() transactionSamples) {
 			}
 		}
 	}()
-	return func() transactionSamples {
+	stop = sync.OnceValue(func() transactionSamples {
 		close(quit)
-		return testwait.Receive(t, "the sampler to stop", ended)
+		samples := testwait.Receive(t, "the sampler to stop", ended)
+		if samples.err != nil {
+			t.Errorf("sample the held waiter's transactions: %v", samples.err)
+		}
+		return samples
+	})
+	t.Cleanup(func() { stop() })
+	return stop
+}
+
+// read takes one sample of the held waiter's backends through conn into samples.
+func (samples *transactionSamples) read(ctx context.Context, conn *pgx.Conn) error {
+	rows, err := conn.Query(ctx, `
+		select query, clock_timestamp() - xact_start from pg_stat_activity
+		where datname = current_database() and application_name = $1 and xact_start is not null`, heldWaiterName)
+	if err != nil {
+		return err
 	}
+	defer rows.Close()
+	for rows.Next() {
+		var query string
+		var age time.Duration
+		if err := rows.Scan(&query, &age); err != nil {
+			return err
+		}
+		if strings.Contains(query, "owner_lock_hold") || strings.Contains(query, "pg_advisory_lock(hashtext") {
+			samples.sawTry = true
+			samples.longestTry = max(samples.longestTry, age)
+		} else {
+			samples.longestOther = max(samples.longestOther, age)
+		}
+	}
+	return rows.Err()
 }
 
 // transactionAge is how long tx has been open, read off its own backend's xact_start.
@@ -312,16 +329,6 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 	t.Parallel()
 	s, owner := heldStore(t)
 	acquired := s.Pool.Stat().AcquiredConns()
-	settled := func(t *testing.T, ctx context.Context, holders ...uint32) {
-		t.Helper()
-		testwait.Until(t, "no advisory lock but the holder's, and the pool's connections back", func() (string, bool) {
-			locks, conns := advisoryLocksBesides(t, s, holders...), s.Pool.Stat().AcquiredConns()
-			return fmt.Sprintf("%d advisory locks, %d acquired connections (want %d)", locks, conns, acquired), locks == 0 && conns == acquired
-		})
-		if HoldsPooledConnection(ctx) {
-			t.Errorf("the context still holds its hold mark")
-		}
-	}
 
 	t.Run("a context ended while a try waits", func(t *testing.T) {
 		ctx := context.Background()
@@ -358,7 +365,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 		if err := testwait.Receive(t, "the cancelled hold to answer", answered); !errors.Is(err, context.Canceled) {
 			t.Errorf("the cancelled hold answered %v, want context.Canceled", err)
 		}
-		settled(t, waiting, holder.PgConn().PID())
+		settledHolds(t, s, waiting, acquired, holder.PgConn().PID())
 	})
 
 	t.Run("a context ended inside the transaction", func(t *testing.T) {
@@ -372,7 +379,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 			t.Errorf("a statement under the ended context answered no error")
 		}
 		_ = tx.Rollback(context.Background())
-		settled(t, ctx)
+		settledHolds(t, s, ctx, acquired)
 	})
 
 	t.Run("a transaction idle 4.5s before its commit", func(t *testing.T) {
@@ -389,7 +396,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit after the idle: %v", err)
 		}
-		settled(t, ctx)
+		settledHolds(t, s, ctx, acquired)
 	})
 
 	t.Run("a BeforeCommit step that fails", func(t *testing.T) {
@@ -406,7 +413,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 		if err := tx.Commit(ctx); !errors.Is(err, refused) {
 			t.Errorf("commit answered %v, want the step's refusal", err)
 		}
-		settled(t, ctx)
+		settledHolds(t, s, ctx, acquired)
 	})
 
 	t.Run("a commit and then the deferred rollback", func(t *testing.T) {
@@ -415,6 +422,9 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
 		}
+		// Ends the transaction where a step below fails first; after the commit and the rollback
+		// the subtest makes itself it answers pgx.ErrTxClosed and does nothing.
+		defer tx.Rollback(ctx)
 		if err := LockOwner(ctx, tx, owner); err != nil {
 			t.Fatalf("lock the held owner: %v", err)
 		}
@@ -424,7 +434,7 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 		if err := tx.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
 			t.Errorf("the rollback after the commit answered %v, want pgx.ErrTxClosed", err)
 		}
-		settled(t, ctx)
+		settledHolds(t, s, ctx, acquired)
 	})
 
 	t.Run("a check that finds the hold stale", func(t *testing.T) {
@@ -440,8 +450,77 @@ func TestEveryWayAHeldTransactionEndsLeavesNoLockAndGivesItsConnectionBack(t *te
 		if !errors.Is(err, ErrHoldStale) || !checked {
 			t.Errorf("the stale hold answered %v (checked %t), want ErrHoldStale", err, checked)
 		}
-		settled(t, ctx)
+		settledHolds(t, s, ctx, acquired)
 	})
+}
+
+// Each hold key spells its three statements, its name and its arguments exactly as its lock's
+// helper inside a transaction spells the lock, each written out here in full.
+func TestEveryHoldKeySpellsItsLockInFull(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		got, want AdvisoryKey
+	}{
+		{RoomKey("room-1"), AdvisoryKey{
+			What:    "document room room-1",
+			Session: `select pg_advisory_lock(hashtext($1))`,
+			Xact:    `select pg_advisory_xact_lock(hashtext($1))`,
+			Unlock:  `select pg_advisory_unlock(hashtext($1))`,
+			Args:    []any{"room-1"},
+		}},
+		{ProjectArtifactsKey("HLD"), AdvisoryKey{
+			What:    "project documents HLD",
+			Session: `select pg_advisory_lock(hashtext('project-artifacts:' || $1))`,
+			Xact:    `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`,
+			Unlock:  `select pg_advisory_unlock(hashtext('project-artifacts:' || $1))`,
+			Args:    []any{"HLD"},
+		}},
+		{AgentArtifactsKey("ses_held"), AdvisoryKey{
+			What:    "agent documents ses_held",
+			Session: `select pg_advisory_lock(hashtext('agent-artifacts:' || $1))`,
+			Xact:    `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`,
+			Unlock:  `select pg_advisory_unlock(hashtext('agent-artifacts:' || $1))`,
+			Args:    []any{"ses_held"},
+		}},
+		{IssueRankKey("HLD"), AdvisoryKey{
+			What:    "rank allocation of project HLD",
+			Session: `select pg_advisory_lock(hashtext('issue-rank:' || $1))`,
+			Xact:    `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`,
+			Unlock:  `select pg_advisory_unlock(hashtext('issue-rank:' || $1))`,
+			Args:    []any{"HLD"},
+		}},
+		{ProjectDependenciesKey("HLD"), AdvisoryKey{
+			What:    "issue dependencies of project HLD",
+			Session: `select pg_advisory_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))`,
+			Xact:    `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))`,
+			Unlock:  `select pg_advisory_unlock(hashtext('dispatch-issue-dependencies'), hashtext($1))`,
+			Args:    []any{"HLD"},
+		}},
+		{DeploymentDependenciesKey(), AdvisoryKey{
+			What:    "issue dependencies of the deployment",
+			Session: `select pg_advisory_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`,
+			Xact:    `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`,
+			Unlock:  `select pg_advisory_unlock(hashtext('dispatch-issue-dependencies-deployment'), 0)`,
+		}},
+		{PersonMarksKey("alice@example.com", false), AdvisoryKey{
+			What:    "marks of alice@example.com",
+			Session: `select pg_advisory_lock($1, hashtext($2::text))`,
+			Xact:    `select pg_advisory_xact_lock($1, hashtext($2::text))`,
+			Unlock:  `select pg_advisory_unlock($1, hashtext($2::text))`,
+			Args:    []any{PersonMarksLockNamespace, "alice@example.com"},
+		}},
+		{PersonMarksKey("alice@example.com", true), AdvisoryKey{
+			What:    "marks of alice@example.com for share",
+			Session: `select pg_advisory_lock_shared($1, hashtext($2::text))`,
+			Xact:    `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`,
+			Unlock:  `select pg_advisory_unlock_shared($1, hashtext($2::text))`,
+			Args:    []any{PersonMarksLockNamespace, "alice@example.com"},
+		}},
+	} {
+		if !reflect.DeepEqual(c.got, c.want) {
+			t.Errorf("%s: got %#v, want %#v", c.want.What, c.got, c.want)
+		}
+	}
 }
 
 // TestEveryHoldKeyIsTheLockItsTransactionTakes holds that each key a hold can take is the lock its
@@ -486,7 +565,8 @@ func TestEveryHoldKeyIsTheLockItsTransactionTakes(t *testing.T) {
 			}()
 			pid := waiter.PgConn().PID()
 			testwait.Until(t, "the other session to queue on the key", func() (bool, bool) {
-				return backendWaits(t, s, pid), backendWaits(t, s, pid)
+				waits := backendWaits(t, s, pid)
+				return waits, waits
 			})
 			tx, err := holder.Begin(ctx)
 			if err != nil {
@@ -661,11 +741,11 @@ func TestAHeldTransactionRefusesAnOwnerLockItsHoldIsNoPrefixOf(t *testing.T) {
 	})
 }
 
-// TestHeldAndUnheldWritersOfOneOwnerSetNeverDeadlock runs, 200 rounds at once, writers that hold
-// two owners before they begin and then take a third (BeginHolding, LockOwners, LockOwner) beside
-// writers that take the same owners inside their transaction in the same calls, and writers that
-// take the third and one of the two: the hold adds no edge a cycle could close through, so no
-// round ends in a deadlock (SQLSTATE 40P01).
+// TestHeldAndUnheldWritersOfOneOwnerSetNeverDeadlock runs 200 writers, four at a time: writers
+// that hold two owners before they begin and then take a third (BeginHolding, LockOwners,
+// LockOwner), beside writers that take the same owners inside their transaction in the same calls,
+// and writers that hold one of the two, b, and then take the third: the hold adds no edge a cycle
+// could close through, so no writer ends in a deadlock (SQLSTATE 40P01).
 func TestHeldAndUnheldWritersOfOneOwnerSetNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	s, _ := heldStore(t)
@@ -819,7 +899,7 @@ func TestAHoldStepWithinABudgetEndsAsALockTimeoutDoes(t *testing.T) {
 
 // BeginHoldingAndLock reads its hold again where the transaction's own first lock call names an
 // owner the hold's read missed (ErrHoldIncomplete): the second read covers it, and the transaction
-// begins and commits. A hold no read makes whole is refused after HoldAttempts reads. Neither
+// begins and commits. A hold no read makes whole is refused after holdAttempts reads. Neither
 // leaves a lock, an acquired connection or a hold mark behind.
 func TestAHoldItsTransactionsLockFindsIncompleteIsReadAndTakenAgain(t *testing.T) {
 	t.Parallel()
@@ -859,8 +939,8 @@ func TestAHoldItsTransactionsLockFindsIncompleteIsReadAndTakenAgain(t *testing.T
 		if !errors.Is(err, ErrHoldIncomplete) {
 			t.Errorf("the hold no read makes whole answered %v, want ErrHoldIncomplete", err)
 		}
-		if reads != HoldAttempts {
-			t.Errorf("the hold was read %d times, want %d", reads, HoldAttempts)
+		if reads != holdAttempts {
+			t.Errorf("the hold was read %d times, want %d", reads, holdAttempts)
 		}
 		settledHolds(t, s, ctx, acquired)
 	})

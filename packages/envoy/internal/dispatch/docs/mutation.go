@@ -2745,7 +2745,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if unloaded && !prepared.stored {
 		return renderedTree{}, authorCapture{}, prepared.stale("its room is not resident")
 	}
-	if !unloaded && prepared == nil {
+	if prepared == nil {
 		if err := s.warmLiveDocument(ctx, room); err != nil {
 			return renderedTree{}, authorCapture{}, err
 		}
@@ -2793,9 +2793,9 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	fromStore = fromStore || unloaded
 	var read []byte
 	var point roomPoint
-	readRoom := func() error {
+	if !fromStore {
 		var readErr error
-		err := s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		applyErr := s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
 			if cursor := s.cursorOf(live); cursor != nil && cursor.heldThrough() != head {
 				fromStore = true
 				return
@@ -2803,16 +2803,10 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 			read, point, _, readErr = s.readPoint(room, live)
 		})
 		if readErr != nil {
-			return readErr
+			return renderedTree{}, authorCapture{}, readErr
 		}
-		if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-			return fmt.Errorf("warm live document: %w", err)
-		}
-		return nil
-	}
-	if !fromStore {
-		if err := readRoom(); err != nil {
-			return renderedTree{}, authorCapture{}, err
+		if applyErr != nil && !errors.Is(applyErr, websocket.ErrNoChanges) {
+			return renderedTree{}, authorCapture{}, fmt.Errorf("warm live document: %w", applyErr)
 		}
 	}
 	var tree *pmdoc.Node

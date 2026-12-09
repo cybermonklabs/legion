@@ -218,14 +218,12 @@ func TestALiveEditBehindQueuedRoomHoldersWaitsOutsideItsTransaction(t *testing.T
 }
 
 // The negative control of TestALiveEditBehindQueuedRoomHoldersWaitsOutsideItsTransaction: the same
-// queue, with the room taken inside the transaction (lockDocumentRoom, through the edit's read of
-// the document), keeps that transaction open past the 5 s a transaction is held to.
+// queue, with the room's lock taken inside the transaction (lockDocumentRoom, the lock a live
+// write takes there), keeps that transaction open past the 5 s a transaction is held to.
 func TestALiveEditBehindQueuedRoomHoldersInsideItsTransactionKeepsItOpen(t *testing.T) {
 	// Not parallel: it reads how long a transaction stayed open over a wait of about 9 s.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Alpha paragraph.\n")
-	service := newTestServiceOn(t, database)
-	service.settle = time.Hour
 	ctx := store.WithTransactionTracking(context.Background())
 	queueRoomHolders(t, database, artifactID)
 
@@ -249,15 +247,8 @@ func TestASecondLiveWriteWaitsForTheSlotOutsideAnyTransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Alpha paragraph.\n\nGamma paragraph.\n")
-	deps := testServiceDeps(database)
-	deps.TestHooks = true
-	service := New(deps)
-	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	service := newTestServiceOn(t, database)
+	service.hooks = newTestHooks()
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nGamma paragraph.\n")
 	if err := service.ArmLiveWritePause(artifactID, PauseAfterCommit); err != nil {
@@ -283,22 +274,12 @@ func TestASecondLiveWriteWaitsForTheSlotOutsideAnyTransaction(t *testing.T) {
 	// The second write holds its connection and the owner, and has had its flush answered, while
 	// it waits for the slot the parked first write still holds: the database then holds no open
 	// transaction, read twice, 200 ms apart, the wait unanswered between.
-	watch := connectApartFrom(t, database)
-	openTransactions := func() int {
-		var open int
-		if err := watch.QueryRow(context.Background(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and pid <> pg_backend_pid() and xact_start is not null`).Scan(&open); err != nil {
-			t.Fatalf("read the database's open transactions: %v", err)
-		}
-		return open
-	}
 	testwait.Until(t, "the second write to take its connection and wait with no transaction open", func() (string, bool) {
-		held, open := database.Pool.Stat().AcquiredConns(), openTransactions()
+		held, open := database.Pool.Stat().AcquiredConns(), openTransactions(t, database)
 		return fmt.Sprintf("%d connections acquired (want %d), %d transactions open", held, acquired+1, open), held == acquired+1 && open == 0
 	})
 	time.Sleep(200 * time.Millisecond)
-	if open := openTransactions(); open != 0 {
+	if open := openTransactions(t, database); open != 0 {
 		t.Errorf("%d transactions are open while the second write waits for the writer slot, want none", open)
 	}
 	select {
@@ -379,9 +360,12 @@ func TestAReservationEndsItsSlotOnceWhicheverWayItsTransactionEnds(t *testing.T)
 		}
 		_ = tx.Rollback(ctx)
 		ledger.Discard()
+		if holder(t) != nil {
+			t.Errorf("the writer slot is still held after the transaction's ledger ended")
+		}
 		reservation.Release()
 		if holder(t) != nil {
-			t.Errorf("the writer slot is still held after the rollback")
+			t.Errorf("the writer slot is held after the reservation's release")
 		}
 	})
 }
@@ -394,14 +378,14 @@ func TestAReservationEndsItsSlotOnceWhicheverWayItsTransactionEnds(t *testing.T)
 func reservedTransaction(t *testing.T, ctx context.Context, service *Service, artifactID string) (context.Context, *Ledger) {
 	t.Helper()
 	reservation := service.ReserveLiveWrite(artifactID)
-	t.Cleanup(reservation.Release)
+	testcleanup.Add(t, reservation.Release)
 	tx, err := service.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
 	if err != nil {
 		t.Fatalf("begin holding the document's owner and its reservation: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	joined, ledger := service.Join(reservation.Context(ctx), tx)
-	t.Cleanup(ledger.Discard)
+	testcleanup.Add(t, ledger.Discard)
 	return joined, ledger
 }
 
@@ -500,7 +484,7 @@ func TestARefusedReservationLeavesAWarmRoomAsItWas(t *testing.T) {
 	}
 	state.warmed = warmed
 	service.unlockState(artifactID, state)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if state := service.lockExistingState(artifactID); state != nil {
 			state.warmed = nil
 			service.unlockState(artifactID, state)

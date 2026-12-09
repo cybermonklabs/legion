@@ -1199,8 +1199,8 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 
 // threadOwnerHold is the hold of the owner of actor's user_threads row of threadID, the first lock
 // moveThreadReadIn takes, read on the pool as moveThreadReadIn reads it: a standing row's owner
-// never changes (user_threads_record). No row, or one naming no owner, holds nothing, and the
-// transaction answers it as before.
+// never changes (user_threads_record). No row, or one naming no owner, holds nothing, and
+// moveThreadReadIn's own read in the transaction answers it.
 func (s *server) threadOwnerHold(ctx context.Context, actor model.Actor, threadID string) store.HoldStep {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -1212,9 +1212,5 @@ func (s *server) threadOwnerHold(ctx context.Context, actor model.Actor, threadI
 	`, model.CanonicalLogin(actor.ID), threadID).Scan(&issueKey, &artifactID); err != nil {
 		return store.HoldOwners()
 	}
-	owner := store.OwnerOf(issueKey, artifactID)
-	if owner == nil {
-		return store.HoldOwners()
-	}
-	return store.HoldOwners(*owner)
+	return ownerOf(issueKey, artifactID).hold()
 }

@@ -1159,7 +1159,7 @@ func WriteDocumentWindowSet(ctx context.Context, tx pgx.Tx, artifactID string, w
 	state.where += ` and v.xmin::text = $7::text`
 	state.args = append(state.args, blockRow)
 	state.required = true
-	return writeWindows(ctx, tx, DocumentWindowKind, artifactID, windows, state, boundedWindowRows(DocumentWindowKind))
+	return writeWindows(ctx, tx, DocumentWindowKind, artifactID, windows, state, WindowStatementRows(DocumentWindowKind))
 }
 
 // documentWindowWriteState clears the marker that listed document artifactID and reads the version
@@ -1222,8 +1222,9 @@ type blockState struct {
 // it. The window arm's prewrites are sized by it and its last statement refuses past it.
 const WindowStatementInserts = 4
 
-// boundedWindowRows is how many rows retaining a vector of kind one bounded statement may rewrite.
-func boundedWindowRows(kind string) int64 {
+// WindowStatementRows is how many rows retaining a vector of kind one bounded statement may
+// rewrite: WindowStatementInserts over the HNSW inserts each makes (WindowHNSWInserts).
+func WindowStatementRows(kind string) int64 {
 	return int64(WindowStatementInserts / WindowHNSWInserts(kind))
 }
 
@@ -1244,10 +1245,12 @@ const unboundedWindowRows int64 = 1<<63 - 1
 // alike (clearItemWindowsOwed, documentWindowWriteState). It is the last statement of the
 // transaction that sends it, and everything it writes was decided before it, so the transaction
 // takes its transaction id here and holds it only to the commit. The windows go through
-// jsonb_to_recordset in the top-level select; the bound, the state update, the stamp of what it
-// returns and the delete are common table expressions, and Postgres runs a data-modifying one
-// exactly once and to completion whether or not the select reads it. The delete cannot race the
-// enqueue: it names only ids the new set does not hold, and the enqueue writes only ids it does.
+// jsonb_to_recordset in two common table expressions, retained and enqueued, beside the bound,
+// the state update, the stamp of what it returns and the delete. Postgres runs a data-modifying
+// one (the state update, the stamp, the delete) exactly once and to completion whether or not the
+// select reads it; enqueued is a plain SELECT, whose calls of embeddings_enqueue_window run only
+// because the top-level select reads its count(*). The delete cannot race the enqueue: it names
+// only ids the new set does not hold, and the enqueue writes only ids it does.
 //
 // retained bounds the rows the statement may rewrite while they hold a vector, each of which
 // the rewrite re-inserts into every HNSW index of its kind (WindowHNSWInserts). The bound's
@@ -1349,14 +1352,14 @@ func windowTextHash(text string) string {
 // windowsPayload is the row set every window read and write passes through jsonb_to_recordset.
 func windowsPayload(windows []itemblocks.Window) ([]byte, error) {
 	type row struct {
-		Index  int      `json:"position"`
-		Suffix string   `json:"suffix"`
-		Text   string   `json:"text"`
-		Covers []string `json:"covers"`
+		Position int      `json:"position"`
+		Suffix   string   `json:"suffix"`
+		Text     string   `json:"text"`
+		Covers   []string `json:"covers"`
 	}
 	rows := make([]row, len(windows))
 	for i, window := range windows {
-		rows[i] = row{Index: i, Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
+		rows[i] = row{Position: i, Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
 	}
 	return json.Marshal(rows)
 }
@@ -1416,7 +1419,7 @@ func WriteChangedWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, 
 // counts them: embeddings_cosine holds every kind, and the ask and message window kinds each
 // have their own index too (migrations 20261206023336 and 20261206023337).
 func WindowHNSWInserts(kind string) int {
-	if kind == "message_block" || kind == "ask_part" {
+	if kind == ItemMessage.WindowKind() || kind == ItemAsk.WindowKind() {
 		return 2
 	}
 	return 1

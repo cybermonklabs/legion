@@ -269,7 +269,8 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 const countsPassWorkers = 4
 
 // countsRecountWorkers is how many transactions a recount runs at once, fewer than a fill's: a
-// recount runs every 11 minutes beside the writes it counts, and its reads write too. The first
+// recount starts every six minutes (recountSchedule at coverageRecountTimeout, five minutes) beside
+// the writes it counts, and its reads write too. The first
 // read of a row version no vacuum has seen prunes its page and sets its hint bits, and with data
 // checksums on the first such change of a page since a checkpoint writes the whole page to the
 // log. In coverage-scale.sh's state all, where every page of embeddings holds such a version, the

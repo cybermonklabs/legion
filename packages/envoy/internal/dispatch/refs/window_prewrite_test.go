@@ -166,12 +166,18 @@ func TestAnOwnerlessItemsFinalWindowStatementKeepsAConcurrentBlockRepairsDebt(t 
 	if err := repair.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var repairedRow, stampRow string
-	if err := database.Pool.QueryRow(ctx, `select s.xmin::text, w.xmin::text
-		from message_block_state s join embedding_window_states w on w.kind = 'message_block' and w.owner_key = $2
-		where s.message_id = $1`, id, kind.WindowOwnerKey(id)).Scan(&repairedRow, &stampRow); err != nil {
-		t.Fatal(err)
+	// stateAndStamp reads the message's block state row and its window stamp, each by its xmin,
+	// and whether the state still owes the message its windows.
+	stateAndStamp := func() (state, stamp string, owed bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select s.xmin::text, w.xmin::text, s.windows_owed_at is not null
+			from message_block_state s join embedding_window_states w on w.kind = 'message_block' and w.owner_key = $2
+			where s.message_id = $1`, id, kind.WindowOwnerKey(id)).Scan(&state, &stamp, &owed); err != nil {
+			t.Fatal(err)
+		}
+		return state, stamp, owed
 	}
+	repairedRow, stampRow, _ := stateAndStamp()
 	before := windowRowsOf(t, final, kind.WindowKind(), kind.WindowOwnerKey(id))
 	if len(before) != 2 {
 		t.Fatalf("race fixture has %d windows, want one stale and one obsolete", len(before))
@@ -183,21 +189,15 @@ func TestAnOwnerlessItemsFinalWindowStatementKeepsAConcurrentBlockRepairsDebt(t 
 	if len(after) != len(before) {
 		t.Errorf("refused statement deleted a window: before=%+v after=%+v", before, after)
 	}
-	for id, row := range before {
-		if held, ok := after[id]; !ok || !row.untouched(held) {
-			t.Errorf("refused statement enqueued or deleted %s: before=%+v after=%+v", id, row, held)
+	for suffix, row := range before {
+		if held, ok := after[suffix]; !ok || !row.untouched(held) {
+			t.Errorf("refused statement enqueued or deleted %s: before=%+v after=%+v", suffix, row, held)
 		}
 	}
 	if err := final.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var heldRow, heldStamp string
-	var owed bool
-	if err := database.Pool.QueryRow(ctx, `select s.xmin::text, w.xmin::text, s.windows_owed_at is not null
-		from message_block_state s join embedding_window_states w on w.kind = 'message_block' and w.owner_key = $2
-		where s.message_id = $1`, id, kind.WindowOwnerKey(id)).Scan(&heldRow, &heldStamp, &owed); err != nil {
-		t.Fatal(err)
-	}
+	heldRow, heldStamp, owed := stateAndStamp()
 	if heldRow != repairedRow || heldStamp != stampRow || !owed {
 		t.Fatalf("refused final statement changed state=%s->%s stamp=%s->%s owed=%t", repairedRow, heldRow, stampRow, heldStamp, owed)
 	}

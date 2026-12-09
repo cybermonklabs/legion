@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 )
@@ -131,9 +132,7 @@ const fixtureLiftFrom = 4 * time.Second
 // No pool, session or other transaction keeps it. Only the transaction fixtures of the
 // authenticated test hook run it, and only for a hold of fixtureLiftFrom or more. The serving
 // process sets no server-wide whole-transaction timeout, but a bounded test store may set one.
-func liftTransactionDeadline() string {
-	return "set_config('transaction_timeout', '0', true)"
-}
+const liftTransactionDeadline = "set_config('transaction_timeout', '0', true)"
 
 // fixtureIdentityItems reads the identity of the transaction its statement runs in: the
 // backend's pid, the backend's start in microseconds since the Unix epoch, as longtx.TxID counts
@@ -146,7 +145,7 @@ const fixtureIdentityItems = `pg_backend_pid(),
 // item where hold needs it, then the identity's three.
 func fixtureSelect(hold time.Duration) string {
 	if hold >= fixtureLiftFrom {
-		return "select " + liftTransactionDeadline() + ", " + fixtureIdentityItems
+		return "select " + liftTransactionDeadline + ", " + fixtureIdentityItems
 	}
 	return "select '', " + fixtureIdentityItems
 }
@@ -208,14 +207,7 @@ func fixtureClose(ctx context.Context, conn *pgx.Conn) {
 
 // fixtureWait waits until until, or until ctx ends.
 func fixtureWait(ctx context.Context, until time.Time) error {
-	timer := time.NewTimer(time.Until(until))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return clock.Real().Sleep(ctx, time.Until(until))
 }
 
 // fixtureSeconds is d in seconds, as a literal a statement of the simple protocol carries.
@@ -389,7 +381,7 @@ func fixturePrepareCopy(ctx context.Context, p *Pool) error {
 		create or replace function `+fixtureCopyTable+`_lift() returns trigger language plpgsql as $$
 		begin
 			if new.hold_seconds >= `+fixtureSeconds(fixtureLiftFrom)+` then
-				perform `+liftTransactionDeadline()+`;
+				perform `+liftTransactionDeadline+`;
 			end if;
 			perform pg_sleep(new.hold_seconds);
 			if new.fail then
@@ -607,7 +599,7 @@ func fixtureUnreadResponse(ctx context.Context, p *Pool, f TransactionFixture, r
 	defer conn.Release()
 	second := "select pg_sleep(" + fixtureSeconds(f.Hold) + ")"
 	if f.Hold >= fixtureLiftFrom {
-		second = "select " + liftTransactionDeadline() + ", pg_sleep(" + fixtureSeconds(f.Hold) + ")"
+		second = "select " + liftTransactionDeadline + ", pg_sleep(" + fixtureSeconds(f.Hold) + ")"
 	}
 	rows, err := conn.Query(ctx, fixtureSelect(0)+", repeat('x', 65536); "+second, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
@@ -698,8 +690,7 @@ func fixtureBeginBesideAHeldObserver(ctx context.Context, p *Pool, f Transaction
 	if err != nil {
 		return err
 	}
-	var once sync.Once
-	release := func() { once.Do(held.Release) }
+	release := sync.OnceFunc(held.Release)
 	timer := time.AfterFunc(f.Keep, release)
 	defer func() {
 		timer.Stop()

@@ -29,9 +29,9 @@ const observerApplicationName = "dispatch-transaction-observer"
 
 // observerStatementTimeout is the statement_timeout of the observer's connection, which the
 // server enforces whatever the client does. Each read is one implicit transaction of three
-// statements sent at once with no wait between them, so no read holds a transaction open longer
-// than three of these, well within longtx.After. observerReadTimeout is the client's own deadline
-// on one read.
+// statements sent at once with no wait between them, and the timeout bounds each statement alone:
+// it is no bound on the read's whole transaction, nor on a backend blocked writing to a stalled
+// client. observerReadTimeout is the client's own deadline on one read.
 const (
 	observerStatementTimeout = time.Second
 	observerReadTimeout      = 2 * time.Second

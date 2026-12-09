@@ -782,12 +782,12 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	} {
 		requireWriteKept(t, database, step.name, func(tx pgx.Tx) int64 {
 			for _, kind := range step.kinds {
-				args := []any{kind, coverageStatementRows}
+				args := []any{kind}
 				if step.identity {
-					args = []any{kind, configuredIdentity, coverageStatementRows}
+					args = []any{kind, configuredIdentity}
 				}
 				var changed int64
-				if err := (coverStep{&changed, step.statement, args}).walk(ctx, tx, func() {}, kind); err != nil {
+				if err := (coverStep{&changed, step.statement, args, coverageStatementRows}).walk(ctx, tx, func() {}, kind); err != nil {
 					t.Fatalf("%s of %s: %v", step.name, kind, err)
 				}
 			}

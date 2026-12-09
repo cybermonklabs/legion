@@ -57,9 +57,10 @@ func TestREADMEBashCommandsRunAsWritten(t *testing.T) {
 	}
 }
 
-// commandWord is the program a command line runs: its first word after any leading shell
+// commandWord is the program a command line runs: its first word after the leading shell
 // assignments (`S=path/to/script.sh`, `FOO=1 bar`), which set a variable and run nothing of their
-// own. A line of assignments alone runs no program and answers "".
+// own. Words are split at white space (strings.Fields), so an assignment whose quoted value holds
+// a space is not read as one. A line of assignments alone runs no program and answers "".
 func commandWord(cmd string) string {
 	for _, word := range strings.Fields(cmd) {
 		name, _, assigns := strings.Cut(word, "=")

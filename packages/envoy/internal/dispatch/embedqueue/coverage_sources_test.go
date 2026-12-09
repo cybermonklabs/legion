@@ -30,7 +30,7 @@ func recordOnce(t *testing.T, database *store.Store) int64 {
 func repairOnce(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var repaired int64
-	step := coverStep{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}}
+	step := coverStep{&repaired, repairStaleIssues, []any{issueKind}, coverageStatementRows}
 	if err := step.run(context.Background(), Deps{Store: database}, issueKind); err != nil {
 		t.Fatalf("repair the stale issue rows: %v", err)
 	}

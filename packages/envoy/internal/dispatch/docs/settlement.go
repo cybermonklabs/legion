@@ -349,7 +349,8 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 // 100 ms, and whether Shutdown has begun is read once the owner is held, where
 // lockSettlementCursor reads it: a Shutdown that begins while the hold waits for the owner ends the
 // hold there (store.ErrHoldEnds), and the transaction takes the room under that bound. A document
-// the read does not find takes no hold, and the transaction's own read stops short as before.
+// the read does not find takes no hold, and the transaction's own read of it stops the settlement
+// short.
 func (s *Service) settlementHold(ctx context.Context, room string) []store.HoldStep {
 	owner, ok := s.artifactOwnerHold(ctx, room)
 	if !ok {
@@ -368,8 +369,8 @@ func (s *Service) settlementHold(ctx context.Context, room string) []store.HoldS
 
 // artifactOwnerHold is the hold of the owner lock lockArtifactOwner takes for the document
 // artifactID names - its issue's, or for a document of no issue its own - read from the artifact
-// row on the pool, since a document never moves to another owner. A row the read does not find
-// is false.
+// row on the pool, since a document never moves to another owner. A read that finds no row, or
+// fails, answers false.
 func (s *Service) artifactOwnerHold(ctx context.Context, artifactID string) (store.HoldStep, bool) {
 	var issue *string
 	if err := s.store.Pool.QueryRow(ctx, `select issue_key from artifacts where id = $1`, artifactID).Scan(&issue); err != nil {

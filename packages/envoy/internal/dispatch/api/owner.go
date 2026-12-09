@@ -189,9 +189,10 @@ func lockedOwnerRead(tx pgx.Tx) ownerRead {
 	}
 }
 
-// pooledOwnerRead reads through q, the pool, for a check made before any transaction opens. It
-// locks nothing, so a write on a busy owner waits for that lock once rather than twice.
-func pooledOwnerRead(q queryer) ownerRead {
+// pooledOwnerRead reads through q and takes no lock: the pool, for a check made before any
+// transaction opens, so a write on a busy owner waits for that lock once rather than twice, or a
+// hold's connection once the hold has the owner's lock (removalRoomHold).
+func pooledOwnerRead(q store.Queryer) ownerRead {
 	return func(ctx context.Context, _ store.Owner, sql string, args []any, dest ...any) error {
 		return q.QueryRow(ctx, sql, args...).Scan(dest...)
 	}

@@ -13,18 +13,6 @@ import (
 // document's latest vector, which every version insert writes through 20261101182454's trigger.
 const documentSearchFastupdate = 20261209161923
 
-// documentSearchPending is how many pages of pending entries document_search_vector carries, read
-// by emptying the list, as issuesSearchPending reads issues_search's: gin_clean_pending_list
-// answers the pages it moved into the index.
-func documentSearchPending(t *testing.T, ctx context.Context, store *Store) int {
-	t.Helper()
-	var pages int
-	if err := store.Pool.QueryRow(ctx, `select gin_clean_pending_list('document_search_vector')`).Scan(&pages); err != nil {
-		t.Fatalf("empty the pending list: %v", err)
-	}
-	return pages
-}
-
 // writeDocumentSearchRows writes count rows of document_search, numbered from from, each with
 // words of its own, as 20261101182454's trigger writes a document's row: enough to put more than
 // one page of entries into a GIN index that batches them. The table has no foreign key
@@ -38,17 +26,6 @@ func writeDocumentSearchRows(t *testing.T, ctx context.Context, store *Store, fr
 	}
 }
 
-// holdAutovacuumOffDocumentSearch turns autovacuum off on document_search in the test's own
-// database, so the test's own reading is the one thing that empties document_search_vector's
-// pending list: an autovacuum worker's VACUUM or ANALYZE of the table empties it too
-// (holdAutovacuumOffIssues says how that failed the issues_search tests).
-func holdAutovacuumOffDocumentSearch(t *testing.T, ctx context.Context, store *Store) {
-	t.Helper()
-	if _, err := store.Pool.Exec(ctx, `alter table document_search set (autovacuum_enabled = false)`); err != nil {
-		t.Fatalf("turn autovacuum off on document_search: %v", err)
-	}
-}
-
 // What the migration is for: with fastupdate on, which is what a GIN index is created with, a
 // write of document_search leaves entries in a pending list, and the write that finds the list
 // full moves all of it into the index inside its own transaction. After the migration a write
@@ -59,7 +36,7 @@ func TestDocumentSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *test
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, documentSearchFastupdate)
-	holdAutovacuumOffDocumentSearch(t, ctx, store)
+	holdAutovacuumOff(t, ctx, store, "document_search")
 
 	var options []string
 	if err := store.Pool.QueryRow(ctx,
@@ -71,7 +48,7 @@ func TestDocumentSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *test
 	}
 
 	writeDocumentSearchRows(t, ctx, store, 1, 200)
-	if pages := documentSearchPending(t, ctx, store); pages != 0 {
+	if pages := ginPendingPages(t, ctx, store, "document_search_vector"); pages != 0 {
 		t.Errorf("document_search_vector held %d pages of pending entries after the migration, want none", pages)
 	}
 
@@ -80,7 +57,7 @@ func TestDocumentSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *test
 		t.Fatalf("turn fastupdate back on: %v", err)
 	}
 	writeDocumentSearchRows(t, ctx, store, 1001, 200)
-	if pages := documentSearchPending(t, ctx, store); pages == 0 {
+	if pages := ginPendingPages(t, ctx, store, "document_search_vector"); pages == 0 {
 		t.Fatalf("document_search_vector held nothing pending with fastupdate on, so the reading above decided nothing")
 	}
 }
@@ -94,11 +71,11 @@ func TestDocumentSearchFastupdateMigrationLeavesTheListItInheritsToTheNextVacuum
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, documentSearchFastupdate-1)
-	holdAutovacuumOffDocumentSearch(t, ctx, store)
+	holdAutovacuumOff(t, ctx, store, "document_search")
 
 	writeDocumentSearchRows(t, ctx, store, 1, 200)
 	migrateAbove(t, store, documentSearchFastupdate-1, documentSearchFastupdate)
-	if pages := documentSearchPending(t, ctx, store); pages == 0 {
+	if pages := ginPendingPages(t, ctx, store, "document_search_vector"); pages == 0 {
 		t.Fatalf("document_search_vector held nothing pending after the migration, want the list the writes before it left")
 	}
 
@@ -111,7 +88,7 @@ func TestDocumentSearchFastupdateMigrationLeavesTheListItInheritsToTheNextVacuum
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	if pages := documentSearchPending(t, ctx, store); pages != 0 {
+	if pages := ginPendingPages(t, ctx, store, "document_search_vector"); pages != 0 {
 		t.Errorf("document_search_vector still held %d pages of pending entries after a vacuum, want none", pages)
 	}
 }

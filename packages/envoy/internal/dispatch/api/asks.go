@@ -246,7 +246,7 @@ func (s *server) openAsk(
 	var written bool
 	err = s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
 		var stale error
-		ask, advice, suggestions, written = s.openAskPrepared(w, r.WithContext(ctx), owner, input, readBack, actor, kind, urgency, multiple, &stale)
+		ask, advice, suggestions, written, stale = s.openAskPrepared(w, r.WithContext(ctx), owner, input, readBack, actor, kind, urgency, multiple)
 		return stale
 	})
 	if err != nil {
@@ -256,11 +256,14 @@ func (s *server) openAsk(
 	return ask, advice, suggestions, written
 }
 
-func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, actor model.Actor, kind, urgency string, multiple bool, stale *error) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+// openAskPrepared is one attempt of openAsk's transaction. It answers docs.ErrPreparationStale,
+// having written nothing, where the document state prepared before it no longer stands, and nil
+// otherwise, where it has written the response.
+func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, actor model.Actor, kind, urgency string, multiple bool) (model.Ask, *writeAdvice, *model.Suggestions, bool, error) {
 	tx, err := s.beginHolding(r.Context(), owner.hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
@@ -268,7 +271,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	// The ask's id and its created_at, drawn before anything is written: the node goes in before
 	// the row, and each relation it states is dated as graph_edges' old arm dates the row, by the
@@ -281,7 +284,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
 		Scan(&ask.ID, &ask.CreatedAt, &issueSpec); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	rowID := ask.ID
 	// The person this question reaches, read here in the read phase, under the owner's lock
@@ -295,7 +298,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, nil, false, nil
 		}
 	}
 	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
@@ -313,29 +316,28 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
 	if err != nil {
 		if errors.Is(err, docs.ErrPreparationStale) {
-			*stale = err
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, nil, false, err
 		}
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 
 	options, err := encodeJSON(input.Options)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	author, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	var anchorJSON any
 	if anchor != nil {
 		anchorJSON, err = encodeJSON(anchor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, nil, false, nil
 		}
 	}
 	// The ask's node goes in before its row, in the project of the issue or the document it is
@@ -346,7 +348,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	var anchorArtifact *string
 	if anchor != nil {
@@ -355,7 +357,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
 	// The ask is the node this create makes, first of the nodes AskFacts answers
@@ -367,7 +369,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
 	if err := queueExec(ledger, `
@@ -375,7 +377,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	// The asker follows the ask it opened, and a session asker is a node of the store from this
 	// write on; its node learns the ask.opened event below, right after that event's insert. The
@@ -391,7 +393,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	ask.IssueKey = owner.IssueKey
 	ask.ArtifactID = owner.ArtifactID
@@ -407,7 +409,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, nil, false, nil
 		}
 	}
 	// The question and the parts are read with the whole grammar (refs.Reader.Mentions), so the
@@ -417,14 +419,14 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	askChanges, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	appended := []*model.Event{}
 	if snapshot != nil {
 		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, nil, false, nil
 		}
 		appended = append(appended, snapshotEvent)
 	}
@@ -435,7 +437,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	// The ask's node and the asker's follow learn the ask.opened event the step before appended.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -444,7 +446,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	// The person read in the read phase above for a /api/v1 caller is set only now, after the
 	// payload is built:
@@ -456,7 +458,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	// and the commit (askReadBack).
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	ask.OpenedEventID = &event.ID
 	s.publish(r.Context(), appendedEvents(appended...)...)
@@ -475,7 +477,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
 	})
-	return ask, advice, suggestions, true
+	return ask, advice, suggestions, true, nil
 }
 
 // editAskInput is the body of PATCH /api/v1/asks/{id}, and the reword half of PATCH
@@ -577,7 +579,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	var written bool
 	err := s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
 		var stale error
-		ask, written = s.rewordAskPrepared(w, r.WithContext(ctx), input, readBack, actor, asThePerson, writer, requestedUrgency, &stale)
+		ask, written, stale = s.rewordAskPrepared(w, r.WithContext(ctx), input, readBack, actor, asThePerson, writer, requestedUrgency)
 		return stale
 	})
 	if err != nil {
@@ -587,11 +589,14 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, written
 }
 
-func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack, actor model.Actor, asThePerson *model.Actor, writer specWriter, requestedUrgency string, stale *error) (model.Ask, bool) {
+// rewordAskPrepared is one attempt of rewordAsk's transaction. It answers
+// docs.ErrPreparationStale, having written nothing, where the document state prepared before it no
+// longer stands, and nil otherwise, where it has written the response.
+func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack, actor model.Actor, asThePerson *model.Actor, writer specWriter, requestedUrgency string) (model.Ask, bool, error) {
 	tx, err := s.beginAskHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	defer tx.Rollback(r.Context())
 	// A block ask's text lives in its `:::ask` block and the row projects it, so writing both
@@ -608,24 +613,24 @@ func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input
 	unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	ask, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	if ask.State != "open" {
 		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	if ask.Kind == "approval" {
 		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
 		// A session rewording its own ask is recorded as that session acting for its owner, as
@@ -637,7 +642,7 @@ func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input
 		if asThePerson == nil {
 			writeError(w, r, apicode.NotAuthor,
 				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return model.Ask{}, false
+			return model.Ask{}, false, nil
 		}
 		actor = *asThePerson
 	}
@@ -651,34 +656,33 @@ func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input
 	edited := wording.applyTo(ask)
 	if err := validateAskWording(edited.Question, edited.Options); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	if ask.BlockID != nil {
 		blockArtifact, err := blockArtifactOf(ask)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return model.Ask{}, false, nil
 		}
 		// The check of who writes an issue's spec or Verification document, on the block's
 		// document alone: an edit settles no copy of the ask, and a copy takes only its source's
 		// server attributes, not its wording.
 		if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, blockArtifact); err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
+			return model.Ask{}, false, nil
 		}
 	}
 	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil)
 	if err != nil {
 		if errors.Is(err, docs.ErrPreparationStale) {
-			*stale = err
-			return model.Ask{}, false
+			return model.Ask{}, false, err
 		}
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+		return model.Ask{}, false, nil
 	}
 	s.publish(r.Context(), *event)
 	// The question and options this edit replaced are stored beside the new ones: the row holds
@@ -686,7 +690,7 @@ func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input
 	// previous wording, which no other write would ever store.
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
-	return ask, true
+	return ask, true, nil
 }
 
 // askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it

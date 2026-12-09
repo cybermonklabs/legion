@@ -38,7 +38,7 @@ func TestAReplacedHistoryCheckDecodesTheStoreWithNoTransactionOpen(t *testing.T)
 		t.Fatalf("the service appends through %T, which has no seam for the folded-history path", service.persistence)
 	}
 	// The store's hooks are set before the service writes or loads the document, so no load or
-	// append of it reads them while they are set.
+	// append of it reads them while they are being assigned.
 	var held atomic.Int32
 	appends.storedHistoryHeld = func(room string) {
 		if room == artifactID {

@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -54,13 +52,6 @@ func (e *placeEmbedder) Limits() embed.Limits { return e.limits }
 func (e *placeEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
 	e.calls = append(e.calls, append([]string(nil), texts...))
 	return fakeVectors(len(texts)), nil
-}
-
-// querier is what the seeding helpers write through: the pool, or one connection whose triggers
-// are off (withTriggersOff).
-type querier interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // withTriggersOff runs fn on one connection whose session_replication_role is replica, the

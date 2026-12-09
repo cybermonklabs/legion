@@ -761,19 +761,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*crdt.Doc, error) {
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		s.failRoom(write.artifactID, err)
-		if errors.Is(err, ErrDocumentUnloadable) {
-			// A history that does not even merge (mergedThrough) is the one a decode refuses
-			// below: the state a rebuild repairs, which every retry meets again, and not a fault
-			// of the server. Its writer answers it as it answers that decode, so a close, reopen or
-			// repair writing every document of an issue goes on without this one
-			// (writeDocumentAskStates) whatever number of stored updates the history holds.
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return nil, s.storedReadFailure(write.artifactID, err, true)
 	}
 	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
 		loaded.Update = nil
@@ -863,7 +851,7 @@ type Preparation struct {
 // preparedDocument is one document of a Preparation. stored says doc, stamp and err hold a read
 // of the stored document made before the transaction (loadPrepared): doc decoded from the state
 // stamp names, or err, the failure that read met, which the transaction's read of the document
-// answers where it would have met it unprepared (preparedFailure). doc goes to the write whose
+// answers where it would have met it unprepared (storedReadFailure). doc goes to the write whose
 // fork read takes it up (adoptPrepared), which owns it from then on, or is dropped: by a fork the
 // room serves instead, and when the transaction ends (Preparation.drop).
 type preparedDocument struct {
@@ -1168,7 +1156,7 @@ func (s *Service) readyRoom(ctx context.Context, artifactID string, live *crdt.D
 // which is the document a cold fork's load decodes (coldFork, buildFork), at the stamp that read
 // names. A document with no stored update is an empty fork's document. A read that fails is d's
 // err as the read returned it, and fails nothing yet: the transaction's read of the document
-// answers it where it would have met it unprepared (preparedFailure), after the checks that come
+// answers it where it would have met it unprepared (storedReadFailure), after the checks that come
 // before that read - a room failed here would refuse the transaction's write before its read
 // (awaitRoomRecovery), where a cold fork's load is answered in its own words, and a request those
 // checks refuse fails no room at all.
@@ -1186,24 +1174,50 @@ func (s *Service) loadPrepared(ctx context.Context, d *preparedDocument) {
 	d.stored, d.doc, d.stamp, d.err = true, doc, loaded.Stamp, nil
 }
 
-// preparedFailure answers the failed stored read d holds for the transaction's read of the
-// document. failRoom says the read stands in for a cold fork's load (adoptPrepared), which coldFork
-// answers by failing the room, unless the read ended with its context; a read of the stored
-// document in place of a room's (preparedStoredTree) fails no room, as storedWithUpdates fails
-// none. Either way the failure is ErrDocumentUnloadable where the history does not decode, the
-// read's own error where its context ended, and ErrServiceUnavailable otherwise.
-func (s *Service) preparedFailure(d *preparedDocument, failRoom bool) error {
-	err := d.err
+// storedReadFailure is what a read of artifactID's stored document that failed with err answers:
+// err itself where its context ended, and otherwise, once failRoom has failed the document's room,
+// err where the history does not decode (ErrDocumentUnloadable) and ErrServiceUnavailable for any
+// other failure. A cold fork's load fails the room (coldFork, and adoptPrepared in its place); a
+// read of the stored document in place of a room's (preparedStoredTree) fails none, as
+// storedWithUpdates fails none.
+func (s *Service) storedReadFailure(artifactID string, err error, failRoom bool) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	if failRoom {
-		s.failRoom(d.artifactID, err)
+		s.failRoom(artifactID, err)
 	}
 	if errors.Is(err, ErrDocumentUnloadable) {
+		// A history that does not even merge (mergedThrough) is the one a decode refuses: the
+		// state a rebuild repairs, which every retry meets again, and not a fault of the server.
+		// Its writer answers it as it answers that decode, so a close, reopen or repair writing
+		// every document of an issue goes on without this one (writeDocumentAskStates) whatever
+		// number of stored updates the history holds.
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+}
+
+// catchUpPrepared brings prepared's stored read to the store's state as q reads it
+// (currentPrepared), applying at most roomAppendBatchBytes of rows appended since, what one room
+// batch stores under the document's lock. Where the preparation holds no stored read, or one that
+// cannot be brought there inside the transaction, it answers ErrPreparationStale; a read that
+// failed answers its failure (storedReadFailure), failing the room where failRoom says.
+func (s *Service) catchUpPrepared(ctx context.Context, q store.Queryer, prepared *preparedDocument, failRoom bool) error {
+	if !prepared.stored {
+		return prepared.staleUnread("no stored document was prepared")
+	}
+	if prepared.err != nil {
+		return s.storedReadFailure(prepared.artifactID, prepared.err, failRoom)
+	}
+	current, err := s.currentPrepared(ctx, q, prepared, roomAppendBatchBytes)
+	if err != nil {
+		return err
+	}
+	if !current {
+		return prepared.stale("its stored history moved past what the transaction catches up")
+	}
+	return nil
 }
 
 // drop lets go of every stored read the preparation holds that no fork took up, and of its
@@ -1307,27 +1321,16 @@ func (s *Service) currentPrepared(ctx context.Context, q store.Queryer, d *prepa
 
 // adoptPrepared is readFork's cold fork where the route prepared the document (WithPrepared): the
 // stored document read before the transaction, brought under the document's lock q's transaction
-// holds to the stamp the store holds now, applying at most roomAppendBatchBytes of rows appended
-// since, what one room batch stores under that lock (currentPrepared), and seated as write's fork
-// exactly as coldFork seats the document it loads. Where the preparation holds no stored read, or
-// one that cannot be brought there inside the transaction, the write gets ErrPreparationStale,
-// and nothing is loaded here. A failed read is the fork read's failure, as coldFork answers its
-// load's. The fork is the read itself, unless an earlier attempt needed the fork again after an
-// operation abandoned it (keepBase): then the fork is a copy and the read stays as the base a
-// rebuild of the fork copies (rebuildFork).
+// holds to the stamp the store holds now (catchUpPrepared), and seated as write's fork exactly as
+// coldFork seats the document it loads. Where the preparation holds no stored read, or one that
+// cannot be brought there inside the transaction, the write gets ErrPreparationStale, and nothing
+// is loaded here. A failed read is the fork read's failure, as coldFork answers its load's. The
+// fork is the read itself, unless an earlier attempt needed the fork again after an operation
+// abandoned it (keepBase): then the fork is a copy and the read stays as the base a rebuild of the
+// fork copies (rebuildFork).
 func (s *Service) adoptPrepared(ctx context.Context, q store.Queryer, write *liveWrite, prepared *preparedDocument) (*crdt.Doc, error) {
-	if !prepared.stored {
-		return nil, prepared.staleUnread("no stored document was prepared")
-	}
-	if prepared.err != nil {
-		return nil, s.preparedFailure(prepared, true)
-	}
-	current, err := s.currentPrepared(ctx, q, prepared, roomAppendBatchBytes)
-	if err != nil {
+	if err := s.catchUpPrepared(ctx, q, prepared, true); err != nil {
 		return nil, err
-	}
-	if !current {
-		return nil, prepared.stale("its stored history moved past what the transaction catches up")
 	}
 	fork, loaded := prepared.doc, prepared.stamp.Version
 	if prepared.keepBase {
@@ -1354,31 +1357,21 @@ func parksMore(before, after crdt.PendingStats) bool {
 }
 
 // preparedStoredTree is the tree of the stored document prepared, brought to the store's state as
-// q reads it (currentPrepared, within roomAppendBatchBytes), which a read of the document takes in
-// place of loading the store inside the transaction (docTree, captureLiveTextAndAuthors,
-// prevalidationTree). The document stays the preparation's, for the transaction's fork read to
-// take up; the tree is a fresh read of it, the caller's.
+// q reads it (catchUpPrepared), which a read of the document takes in place of loading the store
+// inside the transaction (docTree, captureLiveTextAndAuthors, prevalidationTree). The document
+// stays the preparation's, for the transaction's fork read to take up; the tree is a fresh read of
+// it, the caller's.
 func (s *Service) preparedStoredTree(ctx context.Context, q store.Queryer, prepared *preparedDocument) (*pmdoc.Node, error) {
-	if !prepared.stored {
-		return nil, prepared.staleUnread("no stored document was prepared")
-	}
-	if prepared.err != nil {
-		return nil, s.preparedFailure(prepared, false)
-	}
-	current, err := s.currentPrepared(ctx, q, prepared, roomAppendBatchBytes)
-	if err != nil {
+	if err := s.catchUpPrepared(ctx, q, prepared, false); err != nil {
 		return nil, err
-	}
-	if !current {
-		return nil, prepared.stale("its stored history moved past what the transaction catches up")
 	}
 	return treeOf(prepared.doc)
 }
 
-// preparedTree is a non-adopting pre-write read. As with the old room read, another append can
-// land after its one-statement stamp check: adoption and version capture check again under the
-// document lock. Taking that lock here would put it ahead of the later writer slot and mark locks.
-// No room is loaded here, and no shared catch-up mutex is waited for inside the transaction.
+// preparedTree is a non-adopting pre-write read. Another append can land after its one-statement
+// stamp check: adoption and version capture check again under the document lock. Taking that lock
+// here would put it ahead of the later writer slot and mark locks. No room is loaded here, and no
+// shared catch-up mutex is waited for inside the transaction.
 func (s *Service) preparedTree(ctx context.Context, artifactID string, prepared *preparedDocument) (*pmdoc.Node, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {

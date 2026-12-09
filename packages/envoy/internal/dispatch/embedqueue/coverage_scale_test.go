@@ -495,7 +495,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 			// The new embedder's pass drops every vector another identity made, over every covered
 			// kind, as runIdentitySteps does.
 			for _, kind := range coverageKinds {
-				step := coverStep{&measured.dropped, dropForeignVectors, []any{kind, state.identity, coverageStatementRows}}
+				step := coverStep{&measured.dropped, dropForeignVectors, []any{kind, state.identity}, coverageStatementRows}
 				if err := step.run(ctx, Deps{Store: database}, kind); err != nil {
 					t.Fatalf("%s: drop the vectors of %s another identity than %s made: %v", stage, kind, state.identity, err)
 				}

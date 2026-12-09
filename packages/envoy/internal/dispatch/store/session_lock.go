@@ -80,10 +80,7 @@ func waitForSessionLockUntil(ctx context.Context, conn *pgxpool.Conn, deadline t
 		try.Queue(lock, args...)
 		err := conn.SendBatch(ctx, try).Close()
 		if err == nil {
-			if err := ctx.Err(); err != nil {
-				return true, err
-			}
-			return true, nil
+			return true, ctx.Err()
 		}
 		if !isLockNotAvailable(err) {
 			return true, err
