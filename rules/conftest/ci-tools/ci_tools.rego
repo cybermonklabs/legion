@@ -865,6 +865,21 @@ problems contains row_pin_problem(i, msg) if {
 	)
 }
 
+# A bun-* pins row answers to .bun-version as a bun row does: the rule above reads readable,
+# which holds tools rows alone. A blank .bun-version pins no version such a pin can match.
+problems contains row_pin_problem(["pin", i], msg) if {
+	some i in unique_pins
+	name := text(pins[i], "name")
+	startswith(name, "bun-")
+	version := text(pins[i], "version")
+	version != bun_pin
+	pinned := object.get({"": "no version"}, bun_pin, bun_pin)
+	msg := sprintf(
+		"%s /pins/%d/version: the %s pin's version is %s and %s pins %s. Move every Bun row and pin with .bun-version in the second commit of a Bun raise, after the new oven/bun image row.",
+		[ci_tools, i, name, version, bun_pin_path, pinned],
+	)
+}
+
 problems contains row_pin_problem(i,msg) if {
 	some i in readable
 	name_of(i) == "bazel"
