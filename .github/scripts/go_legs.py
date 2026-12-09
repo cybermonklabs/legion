@@ -5,20 +5,22 @@
 
 prints on its standard output, one line each and nothing else, what the leg's `go test` is to be
 given: the packages .github/go-legs.yaml lists for leg <leg> of job <job> under <module> (a
-directory of the repository, `packages/daemon`), each as `./<directory>/`, in the file's order,
+directory of the repository, `packages/envoy`), each as `./<directory>/`, in the file's order,
 which is the order go test starts them in; or, for a leg that runs a group of one package's tests,
 that group's `-run=^(<name>|…)$` and then the package. <legs> is how many legs the job's matrix
 runs, `${{ strategy.job-total }}`; the build flags are the leg's own `go test`'s (`-race`), under
 which a split package's tests are listed, so the listing is the build the run then reuses. A leg's
 go test step pipes what this prints to xargs:
 
-    python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
+    python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
 
-The rules the legs and the groups keep, and what is refused as an error and what passes with a
-warning, are in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs and
-#why-internaldaemons-tests-run-in-three-legs. In short: every package of the module in exactly one
-place of the file, every top-level test of a split package in exactly one group, and a leg that
-runs a group runs that package alone. A module's `twice` names, each with why, the packages two
+The native package-placement rules, errors and warnings are in
+.github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated.
+The split-test rules are in
+.github/ci-notes/ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated.
+In short: every package of the module is in exactly one place of the file.
+Every top-level test of a split package is in exactly one group, and a leg that runs a group runs that package alone.
+A module's `twice` names, each with why, the packages two
 jobs each run once in a mode of its own, a plain leg and a race leg: such a package is in the legs
 of exactly two jobs, once in each (in one leg, or split by groups across legs of that job), and is
 refused anywhere else (.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs). Every module's
@@ -359,7 +361,7 @@ def group_problems(module: str, package: str, groups: dict, tests: list) -> tupl
                for group, names in sorted(running.items()) if not names]
     warnings += [f"{name} is a test of {module}/{package} (`go test -list .`) that no group of {path} names, so "
                  f"group {placed(name, list(groups))} runs it, in this leg and in every other: add it to a group "
-                 f"to choose where, or rebalance the file with .github/scripts/go_legs_groups.py"
+                 f"to choose where, or rebalance the file with go_legs_groups.py, beside this script"
                  for name in missing]
     warnings += [f"group {', '.join(map(str, where[name]))} of {path} names {name}, which `go test -list .` does "
                  f"not print as a test of {module}/{package}, so it runs nothing: take it out, or follow the test "
