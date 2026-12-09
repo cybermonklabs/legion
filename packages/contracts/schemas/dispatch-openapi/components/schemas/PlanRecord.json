@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "source": {
+      "enum": [
+        "default",
+        "owner"
+      ],
+      "type": "string"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTask"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "issue",
+    "generation",
+    "source",
+    "artifact_id",
+    "version",
+    "tasks"
+  ],
+  "type": "object"
+}
