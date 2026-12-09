@@ -27,9 +27,14 @@ const SearchIndexBuildRetry = time.Minute
 // interval, once one read of the catalog says no other process built them meanwhile; a search of
 // the present refuses until the search indexes are built (searchIndexesReady), and runs its comment
 // and document meaning arms on the float graph until the binary graphs are (meaningWalkNow). ctx
-// ending is no failure: it is how the server stops the task, and a build it ends in mid-way, of a
-// search index or a graph, runs on in its backend, which finishes the index and then frees the key
-// (store.BuildSearchIndexes), so the next try, this process's or another's, finds the index built.
+// ending is no failure: it is how the server stops the task, and a build whose statement was sent
+// when it ended, of a search index or a graph, runs on in its backend, which finishes the index and
+// then frees the key (store.BuildSearchIndexes), so the next try, this process's or another's,
+// finds the index built. A build is still lost, its index left INVALID for the next try to drop
+// and build again, where the server stops, restarts or fails over before the build ends, an
+// operator cancels or terminates its backend, one of its lock waits outlasts
+// pgmigrate.IndexBuildLockTimeout, a statement_timeout the session takes from a role or database
+// default runs out, or the build fails with an error of its own.
 func RunSearchIndexBuild(ctx context.Context, database *store.Store, retry time.Duration) {
 	runSearchIndexBuildOn(ctx, clock.Real(), database, retry)
 }

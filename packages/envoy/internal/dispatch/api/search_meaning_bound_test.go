@@ -105,17 +105,24 @@ func holdMeaningStatements(t *testing.T, database *store.Store) (release func())
 	return holdLock(t, database, "lock table embeddings in access exclusive mode")
 }
 
-// holdKeywordStatements is holdMeaningStatements for the keyword statement: it locks messages,
-// which the statement's message arm reads (searchKeywordLegs). Nothing else on a keyword search's
-// path reads messages: search's own key and numnode reads read issues or nothing, and
-// attachAskStates runs only once the statement has answered. The keyword statement of a set of
-// kinds that leaves messages out, as a search naming only the issue's kind runs, waits for the
-// lock too: the set drops the arms' rows above their union (searchKinds.exclusion), so its text
-// still names messages, and Postgres locks every table a statement names before it plans or runs
-// it.
+// holdKeywordStatements is holdMeaningStatements for the keyword statement: it locks
+// message_blocks, which the statement's read of its page's texts names for every set of kinds
+// (searchPageAndTailReading's text of a message's block), whether or not the set asks for
+// messages, and Postgres locks every table a statement names before it plans or runs it. Nothing
+// else on a keyword search's path reads message_blocks: search's own key and numnode reads read
+// issues or nothing, the drain before a search of the present reads the items' own rows, not
+// their blocks, and attachAskStates runs only once the statement has answered. The meaning
+// statement's page read names it too, so the hold holds that statement as well, which no test
+// that takes it depends on being otherwise: each lets the meaning statement end first, holds it on
+// embeddings as well, or ends the search before either statement answers. It locked messages
+// until the bm25 read, which a search of the present runs before its keyword statement and before
+// its meaning statement alike (readBM25), came to name messages and comments too, to leave out
+// the posts a delete has marked (searchBM25PostStands): a hold on messages then held both reads
+// before either statement began, which held the keyword statement no longer, and a hedged search
+// waited on its read, not on its keyword statement, until its bound.
 func holdKeywordStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
-	return holdLock(t, database, "lock table messages in access exclusive mode")
+	return holdLock(t, database, "lock table message_blocks in access exclusive mode")
 }
 
 // A meaning query's transaction carries the server's own bound, read from the transaction itself

@@ -26,12 +26,17 @@ import (
 // the table (src/access/build.c), so Postgres holds every interrupt until the scan ends:
 // pg_cancel_backend and pg_terminate_backend stop it only once its scan is over, when the backend
 // aborts and leaves the index INVALID. A process that stops or is killed in mid-build sends
-// neither, and its backend finishes the build (buildOutlivingContext). So the boot builds them
-// before it serves only where search_items is small, and otherwise a background task of the
-// serving process builds them (cmd/dispatch/startup_search_indexes.go), and a search of the present
-// refuses until all eleven are valid (SearchIndexesReady, api's searchIndexesReady).
+// neither, and its backend finishes the build (buildOutlivingContext). A build is still lost, its
+// index left INVALID for the next build to drop and build again from the start, where the server
+// stops, restarts or fails over before the build ends; where an operator cancels or terminates its
+// backend; where one of its lock waits outlasts pgmigrate.IndexBuildLockTimeout (55P03); where a
+// statement_timeout the session takes from a role or database default runs out; and where the
+// build fails with an error of its own. So the boot builds them before it serves only where
+// search_items is small, and otherwise a background task of the serving process builds them
+// (cmd/dispatch/startup_search_indexes.go), and a search of the present refuses until all eleven
+// are valid (SearchIndexesReady, api's searchIndexesReady).
 // The same build builds the two binary meaning graphs of embeddings after them (meaningIndexes),
-// which no search waits for.
+// which no search waits for, and loses one in the same cases.
 
 // SearchIndex is one index BuildSearchIndexes builds: its name; its definition, what follows the
 // name in its CREATE INDEX up to its predicate (its table, method, key and options); and its
@@ -200,9 +205,15 @@ var ErrSearchIndexBuildHeld = errors.New("another session holds the search index
 // searchIndexKeyName is how an error names SearchIndexLockKey.
 const searchIndexKeyName = "the search index build's advisory lock"
 
-// searchIndexBuildOutlivedLine is the INFO line buildSearchIndexGroups writes where ctx ended in
-// mid-build and the build runs on (buildOutlivingContext), with the index and the build's backend.
+// searchIndexBuildOutlivedLine is the INFO line buildOutlivingContext writes where ctx ended once
+// the build's statement was sent and the build runs on, with the index, its table and the build's
+// backend.
 const searchIndexBuildOutlivedLine = "dispatch: the search index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock"
+
+// searchIndexOutlivedBuildFailedLine is the ERROR line buildOutlivingContext writes where a build
+// that ran on past ctx's end failed, while the process still runs, with the index, its table, the
+// build's backend and the error.
+const searchIndexOutlivedBuildFailedLine = "dispatch: the search index build that ran on past this process's stop failed; the next build drops the INVALID index it left and builds it again"
 
 // BuildSearchIndexes builds each of searchIndexes, and then each of meaningIndexes, that is not
 // yet valid, in order, and answers the names of those it built (buildSearchIndexGroups).
@@ -252,29 +263,30 @@ func (s *Store) BuildSearchIndexesOn(ctx context.Context, tables SearchIndexTabl
 //
 // For each index it reads the catalog (searchIndexState): one valid and ready is skipped; any other
 // is built through the migration runner's own path for a concurrent build
-// (pgmigrate.Locking.ExecNonTransactional), which gives the session the runner's build settings
-// (maintenance_work_mem at pgmigrate.IndexBuildMaintenanceWorkMem or the session's own, whichever is
-// larger, no parallel maintenance worker, each lock wait bounded by pgmigrate.IndexBuildLockTimeout)
-// and first drops an INVALID index of the same name on the index's table with DROP INDEX
-// CONCURRENTLY: the leftover of a build that failed, which IF NOT EXISTS would skip over. Before
-// each build of a group that sizes its builds (searchIndexGroup's buildMemory, the binary graphs'
-// meaningGraphBuildMemoryOf) it sets the session's maintenance_work_mem to that size, which the
-// runner keeps since it is the larger. It logs each build's start, and its end with how long it
-// took. A build that fails returns its error at once, with the names built before it; the next
-// call drops the INVALID index it left and builds it again. So a graph whose build fails leaves
-// every one of searchIndexes built before it, and a search of the present reads them while the
-// next call builds the graph again.
+// (pgmigrate.Locking.ExecNonTransactionalOutlivingCancel), which gives the session the runner's
+// build settings (maintenance_work_mem at pgmigrate.IndexBuildMaintenanceWorkMem or the session's
+// own, whichever is larger, no parallel maintenance worker, client_min_messages at error, each lock
+// wait bounded by pgmigrate.IndexBuildLockTimeout) and first drops an INVALID index of the same
+// name on the index's table with DROP INDEX CONCURRENTLY: the leftover of a build that failed,
+// which IF NOT EXISTS would skip over. Before each build of a group that sizes its builds
+// (searchIndexGroup's buildMemory, the binary graphs' meaningGraphBuildMemoryOf) it sets the
+// session's maintenance_work_mem to that size, which the runner keeps since it is the larger. It
+// logs each build's start, and its end with how long it took. A build that fails returns its error
+// at once, with the names built before it; the next call drops the INVALID index it left and
+// builds it again. So a graph whose build fails leaves every one of searchIndexes built before it,
+// and a search of the present reads them while the next call builds the graph again.
 //
 // It frees the key before it closes the connection, so the key is free when it returns; a try
 // another session's key refused takes nothing, so its connection goes back to the pool. Where ctx
-// ends in mid-build, as the process's shutdown ends it, the build goes on
-// (buildOutlivingContext), a keyword index's and a binary graph's alike: its CREATE INDEX
-// CONCURRENTLY runs on with no CancelRequest sent (pgmigrate.Locking.BuildOutlivesCancel), and its
-// connection leaves the pool to it, so the backend finishes the build and its index turns valid,
-// as a killed process's backend does, and holds the key until it ends. The key and the lock, the
-// leftover's drop, the count and the settings and the catalog's reads stay on ctx and its
-// cancellation. A deploy in mid-build then costs the build nothing: the next process finds the key
-// held until the backend has finished, and then the index built.
+// ends once a build's CREATE INDEX CONCURRENTLY is sent, as the process's shutdown ends it, the
+// build goes on (buildOutlivingContext), a keyword index's and a binary graph's alike: the
+// statement runs on with no CancelRequest sent, and its connection leaves the pool to it, so the
+// backend finishes the build and its index turns valid, as a killed process's backend does, and
+// holds the key until it ends. Where ctx ends before the statement is sent, the call ends as any
+// failed build does, and nothing runs on. The key and the lock, the leftover's drop, the count and
+// the settings and the catalog's reads stay on ctx and its cancellation. A deploy in mid-build then
+// costs the build nothing, but in the cases the package's first comment names: the next process
+// finds the key held until the backend has finished, and then the index built.
 func (s *Store) buildSearchIndexGroups(ctx context.Context, groups []searchIndexGroup) (built []string, err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
@@ -310,7 +322,6 @@ func (s *Store) buildSearchIndexGroups(ctx context.Context, groups []searchIndex
 	}
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
-	locking.BuildOutlivesCancel = true
 	for _, group := range groups {
 		for _, index := range group.indexes {
 			state, err := searchIndexState(ctx, conn, group.table, index.Name)
@@ -337,14 +348,8 @@ func (s *Store) buildSearchIndexGroups(ctx context.Context, groups []searchIndex
 				building = append(building, "rows", rows, "maintenance_work_mem", memory)
 			}
 			slog.Info("dispatch: building a search index", building...)
-			build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement(), NonTransactional: true}
-			backend := conn.PgConn().PID()
 			var buildErr error
-			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, locking, build)
-			if outlived {
-				slog.Info(searchIndexBuildOutlivedLine, "index", index.Name, "table", group.table, "pid", backend)
-				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
-			}
+			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, locking, group.table, index)
 			if buildErr != nil {
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
 			}
@@ -370,9 +375,12 @@ func indexRows(ctx context.Context, conn *pgx.Conn, table string, index SearchIn
 	return rows, nil
 }
 
-// buildOutlivingContext runs build on pooled's connection (locking.ExecNonTransactional, with
-// BuildOutlivesCancel set) and answers its error. Where ctx ends first, it leaves the build to run
-// on and answers at once, outlived true, with ctx's error.
+// buildOutlivingContext builds index, on table, on pooled's connection
+// (locking.ExecNonTransactionalOutlivingCancel) and answers its error. Until the build's CREATE
+// INDEX CONCURRENTLY is sent, every step runs on ctx, so ctx's end ends the call, and it waits for
+// that end and answers it. Where ctx ends once the statement is sent, it leaves the build to run
+// on: it takes the connection out of the pool, logs searchIndexBuildOutlivedLine, and answers at
+// once, outlived true, with ctx's error.
 //
 // pgx sends Postgres a CancelRequest for the backend whenever a statement's read breaks, whatever
 // broke it: a context's end, which its default context watcher answers by setting the socket's
@@ -382,25 +390,48 @@ func indexRows(ctx context.Context, conn *pgx.Conn, table string, index SearchIn
 // end, and nothing of this process closes or breaks its connection while the statement runs: the
 // connection leaves the pool (pgxpool's Hijack), so neither the shutdown's wait for the pool's
 // connections nor the pool's close waits for a build of minutes, and a goroutine of its own closes
-// it once the build has returned, which ends the session and frees the key. A process that exits
-// first, as a shutdown does, ends that goroutine with it, and the kernel closes the socket: with no
-// CancelRequest, and client_connection_check_interval at 0 (buildSearchIndexGroups), Postgres reads the
-// close only once the build has committed, so the index ends valid and the backend then ends,
-// freeing the key. Until then the process holds one connection outside the pool, past
+// it once the build has returned, which ends the session and frees the key; it logs the build's
+// error first, at ERROR (searchIndexOutlivedBuildFailedLine). A process that exits first, as a
+// shutdown does, ends that goroutine with it, and the kernel closes the socket, which sends
+// Postgres no CancelRequest. Postgres learns of the close only when it reads from the client or
+// writes to it: client_connection_check_interval at 0 (buildSearchIndexGroups) has it read nothing,
+// and client_min_messages at error (pgmigrate's build settings) has the build send no NOTICE or
+// WARNING, so its first write is the build's answer, once the index is valid and committed. The
+// backend then ends, freeing the key. The build is still lost in the cases the package's first
+// comment names. Until the backend ends, the process holds one connection outside the pool, past
 // ConnectionsPerProcess, as Pool.Close's detachStoppedPasses lets a stopped lease pass hold one:
 // only once ctx has ended, which is the process stopping.
-func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, build pgmigrate.Migration) (outlived bool, err error) {
+func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, table string, index SearchIndex) (outlived bool, err error) {
 	conn := pooled.Conn()
+	backend := conn.PgConn().PID()
+	build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement(), NonTransactional: true}
+	sent := make(chan struct{})
 	done := make(chan error, 1)
-	go func() { done <- locking.ExecNonTransactional(ctx, conn, build, nil) }()
+	go func() {
+		done <- locking.ExecNonTransactionalOutlivingCancel(ctx, conn, build, nil, func() { close(sent) })
+	}()
+	select {
+	case err := <-done:
+		return false, err
+	case <-sent:
+	}
 	select {
 	case err := <-done:
 		return false, err
 	case <-ctx.Done():
 	}
+	// A build that ended as ctx did is no build to leave running.
+	select {
+	case err := <-done:
+		return false, err
+	default:
+	}
 	pooled.Hijack()
+	slog.Info(searchIndexBuildOutlivedLine, "index", index.Name, "table", table, "pid", backend)
 	go func() {
-		<-done
+		if err := <-done; err != nil {
+			slog.Error(searchIndexOutlivedBuildFailedLine, "index", index.Name, "table", table, "pid", backend, "error", err)
+		}
 		closing, cancel := context.WithTimeout(context.Background(), cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
 		defer cancel()
 		_ = conn.Close(closing)

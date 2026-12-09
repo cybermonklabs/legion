@@ -104,12 +104,31 @@ const IndexBuildLockTimeout = 5 * time.Minute
 // runner's advisory lock, so this is the one maintenance allotment a boot adds to the server.
 const IndexBuildMaintenanceWorkMem = "1GB"
 
-// indexBuildMemory sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
-// own maintenance_work_mem, whichever is larger, and to no parallel maintenance worker.
-const indexBuildMemory = `select set_config('maintenance_work_mem',
+// indexBuildSettings sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
+// own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, and to
+// client_min_messages error, so the build sends its client no NOTICE and no WARNING.
+//
+// Postgres sends each message it sends the client at once (send_message_to_frontend, elog.c), and
+// learns there that the client has gone: the write fails, and the backend ends FATAL ("connection
+// to client lost") at its next check for interrupts, which a bm25 build holds until its scan ends,
+// so before the build commits, and the index is left INVALID. The first write after the client
+// closed its end is accepted, since the kernel queues it, so the loss takes a second message before
+// the commit. pg_textsearch 1.5.1 sends three NOTICEs as a bm25 build begins (tp_build,
+// src/access/build.c), a fourth where the table holds 100,000 rows or more and no parallel worker
+// builds, and a WARNING for each row whose TID it cannot read; pgvector 0.8.7 sends one NOTICE when
+// an HNSW graph outgrows maintenance_work_mem (hnswbuild.c). On PostgreSQL 18.6, two of eight
+// clients killed while their bm25 build waited for a writer left the index INVALID, the backend
+// logging "could not send data to client: Broken pipe"; with client_min_messages error the backend
+// sends nothing until the build's own answer, which comes after the commit. INFO, which Postgres
+// sends whatever client_min_messages says, neither sends in a build, and Postgres sends no other
+// message before a statement's end. So a build outlives its client's exit
+// (ExecNonTransactionalOutlivingCancel). No reader loses a message: pgx drops a notice no OnNotice
+// reads, and a WARNING still goes to the server's log as log_min_messages says.
+const indexBuildSettings = `select set_config('maintenance_work_mem',
          case when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
               then current_setting('maintenance_work_mem') else $1 end, false),
-       set_config('max_parallel_maintenance_workers', '0', false)`
+       set_config('max_parallel_maintenance_workers', '0', false),
+       set_config('client_min_messages', 'error', false)`
 
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
 // which run together on a context of their own once the diagnosis is done: the diagnosis's own
@@ -179,19 +198,6 @@ type Locking struct {
 	// again at its next reading; the statement watched never waits for it and never fails by it
 	// (TestAWatchConnIsWhereTheLockWatchReads).
 	WatchConn func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
-	// BuildOutlivesCancel, where true, has ExecNonTransactional run a build's own CREATE INDEX
-	// CONCURRENTLY on a context that ctx's end does not reach (context.WithoutCancel). When a
-	// context ends during a statement, pgx breaks the statement's read, and a broken read makes it
-	// send Postgres a CancelRequest for the backend (pgconn's asyncClose), which stops the build and
-	// leaves its index INVALID. With this set, ctx's end does neither: the statement reads on until
-	// Postgres answers, and the caller, which holds the connection, decides what becomes of it
-	// (store.Store.BuildSearchIndexes leaves it to the build, which outlives the process's
-	// shutdown, as a killed process's would). The drop of the build's INVALID leftover, a drop
-	// migration's drop, the session's settings and the lock watch keep ctx and its cancellation.
-	BuildOutlivesCancel bool
-	// outliveCancel is BuildOutlivesCancel on the one call of execWatched that runs a build's own
-	// statement (ExecNonTransactional), and false on every other.
-	outliveCancel bool
 	// firstLockMode is the mode Exec's first lock takes, as LOCK TABLE's IN … MODE clause writes
 	// it; empty is share update exclusive, production's (FirstLockTimeout says why). A test sets
 	// one that conflicts with a plain write, as the control of the rule that no plain write waits
@@ -634,7 +640,7 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.takeFirstLocks(ctx, tx, migration, signIn); err != nil {
 		return err
 	}
-	if err := l.execWatched(ctx, tx.Conn(), migration, signIn); err != nil {
+	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
 		return err
 	}
 	if err := l.Pin(ctx, tx); err != nil {
@@ -701,7 +707,11 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 // a lock timeout's error names that bound: l's Timeout for a transactional migration, and l's
 // IndexBuildTimeout for a non-transactional one, its concurrent build or drop or the drop of a
 // build's leftover (ExecNonTransactional). The watch reads every watchInterval of that bound.
-func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+// sent, where it is not nil, makes a non-transactional statement outlive ctx's end: the statement
+// runs on context.WithoutCancel(ctx), and sent is called just before it is sent
+// (ExecNonTransactionalOutlivingCancel). Every other caller passes nil, and its statement keeps
+// ctx and its cancellation.
+func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
 		timeout = l.indexBuildTimeout()
@@ -710,8 +720,9 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 		var err error
 		if migration.NonTransactional {
 			statementCtx := ctx
-			if l.outliveCancel {
+			if sent != nil {
 				statementCtx = context.WithoutCancel(ctx)
+				sent()
 			}
 			// The extended protocol independently refuses a second statement, even if the server's
 			// parser ever differs from the loader's reading.
