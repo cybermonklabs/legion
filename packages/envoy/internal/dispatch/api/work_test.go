@@ -108,22 +108,22 @@ func (rig *canonicalRig) selection(id string) canonicalSelectionInput {
 			HolderSession: "manager-a", HolderClaim: rig.managerClaim, HolderClaimIssue: rig.source, Allocation: "allocation-a"}}}
 }
 
-func (rig *canonicalRig) activate(t *testing.T) model.WorkOperationReceipt {
+func (rig *canonicalRig) activate(t *testing.T) workgraph.WorkOperationReceipt {
 	t.Helper()
 	response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", rig.selection("initial-selection"), "initial-selection-http")
 	canonicalStatus(t, response, http.StatusOK)
-	operation := decodeBody[model.WorkOperationReceipt](t, response)
+	operation := decodeBody[workgraph.WorkOperationReceipt](t, response)
 	if operation.Status != "committed" {
 		t.Fatalf("activation=%+v", operation)
 	}
 	return operation
 }
 
-func (rig *canonicalRig) read(t *testing.T, issue string) model.IssueWorkView {
+func (rig *canonicalRig) read(t *testing.T, issue string) workgraph.IssueWorkView {
 	t.Helper()
 	response := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/issues/"+issue+"/work", nil, "")
 	canonicalStatus(t, response, http.StatusOK)
-	return decodeBody[model.IssueWorkView](t, response)
+	return decodeBody[workgraph.IssueWorkView](t, response)
 }
 
 func (rig *canonicalRig) structuralState(t *testing.T) []byte {
@@ -161,7 +161,7 @@ func (rig *canonicalRig) transition(id string) canonicalTransitionInput {
 		ExpectedManagementRevision: 1, ManagerSession: "manager-b", ManagerClaim: rig.destinationClaim, ManagerClaimIssue: rig.destination}
 }
 
-func (rig *canonicalRig) acknowledge(t *testing.T, session string, operation model.WorkOperationReceipt, key string) *httptest.ResponseRecorder {
+func (rig *canonicalRig) acknowledge(t *testing.T, session string, operation workgraph.WorkOperationReceipt, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	claim, issue := rig.managerClaim, rig.source
 	for _, required := range operation.Required {
@@ -180,7 +180,7 @@ func TestCanonicalCapabilitiesReflectServerState(t *testing.T) {
 			rig := newCanonicalRig(t, enabled)
 			response := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-capabilities", nil, "")
 			canonicalStatus(t, response, http.StatusOK)
-			capability := decodeBody[model.WorkCapabilities](t, response)
+			capability := decodeBody[workgraph.WorkCapabilities](t, response)
 			if capability.ProtocolVersion != workgraph.ProtocolVersion || capability.Enabled != enabled {
 				t.Fatalf("capability=%+v enabled=%t", capability, enabled)
 			}
@@ -224,7 +224,7 @@ func TestOperationsRefuseBeforeCanonicalActivation(t *testing.T) {
 	selection.Reservations = nil
 	prepared := positive.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work/"+positive.subject.workID()+"/transitions", positive.transition("existing-pending-consent"), "existing-pending-consent")
 	canonicalStatus(t, prepared, http.StatusAccepted)
-	pending := decodeBody[model.WorkOperationReceipt](t, prepared)
+	pending := decodeBody[workgraph.WorkOperationReceipt](t, prepared)
 	// A default-configured second server reads already-bound work but cannot add a control operation.
 	other, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: positive.database, brokerTokens: stubBrokerTokens(t, positive.broker), documentClock: clocktest.Held()})
 	before = positive.structuralState(t)
@@ -260,7 +260,7 @@ func TestDisabledEntryNeverRestoresLegacyExecutionForABoundUnit(t *testing.T) {
 	read := httptest.NewRecorder()
 	other.ServeHTTP(read, rig.request(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/issues/"+rig.view+"/work", nil, ""))
 	canonicalStatus(t, read, http.StatusOK)
-	view := decodeBody[model.IssueWorkView](t, read)
+	view := decodeBody[workgraph.IssueWorkView](t, read)
 	if len(view.Bindings) != 1 || len(view.Reservations) != 2 || view.Bindings[0].WorkID != rig.subject.workID() {
 		t.Fatalf("disabled entry lost its canonical fence: %+v", view)
 	}
@@ -335,7 +335,7 @@ func TestAChildViewAddsNoExecutionResources(t *testing.T) {
 	selection.Reservations = nil
 	response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "child-workflow-view")
 	canonicalStatus(t, response, http.StatusOK)
-	if receipt := decodeBody[model.WorkOperationReceipt](t, response); receipt.Status != "committed" {
+	if receipt := decodeBody[workgraph.WorkOperationReceipt](t, response); receipt.Status != "committed" {
 		t.Fatalf("child workflow view did not commit: %+v", receipt)
 	}
 	if after := rig.executionResources(t); !bytes.Equal(before, after) {
@@ -387,7 +387,7 @@ func TestCanonicalIdentityDoesNotContainParentage(t *testing.T) {
 		*binding.ContainingWorkflowID != parent1ID {
 		t.Fatalf("initial binding does not name the first parent: %+v", binding)
 	}
-	if source := rig.read(t, rig.source); !slices.ContainsFunc(source.Works, func(work model.WorkRecord) bool {
+	if source := rig.read(t, rig.source); !slices.ContainsFunc(source.Works, func(work workgraph.WorkRecord) bool {
 		return work.WorkID == workID
 	}) {
 		t.Fatalf("source does not report the contextual view's WorkID %s: %+v", workID, source)
@@ -420,12 +420,12 @@ func TestCanonicalIdentityDoesNotContainParentage(t *testing.T) {
 	path := "/api/v2/work/" + workID + "/transitions"
 	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, change, "change-parent-pending")
 	canonicalStatus(t, pending, http.StatusAccepted)
-	operation := decodeBody[model.WorkOperationReceipt](t, pending)
+	operation := decodeBody[workgraph.WorkOperationReceipt](t, pending)
 	canonicalStatus(t, rig.acknowledge(t, "manager-a", operation, "change-parent-manager-a"), http.StatusAccepted)
 	canonicalStatus(t, rig.acknowledge(t, "manager-b", operation, "change-parent-manager-b"), http.StatusAccepted)
 	committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, change, "change-parent-commit")
 	canonicalStatus(t, committed, http.StatusOK)
-	if receipt := decodeBody[model.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
+	if receipt := decodeBody[workgraph.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
 		t.Fatalf("parent change did not commit: %+v", receipt)
 	}
 
@@ -438,7 +438,7 @@ func TestCanonicalIdentityDoesNotContainParentage(t *testing.T) {
 	}
 	for _, issue := range []string{rig.source, rig.view} {
 		view := rig.read(t, issue)
-		if !slices.ContainsFunc(view.Works, func(work model.WorkRecord) bool { return work.WorkID == workID }) {
+		if !slices.ContainsFunc(view.Works, func(work workgraph.WorkRecord) bool { return work.WorkID == workID }) {
 			t.Fatalf("%s no longer reports the original WorkID %s: %+v", issue, workID, view)
 		}
 		if len(view.Bindings) != 1 || view.Bindings[0].BindingID != binding.BindingID ||
@@ -519,7 +519,7 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 	rig.unchanged(t, unchanged)
 	staleReceipt := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+staleSource.OperationID, nil, "")
 	canonicalStatus(t, staleReceipt, http.StatusOK)
-	if receipt := decodeBody[model.WorkOperationReceipt](t, staleReceipt); receipt.Status != "refused" {
+	if receipt := decodeBody[workgraph.WorkOperationReceipt](t, staleReceipt); receipt.Status != "refused" {
 		t.Fatalf("stale source receipt=%+v", receipt)
 	}
 	// Two dispositions of one work in one selection are refused as input before any write: no
@@ -568,7 +568,7 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	before := rig.structuralState(t)
 	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, body, "handover-pending")
 	canonicalStatus(t, pending, http.StatusAccepted)
-	operation := decodeBody[model.WorkOperationReceipt](t, pending)
+	operation := decodeBody[workgraph.WorkOperationReceipt](t, pending)
 	rig.unchanged(t, before)
 	// A fresh HTTP key evaluates the pending transition again. Before any acknowledgement, that
 	// evaluation changes nothing: it answers the stored pending receipt and appends no graph fact
@@ -614,7 +614,7 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	}
 	committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, body, "handover-complete")
 	canonicalStatus(t, committed, http.StatusOK)
-	receipt := decodeBody[model.WorkOperationReceipt](t, committed)
+	receipt := decodeBody[workgraph.WorkOperationReceipt](t, committed)
 	if receipt.OperationID != "handover" {
 		t.Fatalf("opaque operation id was rewritten: %q", receipt.OperationID)
 	}
@@ -732,8 +732,8 @@ func TestWorkReservationRefusesAnUnauthorizedSource(t *testing.T) {
 			before := rig.structuralState(t)
 			response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", body, "release-pending")
 			canonicalStatus(t, response, http.StatusAccepted)
-			pending := decodeBody[model.WorkOperationReceipt](t, response)
-			required := model.WorkConsent{WorkID: rig.subject.workID(), Kind: kind, Session: holder,
+			pending := decodeBody[workgraph.WorkOperationReceipt](t, response)
+			required := workgraph.WorkConsent{WorkID: rig.subject.workID(), Kind: kind, Session: holder,
 				Claim: claim, ClaimIssue: rig.source, Revision: revision}
 			if pending.Status != "pending" || !slices.Contains(pending.Required, required) || slices.Contains(pending.Acknowledgements, required) {
 				t.Fatalf("release did not require its live holder: %+v", pending)
@@ -745,11 +745,11 @@ func TestWorkReservationRefusesAnUnauthorizedSource(t *testing.T) {
 			rig.unchanged(t, before)
 			committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", body, "release-commit")
 			canonicalStatus(t, committed, http.StatusOK)
-			if operation := decodeBody[model.WorkOperationReceipt](t, committed); operation.Status != "committed" {
+			if operation := decodeBody[workgraph.WorkOperationReceipt](t, committed); operation.Status != "committed" {
 				t.Fatalf("consented release did not commit: %+v", operation)
 			}
 			view := rig.read(t, rig.source)
-			if slices.ContainsFunc(view.Reservations, func(reservation model.WorkReservationRecord) bool {
+			if slices.ContainsFunc(view.Reservations, func(reservation workgraph.WorkReservationRecord) bool {
 				return reservation.WorkID == rig.subject.workID() && reservation.Kind == kind
 			}) {
 				t.Fatalf("consented release left a live %s holder: %+v", kind, view)
@@ -770,7 +770,7 @@ func TestCanonicalConsentPinsOperationDigestClaimAndPreparedState(t *testing.T) 
 	path := "/api/v2/work/" + rig.subject.workID() + "/transitions"
 	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, body, "pinned-consent")
 	canonicalStatus(t, pending, http.StatusAccepted)
-	op := decodeBody[model.WorkOperationReceipt](t, pending)
+	op := decodeBody[workgraph.WorkOperationReceipt](t, pending)
 	before := rig.structuralState(t)
 	// An operation id no decision holds is a missing operation; a digest that is not the pending
 	// decision's is another intent under its id.
@@ -865,12 +865,12 @@ func TestABindingIntoAnotherSourcesIssueIsRefused(t *testing.T) {
 		Bindings:                    []canonicalBindingInput{{Source: own, ViewIssue: foreign, SourceWriter: writer.Session}}}
 	committed := rig.send(t, "other-writer", http.MethodPost, "/api/v2/work-selections", bound, "own-view")
 	canonicalStatus(t, committed, http.StatusOK)
-	if receipt := decodeBody[model.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
+	if receipt := decodeBody[workgraph.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
 		t.Fatalf("OTHER's binding into its own issue did not commit: %+v", receipt)
 	}
 	read := rig.send(t, "other-writer", http.MethodGet, "/api/v2/issues/"+foreign+"/work", nil, "")
 	canonicalStatus(t, read, http.StatusOK)
-	if view := decodeBody[model.IssueWorkView](t, read); len(view.Bindings) != 1 || view.Bindings[0].WorkID != own.workID() || view.Bindings[0].ViewIssue != foreign {
+	if view := decodeBody[workgraph.IssueWorkView](t, read); len(view.Bindings) != 1 || view.Bindings[0].WorkID != own.workID() || view.Bindings[0].ViewIssue != foreign {
 		t.Fatalf("%s does not view OTHER's own work: %+v", foreign, view)
 	}
 }
@@ -952,7 +952,7 @@ func TestAWorkViewOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.T) {
 		t.Helper()
 		response := rig.send(t, session, http.MethodGet, "/api/v2/issues/"+rig.composition+"/work", nil, "")
 		canonicalStatus(t, response, http.StatusOK)
-		selection := decodeBody[model.IssueWorkView](t, response).Selection
+		selection := decodeBody[workgraph.IssueWorkView](t, response).Selection
 		if selection == nil {
 			t.Fatalf("%s reads no selection on %s: %s", session, rig.composition, response.Body.String())
 		}
@@ -991,13 +991,13 @@ func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.
 	release.Reservations = []canonicalReservationChange{{WorkID: rig.subject.workID(), Kind: "management", Action: "release", ExpectedRevision: 1}}
 	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", release, "release-pending")
 	canonicalStatus(t, pending, http.StatusAccepted)
-	operation := decodeBody[model.WorkOperationReceipt](t, pending)
+	operation := decodeBody[workgraph.WorkOperationReceipt](t, pending)
 	canonicalStatus(t, rig.send(t, "manager-a", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/reservations",
 		canonicalReservationInput{OperationID: operation.OperationID, Digest: operation.PayloadSHA256, Kind: "management",
 			Action: "acknowledge", HolderClaim: rig.managerClaim, HolderClaimIssue: rig.source}, "release-holder-consent"), http.StatusAccepted)
 	committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", release, "release-commit")
 	canonicalStatus(t, committed, http.StatusOK)
-	if receipt := decodeBody[model.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
+	if receipt := decodeBody[workgraph.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
 		t.Fatalf("the consented release did not commit: %+v", receipt)
 	}
 	// read is the operation id as token reads it.
@@ -1017,7 +1017,7 @@ func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.
 	// decision.
 	checksIn := func(response *httptest.ResponseRecorder) (receipt, intent []string) {
 		t.Helper()
-		answered := decodeBody[model.WorkOperationReceipt](t, response)
+		answered := decodeBody[workgraph.WorkOperationReceipt](t, response)
 		var selection struct {
 			AgreedVerification json.RawMessage `json:"agreed_verification"`
 		}
@@ -1088,11 +1088,11 @@ func TestCanonicalSilentOrUnavailableHolderNeverSuppliesConsent(t *testing.T) {
 				t.Fatalf("%s: the canonical write asked the listener %d times, want none", state, during)
 			}
 			canonicalStatus(t, response, http.StatusAccepted)
-			op := decodeBody[model.WorkOperationReceipt](t, response)
+			op := decodeBody[workgraph.WorkOperationReceipt](t, response)
 			if op.Status != "pending" {
 				t.Fatalf("%s changed the pending decision: %+v", state, op)
 			}
-			for _, required := range []model.WorkConsent{
+			for _, required := range []workgraph.WorkConsent{
 				{WorkID: rig.subject.workID(), Kind: "manager", Session: "manager-a", Claim: rig.managerClaim, ClaimIssue: rig.source, Revision: 1},
 				{WorkID: rig.subject.workID(), Kind: "manager", Session: "manager-b", Claim: rig.destinationClaim, ClaimIssue: rig.destination, Revision: 1},
 			} {
@@ -1100,7 +1100,7 @@ func TestCanonicalSilentOrUnavailableHolderNeverSuppliesConsent(t *testing.T) {
 					t.Fatalf("%s lost its operation-bound holder consent: %+v", state, op)
 				}
 			}
-			if slices.ContainsFunc(op.Acknowledgements, func(consent model.WorkConsent) bool {
+			if slices.ContainsFunc(op.Acknowledgements, func(consent workgraph.WorkConsent) bool {
 				return consent.Session == "manager-a" || consent.Session == "manager-b"
 			}) {
 				t.Fatalf("%s supplied consent: %+v", state, op)
@@ -1110,7 +1110,7 @@ func TestCanonicalSilentOrUnavailableHolderNeverSuppliesConsent(t *testing.T) {
 	}
 }
 
-func canonicalExecutionReservation(t *testing.T, view model.IssueWorkView) model.WorkReservationRecord {
+func canonicalExecutionReservation(t *testing.T, view workgraph.IssueWorkView) workgraph.WorkReservationRecord {
 	t.Helper()
 	for _, reservation := range view.Reservations {
 		if reservation.Kind == "execution" {
@@ -1118,10 +1118,10 @@ func canonicalExecutionReservation(t *testing.T, view model.IssueWorkView) model
 		}
 	}
 	t.Fatal("the original execution reservation is missing")
-	return model.WorkReservationRecord{}
+	return workgraph.WorkReservationRecord{}
 }
 
-func sameCanonicalReservation(a, b model.WorkReservationRecord) bool {
+func sameCanonicalReservation(a, b workgraph.WorkReservationRecord) bool {
 	if !a.CreatedAt.Equal(b.CreatedAt) || !a.UpdatedAt.Equal(b.UpdatedAt) {
 		return false
 	}
@@ -1137,7 +1137,7 @@ func TestCanonicalConsentDoesNotFollowAChangedBinding(t *testing.T) {
 	old := rig.transition("old-prepared-intent")
 	response := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, old, "old-prepared-intent")
 	canonicalStatus(t, response, http.StatusAccepted)
-	pending := decodeBody[model.WorkOperationReceipt](t, response)
+	pending := decodeBody[workgraph.WorkOperationReceipt](t, response)
 	canonicalStatus(t, rig.acknowledge(t, "manager-a", pending, "old-a"), http.StatusAccepted)
 	canonicalStatus(t, rig.acknowledge(t, "manager-b", pending, "old-b"), http.StatusAccepted)
 	current := rig.transition("current-prepared-intent")
@@ -1146,7 +1146,7 @@ func TestCanonicalConsentDoesNotFollowAChangedBinding(t *testing.T) {
 	next := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, current, "current-pending")
 	canonicalStatus(t, next, http.StatusAccepted)
 	rig.unchanged(t, before)
-	nextOperation := decodeBody[model.WorkOperationReceipt](t, next)
+	nextOperation := decodeBody[workgraph.WorkOperationReceipt](t, next)
 	if len(nextOperation.Acknowledgements) == len(nextOperation.Required) {
 		t.Fatal("another operation's consent authorized a new preparation")
 	}
@@ -1159,7 +1159,7 @@ func TestCanonicalConsentDoesNotFollowAChangedBinding(t *testing.T) {
 	rig.unchanged(t, before)
 	refused := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+old.OperationID, nil, "")
 	canonicalStatus(t, refused, http.StatusOK)
-	if receipt := decodeBody[model.WorkOperationReceipt](t, refused); receipt.Status != "refused" || receipt.ErrorCode != "WORK_REVISION_CONFLICT" {
+	if receipt := decodeBody[workgraph.WorkOperationReceipt](t, refused); receipt.Status != "refused" || receipt.ErrorCode != "WORK_REVISION_CONFLICT" {
 		t.Fatalf("stale preparation did not retain its durable refusal: %+v", receipt)
 	}
 }
@@ -1176,7 +1176,7 @@ func TestCanonicalSubOwnerConsentUsesItsOwnFullClaim(t *testing.T) {
 	rig.broker.Says("folded-holder", token)
 	response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/transitions", rig.transition("sub-owner-consent"), "sub-owner-consent")
 	canonicalStatus(t, response, http.StatusAccepted)
-	pending := decodeBody[model.WorkOperationReceipt](t, response)
+	pending := decodeBody[workgraph.WorkOperationReceipt](t, response)
 	before := rig.structuralState(t)
 	canonicalCode(t, rig.acknowledge(t, "folded-holder", pending, "role-is-not-claim-proof"), http.StatusForbidden, "WORK_UNAUTHORIZED")
 	wrong := canonicalReservationInput{OperationID: pending.OperationID, Digest: pending.PayloadSHA256, Kind: "manager", Action: "acknowledge",
@@ -1193,8 +1193,8 @@ func TestCanonicalSubOwnerConsentUsesItsOwnFullClaim(t *testing.T) {
 	rig.unchanged(t, before)
 	acknowledged := rig.acknowledge(t, "manager-a", pending, "legitimate-opaque-sub-owner")
 	canonicalStatus(t, acknowledged, http.StatusAccepted)
-	receipt := decodeBody[model.WorkOperationReceipt](t, acknowledged)
-	if !slices.ContainsFunc(receipt.Acknowledgements, func(consent model.WorkConsent) bool {
+	receipt := decodeBody[workgraph.WorkOperationReceipt](t, acknowledged)
+	if !slices.ContainsFunc(receipt.Acknowledgements, func(consent workgraph.WorkConsent) bool {
 		return consent.Session == "manager-a" && consent.Claim == rig.managerClaim && consent.ClaimIssue == rig.source && consent.Kind == "manager"
 	}) {
 		t.Fatalf("the canonical sub-owner's opaque qualified claim was refused: %+v", receipt)
@@ -1215,7 +1215,7 @@ func TestCanonicalSourceWriterCanManageAnAccessibleForeignOriginal(t *testing.T)
 	selection.Reservations[0].WorkID = subject.workID()
 	response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "foreign-original")
 	canonicalStatus(t, response, http.StatusOK)
-	receipt := decodeBody[model.WorkOperationReceipt](t, response)
+	receipt := decodeBody[workgraph.WorkOperationReceipt](t, response)
 	view := rig.read(t, rig.view)
 	if len(view.Works) != 1 || view.Works[0].OriginProject != "OTHER" || view.Works[0].OriginIssue != foreign ||
 		len(view.Bindings) != 1 || view.Bindings[0].SourceWriter != "legion-daemon:ACME" || view.Bindings[0].ManagerClaim != rig.managerClaim {
@@ -1246,10 +1246,10 @@ func TestCanonicalSourceWriterCanManageAnAccessibleForeignOriginal(t *testing.T)
 		before := rig.structuralState(t)
 		response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "foreign-pending")
 		canonicalStatus(t, response, http.StatusAccepted)
-		pending := decodeBody[model.WorkOperationReceipt](t, response)
+		pending := decodeBody[workgraph.WorkOperationReceipt](t, response)
 		workflow := canonicalWorkSource{Kind: "workflow", Issue: foreign, Generation: 1}
 		for _, id := range []string{subject.workID(), workflow.workID()} {
-			required := model.WorkConsent{WorkID: id, Kind: "source", Session: writer.Session}
+			required := workgraph.WorkConsent{WorkID: id, Kind: "source", Session: writer.Session}
 			if pending.Status != "pending" || !slices.Contains(pending.Required, required) || slices.Contains(pending.Acknowledgements, required) {
 				t.Fatalf("new original did not require its recorded writer: %+v", pending)
 			}
@@ -1257,7 +1257,7 @@ func TestCanonicalSourceWriterCanManageAnAccessibleForeignOriginal(t *testing.T)
 		rig.unchanged(t, before)
 		lookup := rig.send(t, "other-writer", http.MethodGet, "/api/v2/work-operations/"+pending.OperationID, nil, "")
 		canonicalStatus(t, lookup, http.StatusOK)
-		if operation := decodeBody[model.WorkOperationReceipt](t, lookup); operation.Status != "pending" {
+		if operation := decodeBody[workgraph.WorkOperationReceipt](t, lookup); operation.Status != "pending" {
 			t.Fatalf("foreign source operation=%+v", operation)
 		}
 		canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work/"+subject.workID()+"/reservations",
@@ -1275,7 +1275,7 @@ func TestCanonicalSourceWriterCanManageAnAccessibleForeignOriginal(t *testing.T)
 		}
 		committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "foreign-commit")
 		canonicalStatus(t, committed, http.StatusOK)
-		if operation := decodeBody[model.WorkOperationReceipt](t, committed); operation.Status != "committed" {
+		if operation := decodeBody[workgraph.WorkOperationReceipt](t, committed); operation.Status != "committed" {
 			t.Fatalf("foreign source consent did not commit: %+v", operation)
 		}
 		view := rig.read(t, rig.view)
@@ -1319,11 +1319,11 @@ func TestCanonicalDispositionSelectionHasOneCommitDecision(t *testing.T) {
 	}
 	response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "disposition-pending")
 	canonicalStatus(t, response, http.StatusAccepted)
-	pending := decodeBody[model.WorkOperationReceipt](t, response)
+	pending := decodeBody[workgraph.WorkOperationReceipt](t, response)
 	rig.unchanged(t, before)
 	lookup := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+pending.OperationID, nil, "")
 	canonicalStatus(t, lookup, http.StatusOK)
-	if operation := decodeBody[model.WorkOperationReceipt](t, lookup); operation.Status != "pending" {
+	if operation := decodeBody[workgraph.WorkOperationReceipt](t, lookup); operation.Status != "pending" {
 		t.Fatalf("new composition operation=%+v", operation)
 	}
 	canonicalStatus(t, rig.acknowledge(t, "manager-a", pending, "disposition-manager"), http.StatusAccepted)
@@ -1361,7 +1361,7 @@ func TestCanonicalFirstSelectionRefusalKeepsOnlyItsOperation(t *testing.T) {
 	rig.unchanged(t, before)
 	lookup := rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/work-operations/"+body.OperationID, nil, "")
 	canonicalStatus(t, lookup, http.StatusOK)
-	operation := decodeBody[model.WorkOperationReceipt](t, lookup)
+	operation := decodeBody[workgraph.WorkOperationReceipt](t, lookup)
 	if operation.Status != "refused" || operation.ErrorCode != "WORK_REVISION_CONFLICT" {
 		t.Fatalf("first refusal=%+v", operation)
 	}
@@ -1401,7 +1401,7 @@ func TestCanonicalProposedTargetRequiresSourceAuthorization(t *testing.T) {
 	before := rig.structuralState(t)
 	proposal := rig.send(t, "manager-a", http.MethodPost, path, body, "target-proposal")
 	canonicalStatus(t, proposal, http.StatusAccepted)
-	pending := decodeBody[model.WorkOperationReceipt](t, proposal)
+	pending := decodeBody[workgraph.WorkOperationReceipt](t, proposal)
 	canonicalCode(t, rig.acknowledge(t, "manager-b", pending, "target-before-source"), http.StatusForbidden, "WORK_UNAUTHORIZED")
 	rig.unchanged(t, before)
 	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/reservations",

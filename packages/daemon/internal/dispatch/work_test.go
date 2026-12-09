@@ -73,7 +73,7 @@ func answerWork(w http.ResponseWriter, r *http.Request, status int, body string)
 }
 
 // workReceiptBody is Dispatch's receipt of the operation at status, answered with httpStatus, as
-// its model.WorkOperationReceipt spells one.
+// its workgraph.WorkOperationReceipt spells one.
 func workReceiptBody(operation string, status WorkStatus, httpStatus int) string {
 	id, _ := json.Marshal(operation)
 	return fmt.Sprintf(`{"operation_id":%s,"actor_login":"legion-daemon","actor_session":"legion-daemon:ACME",`+
@@ -85,8 +85,8 @@ func workReceiptBody(operation string, status WorkStatus, httpStatus int) string
 		id, strings.Repeat("ab", 32), workCompositionID, workCompositionID, status, httpStatus)
 }
 
-// issueWorkBody is ACME-1's canonical control state as Dispatch's model.IssueWorkView spells it:
-// the task build, bound to the view ACME-2 at management revision 1, and no selection.
+// issueWorkBody is ACME-1's canonical control state as Dispatch's workgraph.IssueWorkView spells
+// it: the task build, bound to the view ACME-2 at management revision 1, and no selection.
 const issueWorkBody = `{"works":[{"work_id":"` + workTaskID + `","kind":"task","origin_project":"ACME","origin_issue":"ACME-1",` +
 	`"origin_block":"build","origin_generation":1,"definition_document":"","definition_version":0,"created_at":"2026-12-09T10:00:00Z"}],` +
 	`"bindings":[{"binding_id":"2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d","work_id":"` + workTaskID + `","view_issue":"ACME-2",` +

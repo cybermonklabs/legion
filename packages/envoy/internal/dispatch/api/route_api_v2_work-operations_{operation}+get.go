@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"they are the actor's opaque or free text, or ids that read nothing without the document's own access. " +
 			"The operation id and digest grant no authority. This read works while new canonical entry is disabled.",
 		Handler: s.getWorkOperation, Resource: "work-operations", Kind: kindItem, Key: "{operation}",
-		Shape: routeShape{Status: http.StatusOK, Response: model.WorkOperationReceipt{}},
+		Shape: routeShape{Status: http.StatusOK, Response: workgraph.WorkOperationReceipt{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal,
 			{Condition: apicode.CanonicalInputInvalid, Code: apicode.WorkInput},
 			{Condition: apicode.CanonicalRecordMissing, Code: apicode.WorkNotFound},

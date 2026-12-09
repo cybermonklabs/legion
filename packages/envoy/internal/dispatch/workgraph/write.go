@@ -13,36 +13,35 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ensureWork finds an immutable origin or creates it with its graph node and facts.
 // Repeating an origin keeps its first id and definition provenance. A selection's commit
 // calls it for each registered original, after every consent.
-func ensureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (model.WorkRecord, error) {
+func ensureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (WorkRecord, error) {
 	if err := CheckOrigin(in); err != nil {
-		return model.WorkRecord{}, err
+		return WorkRecord{}, err
 	}
 	if err := checkActor(in.Actor); err != nil {
-		return model.WorkRecord{}, err
+		return WorkRecord{}, err
 	}
 	if !slices.Contains(in.Actor.Sources, in.OriginIssue) {
-		return model.WorkRecord{}, ErrUnauthorized
+		return WorkRecord{}, ErrUnauthorized
 	}
 	if in.WorkID == "" {
 		in.WorkID = OriginID(in)
 	}
 	if err := CheckID(in.WorkID); err != nil {
-		return model.WorkRecord{}, err
+		return WorkRecord{}, err
 	}
 	var sourceExists bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1 and project_key = $2)`,
 		in.OriginIssue, in.OriginProject).Scan(&sourceExists); err != nil {
-		return model.WorkRecord{}, fmt.Errorf("read canonical work source: %w", err)
+		return WorkRecord{}, fmt.Errorf("read canonical work source: %w", err)
 	}
 	if !sourceExists {
-		return model.WorkRecord{}, ErrNotFound
+		return WorkRecord{}, ErrNotFound
 	}
 	var encoded []byte
 	err := tx.QueryRow(ctx, `insert into canonical_works
@@ -52,16 +51,16 @@ func ensureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (model.WorkR
 		returning to_jsonb(canonical_works)`, in.WorkID, in.Kind, in.OriginProject, in.OriginIssue,
 		in.OriginBlock, in.OriginGeneration, in.DefinitionDocument, in.DefinitionVersion).Scan(&encoded)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return readRecord[model.WorkRecord](ctx, tx, `select to_jsonb(w) from canonical_works w
+		return readRecord[WorkRecord](ctx, tx, `select to_jsonb(w) from canonical_works w
 			where kind = $1 and origin_project = $2 and origin_issue = $3 and origin_block = $4 and origin_generation = $5`,
 			in.Kind, in.OriginProject, in.OriginIssue, in.OriginBlock, in.OriginGeneration)
 	}
 	if err != nil {
-		return model.WorkRecord{}, fmt.Errorf("create canonical work: %w", err)
+		return WorkRecord{}, fmt.Errorf("create canonical work: %w", err)
 	}
-	var work model.WorkRecord
+	var work WorkRecord
 	if err := json.Unmarshal(encoded, &work); err != nil {
-		return model.WorkRecord{}, fmt.Errorf("decode canonical work: %w", err)
+		return WorkRecord{}, fmt.Errorf("decode canonical work: %w", err)
 	}
 	node := graphstore.Node{
 		Kind: KindNode, ID: work.WorkID, Supertag: KindNode, Project: work.OriginProject,
@@ -76,10 +75,10 @@ func ensureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (model.WorkR
 	node.MadeBy.Kind, node.MadeBy.ID = "session", in.Actor.Session
 	tuples, err := graphstore.AttributeTuples(node)
 	if err != nil {
-		return model.WorkRecord{}, err
+		return WorkRecord{}, err
 	}
 	if err := writeCanonicalGraph(ctx, tx, []graphstore.Node{node}, tuples); err != nil {
-		return model.WorkRecord{}, fmt.Errorf("write canonical work graph node: %w", err)
+		return WorkRecord{}, fmt.Errorf("write canonical work graph node: %w", err)
 	}
 	return work, nil
 }
@@ -87,9 +86,9 @@ func ensureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (model.WorkR
 // bindWork makes one active contextual binding, its fact held in facts or written at once
 // where facts is nil. It never rewrites a held binding; changing management or parentage
 // requires a transition's revision check.
-func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch) (model.WorkBindingRecord, error) {
+func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch) (WorkBindingRecord, error) {
 	if err := validateBinding(in); err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	ids := []string{in.WorkID}
 	if in.ContainingWorkflowID != nil {
@@ -97,26 +96,26 @@ func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch
 	}
 	works, err := lockWorks(ctx, tx, ids, nil)
 	if err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	if err := checkParent(in.WorkID, in.ContainingWorkflowID, works); err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	if err := lockKeys(ctx, tx, "view", []string{in.ViewIssue}); err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	if err := authorizeView(in); err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	held, err := activeBinding(ctx, tx, in.WorkID)
 	if err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	if err := authorizeSource(in.Actor, works[in.WorkID], held); err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	if err := checkBindingAvailable(ctx, tx, in); err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	if held != nil {
 		return *held, nil
@@ -124,7 +123,7 @@ func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch
 	if in.BindingID == "" {
 		in.BindingID = uuid.NewString()
 	}
-	binding, err := readRecord[model.WorkBindingRecord](ctx, tx, `insert into canonical_work_bindings
+	binding, err := readRecord[WorkBindingRecord](ctx, tx, `insert into canonical_work_bindings
 		(binding_id, work_id, view_issue, containing_workflow_id, definition_document, definition_version,
 		 source_writer, manager_session, manager_claim, manager_claim_issue, assigned_allocation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict do nothing
@@ -132,13 +131,13 @@ func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch
 		in.ContainingWorkflowID, in.DefinitionDocument, in.DefinitionVersion, in.SourceWriter,
 		in.ManagerSession, in.ManagerClaim, in.ManagerClaimIssue, in.AssignedAllocation)
 	if errors.Is(err, ErrNotFound) {
-		return model.WorkBindingRecord{}, ErrBindingConflict
+		return WorkBindingRecord{}, ErrBindingConflict
 	}
 	if err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	if err := writeFact(ctx, tx, in.WorkID, "canonical_binding", binding, in.Actor, in.SourceEvent, facts); err != nil {
-		return model.WorkBindingRecord{}, err
+		return WorkBindingRecord{}, err
 	}
 	return binding, nil
 }
@@ -176,7 +175,7 @@ func checkBindingAvailable(ctx context.Context, q store.Queryer, in BindWorkInpu
 		if err := rows.Scan(&data); err != nil {
 			return err
 		}
-		var held model.WorkBindingRecord
+		var held WorkBindingRecord
 		if err := json.Unmarshal(data, &held); err != nil {
 			return err
 		}
@@ -190,14 +189,14 @@ func checkBindingAvailable(ctx context.Context, q store.Queryer, in BindWorkInpu
 
 // sameBindingControl is whether held already names in's view, parent, progress writer, manager
 // and allocation: the fields of a binding only a prepared transition changes.
-func sameBindingControl(held model.WorkBindingRecord, in BindWorkInput) bool {
+func sameBindingControl(held WorkBindingRecord, in BindWorkInput) bool {
 	return held.ViewIssue == in.ViewIssue && sameOptionalID(held.ContainingWorkflowID, in.ContainingWorkflowID) &&
 		held.SourceWriter == in.SourceWriter && held.ManagerSession == in.ManagerSession &&
 		held.ManagerClaim == in.ManagerClaim && held.ManagerClaimIssue == in.ManagerClaimIssue && held.AssignedAllocation == in.AssignedAllocation
 }
 
-func activeBinding(ctx context.Context, q store.Queryer, workID string) (*model.WorkBindingRecord, error) {
-	binding, err := readRecord[model.WorkBindingRecord](ctx, q, `select to_jsonb(b) from canonical_work_bindings b where work_id = $1 and active`, workID)
+func activeBinding(ctx context.Context, q store.Queryer, workID string) (*WorkBindingRecord, error) {
+	binding, err := readRecord[WorkBindingRecord](ctx, q, `select to_jsonb(b) from canonical_work_bindings b where work_id = $1 and active`, workID)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
@@ -214,7 +213,7 @@ func checkActor(actor Actor) error {
 	return nil
 }
 
-func authorizeSource(actor Actor, work model.WorkRecord, binding *model.WorkBindingRecord) error {
+func authorizeSource(actor Actor, work WorkRecord, binding *WorkBindingRecord) error {
 	if err := checkActor(actor); err != nil {
 		return err
 	}
@@ -286,7 +285,7 @@ func sameOptionalID(a, b *string) bool {
 
 // lockWorks serializes originals in UUID order, including absent originals named
 // by validated registrations. Their coordinates are not written before consent.
-func lockWorks(ctx context.Context, tx pgx.Tx, ids []string, registrations []WorkRegistration) (map[string]model.WorkRecord, error) {
+func lockWorks(ctx context.Context, tx pgx.Tx, ids []string, registrations []WorkRegistration) (map[string]WorkRecord, error) {
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 	for _, id := range ids {
@@ -305,10 +304,10 @@ func lockWorks(ctx context.Context, tx pgx.Tx, ids []string, registrations []Wor
 		return nil, fmt.Errorf("lock canonical works: %w", err)
 	}
 	defer rows.Close()
-	works := make(map[string]model.WorkRecord, len(ids))
+	works := make(map[string]WorkRecord, len(ids))
 	for rows.Next() {
 		var encoded []byte
-		var work model.WorkRecord
+		var work WorkRecord
 		if err := rows.Scan(&encoded); err != nil {
 			return nil, err
 		}
@@ -346,7 +345,7 @@ func lockKeys(ctx context.Context, tx pgx.Tx, namespace string, keys []string) e
 	return nil
 }
 
-func checkParent(workID string, parent *string, works map[string]model.WorkRecord) error {
+func checkParent(workID string, parent *string, works map[string]WorkRecord) error {
 	if parent != nil && (*parent == workID || works[*parent].Kind != KindWorkflow) {
 		return invalid("a containing work must be another canonical workflow")
 	}
@@ -429,7 +428,7 @@ func writeCanonicalGraph(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node
 // parent, view or progress writer. Those changes require a prepared transition.
 // Each path checks the view's authority under the selection's locks: bindWork for
 // a new binding, and this function for a held one.
-func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected int64, works map[string]model.WorkRecord, facts *factBatch) error {
+func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected int64, works map[string]WorkRecord, facts *factBatch) error {
 	held, err := activeBinding(ctx, tx, in.WorkID)
 	if err != nil {
 		return err
@@ -456,7 +455,7 @@ func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected in
 	if held.DefinitionDocument == in.DefinitionDocument && held.DefinitionVersion == in.DefinitionVersion {
 		return nil
 	}
-	updated, err := readRecord[model.WorkBindingRecord](ctx, tx, `update canonical_work_bindings set
+	updated, err := readRecord[WorkBindingRecord](ctx, tx, `update canonical_work_bindings set
 		definition_document = $2, definition_version = $3,
 		management_revision = management_revision + 1, updated_at = now()
 		where binding_id = $1 returning to_jsonb(canonical_work_bindings)`,

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A standing reservation is no future-operation approval. " + canonicalWriteDescription,
 		Handler: s.postWorkReservation, Resource: "reservations", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: canonicalReservationInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.WorkOperationReceipt{}, Also: []routeAnswer{{Status: http.StatusAccepted, Body: model.WorkOperationReceipt{}}}},
+		Shape: routeShape{Status: http.StatusOK, Response: workgraph.WorkOperationReceipt{}, Also: []routeAnswer{{Status: http.StatusAccepted, Body: workgraph.WorkOperationReceipt{}}}},
 		Scope: scopeProject, ProjectOf: projectPathCanonicalWork,
 		IDs:      &idRoute{Reason: "the canonical WorkID of original work, not a document or daemon task/run id; prefixes are not accepted"},
 		Replay:   replayRecovered(s, s.replayWorkOperation),

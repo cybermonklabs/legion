@@ -1233,14 +1233,14 @@ const (
 )
 
 // WorkReceipt is Dispatch's durable decision on one canonical-work operation, as its writes and
-// GET /api/v2/work-operations/{operation} answer it (its model.WorkOperationReceipt): who asked,
-// the intent's digest, every participant whose consent it requires and those who gave it, its
-// Status and the HTTP status it was answered with, and Receipt, the public result less the
+// GET /api/v2/work-operations/{operation} answer it (its workgraph.WorkOperationReceipt): who
+// asked, the intent's digest, every participant whose consent it requires and those who gave it,
+// its Status and the HTTP status it was answered with, and Receipt, the public result less the
 // entries the reader cannot see. A write (HTTPClient.PostWorkSelection and the two beside it)
 // answers a receipt whose Status is the answer's own: WorkPending for a 202 and WorkCommitted for
 // a 200. The types below are Dispatch's answer shapes as they stand
-// (packages/envoy/internal/dispatch/model/work.go), decoded as they come; no mechanism shares
-// them, so the spellings change together.
+// (packages/envoy/internal/dispatch/workgraph/records.go), decoded as they come; no mechanism
+// shares them, so the spellings change together.
 type WorkReceipt struct {
 	OperationID       string          `json:"operation_id"`
 	ActorLogin        string          `json:"actor_login"`
@@ -1275,7 +1275,7 @@ type WorkConsent struct {
 }
 
 // IssueWork is an issue's canonical control state as GET /api/v2/issues/{key}/work answers it
-// (HTTPClient.IssueWork, Dispatch's model.IssueWorkView): the originals on the issue or viewed
+// (HTTPClient.IssueWork, Dispatch's workgraph.IssueWorkView): the originals on the issue or viewed
 // there, their active bindings and live reservations, the issue's selection (nil for none), its
 // dispositions and its merge inclusions. Progress and scheduling are no part of it: they stay the
 // source daemon's.

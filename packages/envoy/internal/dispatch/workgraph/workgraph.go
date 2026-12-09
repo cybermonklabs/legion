@@ -7,7 +7,7 @@
 // workflowstore's concern.
 //
 // Intent prepares the only input accepted by Commit and RecordRefusal. Read and
-// write results use model records directly, including their JSON wire forms.
+// write results are this package's records (records.go), including their JSON wire forms.
 package workgraph
 
 import (
@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -98,9 +97,9 @@ type ClaimReference struct {
 
 // Dependency is an original's current control state, read in one snapshot.
 type Dependency struct {
-	Work         model.WorkRecord              `json:"work"`
-	Binding      *model.WorkBindingRecord      `json:"binding"`
-	Reservations []model.WorkReservationRecord `json:"reservations"`
+	Work         WorkRecord              `json:"work"`
+	Binding      *WorkBindingRecord      `json:"binding"`
+	Reservations []WorkReservationRecord `json:"reservations"`
 }
 
 type EnsureWorkInput struct {
@@ -131,8 +130,8 @@ type WorkRegistration struct {
 }
 
 // Work returns the original's coordinates without asserting a durable identity.
-func (registration WorkRegistration) Work() model.WorkRecord {
-	return model.WorkRecord{WorkID: registration.WorkID, Kind: registration.Kind, OriginProject: registration.OriginProject,
+func (registration WorkRegistration) Work() WorkRecord {
+	return WorkRecord{WorkID: registration.WorkID, Kind: registration.Kind, OriginProject: registration.OriginProject,
 		OriginIssue: registration.OriginIssue, OriginBlock: registration.OriginBlock, OriginGeneration: registration.OriginGeneration,
 		DefinitionDocument: registration.DefinitionDocument, DefinitionVersion: registration.DefinitionVersion}
 }
@@ -166,7 +165,7 @@ type OperationInput struct {
 // operation. Request fields alone cannot be passed to a commit or refusal writer.
 type preparedOperation struct {
 	OperationInput
-	state             model.WorkOperationReceipt
+	state             WorkOperationReceipt
 	decision          Decision
 	workID            string
 	compositionIssue  string
@@ -181,7 +180,7 @@ type preparedOperation struct {
 type Decision interface {
 	WithAuthority(Actor, []string, map[string]string, []WorkRegistration) Decision
 	workIDs() []string
-	commit(context.Context, pgx.Tx, preparedOperation) (model.WorkOperationReceipt, error)
+	commit(context.Context, pgx.Tx, preparedOperation) (WorkOperationReceipt, error)
 }
 
 // CanonicalSourceVersion names the public workflow and definition selected by a
@@ -196,18 +195,18 @@ type CanonicalSourceVersion struct {
 // SelectionInput names a canonical composition workflow and its validated sources.
 // Missing originals are registered only after the operation has every consent.
 type SelectionInput struct {
-	Operation                   OperationInput                `json:"operation"`
-	CompositionIssue            string                        `json:"composition_issue"`
-	CompositionWorkID           string                        `json:"composition_work_id"`
-	ExpectedCompositionRevision int64                         `json:"expected_composition_revision"`
-	SelectedVersions            []CanonicalSourceVersion      `json:"selected_versions"`
-	SourceWorkIDs               []string                      `json:"source_work_ids"`
-	Registrations               []WorkRegistration            `json:"registrations"`
-	ExpectedManagementRevisions map[string]int64              `json:"expected_management_revisions"`
-	AgreedVerification          json.RawMessage               `json:"agreed_verification"`
-	Bindings                    []BindWorkInput               `json:"bindings"`
-	Reservations                []ReservationInput            `json:"reservations"`
-	Dispositions                []model.WorkDispositionRecord `json:"dispositions"`
+	Operation                   OperationInput           `json:"operation"`
+	CompositionIssue            string                   `json:"composition_issue"`
+	CompositionWorkID           string                   `json:"composition_work_id"`
+	ExpectedCompositionRevision int64                    `json:"expected_composition_revision"`
+	SelectedVersions            []CanonicalSourceVersion `json:"selected_versions"`
+	SourceWorkIDs               []string                 `json:"source_work_ids"`
+	Registrations               []WorkRegistration       `json:"registrations"`
+	ExpectedManagementRevisions map[string]int64         `json:"expected_management_revisions"`
+	AgreedVerification          json.RawMessage          `json:"agreed_verification"`
+	Bindings                    []BindWorkInput          `json:"bindings"`
+	Reservations                []ReservationInput       `json:"reservations"`
+	Dispositions                []WorkDispositionRecord  `json:"dispositions"`
 }
 
 type ReservationInput struct {
@@ -229,18 +228,18 @@ type ReservationInput struct {
 // prepared source state and the consents are kept on its operation. Dispositions are prepared
 // here and committed only by a selection.
 type TransitionInput struct {
-	Operation                   OperationInput               `json:"operation"`
-	WorkID                      string                       `json:"work_id"`
-	ExpectedManagementRevision  int64                        `json:"expected_management_revision"`
-	CompositionIssue            string                       `json:"composition_issue"`
-	ExpectedCompositionRevision *int64                       `json:"expected_composition_revision"`
-	ManagerSession              string                       `json:"manager_session"`
-	ManagerClaim                string                       `json:"manager_claim"`
-	ManagerClaimIssue           string                       `json:"manager_claim_issue"`
-	ParentChange                *CanonicalParentChange       `json:"parent_change"`
-	AllocationChange            *CanonicalAllocationChange   `json:"allocation_change"`
-	Disposition                 *model.WorkDispositionRecord `json:"disposition"`
-	ExpectedManagementRevisions map[string]int64             `json:"expected_management_revisions"`
+	Operation                   OperationInput             `json:"operation"`
+	WorkID                      string                     `json:"work_id"`
+	ExpectedManagementRevision  int64                      `json:"expected_management_revision"`
+	CompositionIssue            string                     `json:"composition_issue"`
+	ExpectedCompositionRevision *int64                     `json:"expected_composition_revision"`
+	ManagerSession              string                     `json:"manager_session"`
+	ManagerClaim                string                     `json:"manager_claim"`
+	ManagerClaimIssue           string                     `json:"manager_claim_issue"`
+	ParentChange                *CanonicalParentChange     `json:"parent_change"`
+	AllocationChange            *CanonicalAllocationChange `json:"allocation_change"`
+	Disposition                 *WorkDispositionRecord     `json:"disposition"`
+	ExpectedManagementRevisions map[string]int64           `json:"expected_management_revisions"`
 }
 
 // CanonicalParentChange moves a bound work from the containing workflow it names as current,

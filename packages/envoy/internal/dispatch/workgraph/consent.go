@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -196,7 +195,7 @@ func (in TransitionInput) WithAuthority(actor Actor, sources []string, writers m
 	return in
 }
 
-func beginOperation(ctx context.Context, tx pgx.Tx, in *preparedOperation, kind string) (*model.WorkOperationReceipt, error) {
+func beginOperation(ctx context.Context, tx pgx.Tx, in *preparedOperation, kind string) (*WorkOperationReceipt, error) {
 	if err := checkOperationID(in.ID); err != nil {
 		return nil, err
 	}
@@ -224,26 +223,26 @@ func beginOperation(ctx context.Context, tx pgx.Tx, in *preparedOperation, kind 
 	return nil, nil
 }
 
-func compareConsent(a, b model.WorkConsent) int {
+func compareConsent(a, b WorkConsent) int {
 	return cmp.Or(strings.Compare(a.WorkID, b.WorkID), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Session, b.Session),
 		strings.Compare(a.ClaimIssue, b.ClaimIssue), strings.Compare(a.Claim, b.Claim))
 }
 
-func managerConsent(binding *model.WorkBindingRecord) []model.WorkConsent {
+func managerConsent(binding *WorkBindingRecord) []WorkConsent {
 	if binding == nil || binding.ManagerSession == "" {
 		return nil
 	}
-	return []model.WorkConsent{{WorkID: binding.WorkID, Kind: ConsentManager, Session: binding.ManagerSession,
+	return []WorkConsent{{WorkID: binding.WorkID, Kind: ConsentManager, Session: binding.ManagerSession,
 		Claim: binding.ManagerClaim, ClaimIssue: binding.ManagerClaimIssue, Revision: binding.ManagementRevision}}
 }
 
 // distinctManagers is participants with each manager's consent once: a manager, its session
 // with the claim it manages by, consents to an operation once however many of the workflows the
 // operation changes it manages, under its first consent in participants.
-func distinctManagers(participants []model.WorkConsent) []model.WorkConsent {
-	distinct := make([]model.WorkConsent, 0, len(participants))
+func distinctManagers(participants []WorkConsent) []WorkConsent {
+	distinct := make([]WorkConsent, 0, len(participants))
 	for _, participant := range participants {
-		if participant.Kind == ConsentManager && slices.ContainsFunc(distinct, func(held model.WorkConsent) bool {
+		if participant.Kind == ConsentManager && slices.ContainsFunc(distinct, func(held WorkConsent) bool {
 			return held.Kind == ConsentManager && held.Session == participant.Session &&
 				held.Claim == participant.Claim && held.ClaimIssue == participant.ClaimIssue
 		}) {
@@ -256,18 +255,18 @@ func distinctManagers(participants []model.WorkConsent) []model.WorkConsent {
 
 // holderConsent is the consent of held's live holder at its revision, and none for a released or
 // absent reservation.
-func holderConsent(held *model.WorkReservationRecord) []model.WorkConsent {
+func holderConsent(held *WorkReservationRecord) []WorkConsent {
 	if held == nil || held.State == StateReleased {
 		return nil
 	}
-	return []model.WorkConsent{{WorkID: held.WorkID, Kind: held.Kind, Session: held.HolderSession,
+	return []WorkConsent{{WorkID: held.WorkID, Kind: held.Kind, Session: held.HolderSession,
 		Claim: held.HolderClaim, ClaimIssue: held.HolderClaimIssue, Revision: held.Revision}}
 }
 
 // collectConsent runs only after all control rows have been locked and revisions
 // checked, before any structural write. Liveness is deliberately not a vote.
-func collectConsent(ctx context.Context, tx pgx.Tx, op *preparedOperation, works map[string]model.WorkRecord, additional []model.WorkConsent, kind string) (*model.WorkOperationReceipt, error) {
-	required := append([]model.WorkConsent{}, additional...)
+func collectConsent(ctx context.Context, tx pgx.Tx, op *preparedOperation, works map[string]WorkRecord, additional []WorkConsent, kind string) (*WorkOperationReceipt, error) {
+	required := append([]WorkConsent{}, additional...)
 	for _, id := range op.state.WorkIDs {
 		work := works[id]
 		binding, err := activeBinding(ctx, tx, id)
@@ -283,7 +282,7 @@ func collectConsent(ctx context.Context, tx pgx.Tx, op *preparedOperation, works
 		if writer == "" {
 			return nil, ErrUnauthorized
 		}
-		required = append(required, model.WorkConsent{WorkID: id, Kind: ConsentSource, Session: writer, Revision: revision})
+		required = append(required, WorkConsent{WorkID: id, Kind: ConsentSource, Session: writer, Revision: revision})
 	}
 	slices.SortFunc(required, compareConsent)
 	required = slices.Compact(required)
@@ -292,7 +291,7 @@ func collectConsent(ctx context.Context, tx pgx.Tx, op *preparedOperation, works
 	}
 	op.state.Required = required
 	if op.state.Acknowledgements == nil {
-		op.state.Acknowledgements = []model.WorkConsent{}
+		op.state.Acknowledgements = []WorkConsent{}
 	}
 	for _, participant := range required {
 		if provesConsent(op.Actor, participant, works[participant.WorkID]) && !slices.Contains(op.state.Acknowledgements, participant) {
@@ -309,7 +308,7 @@ func collectConsent(ctx context.Context, tx pgx.Tx, op *preparedOperation, works
 	return nil, nil
 }
 
-func provesConsent(actor Actor, participant model.WorkConsent, work model.WorkRecord) bool {
+func provesConsent(actor Actor, participant WorkConsent, work WorkRecord) bool {
 	if actor.Session != participant.Session {
 		return false
 	}
@@ -333,39 +332,39 @@ type AcknowledgementInput struct {
 	SourceEvent int64
 }
 
-func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInput) (model.WorkOperationReceipt, error) {
+func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInput) (WorkOperationReceipt, error) {
 	if err := checkOperationID(in.OperationID); err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	if checkActor(in.Actor) != nil {
-		return model.WorkOperationReceipt{}, ErrUnauthorized
+		return WorkOperationReceipt{}, ErrUnauthorized
 	}
 	if err := lockKeys(ctx, tx, "operation", []string{in.OperationID}); err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	held, err := GetOperation(ctx, tx, in.OperationID)
 	if err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	if held.PayloadSHA256 != in.Digest {
-		return model.WorkOperationReceipt{}, ErrOperationConflict
+		return WorkOperationReceipt{}, ErrOperationConflict
 	}
 	if !slices.Contains(held.WorkIDs, in.WorkID) {
-		return model.WorkOperationReceipt{}, ErrUnauthorized
+		return WorkOperationReceipt{}, ErrUnauthorized
 	}
 	registrations, err := SelectionRegistrations(held)
 	if err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	works, err := lockWorks(ctx, tx, slices.Clone(held.WorkIDs), registrations)
 	if err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
-	var matching []model.WorkConsent
+	var matching []WorkConsent
 	for _, participant := range held.Required {
 		binding, err := activeBinding(ctx, tx, participant.WorkID)
 		if err != nil {
-			return model.WorkOperationReceipt{}, err
+			return WorkOperationReceipt{}, err
 		}
 		revision := int64(0)
 		if binding != nil {
@@ -375,15 +374,15 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 		// and execution holders against a changed binding or prepared definition.
 		if held.Status == StatusPending && participant.Kind == ConsentSource && (revision != participant.Revision ||
 			(binding != nil && binding.SourceWriter != participant.Session)) {
-			return model.WorkOperationReceipt{}, ErrRevisionConflict
+			return WorkOperationReceipt{}, ErrRevisionConflict
 		}
 		if held.Status == StatusPending && slices.Contains(ReservationKinds, participant.Kind) {
 			reservation, err := latestReservation(ctx, tx, participant.WorkID, participant.Kind)
 			if err != nil {
-				return model.WorkOperationReceipt{}, err
+				return WorkOperationReceipt{}, err
 			}
 			if holder := holderConsent(reservation); len(holder) == 0 || holder[0] != participant {
-				return model.WorkOperationReceipt{}, ErrRevisionConflict
+				return WorkOperationReceipt{}, ErrRevisionConflict
 			}
 		}
 		if participant.WorkID == in.WorkID && participant.Kind == in.Kind &&
@@ -393,7 +392,7 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 		}
 	}
 	if len(matching) == 0 {
-		return model.WorkOperationReceipt{}, ErrUnauthorized
+		return WorkOperationReceipt{}, ErrUnauthorized
 	}
 	if held.Status != StatusPending {
 		return held, nil
@@ -413,7 +412,7 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 		PreparedState: held.PreparedState, SourceEvent: in.SourceEvent}, state: held, existing: true}
 	if err := tx.QueryRow(ctx, `select project_key from graph_nodes where kind = $1 and id = $2`,
 		KindOperationNode, held.OperationID).Scan(&op.project); err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	return finishOperation(ctx, tx, op, held.OperationKind, held.Status, held.HTTPStatus, held.ErrorCode, held.Receipt)
 }
@@ -423,18 +422,18 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 // of a pending operation that no new consent reached, writes neither and answers the row as
 // stored, as AcknowledgeOperation does for an acknowledgement that changes nothing: each such
 // re-check would otherwise append the operation's facts again.
-func finishOperation(ctx context.Context, tx pgx.Tx, in preparedOperation, kind string, status string, httpStatus int, code string, receipt any) (model.WorkOperationReceipt, error) {
+func finishOperation(ctx context.Context, tx pgx.Tx, in preparedOperation, kind string, status string, httpStatus int, code string, receipt any) (WorkOperationReceipt, error) {
 	receiptJSON, err := json.Marshal(receipt)
 	if err != nil {
-		return model.WorkOperationReceipt{}, fmt.Errorf("encode canonical operation receipt: %w", err)
+		return WorkOperationReceipt{}, fmt.Errorf("encode canonical operation receipt: %w", err)
 	}
 	if in.state.Required == nil {
-		in.state.Required = []model.WorkConsent{}
+		in.state.Required = []WorkConsent{}
 	}
 	if in.state.Acknowledgements == nil {
-		in.state.Acknowledgements = []model.WorkConsent{}
+		in.state.Acknowledgements = []WorkConsent{}
 	}
-	written, err := readRecord[model.WorkOperationReceipt](ctx, tx, `insert into canonical_work_operations
+	written, err := readRecord[WorkOperationReceipt](ctx, tx, `insert into canonical_work_operations
 		(operation_id, actor_login, actor_session, operation_kind, payload_sha256, expected_revisions,
 		 prepared_state, intent, work_ids, scope_issues, required, acknowledgements, status, http_status, error_code, receipt)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
@@ -452,33 +451,33 @@ func finishOperation(ctx context.Context, tx pgx.Tx, in preparedOperation, kind 
 		return GetOperation(ctx, tx, in.ID)
 	}
 	if err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	if err := writeOperationGraph(ctx, tx, in, kind, written); err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	return written, nil
 }
 
 // RecordRefusal is used only after the structural attempt rolled back. The input
 // is the same Intent, not a new payload assembled after consent or partial writes.
-func RecordRefusal(ctx context.Context, tx pgx.Tx, in preparedOperation, kind string, httpStatus int, code string, receipt any) (model.WorkOperationReceipt, error) {
+func RecordRefusal(ctx context.Context, tx pgx.Tx, in preparedOperation, kind string, httpStatus int, code string, receipt any) (WorkOperationReceipt, error) {
 	if httpStatus < 400 || httpStatus > 499 || code == "" {
-		return model.WorkOperationReceipt{}, invalid("refusal requires a client error and code")
+		return WorkOperationReceipt{}, invalid("refusal requires a client error and code")
 	}
 	if replay, err := beginOperation(ctx, tx, &in, kind); replay != nil || err != nil {
 		if replay != nil {
 			return *replay, nil
 		}
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	if err := authorizeOperationRefusal(ctx, tx, in, kind); err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	return finishOperation(ctx, tx, in, kind, StatusRefused, httpStatus, code, receipt)
 }
 
-func consentedActor(op preparedOperation, works map[string]model.WorkRecord) Actor {
+func consentedActor(op preparedOperation, works map[string]WorkRecord) Actor {
 	actor := op.Actor
 	actor.Sources = slices.Clone(actor.Sources)
 	for _, consent := range op.state.Acknowledgements {
@@ -491,13 +490,13 @@ func consentedActor(op preparedOperation, works map[string]model.WorkRecord) Act
 
 // LookupDecision checks a prepared immutable request before a caller revalidates
 // mutable source facts. Terminal retries need current access, not a second live claim.
-func LookupDecision(ctx context.Context, q store.Queryer, intent preparedOperation) (model.WorkOperationReceipt, error) {
+func LookupDecision(ctx context.Context, q store.Queryer, intent preparedOperation) (WorkOperationReceipt, error) {
 	held, err := lookupOperation(ctx, q, intent.ID, intent.Actor.Login, intent.state.PayloadSHA256)
 	if err != nil {
-		return model.WorkOperationReceipt{}, err
+		return WorkOperationReceipt{}, err
 	}
 	if held.ActorSession != intent.Actor.Session {
-		return model.WorkOperationReceipt{}, ErrUnauthorized
+		return WorkOperationReceipt{}, ErrUnauthorized
 	}
 	return held, nil
 }
@@ -520,7 +519,7 @@ func operationProject(ctx context.Context, q store.Queryer, in preparedOperation
 }
 
 func authorizeOperationRefusal(ctx context.Context, q store.Queryer, in preparedOperation, kind string) error {
-	work, err := readRecord[model.WorkRecord](ctx, q, `select to_jsonb(w) from canonical_works w where work_id = $1`, in.workID)
+	work, err := readRecord[WorkRecord](ctx, q, `select to_jsonb(w) from canonical_works w where work_id = $1`, in.workID)
 	if errors.Is(err, ErrNotFound) && kind == OperationSelection {
 		if !slices.Contains(in.Actor.Sources, in.compositionIssue) {
 			return ErrUnauthorized
@@ -546,7 +545,7 @@ func authorizeOperationRefusal(ctx context.Context, q store.Queryer, in prepared
 
 // Operation decisions have their own nodes. A refused first selection records
 // its decision without creating a Work node or attaching control facts to an issue.
-func writeOperationGraph(ctx context.Context, tx pgx.Tx, in preparedOperation, kind string, operation model.WorkOperationReceipt) error {
+func writeOperationGraph(ctx context.Context, tx pgx.Tx, in preparedOperation, kind string, operation WorkOperationReceipt) error {
 	project, err := operationProject(ctx, tx, in, kind)
 	if err != nil {
 		return err

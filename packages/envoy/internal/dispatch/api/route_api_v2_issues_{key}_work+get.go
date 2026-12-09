@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The selection's embedded dispositions and agreed-verification entries the credential cannot see are left out; any other record it cannot see refuses the view. " +
 			"Progress and scheduling remain source-daemon facts.",
 		Handler: s.getIssueWork, Resource: "work", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: model.IssueWorkView{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: workgraph.IssueWorkView{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, {Condition: apicode.CanonicalRecordMissing, Code: apicode.WorkNotFound}},
 	}
 })

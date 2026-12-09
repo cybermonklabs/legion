@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
@@ -43,8 +42,8 @@ type canonicalDispositionInput struct {
 	DestinationWorkID *string         `json:"destination_work_id"`
 }
 
-func (in canonicalDispositionInput) write() model.WorkDispositionRecord {
-	return model.WorkDispositionRecord{WorkID: in.WorkID, Kind: in.Kind, Reason: in.Reason,
+func (in canonicalDispositionInput) write() workgraph.WorkDispositionRecord {
+	return workgraph.WorkDispositionRecord{WorkID: in.WorkID, Kind: in.Kind, Reason: in.Reason,
 		ArchivalRefs: in.ArchivalRefs, DestinationWorkID: in.DestinationWorkID}
 }
 

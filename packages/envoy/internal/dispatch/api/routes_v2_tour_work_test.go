@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workgraph"
 )
 
@@ -26,7 +25,7 @@ type canonicalTourWork struct {
 	caller       tourCaller
 	manager      tourCaller
 	managerClaim string
-	operation    model.WorkOperationReceipt
+	operation    workgraph.WorkOperationReceipt
 }
 
 // canonicalTourOriginal registers an existing issue's original unplanned workflow
@@ -56,7 +55,7 @@ func canonicalTourOriginal(t *testing.T, tour *routeTour) canonicalTourWork {
 	response := tour.send(t, tour.requireMounted(t, http.MethodPost, "/work-selections"), request, uuid.NewString())
 	canonicalStatus(t, response, http.StatusOK)
 	return canonicalTourWork{source: source, selection: selection, caller: caller, manager: manager, managerClaim: claim,
-		operation: decodeBody[model.WorkOperationReceipt](t, response)}
+		operation: decodeBody[workgraph.WorkOperationReceipt](t, response)}
 }
 
 func canonicalTourConsented(t *testing.T, tour *routeTour, original canonicalTourWork, pattern string, body any) tourRequest {
@@ -64,7 +63,7 @@ func canonicalTourConsented(t *testing.T, tour *routeTour, original canonicalTou
 	request := tourRequest{Path: map[string]string{"id": original.source.workID()}, As: original.manager, Body: body}
 	prepared := tour.send(t, tour.requireMounted(t, http.MethodPost, pattern), request, uuid.NewString())
 	canonicalStatus(t, prepared, http.StatusAccepted)
-	operation := decodeBody[model.WorkOperationReceipt](t, prepared)
+	operation := decodeBody[workgraph.WorkOperationReceipt](t, prepared)
 	acknowledgement := tourRequest{Path: request.Path, As: original.caller, Body: canonicalReservationInput{
 		OperationID: operation.OperationID, Digest: operation.PayloadSHA256, Kind: "source", Action: "acknowledge"}}
 	canonicalStatus(t, tour.send(t, tour.requireMounted(t, http.MethodPost, "/work/{id}/reservations"), acknowledgement, uuid.NewString()), http.StatusAccepted)
@@ -122,5 +121,5 @@ func (w *driveWorld) seedCanonicalWork(t *testing.T) {
 		Composition: source, CompositionIssue: issue, SelectedVersions: []workgraph.CanonicalSourceVersion{}}
 	response := w.rig.serve(key.presenting(t, http.MethodPost, "/api/v2/work-selections", token, body))
 	canonicalStatus(t, response, http.StatusOK)
-	w.values["workOperation"] = decodeBody[model.WorkOperationReceipt](t, response).OperationID
+	w.values["workOperation"] = decodeBody[workgraph.WorkOperationReceipt](t, response).OperationID
 }

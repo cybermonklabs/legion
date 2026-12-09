@@ -901,10 +901,10 @@ func seededDrives(database *store.Store) []StoreDrive {
 				return workgraph.OperationInput{ID: id, Actor: actor,
 					SourceIssues: actor.Sources, PreparedState: json.RawMessage(`{"source_state":"prepared"}`)}
 			}
-			commit := func(tx pgx.Tx, input workgraph.Decision) (model.WorkOperationReceipt, error) {
+			commit := func(tx pgx.Tx, input workgraph.Decision) (workgraph.WorkOperationReceipt, error) {
 				intent, err := workgraph.Intent(input)
 				if err != nil {
-					return model.WorkOperationReceipt{}, err
+					return workgraph.WorkOperationReceipt{}, err
 				}
 				return workgraph.Commit(ctx, tx, intent)
 			}
@@ -958,7 +958,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 						{WorkID: task.WorkID, Kind: workgraph.ReservationManagement, Action: "release", ExpectedRevision: 1},
 						{WorkID: task.WorkID, Kind: workgraph.ReservationExecution, Action: "release", ExpectedRevision: 1},
 					},
-					Dispositions: []model.WorkDispositionRecord{{WorkID: task.WorkID, Kind: "cancel", Reason: "No longer required"}}}
+					Dispositions: []workgraph.WorkDispositionRecord{{WorkID: task.WorkID, Kind: "cancel", Reason: "No longer required"}}}
 				pending, err := commit(tx, selection)
 				if err != nil {
 					return err
