@@ -369,8 +369,8 @@ func (arm *standaloneReaderArm) nearCopy(t *testing.T, project string) (standalo
 func standaloneNearCopyVersions(t *testing.T, file, first, second string) bool {
 	t.Helper()
 	type version struct {
-		Number   int    `json:"number"`
-		Markdown string `json:"markdown"`
+		Number   int     `json:"number"`
+		Markdown *string `json:"markdown"`
 	}
 	issues := 0
 	exact := false
@@ -380,7 +380,9 @@ func standaloneNearCopyVersions(t *testing.T, file, first, second string) bool {
 	}](t, standaloneReadFile(t, file)) {
 		if row.Record == "issue" {
 			issues++
-			exact = len(row.Versions) == 2 && row.Versions[0] == (version{Number: 1, Markdown: first}) && row.Versions[1] == (version{Number: 2, Markdown: second})
+			exact = len(row.Versions) == 2 &&
+				row.Versions[0].Number == 1 && row.Versions[0].Markdown != nil && *row.Versions[0].Markdown == first &&
+				row.Versions[1].Number == 2 && row.Versions[1].Markdown != nil && *row.Versions[1].Markdown == second
 		}
 	}
 	return issues == 1 && exact
