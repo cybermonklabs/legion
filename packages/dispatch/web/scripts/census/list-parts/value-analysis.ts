@@ -14,9 +14,8 @@ export interface ValueAnalysis {
   bound(name: ts.Identifier): ts.Expression[];
   callees(call: ts.CallExpression): ts.FunctionLikeDeclaration[];
   functionsOf(expression: ts.Expression): ts.FunctionLikeDeclaration[];
-  handed(name: ts.Identifier): Handed[];
-  payload(name: ts.Identifier, field: string): ts.Expression[];
-  selected(expression: ts.Expression, path: Key[]): ts.Expression[];
+  handed(name: ts.Identifier, path?: Key[]): Handed[];
+  selected(expression: ts.Expression, path: Key[], includeDeeper?: boolean): ts.Expression[];
   reactName(call: ts.CallExpression): string | undefined;
   resultCalls(name: ts.Identifier): ts.CallExpression[];
 }
@@ -406,13 +405,16 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
    *  values and array-rest bindings have no reliable source spread layout; keep them unresolved. */
   const literalContainer = (
     expression: ts.Expression,
-    route: Map<ts.Symbol, number>
+    route: Map<ts.Symbol, number>,
+    dependencies?: Set<ts.Symbol>
   ): ts.ArrayLiteralExpression | ts.ObjectLiteralExpression | undefined => {
     const inner = unwrapped(expression);
     if (ts.isArrayLiteralExpression(inner) || ts.isObjectLiteralExpression(inner)) return inner;
     if (!ts.isIdentifier(inner)) return undefined;
     const symbol = symbolOf(inner);
-    if (!symbol || route.has(symbol)) return undefined;
+    if (!symbol) return undefined;
+    dependencies?.add(symbol);
+    if (route.has(symbol)) return undefined;
     const declaration = symbol.declarations?.[0];
     if (
       declaration &&
@@ -422,8 +424,9 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
     )
       return undefined;
     route.set(symbol, 0);
-    const values = boundValues(symbol, route);
-    const found = values.length === 1 ? literalContainer(values[0], route) : undefined;
+    const values = boundValues(symbol, route, dependencies);
+    const found =
+      values.length === 1 ? literalContainer(values[0], route, dependencies) : undefined;
     route.delete(symbol);
     return found;
   };
@@ -431,15 +434,16 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
   const arrayElements = (
     array: ts.ArrayLiteralExpression,
     route: Map<ts.Symbol, number>,
+    dependencies?: Set<ts.Symbol>,
     seen = new Set<ts.Node>()
   ): readonly ts.Expression[] => {
     if (!array.elements.some(ts.isSpreadElement)) return array.elements;
     seen.add(array);
     const found = array.elements.flatMap<ts.Expression>((element) => {
       if (!ts.isSpreadElement(element)) return [element];
-      const literal = literalContainer(element.expression, route);
+      const literal = literalContainer(element.expression, route, dependencies);
       return literal && ts.isArrayLiteralExpression(literal) && !seen.has(literal)
-        ? arrayElements(literal, route, seen)
+        ? arrayElements(literal, route, dependencies, seen)
         : [element];
     });
     seen.delete(array);
@@ -449,19 +453,28 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
   const objectProperties = (
     object: ts.ObjectLiteralExpression,
     route: Map<ts.Symbol, number>,
+    dependencies?: Set<ts.Symbol>,
     seen = new Set<ts.Node>()
   ): readonly ts.ObjectLiteralElementLike[] => {
     if (!object.properties.some(ts.isSpreadAssignment)) return object.properties;
     seen.add(object);
     const found = object.properties.flatMap<ts.ObjectLiteralElementLike>((property) => {
       if (!ts.isSpreadAssignment(property)) return [property];
-      const literal = literalContainer(property.expression, route);
+      const literal = literalContainer(property.expression, route, dependencies);
       return literal && ts.isObjectLiteralExpression(literal) && !seen.has(literal)
-        ? objectProperties(literal, route, seen)
+        ? objectProperties(literal, route, dependencies, seen)
         : [property];
     });
     seen.delete(object);
     return found;
+  };
+  type Selection = { values: ts.Expression[]; dependencies: Set<ts.Symbol> };
+  const selectedMemo = new Map<ts.Expression, Map<string, Selection>>();
+  /** A cached selection is reusable only when none of the symbols whose route it inspected is
+   *  already active. This includes route checks made while resolving literal spread layouts. */
+  const outsideRoute = (dependencies: Set<ts.Symbol>, route: Map<ts.Symbol, number>): boolean => {
+    for (const symbol of dependencies) if (route.has(symbol)) return false;
+    return true;
   };
   /** Read a finite field path without flattening sibling fields. Follow local aliases,
    *  patterns, literal spreads and choices; retain the value reached at an unsupported read,
@@ -469,107 +482,141 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
    *  symbol: a shorter re-entry can resolve a self-reference; an equal or longer one ends a cycle.
    *  Unknown selectors, array rest positions and spread lengths may reach more than one entry.
    *  Specific reads never substitute deeper writes for their parent object; `includeDeeper`
-   *  keeps those writes when a whole bound value carries them. Nodes keep lexical identity. */
+   *  keeps those writes when a whole displayed or bound value carries them. Callable selection
+   *  keeps the default precise-field mode. Nodes keep lexical identity. Cache only selections
+   *  independent of their incoming route, and propagate dependencies even on cache hits. */
   const selected = (
     expression: ts.Expression,
     path: Key[],
+    includeDeeper = false,
     route = new Map<ts.Symbol, number>(),
-    includeDeeper = false
+    dependencies?: Set<ts.Symbol>
   ): ts.Expression[] => {
     if (path.length === 0) return [expression];
+    const key = JSON.stringify([includeDeeper, path]);
+    let saved = selectedMemo.get(expression)?.get(key);
+    if (!saved || !outsideRoute(saved.dependencies, route)) {
+      const read = new Set<ts.Symbol>();
+      saved = { values: select(expression, path, includeDeeper, route, read), dependencies: read };
+      if (outsideRoute(read, route)) {
+        let entries = selectedMemo.get(expression);
+        if (!entries) {
+          entries = new Map();
+          selectedMemo.set(expression, entries);
+        }
+        entries.set(key, saved);
+      }
+    }
+    if (dependencies) for (const symbol of saved.dependencies) dependencies.add(symbol);
+    return saved.values;
+  };
+  const select = (
+    expression: ts.Expression,
+    path: Key[],
+    includeDeeper: boolean,
+    route: Map<ts.Symbol, number>,
+    dependencies: Set<ts.Symbol>
+  ): ts.Expression[] => {
     const inner = unwrapped(expression);
     if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner))
-      return selected(inner.expression, [fieldOf(inner), ...path], route, includeDeeper);
-    if (ts.isConditionalExpression(inner))
-      return [
-        ...selected(inner.whenTrue, path, route, includeDeeper),
-        ...selected(inner.whenFalse, path, route, includeDeeper),
-      ];
+      return selected(
+        inner.expression,
+        [fieldOf(inner), ...path],
+        includeDeeper,
+        route,
+        dependencies
+      );
+    const found = new Set<ts.Expression>();
+    const add = (value: ts.Expression, tail: Key[]): void => {
+      for (const picked of selected(value, tail, includeDeeper, route, dependencies))
+        found.add(picked);
+    };
+    if (ts.isConditionalExpression(inner)) {
+      add(inner.whenTrue, path);
+      add(inner.whenFalse, path);
+      return [...found];
+    }
     if (ts.isBinaryExpression(inner)) {
       const operator = inner.operatorToken.kind;
       if (operator === ts.SyntaxKind.CommaToken)
-        return selected(inner.right, path, route, includeDeeper);
+        return selected(inner.right, path, includeDeeper, route, dependencies);
       if (
         operator === ts.SyntaxKind.QuestionQuestionToken ||
         operator === ts.SyntaxKind.BarBarToken ||
         operator === ts.SyntaxKind.AmpersandAmpersandToken
-      )
-        return [
-          ...selected(inner.left, path, route, includeDeeper),
-          ...selected(inner.right, path, route, includeDeeper),
-        ];
+      ) {
+        add(inner.left, path);
+        add(inner.right, path);
+        return [...found];
+      }
     }
     const [key, ...rest] = path;
-    const found: ts.Expression[] = [];
     if (ts.isArrayLiteralExpression(inner)) {
-      if (key !== undefined && !/^(?:0|[1-9]\d*)$/.test(key)) return found;
-      const elements = arrayElements(inner, route);
+      if (key !== undefined && !/^(?:0|[1-9]\d*)$/.test(key)) return [];
+      const elements = arrayElements(inner, route, dependencies);
       const index = key === undefined ? undefined : Number(key);
       let uncertain = index === undefined;
       for (let at = 0; at < elements.length; at++) {
         const element = elements[at];
         if (ts.isSpreadElement(element)) {
           uncertain = true;
-          found.push(...selected(element.expression, [undefined, ...rest], route, includeDeeper));
-        } else if (uncertain || at === index)
-          found.push(...selected(element, rest, route, includeDeeper));
+          add(element.expression, [undefined, ...rest]);
+        } else if (uncertain || at === index) add(element, rest);
         if (!uncertain && at === index) break;
       }
-      return found;
+      return [...found];
     }
     if (ts.isObjectLiteralExpression(inner)) {
-      const properties = objectProperties(inner, route);
+      const properties = objectProperties(inner, route, dependencies);
       for (let at = properties.length - 1; at >= 0; at--) {
         const property = properties[at];
-        if (ts.isSpreadAssignment(property))
-          found.push(...selected(property.expression, path, route, includeDeeper));
+        if (ts.isSpreadAssignment(property)) add(property.expression, path);
         else if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) {
           const field = fieldOf(property.name);
           if (key !== undefined && field !== undefined && field !== key) continue;
-          found.push(
-            ...selected(
-              ts.isPropertyAssignment(property) ? property.initializer : property.name,
-              rest,
-              route,
-              includeDeeper
-            )
-          );
+          add(ts.isPropertyAssignment(property) ? property.initializer : property.name, rest);
           if (key !== undefined && field === key) break;
         }
       }
-      return found;
+      return [...found];
     }
     if (!ts.isIdentifier(inner)) return [expression];
     const symbol = symbolOf(inner);
     const declaration = symbol?.declarations?.[0];
     if (!symbol || !variable(declaration)) return [expression];
+    dependencies.add(symbol);
     const previous = route.get(symbol);
     if (previous !== undefined && path.length >= previous) return [expression];
     route.set(symbol, path.length);
     const source = ts.isBindingElement(declaration) ? bindingSource(declaration, path) : undefined;
     const initializer = source?.owner.initializer;
-    if (source && initializer !== undefined)
-      found.push(...selected(initializer, source.path, route, includeDeeper));
+    if (source && initializer !== undefined) add(initializer, source.path);
     const values =
-      initializer !== undefined ? ownValues(symbol, declaration) : boundValues(symbol, route);
+      initializer !== undefined
+        ? ownValues(symbol, declaration)
+        : boundValues(symbol, route, dependencies);
     const into = writesInto(symbol, new Set());
     for (const value of values) {
       const writes = into.filter((write) => write.value === value);
-      if (writes.length === 0) found.push(...selected(value, path, route, includeDeeper));
+      if (writes.length === 0) add(value, path);
       else
         for (const write of writes)
           if ((includeDeeper || write.path.length <= path.length) && overlap(path, write.path))
-            found.push(...selected(value, path.slice(write.path.length), route, includeDeeper));
+            add(value, path.slice(write.path.length));
     }
     if (previous === undefined) route.delete(symbol);
     else route.set(symbol, previous);
-    return initializer !== undefined || values.length > 0 ? found : [expression];
+    return initializer !== undefined || values.length > 0 ? [...found] : [expression];
   };
   /** The expressions a local name may hold: its initial value or the fields its pattern selects
    *  through finite local literal aliases and spreads, plus defaults, state writes, own writes
    *  and writes inside its object. Unsupported reads keep the value reached; a for-in or for-of
    *  head keeps its whole iterated value. Whole binding values include deeper field writes. */
-  const boundValues = (symbol: ts.Symbol, route: Map<ts.Symbol, number>): ts.Expression[] => {
+  const boundValues = (
+    symbol: ts.Symbol,
+    route: Map<ts.Symbol, number>,
+    dependencies?: Set<ts.Symbol>
+  ): ts.Expression[] => {
     const declaration = symbol.declarations?.[0];
     if (!variable(declaration)) return [];
     const held = ownValues(symbol, declaration);
@@ -578,7 +625,7 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
     const source = bindingSource(declaration, []);
     if (!source) return held;
     if (!source.owner.initializer) return [...initial(source.owner), ...held];
-    return [...selected(source.owner.initializer, source.path, route, true), ...held];
+    return [...selected(source.owner.initializer, source.path, true, route, dependencies), ...held];
   };
   const boundMemo = new Map<ts.Symbol, ts.Expression[]>();
   const bound = (name: ts.Identifier): ts.Expression[] => {
@@ -590,30 +637,51 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
     boundMemo.set(symbol, values);
     return values;
   };
-  /** The functions of its own file an expression evaluates to: an arrow or a function expression
-   *  written in place, or for a name, a function the file declares or each value bound to it that
-   *  is such a function or React's `useCallback` of one. A function of another module is not
-   *  followed. */
+  /** The functions of its own file an expression evaluates to. Reuse finite field selection for
+   *  local aliases, patterns and literal containers; wrappers, choices and React's useCallback
+   *  keep the same callable identity. Each node is visited once and each reachable declaration
+   *  is returned once. A function of another module is not followed. */
   const functionsOf = (expression: ts.Expression): ts.FunctionLikeDeclaration[] => {
-    const inner = unwrapped(expression);
-    const written = functionOf(inner);
-    if (written) return [written];
-    if (!ts.isIdentifier(inner)) return [];
-    const found: ts.FunctionLikeDeclaration[] = (symbolOf(inner)?.declarations ?? []).filter(
-      (declaration): declaration is ts.FunctionDeclaration =>
-        ts.isFunctionDeclaration(declaration) && declaration.body !== undefined
-    );
-    if (found.length === 0)
-      for (const value of bound(inner)) {
-        const held = unwrapped(value);
-        const fn =
-          functionOf(held) ??
-          (ts.isCallExpression(held) && reactName(held) === "useCallback"
-            ? functionOf(held.arguments[0])
-            : undefined);
-        if (fn) found.push(fn);
-      }
-    return found.filter((fn) => fn.getSourceFile() === expression.getSourceFile());
+    const seen = new Set<ts.Node>();
+    const found = new Set<ts.FunctionLikeDeclaration>();
+    const visit = (value: ts.Expression): void => {
+      const inner = unwrapped(value);
+      if (seen.has(inner)) return;
+      seen.add(inner);
+      const written = functionOf(inner);
+      if (written) found.add(written);
+      else if (ts.isIdentifier(inner)) {
+        const declarations = (symbolOf(inner)?.declarations ?? []).filter(
+          (declaration): declaration is ts.FunctionDeclaration =>
+            ts.isFunctionDeclaration(declaration) && declaration.body !== undefined
+        );
+        for (const declaration of declarations) found.add(declaration);
+        if (declarations.length === 0) for (const held of bound(inner)) visit(held);
+      } else if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner))
+        for (const held of selected(inner.expression, [fieldOf(inner)])) visit(held);
+      else if (ts.isConditionalExpression(inner)) {
+        visit(inner.whenTrue);
+        visit(inner.whenFalse);
+      } else if (ts.isBinaryExpression(inner)) {
+        const operator = inner.operatorToken.kind;
+        if (operator === ts.SyntaxKind.CommaToken) visit(inner.right);
+        else if (
+          operator === ts.SyntaxKind.QuestionQuestionToken ||
+          operator === ts.SyntaxKind.BarBarToken ||
+          operator === ts.SyntaxKind.AmpersandAmpersandToken
+        ) {
+          visit(inner.left);
+          visit(inner.right);
+        }
+      } else if (
+        ts.isCallExpression(inner) &&
+        reactName(inner) === "useCallback" &&
+        inner.arguments[0] !== undefined
+      )
+        visit(inner.arguments[0]);
+    };
+    visit(expression);
+    return [...found].filter((fn) => fn.getSourceFile() === expression.getSourceFile());
   };
   /** The functions a call runs that this reader follows: what its callee evaluates to
    *  (`functionsOf`), or for React's `useMemo`, what its first argument evaluates to. */
@@ -624,15 +692,16 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
   };
   const handedMemo = new Map<ts.Symbol, Handed[]>();
   /** The calls a local name's value may be handed to (`callsInto`), other than calls whose callee
-   *  resolves to React. */
-  const handed = (name: ts.Identifier): Handed[] => {
+   *  resolves to React. A selected field keeps only calls handed an overlapping part of it. */
+  const handed = (name: ts.Identifier, path: Key[] = []): Handed[] => {
     const symbol = symbolOf(name);
     if (!symbol || !variable(symbol.declarations?.[0])) return [];
-    const saved = handedMemo.get(symbol);
-    if (saved !== undefined) return saved;
-    const calls = callsInto(symbol, new Set()).filter(({ call }) => reactName(call) === undefined);
-    handedMemo.set(symbol, calls);
-    return calls;
+    let calls = handedMemo.get(symbol);
+    if (calls === undefined) {
+      calls = callsInto(symbol, new Set()).filter(({ call }) => reactName(call) === undefined);
+      handedMemo.set(symbol, calls);
+    }
+    return path.length === 0 ? calls : calls.filter((handed) => overlap(path, handed.path));
   };
   const resultCallsMemo = new Map<ts.Symbol, ts.CallExpression[]>();
   /** The calls of a function that comes from the same call result as a local name's value.
@@ -706,29 +775,5 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
     }
     return calls;
   };
-  /** What the field `field` of a local name's value may hold: for each value bound to it that is
-   *  an object literal, its property of that name (a shorthand's name) and each spread in the
-   *  literal, whole; every other value bound to it, whole; and each write into the name at that
-   *  field or at a field not spelled. */
-  const payload = (name: ts.Identifier, field: string): ts.Expression[] => {
-    const values = bound(name);
-    const symbol = symbolOf(name);
-    if (values.length === 0 || !symbol) return values;
-    const into = writesInto(symbol, new Set());
-    return values.flatMap((value) => {
-      const paths = into.filter((write) => write.value === value).map(({ path }) => path);
-      if (paths.length > 0) return paths.some((path) => same(path[0], field)) ? [value] : [];
-      const written = unwrapped(value);
-      if (!ts.isObjectLiteralExpression(written)) return [value];
-      return written.properties.flatMap((property) => {
-        if (ts.isSpreadAssignment(property)) return [property.expression];
-        if (ts.isPropertyAssignment(property) && same(fieldOf(property.name), field))
-          return [property.initializer];
-        if (ts.isShorthandPropertyAssignment(property) && same(fieldOf(property.name), field))
-          return [property.name];
-        return [];
-      });
-    });
-  };
-  return { bound, callees, functionsOf, handed, payload, reactName, resultCalls, selected };
+  return { bound, callees, functionsOf, handed, reactName, resultCalls, selected };
 }

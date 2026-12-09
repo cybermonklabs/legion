@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import ts from "typescript";
+import { moduleIdentity } from "../../web/scripts/census/list-parts/module-identity";
+import { valueAnalysis } from "../../web/scripts/census/list-parts/value-analysis";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
@@ -1546,6 +1549,307 @@ const cases: {
       'import {plainLabel} from "../shared/labels"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const [, ...others] = [plainLabel, statusLabel]; const fns = [...others]; return <span>{fns[0](status)}</span>; }',
     hits: ["outside-the-set status"],
   },
+  {
+    name: "bounded status transfer through a named tuple of selected local callbacks stays unread",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({statuses}: {statuses: IssueStatus[]}) { const callbacks = {label: (s: IssueStatus) => statusLabel(s)}; const args = [callbacks.label] as const; return <span>{statuses.map(...args)}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of statuses.map",
+    noHit: "status words drawn",
+  },
+  {
+    name: "bounded status transfer keeps a plain selected callback through a tuple spread",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({statuses}: {statuses: IssueStatus[]}) { const callbacks = [(s: IssueStatus) => statusLabel(s), (_s: IssueStatus) => "plain"] as const; const args = [callbacks[1]] as const; return <span>{statuses.map(...args)}</span>; }',
+  },
+  {
+    name: "bounded status transfer keeps unread mutation of a nested displayed field",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {shown: {text: "plain"}, other: {text: "plain"}}; record(box.shown, statusLabel(status)); return <span>{box.shown.text}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of record",
+  },
+  {
+    name: "bounded status transfer ignores unread mutation of a sibling field",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {shown: {text: "plain"}, other: {text: "plain"}}; record(box.other, statusLabel(status)); return <span>{box.shown.text}</span>; }',
+  },
+  {
+    name: "bounded status transfer selects only HTML content from a nested payload",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {html: {__html: "plain", metadata: statusLabel(status)}}; return <div dangerouslySetInnerHTML={box.html} />; }',
+  },
+  {
+    name: "bounded status transfer projects an inline displayed field before carrying words",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export const Head = ({status}: {status: IssueStatus}) => <span>{({text: "plain", other: statusLabel(status)}).text}</span>;',
+  },
+  {
+    name: "bounded status transfer reads only the last displayed comma operand",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export const Head = ({status}: {status: IssueStatus}) => <span>{(statusLabel(status), "plain")}</span>;',
+  },
+  {
+    name: "bounded status transfer retains words in a selected array receiver",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {items: [statusLabel(status)]}; return <span>{box.items.join(", ")}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in <span>",
+  },
+  {
+    name: "bounded status transfer keeps unread mutation through a selected array receiver",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {items: ["plain"]}; record(box.items, statusLabel(status)); return <span>{box.items.join(", ")}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of record",
+  },
+  {
+    name: "bounded status transfer does not display a status-bearing computed index",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const key = statusLabel(status); const items: Record<string, string> = {plain: "plain"}; return <span>{items[key]}</span>; }',
+  },
+  ...[
+    ["a generic component prop", "<Panel icon={<><>{statusLabel(status)}</></>} />"],
+    ["an intrinsic children prop", "<span children={<>{statusLabel(status)}</>} />"],
+  ].map(([form, drawing]) => ({
+    name: `bounded status transfer draws words through fragments in ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {statusLabel} from "../project/board-model"; export const Head = ({status}) => ${drawing};`,
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in",
+  })),
+  {
+    name: "bounded status transfer keeps fragment words inside native options and canonical marks",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <><select><option><>{statusLabel(status)}</></option></select><StatusPill><span><>{statusLabel(status)}</></span></StatusPill></>;',
+  },
+  ...[
+    ["a logical choice", '<span>{box.text || "-"}</span>'],
+    ["a conditional branch", '<span>{flag ? box.text : "-"}</span>'],
+    ["a template interpolation", `<span>{\`\${box.text}\`}</span>`],
+    ["an argument object", "<span>{fmt({text: box.text})}</span>"],
+    ["a displayed array", "<span>{[box.text]}</span>"],
+    ["a component prop object", "<Panel value={{text: box.text}} />"],
+    ["a spread children prop", "<span {...{children: box.text}} />"],
+    ["a projected inline field", "<span>{({text: box.text}).text}</span>"],
+    ["a projected inline array entry", "<span>{[box.text][0]}</span>"],
+  ].map(([form, drawing]) => ({
+    name: `bounded status transfer keeps unread mutation through ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {record, fmt} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status, flag}) { const box = {text: "plain"}; record(box, statusLabel(status)); return ${drawing}; }`,
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of record",
+    noHit: "status words drawn",
+  })),
+  {
+    name: "bounded status transfer keeps a composite's unread sibling separate",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {shown: {text: "plain"}, other: {text: "plain"}}; record(box.other, statusLabel(status)); return <span>{box.shown.text || "-"}</span>; }',
+  },
+  {
+    name: "bounded status transfer discards an unread inline projection's sibling",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: "plain"}; record(box, statusLabel(status)); return <span>{({text: "plain", other: box.text}).text}</span>; }',
+  },
+  {
+    name: "bounded status transfer does not mutate a previously copied primitive",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: "plain"}; const copied = box.text; record(box, statusLabel(status)); return <span>{copied}</span>; }',
+  },
+  ...[
+    ["a whole displayed field", "<span>{box.items}</span>"],
+    ["a displayed method receiver", '<span>{box.items.join(", ")}</span>'],
+  ].map(([form, drawing]) => ({
+    name: `bounded status transfer includes deeper writes in ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {items: ["plain"]}; box.items[0] = statusLabel(status); return ${drawing}; }`,
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in <span>",
+    noHit: "unread",
+  })),
+  {
+    name: "bounded status transfer keeps deeper callable writes out of a selected plain arrow",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const base = {sub: {plain: () => "plain"}}; base.sub.words = () => statusLabel(status); const {sub} = base; return <span>{sub.plain()}</span>; }',
+  },
+  ...[
+    ["a shared local-arrow choice DAG", "const f0 = () => statusLabel(status);"],
+    [
+      "every callable leaf of a shared choice DAG",
+      'const plain = () => "plain"; const words = () => statusLabel(status); const f0 = flag ? plain : words;',
+    ],
+  ].map(([form, start]) => ({
+    name: `bounded status transfer follows ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source:
+      `import {statusLabel} from "../project/board-model"; export function Head({status, flag}) { ${start} ` +
+      Array.from(
+        { length: 24 },
+        (_, index) => `const f${index + 1} = flag ? f${index} : f${index};`
+      ).join(" ") +
+      " return <span>{f24()}</span>; }",
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in <span>",
+    noHit: "unread",
+  })),
+  {
+    name: "bounded status transfer keeps a callable leaf reachable beyond an alias cycle",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status, flag}) { let first; const second = flag ? first : () => statusLabel(status); first = flag ? second : second; return <span>{first()}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in <span>",
+    noHit: "unread",
+  },
+  {
+    name: "bounded status transfer keeps a plain callable alias cycle finite",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'export function Head({flag}) { let first; const second = flag ? first : () => "plain"; first = flag ? second : second; return <span>{first()}</span>; }',
+  },
+  ...[
+    [
+      "an HTML attribute receiver",
+      '<div dangerouslySetInnerHTML={{__html: parts.map(p => p.text).join("")}} />',
+    ],
+    [
+      "a spread HTML receiver",
+      '<div {...{dangerouslySetInnerHTML: {__html: parts.map(p => p.text).join("")}}} />',
+    ],
+    ["a spread children receiver", '<span {...{children: parts.map(p => p.text).join("")}} />'],
+  ].map(([form, drawing]) => ({
+    name: `bounded status transfer keeps unread mutation through ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const parts = [{text: "plain"}]; record(parts[0], statusLabel(status)); return ${drawing}; }`,
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of record",
+    noHit: "status words drawn",
+  })),
+  ...[
+    ["a bare HTML payload", 'const html = {__html: "plain"};', "html"],
+    ["a nested selected HTML payload", 'const box = {html: {__html: "plain"}};', "box.html"],
+  ].map(([form, binding, payload]) => ({
+    name: `bounded status transfer keeps unread mutation of ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { ${binding} record(${payload}, statusLabel(status)); return <div dangerouslySetInnerHTML={${payload}} />; }`,
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of record",
+    noHit: "status words drawn",
+  })),
+  {
+    name: "bounded status transfer does not draw an unread HTML metadata receiver",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const parts = [{text: "plain"}]; record(parts[0], statusLabel(status)); return <div dangerouslySetInnerHTML={{__html: "plain", metadata: parts.map(p => p.text).join("")}} />; }',
+  },
+  {
+    name: "bounded status transfer separates unread metadata from nested HTML content",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {html: {__html: "plain", metadata: {text: "plain"}}}; record(box.html.metadata, statusLabel(status)); return <div dangerouslySetInnerHTML={box.html} />; }',
+  },
+  ...[
+    ["a declared function", "function read() { return box.text; }", "read()"],
+    ["a bound arrow", "const read = () => box.text;", "read()"],
+    ["a directly displayed useMemo callback", "", "useMemo(() => box.text, [])"],
+    [
+      "mutually recursive declared functions",
+      "function read() { return flag ? again() : box.text; } function again() { return read(); }",
+      "again()",
+    ],
+  ].map(([form, binding, drawing]) => ({
+    name: `bounded status transfer keeps unread mutation through the displayed return of ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {useMemo} from "react"; import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status, flag}) { const box = {text: "plain"}; record(box, statusLabel(status)); ${binding} return <span>{${drawing}}</span>; }`,
+    hits: ["outside-the-set status"],
+    outputHas: "through an unread call of record",
+    noHit: "status words drawn",
+  })),
+  ...[
+    ["a declared function", "function read() { return box.text; }", "read()"],
+    ["a bound arrow", "const read = () => box.text;", "read()"],
+    ["a useMemo callback", "", "useMemo(() => box.text, [])"],
+  ].map(([form, binding, value]) => ({
+    name: `bounded status transfer does not mutate a primitive copied from ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {useMemo} from "react"; import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {text: "plain"}; ${binding} const copied = ${value}; record(box, statusLabel(status)); return <span>{copied}</span>; }`,
+  })),
+  {
+    name: "bounded status transfer keeps a displayed function return's unread sibling separate",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {record} from "../shared/record"; import {statusLabel} from "../project/board-model"; export function Head({status}) { const box = {shown: {text: "plain"}, other: {text: "plain"}}; function read() { return box.shown.text; } record(box.other, statusLabel(status)); return <span>{read()}</span>; }',
+  },
+  ...[
+    ["a selected local arrow", "[() => statusLabel(status)]", "a24[0]()", "?"],
+    ["a selected words function", "[statusLabel]", "a24[0](status)", "?"],
+    ["a selected displayed value", "[statusLabel(status)]", "a24[0]", "?"],
+    [
+      "a late selected callable leaf",
+      'flag ? [() => "plain"] : [() => statusLabel(status)]',
+      "a24[0]()",
+      "?",
+    ],
+    ["a nullish selected local arrow", "[() => statusLabel(status)]", "a24[0]()", "??"],
+    ["a logical selected displayed value", "[statusLabel(status)]", "a24[0]", "||"],
+  ].map(([form, start, drawing, operator]) => ({
+    name: `bounded status transfer resolves a shared container DAG with ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source:
+      `import {statusLabel} from "../project/board-model"; export function Head({status, flag}) { const a0 = ${start}; ` +
+      Array.from({ length: 24 }, (_, index) =>
+        operator === "?"
+          ? `const a${index + 1} = flag ? a${index} : a${index};`
+          : `const a${index + 1} = a${index} ${operator} a${index};`
+      ).join(" ") +
+      ` return <span>{${drawing}}</span>; }`,
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in <span>",
+    noHit: "unread",
+  })),
+  {
+    name: "bounded status transfer reuses a selected DAG reached through different ancestor routes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status, flag}) { const a0 = [() => "plain"]; const a1 = [() => statusLabel(status)]; ' +
+      Array.from(
+        { length: 23 },
+        (_, index) => `const a${index + 2} = flag ? a${index + 1} : a${index};`
+      ).join(" ") +
+      " return <span>{a24[0]()}</span>; }",
+    hits: ["outside-the-set status"],
+    outputHas: "status words drawn in <span>",
+    noHit: "unread",
+  },
+  ...[
+    ["a callable", '[() => statusLabel(status), () => "plain"]', "a24[1]()"],
+    ["a displayed value", '[statusLabel(status), "plain"]', "a24[1]"],
+  ].map(([form, start, drawing]) => ({
+    name: `bounded status transfer keeps the plain field of a shared selected DAG for ${form}`,
+    file: "features/consumer/Consumer.tsx",
+    source:
+      `import {statusLabel} from "../project/board-model"; export function Head({status, flag}) { const a0 = ${start}; ` +
+      Array.from(
+        { length: 24 },
+        (_, index) => `const a${index + 1} = flag ? a${index} : a${index};`
+      ).join(" ") +
+      ` return <span>{${drawing}}</span>; }`,
+  })),
 ];
 for (const row of cases)
   test(
@@ -2104,3 +2408,111 @@ for (const row of originCases)
     },
     rowLimit("short")
   );
+
+for (const snapshotFirst of [true, false])
+  test(
+    `bounded status transfer isolates return memos with the ${snapshotFirst ? "snapshot" : "drawing"} read first`,
+    async () => {
+      const built = fixture();
+      const file = "features/consumer/Consumer.tsx";
+      const snapshot = "<span>{copied}</span>";
+      const drawing = "<span>{read()}</span>";
+      const source = [
+        built.files[file],
+        'import {record} from "../shared/record";',
+        'import {statusLabel} from "../project/board-model";',
+        "export function Head({status}) {",
+        'const box = {text: "plain"};',
+        "function read() { return box.text; }",
+        "const copied = read();",
+        "record(box, statusLabel(status));",
+        "return <>",
+        ...(snapshotFirst ? [snapshot, drawing] : [drawing, snapshot]),
+        "</>;",
+        "}",
+      ].join("\n");
+      built.files[file] = source;
+      const result = await census(treeOf(built));
+      const lines = source.split("\n");
+      const snapshotLine = lines.indexOf(snapshot) + 1;
+      const drawingLine = lines.indexOf(drawing) + 1;
+      expect(result.code, result.output).toBe(1);
+      expect(
+        result.hits.some((hit) =>
+          hit.startsWith(
+            `hit ${file}:${drawingLine}: outside-the-set status: status words may reach <span> through an unread call of record`
+          )
+        ),
+        result.output
+      ).toBe(true);
+      expect(
+        result.hits.some((hit) => hit.startsWith(`hit ${file}:${snapshotLine}:`)),
+        result.output
+      ).toBe(false);
+      expect(result.output).not.toContain("status words drawn");
+    },
+    rowLimit("short")
+  );
+
+test("selected container DAGs keep unique candidates and route-sensitive cycle results", () => {
+  const source = ts.createSourceFile(
+    "selection.ts",
+    [
+      'const a0 = flag ? [() => "plain"] : [() => statusLabel(status)];',
+      ...Array.from(
+        { length: 24 },
+        (_, index) => `const a${index + 1} = flag ? a${index} : a${index};`
+      ),
+      "const probe = a24;",
+      "let first = second;",
+      "let second = first;",
+      "const box = {label: words};",
+      "box.self = box;",
+      "const nested = box.self.self;",
+      'const fields = {shown: {plain: "plain"}};',
+      "fields.shown.words = words;",
+      "const fieldProbe = fields;",
+      "const spread = [...entries, words];",
+      "const entries = [spread];",
+      "const spreadProbe = entries;",
+    ].join("\n"),
+    ts.ScriptTarget.Latest,
+    true
+  );
+  const values = valueAnalysis(
+    moduleIdentity({ sources: new Map([[source.fileName, source]]), canonical: new Set() })
+  );
+  const declarations = source.statements.flatMap((statement) =>
+    ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []
+  );
+  const initializer = (name: string) => {
+    const declaration = declarations.find(
+      (item) => ts.isIdentifier(item.name) && item.name.text === name
+    );
+    if (!declaration?.initializer) throw new Error(`missing selection fixture ${name}`);
+    return declaration.initializer;
+  };
+  expect(values.selected(initializer("probe"), ["0"]).map((value) => value.getText())).toEqual([
+    '() => "plain"',
+    "() => statusLabel(status)",
+  ]);
+  expect(values.selected(initializer("second"), ["text"])).toEqual([initializer("second")]);
+  expect(values.selected(initializer("first"), ["text"])).toEqual([initializer("first")]);
+  expect(values.selected(initializer("nested"), ["label"]).map((value) => value.getText())).toEqual(
+    ["words"]
+  );
+  expect(
+    values.selected(initializer("fieldProbe"), ["shown"]).map((value) => value.getText())
+  ).toEqual(['{plain: "plain"}']);
+  expect(
+    values.selected(initializer("fieldProbe"), ["shown"], true).map((value) => value.getText())
+  ).toEqual(['{plain: "plain"}', "words"]);
+  const entries = initializer("entries");
+  if (!ts.isArrayLiteralExpression(entries)) throw new Error("missing spread selection fixture");
+  expect(values.selected(entries.elements[0], ["1"]).map((value) => value.getText())).toEqual([
+    "words",
+  ]);
+  expect(
+    values.selected(initializer("spreadProbe"), ["0", "1"]).map((value) => value.getText())
+  ).toEqual(["spread", "words"]);
+});

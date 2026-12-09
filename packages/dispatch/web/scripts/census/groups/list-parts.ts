@@ -12,42 +12,65 @@
  *  They are drawn as the text of an element other than an <option>, whose words its native
  *  control draws (`drawn in <span>`), as a component's children (`<Pill>`), or in a component's
  *  prop other than `key`, `aria-*` and `data-*` (`<TruncatedText children>`). The climb from
- *  the words to such a place passes through expressions, fragments and functions, and on from a
- *  `return` to the function it returns from; it draws nothing where it meets a tag, an intrinsic
- *  element's attribute or property other than `children` or the `__html` of
- *  `dangerouslySetInnerHTML`, any other statement, or a component's prop after passing a
- *  function, which the component calls (a callback such as `optionLabel`). An intrinsic
- *  element's `children` prop draws text, except on an <option> or after passing a function or a
+ *  the words to such a place passes through expressions, transparent fragments and functions,
+ *  and on from a `return` to the function it returns from. Fragments do not replace the value
+ *  being judged. It draws nothing where it meets a tag, an intrinsic element's attribute or
+ *  property other than `children` or `dangerouslySetInnerHTML.__html`, any other statement, or
+ *  a component's prop after passing a function, which the component calls (a callback such as
+ *  `optionLabel`). An intrinsic element's `children` prop draws text, except on an <option> or
+ *  after passing a function or a
  *  property inside that prop. The `__html` of its dangerouslySetInnerHTML draws the words
  *  (`<div dangerouslySetInnerHTML>`), even after passing a function. Both props can be set as
  *  attributes or by a spread of an object written in place; a whole HTML payload is judged by
- *  its `__html` alone. Nothing is drawn inside the children of a component that resolves to one
- *  of the part's files, wrappers and render callbacks included. A value carries the words
- *  where it calls one of the part's words sources, including a function reached through lexical
- *  aliases and shorthand properties, wrappers, the last comma operand, conditional or logical
- *  choices, React's useCallback, and literal array/object fields and spreads, also through
- *  finite local aliases and destructuring. Array rest selections may reach any source element,
- *  retaining later field keys; object rest keeps the selected key. Literal selectors otherwise
- *  keep their field or array position; unknown selectors may reach any field. Specific field
- *  reads do not substitute deeper writes for their parent object; whole drawn values still
- *  carry writes inside them. A value also carries the words where it calls a function of its own
- *  file that returns them (one the file declares, a local name bound to an arrow or a function
- *  expression or to useCallback of one, or useMemo's function), or reads a local name bound to a
- *  value that carries them: what it starts with, what an assignment or a useState setter writes,
+ *  its `__html` alone. That selection is not applied to an argument or method receiver inside
+ *  a call producing the payload. Nothing is drawn inside the children of a component that
+ *  resolves to one of the part's files, wrappers and render callbacks included. A value carries
+ *  the words where it calls one of the part's words sources or a same-file function that returns
+ *  them. Both callable readings follow lexical aliases and shorthand properties, wrappers,
+ *  the last comma operand, conditional or logical choices, React's useCallback, and literal
+ *  array/object fields and spreads, also through finite local aliases and destructuring.
+ *  Callable choices visit each reachable node once and keep each callable declaration once.
+ *  Selected-container choices reuse route-independent field selections and deduplicate candidate
+ *  nodes before callers read them. Cache entries keep the complete field path and read mode;
+ *  reuse requires that none of their route dependencies is active. Cyclic reads retain their
+ *  opaque value, while shorter-path re-entry may still resolve a self-reference.
+ *  A selected local arrow is the same callable whether invoked directly or handed to another
+ *  call. Array rest selections may reach any source element, retaining later field keys;
+ *  object rest keeps the selected key. Literal selectors otherwise keep their field or array
+ *  position; unknown selectors may reach any field. Displayed values keep their complete
+ *  selected field path, including a selected HTML payload followed by its `__html`. Callable
+ *  field reads do not substitute sibling or deeper writes for the selected callable. A whole
+ *  displayed field or method receiver carries writes inside that selected value, not its
+ *  siblings. A method's receiver is judged separately from its callable field. A same-file
+ *  function can be declared, bound to an arrow or function expression, or selected through that
+ *  finite callable grammar; React's useMemo runs its callback. A value also carries the words
+ *  where it reads a local name bound to a value that carries them: what it starts with, what an
+ *  assignment or a useState setter writes,
  *  or what is written inside its object by an assignment or Object.assign, also through another
  *  name holding that object or a field of it. A write through a holder reaches the value only
- *  inside the field holding it. Words anywhere in a value count, outside blocks, JSX, functions
- *  and verdicts: a function, written in place, named or made with useCallback, carries nothing
- *  until it is called, so a callback handed to a prop draws nothing. A comparison, `in`,
- *  `instanceof`, `!`, `typeof`, `void` or `delete` never returns the words it evaluates. Where
- *  the words may reach a drawing through a call it does not read, it refuses the drawing as an
- *  unread transfer and names the call (`may reach <span> through an unread call of useWords`):
+ *  inside the field holding it. Contributing expressions carry words outside blocks, JSX,
+ *  functions and verdicts. A comma contributes only its last operand, and an element-access
+ *  index selects a value but is not itself displayed. A function, written in place, named or
+ *  made with useCallback, carries nothing until it is called, so a callback handed to a prop
+ *  draws nothing. A comparison, `in`, `instanceof`, `!`, `typeof`, `void` or `delete` never returns
+ *  the words it evaluates. These resolved non-rendering computations are not drawings merely
+ *  because they mention vocabulary. Where the words may reach a drawing through a call it does
+ *  not read, it refuses the drawing as an unread transfer and names the call
+ *  (`may reach <span> through an unread call of useWords`):
  *  a call it does not follow that is handed a words-source function or a function of its file whose
- *  returns carry the words (judged as any value is, JSX left to where it draws); or a call handed
- *  the drawn local name as an argument (also inside an object or array literal) or as the
- *  receiver of a method, beside another argument that carries the words, where the name's values
- *  are not all primitive literals and the call is neither React's nor Object.assign with the name
- *  as its target. A call of a function from the same call result as a local value is also an unread
+ *  returns carry the words (judged as any value is, JSX left to where it draws). Finite argument
+ *  spreads select the tuple's entries and apply the same transfer policy as ordinary arguments;
+ *  an uncalled formatter reference is still no rendered text. It also refuses a call handed
+ *  the drawn local name or an overlapping field as an argument (also inside an object or array
+ *  literal) or as the receiver of a method, beside another argument that carries the words,
+ *  where the root name's values are not all primitive literals and the call is neither React's
+ *  nor Object.assign with the name as its target. A currently plain selected field does not
+ *  erase this unread transfer into its mutable root, including inside a displayed composite,
+ *  a projected inline literal, a call argument, a method receiver or the return of a displayed
+ *  same-file call (including useMemo's callback). These drawing-only returns are memoized apart
+ *  from ordinary bound-value snapshots. A copied primitive, including an earlier call result,
+ *  still has no mutable-root fallback.
+ *  A call of a function from the same call result as a local value is also an unread
  *  transfer into that value when an argument carries the words. The result is the call a
  *  variable starts with, reached from the value's own variable, or its pattern's, through each
  *  variable that starts with a name or a field read off one (`const shown = box.value`). A name
