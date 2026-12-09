@@ -18,8 +18,7 @@ func withSessionFakeClock(c envoyclock.Clock) SessionRegistryOption {
 	}
 }
 
-// withKnownSessionTimers sets the store's repair waits and sweep and marker-pass ticks without
-// changing its record timestamps.
+// withKnownSessionTimers sets the store's retry timers without changing its record timestamps.
 func withKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.clock = c }
 }
