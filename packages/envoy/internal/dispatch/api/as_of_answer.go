@@ -127,13 +127,14 @@ func misnamedAbsent(route, problem string) {
 		"route", route, "problem", problem)
 }
 
-// misnamedAbsentPanics is false in servers. Each linking test binary enables it in TestMain,
+// misnamedAbsentPanics is false in servers. Each linking test binary enables it from its
+// TestMain, or from an external test package's init where its TestMain cannot import api,
 // before running tests or serving from a copy.
 var misnamedAbsentPanics bool
 
 // PanicOnMisnamedAbsentForTest makes a misnamed past-time answer panic rather than log and
-// refuse the answer. Only a linking test binary's TestMain calls it, before tests or server
-// copies run.
+// refuse the answer. A linking test binary calls it from its TestMain, or from an external test
+// package's init where its TestMain cannot import api, before tests or server copies run.
 func PanicOnMisnamedAbsentForTest() { misnamedAbsentPanics = true }
 
 // refusedAnswerHeaders are the headers of the answer that refuse replaces with its 500: the cut
