@@ -2032,7 +2032,6 @@ packages/contracts/fixtures/classification/README.md	no
 packages/daemon/internal/githubtest/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
 packages/daemon/internal/prompts/BUILD.bazel	no
-packages/daemon/internal/prompts/code_precedence_test.go	no
 packages/daemon/internal/prompts/common_part_test.go	no
 packages/daemon/internal/prompts/controller_test.go	no
 packages/daemon/internal/prompts/go/architect-common.md	no
@@ -2047,7 +2046,6 @@ packages/daemon/internal/prompts/go/planner.md	no
 packages/daemon/internal/prompts/go/reviewer.md	no
 packages/daemon/internal/prompts/go/tester.md	no
 packages/daemon/internal/prompts/go/worker-common.md	no
-packages/daemon/internal/prompts/part_rules_test.go	no
 packages/daemon/internal/prompts/prompts.go	no
 packages/daemon/internal/prompts/prompts_test.go	no
 packages/daemon/internal/prompts/roles/architect-root.md	no
@@ -2142,7 +2140,6 @@ skills/legion-controller/references/daily-report.md	no
 skills/legion-controller/references/escalation.md	no
 skills/legion-controller/references/finding-asks-steps.md	no
 skills/legion-controller/references/finding-asks.md	no
-skills/legion-controller/references/merge-holds.md	no
 skills/legion-controller/references/operations-steps.md	no
 skills/legion-controller/references/operations.md	no
 skills/legion-controller/references/park-asks.md	no
@@ -2169,7 +2166,6 @@ skills/legion-worker/references/pr-body.md	no
 skills/legion-worker/references/results.md	no
 skills/legion-worker/references/review-threads.md	no
 skills/legion-worker/references/stop-rules.md	no
-skills/legion-worker/references/tools-steps.md	no
 skills/legion-worker/references/tools.md	no
 skills/legion-worker/references/withheld-capability.md	no
 skills/outside-message/SKILL.md	no
