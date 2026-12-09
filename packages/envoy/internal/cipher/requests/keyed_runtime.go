@@ -91,6 +91,11 @@ type KeyDecision struct {
 	AdmissionError    error
 }
 
+// errKeyRetry refuses a keyed transaction whose external reads no longer stand: the request
+// moved to another enrollment, or a sibling granted since the reads left this transaction the
+// finalizer (keyedTx). Each caller reads again, three attempts in all, and answers errKeyRetry at
+// that bound. A sibling's grant costs a finalizer one retry at most: once every other key is
+// granted, no other grant can land before it.
 var errKeyRetry = errors.New("the keyed request changed during its external reads")
 
 func authorityOf(d SecretDecision) record.FrozenAuthority {
@@ -418,11 +423,14 @@ func (m *Machine) keyedTx(ctx context.Context, initial KeyRequestState, session 
 			return KeyDecision{}, err
 		}
 	}
-	// A newly committed human sibling needs its external standing read before
-	// this transaction can be the finalizer. Retry before writing our own result.
-	for _, k := range s.Keys {
-		if k.Result == "granted" {
-			if facts, read := f.actors[k.Name]; f.approve && (!read || facts.actor != k.Actor) {
+	// The transaction that leaves no key undecided is the finalizer (finalizeKeysTx), which
+	// checks each granted sibling against the external standing read for its actor. A sibling
+	// granted since those reads needs its standing read first, so retry before writing our own
+	// result. A transaction that leaves another key undecided assembles nothing and reads no
+	// sibling's standing, so a sibling granted since its reads changes nothing it writes.
+	if f.approve && finalizes(s, targets) {
+		for _, k := range s.Keys {
+			if facts, read := f.actors[k.Name]; k.Result == "granted" && (!read || facts.actor != k.Actor) {
 				return KeyDecision{}, errKeyRetry
 			}
 		}
@@ -453,6 +461,17 @@ func keyIndex(s KeyRequestState, name string) int {
 		return -1
 	}
 	return i
+}
+
+// finalizes reports whether a transaction that decides targets leaves no approval key of s
+// undecided: the one transaction that assembles the request (finalizeKeysTx).
+func finalizes(s KeyRequestState, targets []string) bool {
+	for _, k := range s.Keys {
+		if k.Decision == policy.Approval && k.Result != "granted" && !slices.Contains(targets, k.Name) {
+			return false
+		}
+	}
+	return true
 }
 
 func pendingKey(s *KeyRequestState, name, controller string) (*KeyDecisionState, error) {
@@ -857,17 +876,30 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 	}
 	var a record.Aggregate
 	a.Request, a.Parent, a.Approver, a.LifetimeSeconds = s.Parent.Request, s.RecordID, record.AggregateApprover, s.Parent.LifetimeSeconds
+	// A deterministic denial of any key ends the request however the other keys read, as
+	// currentPolicyAdmits reads its denies ahead of its other refusals: the first other refusal is
+	// answered only once every key is read, so a cause on one key that can pass later, such as its
+	// approver's stale group read, leaves no denial of another key unapplied behind it.
+	var blocked error
+	block := func(err error) {
+		if blocked == nil {
+			blocked = err
+		}
+	}
 	for _, k := range s.Keys {
 		if k.RevokedAt != nil {
-			return out, "", ErrGrantChainInvalid, nil
+			block(ErrGrantChainInvalid)
+			continue
 		}
 		if k.Decision == policy.Automatic {
 			g := requestedOfKey(k)
 			if err := stillAllowed(f.set, m.sourceRule(), k.Name, k.Authority.Source, k.Decision, "", new(s.Parent.LifetimeSeconds), requester); err != nil {
-				return out, "", err, nil
+				block(err)
+				continue
 			}
 			if err := frozenReachAllowed(f.set, g, ""); err != nil {
-				return out, "", err, nil
+				block(err)
+				continue
 			}
 			a.Automatic = append(a.Automatic, record.AutomaticKey{Name: k.Name, Authority: k.Authority})
 		} else {
@@ -881,16 +913,21 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 					endErr := endKeyParent(ctx, tx, s, PolicyDeniedActor, denied.Error(), f.set)
 					return Decision{RequestID: s.RequestID, State: "denied", Detail: denied.Error()}, "", nil, endErr
 				}
-				return out, "", err, nil
+				block(err)
+				continue
 			}
 			if err := frozenReachAllowed(f.set, requestedOfKey(k), actorLogin(k.Actor)); err != nil {
-				return out, "", err, nil
+				block(err)
+				continue
 			}
 			a.Keys = append(a.Keys, record.ScopedReference{Name: k.Name, RecordID: k.RecordID})
 		}
 		if limit, over := overMaxGrant(f.set, k.Name, new(s.Parent.LifetimeSeconds)); over {
-			return out, "", fmt.Errorf("%w: %s allows %s", ErrGrantRequiresLifetime, k.Name, limit), nil
+			block(fmt.Errorf("%w: %s allows %s", ErrGrantRequiresLifetime, k.Name, limit))
 		}
+	}
+	if blocked != nil {
+		return out, "", blocked, nil
 	}
 	// A savepoint lets a failed full-chain check leave the independently
 	// completed key and its audit durable, but no candidate aggregate or grant.

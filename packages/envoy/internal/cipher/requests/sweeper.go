@@ -14,7 +14,7 @@ import (
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
 // sweep that succeeds after one that failed, followed by sweep=<the sweep's name in sweeps>. One
-// message names the recovery of all eight sweeps, the sweep field saying which, so one text finds
+// message names the recovery of all nine sweeps, the sweep field saying which, so one text finds
 // every recovery in the log. No broker metric counts a sweep or its outcome, and no alert this
 // repository describes reads these lines: a sweep's failures and recoveries are read in the log.
 //
@@ -24,7 +24,21 @@ import (
 // writes two lines for each sweep, not one every BROKER_SWEEP_SECONDS.
 const SweepRecoveredMessage = "broker sweeper: a sweep that failed succeeded again"
 
-// sweep is one of the eight sweeps Tick runs, in Tick's order: an index into sweeps and into
+// FinalGrantFailedMessage is logged, at WARN, by Tick's final-grants sweep for an all-granted
+// per-key request whose final grant check (Machine.FinalizeKeyRequest) failed and left it pending,
+// followed by record=, request= and error=, the check's cause. It is written at the first failure
+// of a run of that request's failures and not again until a check grants or ends the request, as
+// a sweep's failure line is: a group that stays unread for an hour writes one line, not one every
+// BROKER_SWEEP_SECONDS. The sweep checks the request again at every tick until a check grants it,
+// a deterministic denial ends it, or its pending deadline does (the pending-requests sweep).
+const FinalGrantFailedMessage = "broker sweeper: the final grant check of an all-granted request failed; the request stays pending and the sweep checks it again"
+
+// FinalGrantEndedMessage is logged, at INFO, by Tick's final-grants sweep when its check of an
+// all-granted per-key request granted it, or ended it denied for a deterministic denial, followed
+// by record=, request=, state= (granted or denied) and detail=, the denial's reason.
+const FinalGrantEndedMessage = "broker sweeper: the final grant check of an all-granted request ended it"
+
+// sweep is one of the nine sweeps Tick runs, in Tick's order: an index into sweeps and into
 // Sweeper.failing.
 type sweep int
 
@@ -37,6 +51,7 @@ const (
 	sweepExpiredBrowserSessions
 	sweepEndedGrantPlaceholders
 	sweepJudgeHolds
+	sweepFinalGrants
 )
 
 // sweeps names each sweep: name is the sweep field of both of its lines, and failed the message
@@ -50,6 +65,7 @@ var sweeps = [...]struct{ name, failed string }{
 	sweepExpiredBrowserSessions: {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
 	sweepEndedGrantPlaceholders: {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
 	sweepJudgeHolds:             {"judge-holds", "broker sweeper: hand over unresolved keys whose judge hold expired"},
+	sweepFinalGrants:            {"final-grants", "broker sweeper: run the final grant check of each all-granted per-key request again"},
 }
 
 // Sweeper is the one thing that ends what no human decides: every tick it ends the enrollments
@@ -58,9 +74,10 @@ var sweeps = [...]struct{ name, failed string }{
 // pending agent_secret requests (waking each one's owner), denies on a broker with
 // BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves, under the committed
 // policy head alone (Machine.denyUndecidable), expires overdue pending machine logins,
-// deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions, and
-// deletes the airlock placeholders of grants that have ended, and hands over unresolved
-// judge keys whose original hold expired — all
+// deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions,
+// deletes the airlock placeholders of grants that have ended, hands over unresolved
+// judge keys whose original hold expired, and runs the final grant check again for each per-key
+// request whose every key is granted but which that check left pending — all
 // read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
 // lease that ran out while no broker was serving is not lapsed (enroll.Service.EndLapsed), so the
 // first sweep after an outage never ends it for that: the broker's serving clock
@@ -76,9 +93,11 @@ type Sweeper struct {
 	// machine's: nil is slog.Default(), read at each line (logger). A line a sweep has Machine
 	// write goes to Machine's Log.
 	Log *slog.Logger
-	// failing is, for each sweep, whether its last run failed (settle), which is the whole of
-	// what this Sweeper remembers between ticks: the rows are read fresh every tick.
-	failing [len(sweeps)]bool
+	// failing is, for each sweep, whether its last run failed (settle), and finalFailing the
+	// all-granted requests whose last final grant check failed (finalGrants): together the whole
+	// of what this Sweeper remembers between ticks, the rows being read fresh every tick.
+	failing      [len(sweeps)]bool
+	finalFailing map[string]bool
 }
 
 func (s *Sweeper) Run(ctx context.Context) {
@@ -97,7 +116,8 @@ func (s *Sweeper) Run(ctx context.Context) {
 // Tick runs one sweep: lapsed enrollments, then the dormant enrollments whose carry window
 // passed, then agent_secret requests, then machine logins, then
 // spent OAuth state, then expired browser sessions, then the airlock placeholders of grants that
-// have ended, then unresolved judge keys whose holds expired. Each
+// have ended, then unresolved judge keys whose holds expired, then the final grant check of each
+// all-granted per-key request. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
 // logged when it starts a run of failures, not at every tick of that run (settle).
 // Lapsed enrollments go first, so a request whose session is gone is cancelled with it rather
@@ -159,6 +179,7 @@ func (s *Sweeper) Tick(ctx context.Context) {
 		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
 	}
 	s.settle(ctx, sweepJudgeHolds, s.Machine.handOverDueJudgeKeys(ctx))
+	s.settle(ctx, sweepFinalGrants, s.finalGrants(ctx))
 }
 
 // handOverDueJudgeKeys uses the runner's pending-parent and controller CAS.
@@ -184,6 +205,60 @@ func (m *Machine) handOverDueJudgeKeys(ctx context.Context) error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// finalGrants runs the final grant check (Machine.FinalizeKeyRequest) again for each pending
+// per-key request whose every key that needs a decision is granted: one whose check at its last
+// key's result failed and left it pending with every key's result kept, as a stale group read or a
+// Dispatch read that failed does. Each check runs under the judge's one bound on Dispatch
+// (JudgeDispatchOn), as the runner's own check does, and moves the request as it would there:
+// granted once, or denied once for a deterministic denial, its session then woken with that state;
+// or left pending, FinalGrantFailedMessage logged at the first failure of its run (finalFailing). A
+// request another writer settled first is left as it is. The sweep's own failure is its read of the
+// requests; a check that fails is its request's line, not the sweep's. Once ctx has ended, the
+// broker shutting down, it logs nothing more and keeps finalFailing as it was.
+func (s *Sweeper) finalGrants(ctx context.Context) error {
+	rows, err := s.Machine.Store.Pool.Query(ctx, `select r.record_id,r.id,r.enrollment_id from requests r
+		where r.decision_mode='per-key' and r.state='pending' and r.pending_expires_at>clock_timestamp()
+		and not exists(select 1 from request_secrets k
+			where k.request_id=r.id and k.decision='approval' and k.key_result is distinct from 'granted')
+		order by r.id`)
+	if err != nil {
+		return err
+	}
+	type allGranted struct{ RecordID, RequestID, EnrollmentID string }
+	due, err := pgx.CollectRows(rows, pgx.RowToStructByPos[allGranted])
+	if err != nil {
+		return err
+	}
+	failing := make(map[string]bool, len(due))
+	for _, r := range due {
+		check, stop := JudgeDispatchOn(ctx, s.Machine.clock(), time.Time{})
+		d, err := s.Machine.FinalizeKeyRequest(check, r.RecordID)
+		stop()
+		if ctx.Err() != nil {
+			return nil
+		}
+		switch {
+		case errors.Is(err, ErrTerminal) || errors.Is(err, ErrExpired):
+			// Another writer granted, denied, cancelled or expired it first.
+		case err == nil && d.State != "pending":
+			s.logger().Info(FinalGrantEndedMessage, "record", r.RecordID, "request", r.RequestID, "state", d.State, "detail", d.Detail)
+			if s.Wake != nil {
+				s.Wake(ctx, r.EnrollmentID, r.RequestID, d.State)
+			}
+		default:
+			if err == nil {
+				err = d.FinalizeError
+			}
+			if !s.finalFailing[r.RecordID] {
+				s.logger().Warn(FinalGrantFailedMessage, "record", r.RecordID, "request", r.RequestID, "error", err)
+			}
+			failing[r.RecordID] = true
+		}
+	}
+	s.finalFailing = failing
+	return nil
 }
 
 // settle logs a change in one sweep's state, keyed on whether its last run failed and never on
