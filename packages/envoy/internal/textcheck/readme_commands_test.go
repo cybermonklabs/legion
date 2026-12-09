@@ -44,7 +44,7 @@ func TestREADMEBashCommandsRunAsWritten(t *testing.T) {
 		if wasContinued || cmd == "" || strings.HasPrefix(cmd, "#") {
 			continue
 		}
-		word, _, _ := strings.Cut(cmd, " ")
+		word := commandWord(cmd)
 		switch {
 		case strings.HasSuffix(word, ".sh") && !strings.HasPrefix(word, scriptDir):
 			bad = append(bad, fmt.Sprintf("%s:%d: %q names a script that is not on a reader's PATH; write %s%s", readme, i+1, word, scriptDir, word))
@@ -55,4 +55,35 @@ func TestREADMEBashCommandsRunAsWritten(t *testing.T) {
 	if len(bad) > 0 {
 		t.Fatalf("commands that do not run as written:\n%s", strings.Join(bad, "\n"))
 	}
+}
+
+// commandWord is the program a command line runs: its first word after any leading shell
+// assignments (`S=path/to/script.sh`, `FOO=1 bar`), which set a variable and run nothing of their
+// own. A line of assignments alone runs no program and answers "".
+func commandWord(cmd string) string {
+	for _, word := range strings.Fields(cmd) {
+		name, _, assigns := strings.Cut(word, "=")
+		if assigns && isShellName(name) {
+			continue
+		}
+		return word
+	}
+	return ""
+}
+
+// isShellName reports whether name can be a shell variable's name: a letter or underscore, then
+// letters, digits and underscores.
+func isShellName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r == '_', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
