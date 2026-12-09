@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Unsubscribe preserves a consumer filter request lost with its connection through the write fence and route, returning HTTP 503 instead of discarding the error.
+time: 2026-12-09T00:44:55Z
+custom:
+    Issue: pr8267
