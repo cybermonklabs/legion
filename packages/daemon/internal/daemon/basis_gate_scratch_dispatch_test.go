@@ -1047,9 +1047,9 @@ func onBasis(issue string, version int, served ...string) func(record.DesignGate
 // TestBasisGateRefusals and TestBasisGateOpenings (internal/api), where the view is judged at the
 // approved version and not at the live text.
 //
-// The drop seam (overrides.dropConsumedEvent) is used once: the person's approval of R's latest
-// version reaches the daemon as an event it drops, and the registration's own read carries that
-// approval, opening the step on it and recording no basis.
+// The drop seam (overrides.dropConsumedEvent) makes each registration's read the approval's only
+// carrier: the latest approval opens the step with no basis, and an older approval is kept by a
+// registration on a basis and by one with none. Each drop is counted after the event is consumed.
 func TestBasisGateRefusals(t *testing.T) {
 	t.Parallel()
 	drop := &consumerDrop{}
@@ -1219,12 +1219,45 @@ func TestBasisGateRefusals(t *testing.T) {
 	r.requestApproval(root.PrimaryArtifactID, "The beacon names its fallback now.")
 	cases.refused("a changes request on R's last version followed by a version with an open approval request", call(), http.StatusConflict,
 		"ROOT_CHANGES_REQUESTED", fmt.Sprintf("changes request on version %d by user:smoke", rv-1), "whatever its approval shows")
-	r.approve(root.PrimaryArtifactID)
+	// Drain the earlier registrations' seeds before approving, then drop and count the live
+	// event. Only the next registration's read can carry the approval of this older version.
+	approvedWithTheEventDropped := func() scratchReview {
+		r.dispatchRowsDone(root.Key)
+		before := drop.count()
+		drop.arm(func(fact intake.Fact) bool {
+			artifact, ok := fact.(intake.DispatchArtifact)
+			return ok && artifact.ArtifactID == root.PrimaryArtifactID && artifact.Kind == intake.DispatchArtifactApproved
+		})
+		approved := r.approve(root.PrimaryArtifactID)
+		r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
+		if dropped := drop.count(); dropped != before+1 {
+			t.Fatalf("the consumer dropped %d facts, want %d: the person's approval of %s's version %d", dropped, before+1, root.Key, approved.Version)
+		}
+		return approved
+	}
+	approvedWithTheEventDropped()
 	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The old lamp is tested weekly."))
 	cases.opens("a changes request on one version followed by the person's approval of the next, with R one past it", call(), func(gate record.DesignGate) bool {
 		kept := gate.ApprovedByPerson()
 		return onBasis(parent.Key, pv, pinned("p2"))(gate) && kept != nil && kept.Version == rv-1
 	})
+	// The same approval, kept by a registration that names no basis: its read is the only
+	// carrier here too, since a late event below the step's latest changes no gate state.
+	approved := approvedWithTheEventDropped()
+	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The beacon's lens is cleaned each spring."))
+	ownCall := plainCall(grant(), root, rv)
+	if status, failure := r.gateCall(ownCall); status != http.StatusOK {
+		t.Fatalf("the registration of %s with no basis = %d %+v, want 200", root.Key, status, failure)
+	}
+	gate := r.gates(root.Key)[record.DesignStepSpec]
+	kept := gate.ApprovedByPerson()
+	if gate.Basis != nil || record.GateOpen(gate) || kept == nil || kept.Version != approved.Version {
+		t.Fatalf("after a registration with no basis at version %d, the spec step of %s = %+v keeping %+v, want it closed with no basis, keeping the person's approval of version %d",
+			rv, root.Key, gate, kept, approved.Version)
+	}
+	t.Logf("a registration with no basis keeps the person's approval of version %d, whose event the consumer dropped", approved.Version)
+	// Restore the basis for the later cases.
+	cases.opens("the step back on P's approval after the registration with no basis", call(), onBasis(parent.Key, pv, pinned("p2")))
 
 	// The chain: R under P under G, where only G is approved and marks requirements.
 	grandparent := r.create(asSession, "Maritime safety initiative", map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown("Safety", "g1", "g2")})
