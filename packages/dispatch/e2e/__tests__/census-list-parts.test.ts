@@ -922,6 +922,13 @@ const cases: {
     outputHas: "through an unread call of statuses.map",
   },
   {
+    name: "status words reach private span through an array-held formatter fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const labels = [statusLabel]; return <span>{labels[0](status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
     name: "status words handed to a call beside an object around a drawn object fail as an unread transfer",
     file: "features/consumer/Consumer.tsx",
     source:
