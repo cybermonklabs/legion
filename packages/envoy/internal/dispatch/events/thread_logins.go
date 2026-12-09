@@ -43,10 +43,10 @@ func threadLoginsQuery(param string) string {
 //
 // An issue event carries logins on an assignee move too, the old and the new assignee, a side
 // where the issue holds nobody being the project's default assignee, since the same rule moves
-// the row of an open ask nobody has handed on out of one Inbox and into the other; the two sets
+// the row of an open ask without an explicit recipient out of one Inbox and into the other; the two sets
 // are joined by the `also` logins IssueLoginsOf unions into this query, which is the whole of
-// what an issue event names. An ask somebody handed on waits on the person it was handed to
-// wherever its issue goes, so no assignee move touches its row; the hand-on itself names the two
+// what an issue event names. An ask with an explicit recipient waits on that person wherever
+// its issue goes, so no assignee move touches its row; a hand-on itself names the two
 // people instead (api/ask_asked_of.go, over api/thread_logins.go's movedLogins).
 func issueLoginsQuery(param string) string {
 	return `

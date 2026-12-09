@@ -220,7 +220,7 @@ export const issueEventChangesFields = {
   /** Present only when the status or the assignee moved: for a close or a reopen every login
    *  with a Replies row on one of the issue's open asks, for an assignee move the assignee the
    *  issue was taken from and the one it was given to - a side holding nobody named as the
-   *  project's default assignee, the person the issue's questions reach while nobody holds it -
+   *  project's default assignee, where questions without an explicit recipient go -
    *  for the two together the sorted union of both, and for any other status move `[]`. */
   thread_logins: z.array(z.string()).optional(),
   /** On an `issue.created` whose create went past the near-copy refusal with `force`: `past`
