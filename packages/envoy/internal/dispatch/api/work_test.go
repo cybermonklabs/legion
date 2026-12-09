@@ -278,6 +278,184 @@ func TestOneCanonicalWorkHasOneBinding(t *testing.T) {
 	}
 }
 
+func (rig *canonicalRig) executionResources(t *testing.T) []byte {
+	t.Helper()
+	// PR links, observed heads, delivery facts and canonical merge inclusions cover
+	// pull requests. Every step node and its history count, including retro and merge
+	// runs. All check results and retractions include after-merge/default-branch
+	// production looks. Released execution reservations still count as resources.
+	var inventory []byte
+	err := rig.database.Pool.QueryRow(t.Context(), `select jsonb_build_object(
+		'issue_external_links', (select coalesce(jsonb_agg(to_jsonb(l) order by issue_key, url), '[]'::jsonb) from issue_external_links l),
+		'pull_request_heads', (select coalesce(jsonb_agg(to_jsonb(h) order by repo, number), '[]'::jsonb) from pull_request_heads h),
+		'delivery_pull_requests', (select coalesce(jsonb_agg(to_jsonb(p) order by repo, number), '[]'::jsonb) from delivery_pull_requests p),
+		'canonical_work_merge_inclusions', (select coalesce(jsonb_agg(to_jsonb(m) order by inclusion_id), '[]'::jsonb) from canonical_work_merge_inclusions m),
+		'workflow_nodes', (select coalesce(jsonb_agg(to_jsonb(n) order by id), '[]'::jsonb) from workflow_nodes n where kind = 'step'),
+		'workflow_tuples', (select coalesce(jsonb_agg(to_jsonb(f) order by seq), '[]'::jsonb) from workflow_tuples f where from_kind = 'step'),
+		'check_results', (select coalesce(jsonb_agg(to_jsonb(c) order by id), '[]'::jsonb) from check_results c),
+		'check_result_retractions', (select coalesce(jsonb_agg(to_jsonb(r) order by result_id), '[]'::jsonb) from check_result_retractions r),
+		'canonical_work_reservations', (select coalesce(jsonb_agg(to_jsonb(r) order by reservation_id), '[]'::jsonb) from canonical_work_reservations r where kind = 'execution')
+	)`).Scan(&inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inventory
+}
+
+func TestAChildViewAddsNoExecutionResources(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	child := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "ACME", "title": "Child workflow view", "parent": rig.composition, "force": true}, "alice")
+	canonicalStatus(t, child, http.StatusCreated)
+	childIssue := decodeBody[model.Issue](t, child).Key
+
+	before := rig.executionResources(t)
+	rig.activate(t)
+	if after := rig.executionResources(t); !bytes.Equal(before, after) {
+		t.Fatalf("recording a task view added execution resources:\nbefore %s\nafter %s", before, after)
+	}
+	taskView := rig.read(t, rig.view)
+	if len(taskView.Reservations) != 1 || taskView.Reservations[0].Kind != "management" {
+		t.Fatalf("activation did not keep only its requested management reservation: %+v", taskView)
+	}
+
+	workflow := canonicalWorkSource{Kind: "workflow", Issue: rig.source, Generation: 1}
+	selection := rig.selection("child-workflow-view")
+	compositionID := selection.Composition.workID()
+	selection.ExpectedCompositionRevision = 1
+	selection.ExpectedManagementRevisions = map[string]int64{workflow.workID(): 0}
+	selection.Bindings = []canonicalBindingInput{{Source: workflow, ViewIssue: childIssue,
+		ContainingWorkflowID: &compositionID, SourceWriter: "legion-daemon:ACME"}}
+	selection.Reservations = nil
+	response := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "child-workflow-view")
+	canonicalStatus(t, response, http.StatusOK)
+	if receipt := decodeBody[model.WorkOperationReceipt](t, response); receipt.Status != "committed" {
+		t.Fatalf("child workflow view did not commit: %+v", receipt)
+	}
+	if after := rig.executionResources(t); !bytes.Equal(before, after) {
+		t.Fatalf("recording a child workflow view added execution resources:\nbefore %s\nafter %s", before, after)
+	}
+
+	for _, expected := range []struct{ issue, workID string }{
+		{rig.view, rig.subject.workID()}, {childIssue, workflow.workID()},
+	} {
+		view := rig.read(t, expected.issue)
+		if len(view.Works) != 1 || view.Works[0].WorkID != expected.workID ||
+			len(view.Bindings) != 1 || view.Bindings[0].WorkID != expected.workID ||
+			view.Bindings[0].ViewIssue != expected.issue || view.Bindings[0].BindingID == "" {
+			t.Fatalf("%s does not view the bound canonical work: %+v", expected.issue, view)
+		}
+		if expected.issue == childIssue && (view.Bindings[0].ContainingWorkflowID == nil ||
+			*view.Bindings[0].ContainingWorkflowID != compositionID) {
+			t.Fatalf("child view lost its containing workflow: %+v", view)
+		}
+		for _, reservation := range view.Reservations {
+			if reservation.Kind == "execution" {
+				t.Fatalf("view created an execution reservation: %+v", reservation)
+			}
+		}
+	}
+	var executions int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from canonical_work_reservations r
+		join canonical_work_bindings b on b.work_id = r.work_id where r.kind = 'execution'`).Scan(&executions); err != nil {
+		t.Fatal(err)
+	}
+	if executions != 0 {
+		t.Fatalf("bound work has %d execution reservations, want none", executions)
+	}
+}
+
+func TestCanonicalIdentityDoesNotContainParentage(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	secondParent := rig.selection("register-second-parent")
+	secondParent.Composition.Issue, secondParent.CompositionIssue = rig.destination, rig.destination
+	secondParent.ExpectedManagementRevisions = nil
+	secondParent.Bindings, secondParent.Reservations = nil, nil
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", secondParent, "register-second-parent"), http.StatusOK)
+	parent2ID := secondParent.Composition.workID()
+
+	initial := rig.selection("bind-under-first-parent")
+	parent1ID := initial.Composition.workID()
+	initial.Bindings[0].ContainingWorkflowID = &parent1ID
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", initial, "bind-under-first-parent"), http.StatusOK)
+	before := rig.read(t, rig.view)
+	if len(before.Works) != 1 || len(before.Bindings) != 1 {
+		t.Fatalf("initial task view=%+v", before)
+	}
+	// The WorkID is the original's coordinates alone: neither the containing workflow nor
+	// the contextual issue is an input of canonicalWorkSource.workID.
+	workID := before.Works[0].WorkID
+	if workID != rig.subject.workID() {
+		t.Fatalf("canonical WorkID=%q, want the original's coordinate ID %q", workID, rig.subject.workID())
+	}
+	binding := before.Bindings[0]
+	if binding.BindingID == "" || binding.WorkID != workID || binding.ContainingWorkflowID == nil ||
+		*binding.ContainingWorkflowID != parent1ID {
+		t.Fatalf("initial binding does not name the first parent: %+v", binding)
+	}
+	if source := rig.read(t, rig.source); !slices.ContainsFunc(source.Works, func(work model.WorkRecord) bool {
+		return work.WorkID == workID
+	}) {
+		t.Fatalf("source does not report the contextual view's WorkID %s: %+v", workID, source)
+	}
+
+	readIdentity := func() (row, node, attributes []byte) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(t.Context(), `select to_jsonb(w), to_jsonb(n), n.attributes
+			from canonical_works w join graph_nodes n on n.kind = 'canonical_work' and n.id = w.work_id::text
+			where w.work_id = $1::uuid`, workID).Scan(&row, &node, &attributes); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	rowBefore, nodeBefore, attributes := readIdentity()
+	for _, parent := range []string{parent1ID, parent2ID} {
+		if bytes.Contains(rowBefore, []byte(parent)) {
+			t.Fatalf("canonical identity row contains parent %s: %s", parent, rowBefore)
+		}
+		if bytes.Contains(attributes, []byte(parent)) {
+			t.Fatalf("canonical identity node attributes contain parent %s: %s", parent, attributes)
+		}
+	}
+
+	change := rig.transition("change-containing-workflow")
+	change.ContainingWorkflowID = &parent2ID
+	change.ExpectedManagementRevisions = map[string]int64{parent2ID: 0}
+	path := "/api/v2/work/" + workID + "/transitions"
+	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, change, "change-parent-pending")
+	canonicalStatus(t, pending, http.StatusAccepted)
+	operation := decodeBody[model.WorkOperationReceipt](t, pending)
+	canonicalStatus(t, rig.acknowledge(t, "manager-a", operation, "change-parent-manager-a"), http.StatusAccepted)
+	canonicalStatus(t, rig.acknowledge(t, "manager-b", operation, "change-parent-manager-b"), http.StatusAccepted)
+	committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, change, "change-parent-commit")
+	canonicalStatus(t, committed, http.StatusOK)
+	if receipt := decodeBody[model.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
+		t.Fatalf("parent change did not commit: %+v", receipt)
+	}
+
+	rowAfter, nodeAfter, _ := readIdentity()
+	if !bytes.Equal(rowBefore, rowAfter) {
+		t.Fatalf("parent change rewrote the canonical identity row:\nbefore %s\nafter %s", rowBefore, rowAfter)
+	}
+	if !bytes.Equal(nodeBefore, nodeAfter) {
+		t.Fatalf("parent change rewrote the canonical identity node:\nbefore %s\nafter %s", nodeBefore, nodeAfter)
+	}
+	for _, issue := range []string{rig.source, rig.view} {
+		view := rig.read(t, issue)
+		if !slices.ContainsFunc(view.Works, func(work model.WorkRecord) bool { return work.WorkID == workID }) {
+			t.Fatalf("%s no longer reports the original WorkID %s: %+v", issue, workID, view)
+		}
+		if len(view.Bindings) != 1 || view.Bindings[0].BindingID != binding.BindingID ||
+			view.Bindings[0].WorkID != workID || view.Bindings[0].ContainingWorkflowID == nil ||
+			*view.Bindings[0].ContainingWorkflowID != parent2ID ||
+			view.Bindings[0].ManagementRevision != binding.ManagementRevision+1 {
+			t.Fatalf("%s replaced the binding or did not move it to the second parent: %+v", issue, view)
+		}
+	}
+}
+
 func TestWorkSelectionCASIsAtomic(t *testing.T) {
 	t.Parallel()
 	rig := newCanonicalRig(t, true)
