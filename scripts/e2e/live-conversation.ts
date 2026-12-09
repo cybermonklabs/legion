@@ -29,7 +29,7 @@ const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
 const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
 // The merge base on `main` of this change's branch: the Codex host whose frames carry no order
 // (c-codex-old-plugin) and that answers no history page (c-codex-history's control).
-const codexBaseRevision = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
+const codexBaseRevision = "6b508202a09d55743b6aedc3fef4daad7d1e94a2";
 // The head before the sender and Send order changes, which reads a row's sender from its words and
 // keeps a Send in press order until a reload: the control of c-sender-origin and c-send-order.
 const orderBaseRevision = "b34dd355564e06eb7cf59bc4b79bf778af1ff645";

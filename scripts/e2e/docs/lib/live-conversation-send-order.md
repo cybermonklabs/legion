@@ -25,6 +25,8 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
   A foreground Bash call reads a FIFO, so the turn runs until the driver writes a line.
   Oh My Pi runs with the interrupt mode `wait` and the steering mode `one-at-a-time`; an RPC steer asks for a second held call, and for any reply an Aside asks in that same message, the Send queues behind it, and the Aside, once Dispatch records that the session accepted it, lands at the next step with the steer.
   Oh My Pi's Aside asks for one Bash call that prints `CONVERSATION-PI-ORDER-CASE1-ASIDE-ACK`, and that call with its result is the Aside's reply, since a model makes a tool call beside another more reliably than it writes text beside one; Claude Code's Aside asks for its reply in words.
+  Oh My Pi runs this case on `anthropic/claude-sonnet-4-6` (`set_model`), since on the stack's default model the session takes the Aside without making the Bash call it asks for.
+  The case first reads the session's model from `get_state` and sets it back once the case ends, and its report names the model it ran on (`evidence.model`).
   The Aside and its reply must stand above the Send and its reply, live and after a reload.
   Claude Code's pane takes what waits in the order it came (`deliver` and `sendQueued` in `packages/daemon/internal/claudebridge/bridge.go`), and gives an Aside a Send's handling (`INBOX_CAPABILITIES` in `packages/claude-envoy/src/legion-inbox.ts`): where its journal shows the Send taken first, the case's verdict is `runtime cannot produce`, with the journal lines and those sources.
 

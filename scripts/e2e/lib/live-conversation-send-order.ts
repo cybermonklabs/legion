@@ -572,9 +572,12 @@ function caseReport(
  * When each stored message is drawn, its Send is still the element drawn at its press, below only
  * rows the session took before it, with the focus and the reader's place kept (`bindingOrder`).
  * Once the session took both, the Aside and its reply stand above the Send, live and after a
- * reload. Claude Code's pane takes what waits in the order it came (the bridge's queue), so where
- * its journal shows the Send taken first, the case is one that runtime does not produce. The
- * baseline, which keeps press order until a reload, must draw the Send above the Aside while live.
+ * reload. Oh My Pi runs this case on `anthropic/claude-sonnet-4-6`, since on the stack's default
+ * model the session takes the Aside without making the Bash call it asks for; the case sets back
+ * the model `get_state` reported once it ends, and its report names the model it ran on. Claude
+ * Code's pane takes what waits in the order it came (the bridge's queue), so where its journal
+ * shows the Send taken first, the case is one that runtime does not produce. The baseline, which
+ * keeps press order until a reload, must draw the Send above the Aside while live.
  */
 async function laterAside(
   view: ConversationPage,
@@ -601,7 +604,32 @@ async function laterAside(
   await waitIdle(runner.runtime, signal);
   const restore = await piWait(runner, true, signal);
   const closes: (() => Promise<void>)[] = [];
+  let restoreModel = async () => {};
   try {
+    if (runner.label === "pi") {
+      const { id, provider } = fields(
+        (await sendRpc(runner.runtime, { type: "get_state" }, "response", signal)).model
+      );
+      if (typeof id !== "string" || typeof provider !== "string") {
+        throw new Error("Pi did not report its model");
+      }
+      // Set before the switch, so a switch whose answer never came is set back too.
+      restoreModel = async () => {
+        await sendRpc(
+          runner.runtime,
+          { modelId: id, provider, type: "set_model" },
+          "response",
+          signal
+        );
+      };
+      await sendRpc(
+        runner.runtime,
+        { modelId: "claude-sonnet-4-6", provider: "anthropic", type: "set_model" },
+        "response",
+        signal
+      );
+      evidence.model = "anthropic/claude-sonnet-4-6";
+    }
     const first = await holdTurn(
       runner,
       view,
@@ -759,6 +787,8 @@ async function laterAside(
   } finally {
     for (const close of closes) await close();
     await waitIdle(runner.runtime, signal).catch(() => {});
+    // Each restore swallows its own failure, so the other still runs.
+    await restoreModel().catch(() => {});
     await restore().catch(() => {});
   }
   return caseReport(runner, kind, operation, failures, evidence, verdict);

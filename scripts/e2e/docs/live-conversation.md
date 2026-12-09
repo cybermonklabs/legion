@@ -539,6 +539,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order --basel
 [`lib/live-conversation-send-order.ts`](./lib/live-conversation-send-order.md#liblive-conversation-send-orderts) says how each case holds the session and what it reads.
 Case 2 kills and resumes each session under the same id, through the stack's SIGUSR2 and SIGUSR1, and runs last for each.
 Claude Code's pane takes the Send and the Aside in the order they came, so its case 1 reports `runtime cannot produce` with the journal lines that show it.
+Oh My Pi runs case 1 on `anthropic/claude-sonnet-4-6`, on the head and its control alike.
 Each control runs only the case its build must fail (`--send-order-case`).
 Case 1's control builds the plugins and the web app from `b34dd355`, which keeps press order until a reload: it must draw the earlier Send above the Aside while live (`ordering defect witnessed`).
 Case 3's control is the head with [`testdata/send-order-case3-stored-time.patch`](../testdata/send-order-case3-stored-time.patch) applied to `mergeTranscript`, so that a Send whose take the tab kept stands at its stored `created_at`, ignoring that cached take and every paged take, and nothing else changes.
@@ -558,13 +559,13 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-history     
 Before it writes the rows that push the targets out of the replay, the driver waits until the host has published the hook's person's message: a frame naming its Dispatch id, which Dispatch relays to an agent view of the driver's own.
 The merge base's host places a message the hook took once it sees the hook take it, so without the wait the message could come after those rows, inside the replay; with it, the message is older than the replay window on every run.
 Each target must be absent from the opening replay, then drawn once from the pages "Load earlier turns" reads, under its sender with its exact words, above every row the replay drew, live and after a reload.
-The baseline builds the plugins and the web app from the merge base, [`f6e96953`](https://github.com/cybermonklabs/legion/commit/f6e969538d9747d457ad3cf40e39593b7e7e07c6), whose Codex host answers no history page: no press reads one, and every target is an omission (`omission witnessed`).
+The baseline builds the plugins and the web app from the merge base, [`6b508202`](https://github.com/cybermonklabs/legion/commit/6b508202a09d55743b6aedc3fef4daad7d1e94a2), whose Codex host answers no history page: no press reads one, and every target is an omission (`omission witnessed`).
 A baseline of `--codex-history` with `--sender-origin` or `--send-order` names `--plugins-from`, since their baselines differ; on one head stack the three run in the order `--sender-origin`, `--send-order`, `--codex-history`, and write `head-sender-origin-send-order-codex-history-report.json` and its trace.
 Each run writes `<head|baseline>-codex-history-report.json` and `<head|baseline>-codex-history-trace.zip`.
 
 ## An older Codex host
 
-`--codex-old-plugin` runs c-codex-old-plugin alone, on the Codex host of the merge base (`f6e96953`, or the revision `--plugins-from` names), with the web app `--web-dist` names, in two runs.
+`--codex-old-plugin` runs c-codex-old-plugin alone, on the Codex host of the merge base (`6b508202`, or the revision `--plugins-from` names), with the web app `--web-dist` names, in two runs.
 The first, `--older-dispatch`, runs against the merge base's own Dispatch, `SESSION_DELIVERY_DISPATCH_BIN` built from it, and its web app, and records each row that view draws.
 The second runs against the head's and requires each of those rows, by its id and its words, live and after a reload.
 Before the second command, set `REFERENCE` to the directory the first run prints after `Evidence:`:
