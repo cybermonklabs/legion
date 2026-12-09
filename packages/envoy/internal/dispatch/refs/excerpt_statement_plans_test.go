@@ -3,13 +3,13 @@ package refs
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -157,7 +157,8 @@ func (r *execRecorder) Exec(_ context.Context, sql string, args ...any) (pgconn.
 
 // repairInsertionPlans measures the production INSERTs themselves, not a second copy of their
 // SQL. The arrays have a survivor, a new present-empty cut and a new absent cut. The fixture is
-// private to each rolled-back transaction; no document of the seed is rewritten.
+// private to each rolled-back transaction; no document of the seed is rewritten. Each EXECUTE
+// literal is written from the value the bound run binds, so both plan modes insert the same rows.
 func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 	t.Helper()
 	ctx := context.Background()
@@ -184,8 +185,8 @@ func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 	}
 	at := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	kinds := []string{"issue", "issue", "issue"}
-	blocks := []pgtype.Text{{String: "new-survivor-cut", Valid: true}, {String: "", Valid: true}, {}}
-	texts := []pgtype.Text{{String: "New survivor text.", Valid: true}, {String: "", Valid: true}, {}}
+	blocks := []*string{new("new-survivor-cut"), new(""), nil}
+	texts := []*string{new("New survivor text."), new(""), nil}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 	array := func(values []string) string {
 		parts := make([]string, len(values))
@@ -194,35 +195,69 @@ func repairInsertionPlans(t *testing.T, conn *pgx.Conn) {
 		}
 		return "array[" + strings.Join(parts, ", ") + "]::text[]"
 	}
+	// nullableArray is the EXECUTE literal of a nullable text array: SQL null where the bound
+	// array holds a nil pointer, the quoted string elsewhere.
+	nullableArray := func(values []*string) string {
+		parts := make([]string, len(values))
+		for i, value := range values {
+			parts[i] = "null"
+			if value != nil {
+				parts[i] = quote(*value)
+			}
+		}
+		return "array[" + strings.Join(parts, ", ") + "]::text[]"
+	}
+	version := 3
 	parameters := []string{"text", "text", "text[]", "text[]", "timestamptz"}
 	literals := []string{quote("artifact"), quote(source), array(kinds), array(ids), quote(at.Format(time.RFC3339Nano)) + "::timestamptz"}
 	args := []any{"artifact", source, kinds, ids, &at}
 	for _, ready := range []bool{false, true} {
-		name, statement := "generic-insert", insertReferencesStatement
-		types, values, bound := parameters, literals, args
+		insertion := repairInsertion{statement: insertReferencesStatement, ready: ready, types: parameters, literals: literals, args: args}
 		if ready {
-			name, statement = "ready-insert", insertReferencesWithExcerptsStatement
-			types = append(append([]string{}, parameters...), "integer", "text[]", "text[]")
-			values = append(append([]string{}, literals...), "3::integer",
-				"array['new-survivor-cut', '', null]::text[]", "array['New survivor text.', '', null]::text[]")
-			bound = append(append([]any{}, args...), 3, blocks, texts)
+			insertion.statement = insertReferencesWithExcerptsStatement
+			insertion.types = append(append([]string{}, parameters...), "integer", "text[]", "text[]")
+			insertion.literals = append(append([]string{}, literals...), strconv.Itoa(version)+"::integer",
+				nullableArray(blocks), nullableArray(texts))
+			insertion.args = append(append([]any{}, args...), version, blocks, texts)
 		}
 		for _, generic := range []bool{false, true} {
-			mode := "bound"
-			if generic {
-				mode = "forced-generic"
-			}
+			run := insertion
+			run.generic = generic
+			name, mode := run.names()
 			t.Run("repair/"+name+"/"+mode, func(t *testing.T) {
-				repairInsertionPlan(t, conn, name, mode, statement, source, ids, at, ready, generic, types, values, bound)
+				repairInsertionPlan(t, conn, run, source, ids, at)
 			})
 		}
 	}
 }
 
-func repairInsertionPlan(t *testing.T, conn *pgx.Conn, name, mode, statement, source string,
-	ids []string, at time.Time, ready, generic bool, types, literals []string, args []any,
-) {
+// repairInsertion is one explanation of repairInsertionPlans: the production INSERT, whether it is
+// the ready one, whether it runs under a forced generic plan, and its parameters as PREPARE types,
+// as EXECUTE literals and as the values the bound run binds.
+type repairInsertion struct {
+	statement      string
+	ready, generic bool
+	types          []string
+	literals       []string
+	args           []any
+}
+
+// names is the insertion's name and plan mode, which its subtest and its log lines carry and
+// scripts/excerpt-writes.sh looks for.
+func (r repairInsertion) names() (name, mode string) {
+	name, mode = "generic-insert", "bound"
+	if r.ready {
+		name = "ready-insert"
+	}
+	if r.generic {
+		mode = "forced-generic"
+	}
+	return name, mode
+}
+
+func repairInsertionPlan(t *testing.T, conn *pgx.Conn, insertion repairInsertion, source string, ids []string, at time.Time) {
 	t.Helper()
+	name, mode := insertion.names()
 	ctx := context.Background()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -243,13 +278,13 @@ func repairInsertionPlan(t *testing.T, conn *pgx.Conn, name, mode, statement, so
 		t.Fatalf("read repair insertion survivor before explanation: %v", err)
 	}
 	t.Logf("reference excerpts: repair %s %s SQL identity (production constant):\n%s\nparameter types: %v\nbound arguments: %#v\nEXECUTE literals: %v",
-		name, mode, statement, types, args, literals)
-	explained, arguments := statement, args
-	if generic {
+		name, mode, insertion.statement, insertion.types, insertion.args, insertion.literals)
+	explained, arguments := insertion.statement, insertion.args
+	if insertion.generic {
 		if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, "prepare excerpt_repair_insert ("+strings.Join(types, ", ")+") as "+statement); err != nil {
+		if _, err := tx.Exec(ctx, "prepare excerpt_repair_insert ("+strings.Join(insertion.types, ", ")+") as "+insertion.statement); err != nil {
 			t.Fatalf("prepare repair insertion: %v", err)
 		}
 		// PREPARE is session state even after rollback; deallocate after the fixture rolls back,
@@ -260,7 +295,7 @@ func repairInsertionPlan(t *testing.T, conn *pgx.Conn, name, mode, statement, so
 				t.Errorf("deallocate repair insertion: %v", err)
 			}
 		}()
-		explained = "execute excerpt_repair_insert (" + strings.Join(literals, ", ") + ")"
+		explained = "execute excerpt_repair_insert (" + strings.Join(insertion.literals, ", ") + ")"
 		arguments = nil
 	} else if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_custom_plan`); err != nil {
 		t.Fatal(err)
@@ -322,7 +357,7 @@ func repairInsertionPlan(t *testing.T, conn *pgx.Conn, name, mode, statement, so
 		if seq != nil || kind != "mentions" || !created.Equal(at) {
 			t.Errorf("repair new row %s: source_seq=%v kind=%q created_at=%s, want null/mentions/%s", ids[i], seq, kind, created, at)
 		}
-		if !ready {
+		if !insertion.ready {
 			if version != nil || block != nil || text != nil {
 				t.Errorf("generic insertion initialized an owed row: %v/%v/%v", version, block, text)
 			}
