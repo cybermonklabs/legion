@@ -971,6 +971,13 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "bounded status transfer through a selected HTML payload fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {html: {__html: statusLabel(status)}}; return <div dangerouslySetInnerHTML={box.html} />; }',
+    hits: ["outside-the-set status"],
+  },
+  {
     name: "status words handed to a call beside an object around a drawn object fail as an unread transfer",
     file: "features/consumer/Consumer.tsx",
     source:
