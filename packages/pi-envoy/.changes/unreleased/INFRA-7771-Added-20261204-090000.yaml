@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  An Oh My Pi session now checks its own open Dispatch asks at the end of a main-agent turn that
+  settled normally (`session_stop`): when at least one open ask is at least 24 hours old and
+  outside its per-ask cooldown, the plugin continues the turn once with a reminder listing the
+  session's open asks, their ages, links and per-case instructions. A turn that ended on a
+  provider refusal or other error, a truncation, an abort or a tool call is not continued, and its
+  asks stay due for the next normal stop. Set `ENVOY_STALE_ASK_HOURS` (in hours) to adjust the
+  threshold and cooldown, or `0` to turn the check off. The cooldown is recorded in the
+  session transcript only once the continuation's run starts (`agent_start`), so a continuation
+  the host drops, even after its `agent_end` announced it with `willContinue`, and one cancelled
+  before its run starts (Esc, `/new`, a session reset, `/btw`) leave the asks due. The cooldown
+  survives resume and branch navigation without carrying across `/fork` and
+  is shared by multiple loaded copies of the plugin, and the check stays quiet after a Legion
+  session answers `ready_for_update` until its next run starts. The run-end self-check prompt
+  now also prints each listed open ask with its formatted age.
+time: 2026-12-04T09:00:00Z
+custom:
+    Issue: INFRA-7771
