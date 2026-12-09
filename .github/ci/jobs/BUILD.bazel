@@ -250,16 +250,31 @@ filegroup(
     ],
 )
 
-# .github/scripts/pg-connection-ceiling.sh (runs `go run ./internal/dispatch/store/cmd/connections`
-# in packages/envoy, so it reads the command's Go sources and the workspace/module files).
-filegroup(
+# The Dispatch lanes' connection ceiling, a step of each job that ran them before the shard plan:
+# .github/scripts/pg-connection-ceiling.sh reads superuser_reserved_connections and max_connections
+# with the pinned psql from the server the lanes' tests reach (DISPATCH_TEST_DATABASE_URL, the shard
+# job's fixed string, which .bazelrc's ci configuration passes), and fails where that server allows
+# fewer than the connections command's testlimits.FullSizeServerConnections plus its own reserve.
+# Its key holds each input of that answer: the command as Bazel builds it from its Go sources and
+# their dependencies, the script and pg-url.sh, the psql, and the service's image and settings
+# (LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS of .bazelrc's ci configuration, which
+# .github/scripts/check-ci-images.sh holds to the workflows). No container id reaches it: every
+# shard job starts the same service at that address, so the cache serves the result until one of
+# those inputs changes. The configurations arm64-envoy (envoy-go's legs) and x86-64
+# (dispatch-two-builds) request it, once on each architecture.
+harness_test(
     name = "pg_connection_ceiling",
-    srcs = [
-        ":postgres_service_settings",
-        "//.github/scripts:pg-connection-ceiling.sh",
-        "//:go_work",
-        "//packages/envoy:pg_connections_go_srcs",
+    src = "//.github/scripts:pg-connection-ceiling.sh",
+    data = [
+        "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/scripts:lib/pg-url.sh",
     ],
+    env = {
+        "DISPATCH_CONNECTIONS_BIN": "$(rlocationpath //packages/envoy/internal/dispatch/store/cmd/connections)",
+        "LEGION_TOOL_FILES": "DISPATCH_CONNECTIONS_BIN PG_URL_LIB",
+        "PG_URL_LIB": "$(rlocationpath //packages/envoy/scripts:lib/pg-url.sh)",
+    },
+    tools = ["postgresql"],
 )
 
 # .github/scripts/postgres-service-settings.sh (fetches a workflow revision it lacks through
@@ -376,7 +391,7 @@ job_steps_test(
         ":action_install_uv",
         ":action_setup_bazel",
         ":ci_tools",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//bazel/go:contract-order-status.sh",
         "//packages/daemon:docker/legion-testpg",
         "//packages/daemon:go.mod",
@@ -415,7 +430,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//packages/envoy:go.mod",
     ],
 )
@@ -426,7 +441,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//packages/envoy:go.mod",
     ],
 )
@@ -438,7 +453,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//.github/scripts:fetch-main-history.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
@@ -507,7 +522,7 @@ job_steps_test(
         ":action_install_jj",
         ":action_install_model_tools",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy:go.mod",
@@ -573,7 +588,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//packages/envoy:go.mod",
     ],
 )
@@ -584,7 +599,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:database-skips.sh",
     ],
@@ -596,7 +611,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//.github/scripts:race_memory.py",
         "//packages/envoy:go.mod",
     ],
@@ -651,7 +666,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
     ],
 )
 
@@ -796,7 +811,7 @@ job_steps_test(
     data = [
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
     ],
 )
 
@@ -969,12 +984,12 @@ job_steps_test(
 
 # The two-build tests of the Dispatch server: their test target is
 # //packages/envoy/cmd/dispatch:dispatch_test (under --config=twobuild, which holds the two earlier
-# builds), and this target holds the files the tests read beside it: the service checks.
+# builds), and this target holds the files the tests read beside it: the service's settings check.
 job_steps_test(
     name = "dispatch_two_builds_go_steps",
     data = [
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//packages/envoy:go.mod",
     ],
 )
@@ -982,12 +997,12 @@ job_steps_test(
 # dispatch-two-builds-same: the files read beside its test target,
 # //packages/envoy/cmd/dispatch:dispatch_test under --config=twobuild-same, which holds this tree's
 # own build (//packages/envoy/scripts:dispatch_head_build) and so every file that build reads: the
-# service checks.
+# service's settings check.
 job_steps_test(
     name = "dispatch-two-builds-same_steps",
     data = [
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
+        ":postgres_service_settings",
         "//packages/envoy:go.mod",
     ],
 )

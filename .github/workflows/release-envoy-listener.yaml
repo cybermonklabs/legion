@@ -152,7 +152,7 @@ jobs:
         env:
           SHA: ${{ github.sha }}
         run: |
-          GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS= \
+          GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS='' \
             go build -trimpath -o "$RUNNER_TEMP/release-go" "$GITHUB_WORKSPACE/tools/bazelci/cmd/release-go/main.go"
           mkdir -p out
           RELEASE_GO_DIR=. "$RUNNER_TEMP/release-go" build listener ${{ matrix.arch }} \
@@ -602,7 +602,7 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           test -n "$TAG"
-          GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS= \
+          GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS='' \
             go build -trimpath -o "$RUNNER_TEMP/release-go" "$GITHUB_WORKSPACE/tools/bazelci/cmd/release-go/main.go"
           mkdir -p ../../agent-secrets-assets
           for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
