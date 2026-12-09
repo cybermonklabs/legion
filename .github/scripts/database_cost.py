@@ -4360,9 +4360,6 @@ class Document:
         self.add(Table("Carried costs", ["cost", "carrier", "issue", "state"], 1, rows,
                        human=("carrier", "issue", "state")))
 
-    def text(self) -> str:
-        return "\n".join(self.lines).rstrip("\n") + "\n"
-
 
 def subtract_intervals(windows: list[tuple[float, float]], removed: list[tuple[float, float]]) -> list[tuple[float, float]]:
     out = []
