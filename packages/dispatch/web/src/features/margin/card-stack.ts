@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { EDITOR_SELECTOR } from "../doc/editor-attributes";
 import type { MarkPlacement } from "./useMarginItems";
 
 /** The room between two cards one region of the margin stacks, in pixels. */
@@ -28,7 +29,8 @@ function regionOrigin(region: HTMLElement): number {
 export interface CardStack {
   /** The ref of each card's box, by its key, which the stack reads the card's height from. */
   readonly cardRef: (key: string) => (element: HTMLDivElement | null) => void;
-  /** How tall the region stands: the bottom of its lowest card. */
+  /** How tall the region stands: the bottom of its lowest card plus the gap below it
+   *  (`CARD_GAP`). */
   readonly height: number;
   /** The ref of the region the cards are stacked in, whose origin each card is placed from. */
   readonly region: RefObject<HTMLElement | null>;
@@ -48,15 +50,22 @@ interface MeasuredAnchor {
 }
 
 /**
- * One region's cards, in document order, each at its wanted top or 8 px below the preceding
- * card. A placement pass reads a drawn anchor only when its element or reported `pos`/`top`
- * changes. Repeated placement reports and new card data can keep the same layout. Cached offsets
- * are relative to the editor: each commit still reads the editor and region origins, so moving
- * either one preserves the live wanted positions without reading every anchor again.
+ * One region's cards, in the order the caller passes them (`cards`): the stack does not sort
+ * them into document order. Each card sits at its wanted top, moved down only to leave 8 px
+ * (`CARD_GAP`) below the preceding card. A card with no placement yet stacks below the card
+ * before it, and one whose anchor is not drawn wants its report's own `top`.
+ *
+ * A placement pass runs after every commit, and while the region is drawn it reads the region's
+ * current origin. An anchor drawn inside a document editor is read again only when its element,
+ * its editor or its reported `pos`/`top` changes. Otherwise the pass keeps its offset inside the
+ * editor and adds the editor's current top, so moving the editor or the region still moves the
+ * card. An anchor drawn outside a document editor is read on every pass. Repeated placement
+ * reports and new card data can keep the same layout.
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
- * heights. The lifetime ResizeObserver reads the completed boxes and commits changed tops
+ * heights. The lifetime ResizeObserver reads the completed boxes and restacks the cards from the
+ * wanted tops of the last placement pass, reading no anchor or origin. It commits changed tops
  * synchronously, before that frame is painted. An ordinary React update there can leave the
  * old tops on screen with the new heights. New boxes get an initial height before their first
  * observer notification; stable per-key refs observe attachments and replacements as they happen.
@@ -106,9 +115,7 @@ export function useCardStack<Card>(
         let want: number | undefined;
         if (placement !== undefined) {
           const element = elementOf(card);
-          const editor = element?.closest<HTMLElement>(
-            '[role="textbox"][aria-label="Document editor"]'
-          );
+          const editor = element?.closest<HTMLElement>(EDITOR_SELECTOR);
           if (element === null) {
             anchors.current.delete(key);
             want = placement.top;

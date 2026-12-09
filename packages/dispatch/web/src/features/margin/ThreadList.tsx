@@ -1,6 +1,7 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
@@ -72,7 +73,7 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
   if (thread.anchor.orphaned) {
     return typeof thread.anchor.block_id === "string"
       ? document.querySelector<HTMLElement>(
-          `[data-block-id="${CSS.escape(thread.anchor.block_id)}"]`
+          `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(thread.anchor.block_id)}"]`
         )
       : null;
   }
@@ -124,10 +125,7 @@ export function ThreadList({
   );
   // A thread wants its mark's height in the document, or its block's for one whose mark is
   // gone; one whose placement has not been measured yet stacks below the card before it.
-  const placementOf = useCallback(
-    (thread: Thread) => placementFor(thread, markPlacements, blockPlacements),
-    [blockPlacements, markPlacements]
-  );
+  const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
   const { cardRef, height, region, topOf } = useCardStack(
     anchored,
     threadKey,

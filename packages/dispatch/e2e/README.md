@@ -406,7 +406,7 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 ### Margin card stacks
 
 `margin-card-stack.e2e.ts` opens one spec in two readers' pages with five decision cards and three anchored comment cards.
-It records the receiver after remote growth, five typed characters, shrinkage, block insertion and deletion, window resizing, reply composer open/close, and a comment added and resolved through the first reader's page.
+It records the card boxes on the first reader's page after remote growth, five typed characters, shrinkage, block insertion and deletion, window resizing, reply composer open/close, and a comment added and resolved through that page.
 Each change must arrive before the row counts two completed rendering frames, reads every card's box, and reads them again at frame twenty.
 Both samples must keep the 8 px gap, allowing only floating-point measurement noise (0.001 px).
 The row checks the card counts in both samples and hit-tests every Keep/Change and each comment's reply/open control after scrolling it into view.
@@ -414,7 +414,9 @@ The row checks the card counts in both samples and hit-tests every Keep/Change a
 Run the row against an isolated test database:
 
 ```bash
-bun run e2e -- --project=chromium e2e/margin-card-stack.e2e.ts --workers=1
+cd packages/dispatch
+DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
+  bun run e2e -- --project=chromium e2e/margin-card-stack.e2e.ts
 ```
 
 ## Projects

@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { Comment } from "../../api/types";
+import { editorAttributes } from "../doc/editor-attributes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ThreadList } from "./ThreadList";
 import type { Thread } from "./useMarginItems";
@@ -326,8 +327,9 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
 
 test("equal placement reports follow editor and region moves, and replaced or missing marks", () => {
   const editor = document.createElement("div");
-  editor.setAttribute("role", "textbox");
-  editor.setAttribute("aria-label", "Document editor");
+  for (const [name, value] of Object.entries(editorAttributes)) {
+    editor.setAttribute(name, value);
+  }
   let mark = document.createElement("span");
   mark.setAttribute("data-id", "open-mark");
   editor.append(mark);
@@ -337,18 +339,17 @@ test("equal placement reports follow editor and region moves, and replaced or mi
   let offset = 180;
   let reportedTop = 180;
   let pos = 5;
+  // The mark's viewport top is its offset inside the editor plus the editor's top.
+  const viewportTop = (element: Element): number => {
+    if (element === mark) return editorTop + offset;
+    if (element === editor) return editorTop;
+    if (element.getAttribute("aria-label") === "Anchored comments") return regionTop;
+    return 0;
+  };
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ): DOMRect {
-    const top =
-      this === mark
-        ? editorTop + offset
-        : this === editor
-          ? editorTop
-          : this.getAttribute("aria-label") === "Anchored comments"
-            ? regionTop
-            : 0;
-    return new DOMRect(0, top, 200, 0);
+    return new DOMRect(0, viewportTop(this), 200, 0);
   });
   const report = () =>
     list({ markPlacements: new Map([["open-mark", { pos, top: reportedTop }]]) });
@@ -382,7 +383,7 @@ test("equal placement reports follow editor and region moves, and replaced or mi
     expect(card.parentElement?.style.top).toBe("310px");
     expect(screen.getByTestId("margin-comment-open")).toBe(card);
 
-    // With no drawn mark the existing fallback is the report's own top, not an editor offset.
+    // With no drawn mark the card falls back to the report's own top, not an editor offset.
     mark.remove();
     view.rerender(report());
     expect(card.parentElement?.style.top).toBe("230px");
