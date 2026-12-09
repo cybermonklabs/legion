@@ -965,25 +965,22 @@ Every listener that reaches it answers 503 to each write and names the missing b
 `/healthz` until the operator creates them: a running one as 200 `degraded`, and one that starts
 meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
 
-The VM hub runs no writer hold, and until the auth service's cutover lets the operator connect
-through the auth service, the clustered hub runs no hold either. Create each missing bucket with
-`--break-glass`, as the in-cluster `gke` listener's NATS user. Read its seed,
-`envoy-nats-seed-gke`, from Secret Manager for that run alone, through a pipe, and never write it
-to disk:
+The steps below are for a `gcp:NatsHub` that its clients still use.
+A deployment that has moved its clients to
+[the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket on that hub,
+as [the module README](../README.md#envoy-infra-buckets) says, and runs none of these steps
+against its former VM.
 
-```sh
-NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=envoy-nats-seed-gke \
-    --project=<the deployment's project>) \
-  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_interests \
-  --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions \
-  --bucket envoy_ci_state --nats nats://<h>.<tailnetDnsName>:4222
-```
-
-It creates only buckets the hub reports missing, leaves any bucket that already exists as it is,
-takes no writer proof and needs no listener stopped: a missing bucket only gains a create, so no
-listener or Dispatch needs to be stopped for it
-([the module README](../README.md#until-the-cutover-create---break-glass)). A replacement that keeps
-the disk (`recreate-instances`, a new template) keeps every bucket, and needs none of this.
+The VM hub runs no writer hold, and until the auth service's cutover admits an operator
+identity, the clustered hub runs no hold either.
+After `pulumi up`, create each missing copied bucket with `envoy-infra buckets create
+--break-glass`, as a listener's NATS user of that same hub, with one `--bucket` for each missing
+bucket ([the module README](../README.md#until-the-cutover-create---break-glass) has the command).
+Read that user's seed for that run alone, through a pipe, and never write it to disk.
+It creates only buckets the hub reports missing, leaves each existing bucket as it is, takes no
+writer proof and needs no listener or Dispatch stopped.
+A replacement that keeps the disk (`recreate-instances`, a new template) keeps every bucket,
+and needs none of this.
 
 ## What a first Google Cloud deployment proves
 
@@ -1181,13 +1178,13 @@ A move from the VM hub to the clustered hub carries no key-value bucket in this 
 `envoy-infra buckets backup` runs only inside the writer hold, and the VM hub runs none, so no
 bucket can be backed up there; and `envoy-infra buckets restore --from <dir>` takes only a
 directory whose `manifest.json` a `buckets backup` wrote (the module README's
-[`envoy-infra buckets`](../README.md#envoy-infra-buckets)). So the clustered hub's buckets are
-made new and empty, with three copies: inside its writer hold with
-`envoy-infra buckets create --reason <why> --replicas 3`, or, before the hold runs there, with
-`create --break-glass --replicas 3` as
-[the module README](../README.md#until-the-cutover-create---break-glass) gives. With no
-`--replicas`, a bucket gets `ENVOY_NATS_REPLICAS` copies, or 1 where that is unset. Never restore a
-bucket with `nats stream restore`, which nothing holds.
+[`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
+So the clustered hub's buckets are made new and empty, with three copies: inside its writer
+hold with `envoy-infra buckets create --reason <why> --replicas 3`, or, before the hold runs
+there, with `create --break-glass --replicas 3` as
+[the module README](../README.md#until-the-cutover-create---break-glass) gives.
+With no `--replicas`, a bucket gets `ENVOY_NATS_REPLICAS` copies, or 1 where that is unset.
+Never restore a bucket with `nats stream restore`, which nothing holds.
 
 The rendered `auth.conf` is a key of the chart's ConfigMap `<n>-config`, beside `nats.conf`, which
 includes it; like the VM's metadata, the ConfigMap holds it in the clear, public keys only.
@@ -1898,10 +1895,22 @@ pod and its container.
 Each hub pod's `prom-exporter` container runs prometheus-nats-exporter 0.20.2 with the chart's
 arguments (`-connz -routez -subz -varz -prefix=nats -use_internal_server_id -jsz=all` and the
 server's monitoring URL), and Google Managed Prometheus scrapes it through the PodMonitoring `<n>`
-every 30 seconds. The PodMonitoring's one metric relabeling rule drops each series whose name
-matches `nats_consumer_.+` before Managed Prometheus stores it, since each carries a consumer's
+every 30 seconds. The PodMonitoring's metric relabeling drops each series whose name matches
+`nats_consumer_.+` before Managed Prometheus stores it, since each carries a consumer's
 `consumer_name` and `consumer_desc`, which every holder of `monitoring.timeSeries.list` in the
-project could read; `-jsz=streams` would have the exporter serve none of them, but it reads
+project could read, with one exception: it keeps each series whose `consumer_name` is
+`ossv-find-builder` (`natsgrant.OSSVFindDurable`), the durable consumer of `ENVOY_NOTIFICATIONS`
+that the OSS Verify find-index runner reads, whose name carries no project's text, so that an
+alert can read its `nats_consumer_num_pending` and `nats_consumer_num_ack_pending`.
+Relabeling's regular expressions have no negative lookahead, so it is three rules. A `replace`
+writes the label `__tmp_kept_consumer` on each series whose name and `consumer_name`, joined by
+`;`, match `nats_consumer_[^;]+;ossv-find-builder`: a metric name holds no `;`, and a consumer
+name may, so the match is of the whole `consumer_name`, and a consumer whose name only starts or
+ends with `ossv-find-builder`, or holds it beside a `;`, is not marked; a `drop` removes each series
+whose name and `__tmp_kept_consumer` match `nats_consumer_.+;`, every unmarked consumer series;
+and a `labeldrop` removes `__tmp_kept_consumer` and `consumer_desc`, the description a consumer's
+creator chooses, so no kept series carries text its name does not. `-jsz=streams` would have the
+exporter serve no consumer series, but it reads
 `/jsz?streams=true`, which carries no stream configuration, so the exporter would serve no
 `nats_stream_limit_bytes` or `nats_stream_limit_messages` either. Its stream metrics, as the
 local cluster test logged them, are:
@@ -1949,7 +1958,8 @@ which the pod-down alert covers.
 A key-value bucket a listener copies that is missing has no series either, while the pods serve:
 no listener creates one, so every write that needs it answers 503 until
 the operator recreates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
-`--break-glass` until the auth service's cutover, as [Updating a hub](#updating-a-hub) says).
+`--break-glass` until the auth service's cutover, as
+[its runbook line](../README.md#until-the-cutover-create---break-glass) says).
 Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
 while a pod is down:
 

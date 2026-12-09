@@ -24,9 +24,9 @@ import (
 
 // A missing copied bucket skips only the checks of the cache that reads it: /healthz answers 200
 // "degraded" naming it while every other check passes, and 503 for any other check that fails -
-// here the durable consumer, deleted. At 7b262c2e0a a missing bucket answered 200 "degraded" before
-// the other caches and the durable were checked, so ECS and Kubernetes saw a 200 over a listener
-// whose durable was gone.
+// here the durable consumer, deleted. A /healthz that answers a missing bucket 200 "degraded"
+// before it checks the other caches and the durable fails this test: ECS and Kubernetes would see
+// a 200 over a listener whose durable was gone.
 func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -88,8 +88,9 @@ func (pingStreamGone) Ping() error     { return natsgo.ErrStreamNotFound }
 
 // /healthz names only the buckets a read finds missing. A cache reads two buckets, and the role
 // bucket alone is deleted: its ping answers stream-not-found before the monitor's next read, and
-// /healthz names envoy_roles and not envoy_interests, which is still there. At 0668a6db6e it named
-// every bucket of the cache, so an operator was told to create a bucket the hub still held.
+// /healthz names envoy_roles and not envoy_interests, which is still there. A /healthz that names
+// every bucket of the cache fails this test: it would tell an operator to create a bucket the hub
+// still holds.
 func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -136,8 +137,9 @@ func (c watchEnded) Ping() error     { return c.err }
 // A watcher that ended because its bucket was deleted is answered as the missing bucket, 200
 // "degraded" naming it, not as the watcher's end, 503 "<cache> KV watcher": a read of the cache's
 // streams runs before /healthz answers the watcher's error. A watcher that ended while its bucket
-// is still there is still 503. At a7fc913efa the deleted case answered 503 until the monitor's
-// next tick (up to 30 s) named the bucket, so every listener's readiness probe could fail at once.
+// is still there is still 503. A /healthz that answers the deleted case 503 until the monitor's
+// next tick (up to 30 s) names the bucket fails this test: every listener's readiness probe could
+// fail at once.
 func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -179,10 +181,10 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 
 // The repair a listener names for a missing bucket, in /healthz's error and in the action of the
 // ERROR line the alarm pages on, is the runbook's: `envoy-infra buckets create`, with --break-glass
-// until the auth service's cutover, which needs no listener stopped. At 0668a6db6e both said "stop
-// every listener of the deployment, then run `envoy-infra buckets create`": before the cutover no
-// hub holds the key that create needs, so an operator who followed it took a full outage for a
-// create the hub then refused.
+// until the auth service's cutover, which needs no listener stopped. A repair that says "stop
+// every listener of the deployment, then run `envoy-infra buckets create`" fails this test: before
+// the cutover no hub holds the key that create needs, so an operator who followed it would take a
+// full outage for a create the hub then refuses.
 func TestTheMissingBucketRepairIsTheRunbooksBreakGlassCreate(t *testing.T) {
 	t.Parallel()
 	logs := &cmdtest.LockedBuffer{}

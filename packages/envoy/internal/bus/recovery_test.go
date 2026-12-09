@@ -83,13 +83,18 @@ func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func
 }
 
 // callbackDispatchersIdle reports whether at least one nats.go callback dispatcher runs in the
-// process and every one of them waits for a callback (sync.Cond.Wait), read from one dump of every
-// goroutine (traceState): a closed connection's dispatcher runs every callback its close queued,
-// and then returns, while the caller's live connection keeps its own dispatcher running. Requiring
-// at least one match keeps a renamed nats.go method from making the wait pass at once.
+// process, every one of them waits for a callback (sync.Cond.Wait), and no connection's writer of
+// its callbacks' lines runs (bus.CallbackLinesWriterName), read from one dump of every goroutine
+// (traceState): a closed connection's dispatcher runs every callback its close queued, and then
+// returns, while the caller's live connection keeps its own dispatcher running, and a writer ends
+// once it has written every line the callbacks handed it. Requiring at least one match keeps a
+// renamed nats.go method from making the wait pass at once.
 func callbackDispatchersIdle() bool {
 	dispatchers := 0
 	for _, trace := range goroutinetest.Traces() {
+		if strings.Contains(trace, bus.CallbackLinesWriterName+"(") {
+			return false
+		}
 		if !strings.Contains(trace, ".(*asyncCallbacksHandler).asyncCBDispatcher(") {
 			continue
 		}
@@ -99,6 +104,18 @@ func callbackDispatchersIdle() bool {
 		}
 	}
 	return dispatchers > 0
+}
+
+// callbackLinesWritten reports whether no connection's writer of its callbacks' lines runs
+// (bus.CallbackLinesWriterName), read from one dump of every goroutine: a writer ends once it has
+// written every line its connection's callbacks handed it.
+func callbackLinesWritten() bool {
+	for _, trace := range goroutinetest.Traces() {
+		if strings.Contains(trace, bus.CallbackLinesWriterName+"(") {
+			return false
+		}
+	}
+	return true
 }
 
 // subscriptionsOn lists the subscriptions the server srv runs holds that a message published to
@@ -1490,7 +1507,7 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 // until its server went and then, with MaxReconnect -1, reconnecting for the rest of the process,
 // logging `envoy nats reconnect attempt failed` once a minute into whatever then holds the default
 // logger: TestAStuckDeliveryStillEndsTheKVWatchers failed on the ones TestARefusedRaiseNamesTheReplicaSetting
-// and TestOneServerStoppedACreateAtThreeCopiesFailsNamingTheSetting left. A single server refuses
+// and TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting left. A single server refuses
 // a create at three copies. The server lists a connection the client closed until its read loop
 // sees the close, so the test polls its connection list rather than reading it once: on main the
 // replacement stays listed for good, and the poll runs out.

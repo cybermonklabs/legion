@@ -98,6 +98,7 @@ export function publishedNames(
         return [reference, post === undefined ? { words } : { cited: post, words }];
       })
     ),
+    statuses: new Map(),
     unnamed,
   };
 }
@@ -177,6 +178,7 @@ function projectedKnown(
     edited: new Set(),
     gone: new Set(),
     readings,
+    statuses: new Map(),
     unnamed: new Set(),
   };
   let known: KnownReferences | undefined;

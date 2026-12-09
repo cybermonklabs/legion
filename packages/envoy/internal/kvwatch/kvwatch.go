@@ -114,6 +114,9 @@ type Watcher struct {
 	// keys is the pattern of the keys the watcher watches (WithKeys): jetstream.AllKeys unless
 	// WithKeys replaced it.
 	keys string
+	// requestWait is the JetStream MaxWait of Rewatch's legacy lookup and of the legacy handle it
+	// installs (WithRequestWait).
+	requestWait time.Duration
 	// now is the clock the stale episode, the age of a stream confirmation and the time since a
 	// scan's last entry (idleExpired) are measured on, time.Now unless WithNow replaced it.
 	now func() time.Time
@@ -150,6 +153,9 @@ type Watcher struct {
 	// itself. idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
 	after     AfterFunc
 	idleAfter AfterFunc
+	// beforeApply is called with the read before each entry the read's scan delivers is applied
+	// (consume): nil, for no call, unless WithBeforeApply set it.
+	beforeApply func(Read)
 
 	mu sync.RWMutex
 	// kv is the handle the store reads and writes through: first, until a watch moves it together
@@ -228,6 +234,18 @@ type Watcher struct {
 	// epoch is the current read's Read.Epoch, and bound its stale bound (boundFor).
 	epoch uint64
 	bound time.Duration
+	// applied is the highest stream sequence the current read has applied since its watch
+	// installed: the highest Entry.Revision the current watcher handed to Cache.Apply
+	// (applyCurrent), and the read's own LastSeq once it completed (completeRead). Every install
+	// starts it again at 0, so only the current read's own progress counts: a record the replaced
+	// watcher delivered past this read's stream read is one the read can sweep until the current
+	// watcher delivers it again, and a recreated bucket's stream numbers from 1. A replaced
+	// generation's deliveries and completion are dropped after the install (applyCurrent,
+	// completes). appliedChanged is created when a WaitCaughtUp waiter blocks, and closed and
+	// cleared whenever applied moves or a read installs, so steady-state Apply calls allocate
+	// nothing.
+	applied        uint64
+	appliedChanged chan struct{}
 	// streamReads counts the reads of the bucket's stream that this watcher's watches began, each
 	// one the start of a read (Read.StreamRead), whether or not its watch then installed.
 	streamReads uint64
@@ -282,6 +300,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		bucket:          kv.Bucket(),
 		cache:           cache,
 		keys:            jetstream.AllKeys,
+		requestWait:     defaultRequestWait,
 		now:             time.Now,
 		staleBound:      defaultStaleBound,
 		probeInterval:   streamProbeInterval,
@@ -378,9 +397,10 @@ func (w *Watcher) Start() {
 // watcher's create are made under it, and the legacy lookup and the previous watcher's consumer
 // delete, which nats.go gives no context, are waited for only until it ends (bus.OpenKeyValue,
 // watch). So a move on a connection that drops ends at the drop; the watcher a move installs does
-// not end with ctx (watch).
+// not end with ctx (watch). The legacy lookup of the bucket's open and the legacy handle the move
+// installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait).
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := conn.JetStream(nats.MaxWait(w.requestWait))
 	if err != nil {
 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
 	}
@@ -392,6 +412,11 @@ func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
 		return fmt.Errorf("watch %s KV bucket: %w", w.name, err)
 	}
 	return nil
+}
+
+// Name is the watcher's name, as passed to New, which labels its log lines and terminal error.
+func (w *Watcher) Name() string {
+	return w.name
 }
 
 // KV is the bucket handle the store reads and writes through.
@@ -571,6 +596,8 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if recreated {
 		w.epoch++
 	}
+	w.applied = 0
+	w.wakeApplied()
 	w.generation++
 	generation := w.generation
 	w.watcher = sub
@@ -638,7 +665,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 // watcher with a re-read backoff retires it at once instead (retire). A watcher that ends before its
 // scan's nil completes nothing either: the cache removes nothing for a read it cannot vouch for. A
 // record delivered after the read completed waits for a read of the bucket's stream when the latest
-// confirmation of it is too old to vouch for the record (applyCurrent).
+// confirmation of it is too old to vouch for the record (applyCurrent). While the scan is under way,
+// a watcher given a hook (WithBeforeApply) first hands it the read of each entry, and the entry is
+// the scan's last from the moment the hook returns.
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
@@ -673,6 +702,9 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		}
 		entry := JetStreamEntry(delivered)
 		if scanning {
+			if w.beforeApply != nil {
+				w.beforeApply(read)
+			}
 			scan.count(entry)
 			last = w.now()
 		}
@@ -862,6 +894,7 @@ func (w *Watcher) completeRead(generation uint64, read Read) {
 		w.following = true
 		w.completedOnce = true
 		w.staleSince = time.Time{}
+		w.advanceApplied(read.Epoch, read.LastSeq)
 		w.rereads = 0
 		w.armScheduledRead(generation)
 		// The copy can be served now, so a caller waiting for one (WaitComplete) is released.
@@ -915,9 +948,13 @@ func (w *Watcher) applyCurrent(entry Entry, generation uint64, read Read) {
 	}
 	w.applyMu.Lock()
 	defer w.applyMu.Unlock()
-	if w.current(generation) {
-		w.cache.Apply(entry, read)
+	if !w.current(generation) {
+		return
 	}
+	w.cache.Apply(entry, read)
+	w.mu.Lock()
+	w.advanceApplied(read.Epoch, entry.Revision)
+	w.mu.Unlock()
 }
 
 // current reports whether generation is still the current watcher's.

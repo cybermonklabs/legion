@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -98,7 +100,7 @@ func cmdEnroll(args []string, stdout, stderr io.Writer) int {
 		// setting it was read from (podProjects.refusal).
 		return cmdEnrollPod(*service, *podTokenFile, *out, podProjects{keys: projects, flag: flagGiven(flags, "projects")}, stdout, stderr)
 	}
-	return cmdEnrollHelper(*runtimeID, *thumbprint, *sessionID, projects, stdout, stderr)
+	return cmdEnrollHelper(clock.Real(), *runtimeID, *thumbprint, *sessionID, projects, stdout, stderr)
 }
 
 // cmdEnrollHelper asks the local agent-secrets-helper daemon, over its unix socket, to enroll a
@@ -116,8 +118,10 @@ func cmdEnroll(args []string, stdout, stderr io.Writer) int {
 // enrollment: the same command again gets the enrollment the broker made, if it made one,
 // because the broker answers the same key under the same launcher credential and runtime id with
 // its live enrollment. And when the helper answers with an enrollment that this command then
-// cannot write, the error names that enrollment's id and the write that failed.
-func cmdEnrollHelper(runtimeID, thumbprint, sessionID string, projects []string, stdout, stderr io.Writer) int {
+// cannot write, the error names that enrollment's id and the write that failed. clk bounds each
+// of its calls to the helper, and the deadline and the retry of its wait on a draining helper
+// (enrollRetryingDrain).
+func cmdEnrollHelper(clk clock.Clock, runtimeID, thumbprint, sessionID string, projects []string, stdout, stderr io.Writer) int {
 	if runtimeID == "" || thumbprint == "" {
 		fmt.Fprintln(stderr, "agent-secrets enroll: --helper needs --runtime-id and --thumbprint")
 		return exitUsageError
@@ -139,7 +143,7 @@ func cmdEnrollHelper(runtimeID, thumbprint, sessionID string, projects []string,
 	if sessionID != "" {
 		sessionIDPtr = &sessionID
 	}
-	resp, err := enrollRetryingDrain(sock, helper.Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: thumbprint, SessionID: sessionIDPtr, Projects: projects})
+	resp, err := enrollRetryingDrain(clk, sock, helper.Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: thumbprint, SessionID: sessionIDPtr, Projects: projects})
 	if errors.Is(err, helper.ErrNoReply) {
 		fmt.Fprintf(stderr, "agent-secrets enroll: the helper gave no answer (%v). So it is not known if the broker made the enrollment. Run the same command again: if the broker made the enrollment, the command gets that enrollment.\n", err)
 		return 1
@@ -174,16 +178,19 @@ func cmdEnrollHelper(runtimeID, thumbprint, sessionID string, projects []string,
 var enrollDrainWait = helper.BrokerCallWait
 
 // enrollRetryingDrain asks the helper req, again every 250 ms while it answers DRAINING, until
-// enrollDrainWait has passed; the last answer is returned as it came. Each call waits
-// helper.BrokerCallWait, the wait of a broker-call op.
-func enrollRetryingDrain(sock string, req helper.Request) (helper.Response, error) {
-	deadline := time.Now().Add(enrollDrainWait)
+// enrollDrainWait has passed; the last answer is returned as it came. clk bounds each call, which
+// waits helper.BrokerCallWait, the wait of a broker-call op (helper.CallContext), and the drain's
+// deadline is read and its 250 ms retry slept on it.
+func enrollRetryingDrain(clk clock.Clock, sock string, req helper.Request) (helper.Response, error) {
+	deadline := clk.Now().Add(enrollDrainWait)
 	for {
-		resp, err := helper.Call(sock, req, helper.BrokerCallWait)
-		if err != nil || resp.OK || resp.Code != helper.CodeDraining || !time.Now().Before(deadline) {
+		ctx, cancel := clk.WithTimeout(context.Background(), helper.BrokerCallWait)
+		resp, err := helper.CallContext(ctx, sock, req)
+		cancel()
+		if err != nil || resp.OK || resp.Code != helper.CodeDraining || !clk.Now().Before(deadline) {
 			return resp, err
 		}
-		time.Sleep(250 * time.Millisecond)
+		_ = clk.Sleep(context.Background(), 250*time.Millisecond)
 	}
 }
 

@@ -232,7 +232,7 @@ export function SpecFilterBody({
 }): ReactNode {
   const navigate = useNavigate();
   // The body waits on the reads of what it draws, and on no other, so a document it draws
-  // nothing from - the plan, the decisions document's blocks - changes nothing here, whether
+  // nothing from - the plan - changes nothing here, whether
   // its read is out or was refused. Each read is watched under the key the page's tree fills
   // (`useIssueTree.ts`) by an observer that sends no request of its own (`treeRead`). A read
   // is held where it holds an answer, never by its status: a read the page asks again - on
@@ -311,7 +311,7 @@ export function SpecFilterBody({
       reads: [lineRead(resultsQuery, resultsRead), lineRead(checksQuery, checksRead)],
     },
     {
-      line: "decisions",
+      line: "issue-decisions",
       message: STATE_LINES.issue_decisions_unreadable,
       reads: [lineRead(decisionsQuery, decisionsRead)],
     },
@@ -1303,7 +1303,7 @@ function DecisionCell({
       } ${rule} ${pageMutedText}`}
       data-decision-id={decision?.id}
       // The node the cell is drawn as, which Details draws while the cell has the focus: for a
-      // person's decision, drawn by their answer, the section of `decisions.md` that names it.
+      // person's decision, drawn by their answer, the node that holds it.
       data-node-id={decision?.node ?? decision?.id}
       data-said={decision?.said}
       data-spec-cell=""

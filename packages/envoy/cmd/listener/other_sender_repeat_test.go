@@ -30,7 +30,7 @@ import (
 // and once with a secrets-broker token that proves B as well. Each answer is the route's status
 // (200, or 202 kept) with duplicate and the stored copy's event_id and times, and carries no
 // payload, payload_summary, payload_ref, source, source_session or sender, and none of A's words;
-// the request's record line names the copy's event_id and B, with B's own words. B naming no
+// the request's record line names the copy's event_id and B without message text. B naming no
 // header (Dispatch's client, the Legion daemon and every client release before the header) gets
 // the envelope its request built, with duplicate, which every client parses, and none of A's
 // words.
@@ -118,7 +118,7 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 	// learnsOnlyTheKey fails unless answer is r's status with duplicate, kept's event_id, times and
 	// expects_reply (the copy's own, A's "optional", whatever B asked for), and none of what kept's
 	// sender wrote or who it is, and unless the request's record line names the copy's event_id and
-	// who asked: session, and the asker's own words.
+	// who asked, without message text.
 	learnsOnlyTheKey := func(t *testing.T, what string, r route, answer heldAnswer, kept contracts.Envelope, words, session, asked string) {
 		t.Helper()
 		answer.requireKeyTaken(t, what, r.status, kept, words)
@@ -126,9 +126,10 @@ func TestARepeatByAnotherSenderLearnsTheKeyIsTakenAndNotTheText(t *testing.T) {
 		if err := json.Unmarshal([]byte(answer.raw), &fields); err != nil || string(fields["expects_reply"]) != `"optional"` {
 			t.Fatalf("%s answered expects_reply %s, want the stored copy's \"optional\"; body %s", what, fields["expects_reply"], answer.raw)
 		}
-		if answer.line["event_id"] != kept.EventID || answer.line["source_session"] != session || answer.line["payload_summary"] != asked {
-			t.Fatalf("%s wrote the line %v, want the copy's event_id %s, the asker's session %q and its own words %q", what, answer.line, kept.EventID, session, asked)
+		if answer.line["event_id"] != kept.EventID || answer.line["source_session"] != session {
+			t.Fatalf("%s wrote the line %v, want the copy's event_id %s and the asker's session %q", what, answer.line, kept.EventID, session)
 		}
+		requireNoCallerPayload(t, answer.line, words, asked)
 	}
 
 	t.Run("control: the same sender's repeat gets the whole stored copy", func(t *testing.T) {

@@ -75,10 +75,10 @@ func Reason(err error) string {
 // For a Cognito ID token, Username is `cognito:username` (for a person federated
 // from an identity provider, `<provider>_<id>`), Groups is `cognito:groups`,
 // Providers names the providers of its `identities`, and Nonce is the sign-in's
-// nonce; a token that carries none of them leaves them empty. For a Google ID
-// token a domain-mode CodeFlow reads, Email is `email`, EmailVerified is
-// `email_verified` (true only for the JSON true or the string "true"), and
-// HostedDomain is `hd`, the account's Workspace domain; Verify never reads
+// nonce; a token that carries none of them leaves them empty. Name is the `name` claim a CodeFlow
+// session reads from a verified ID token. For a Google ID token a domain-mode CodeFlow reads,
+// Email is `email`, EmailVerified is `email_verified` (true only for the JSON true or the string
+// "true"), and HostedDomain is `hd`, the account's Workspace domain; Verify never reads Name or
 // these three, so it leaves them empty.
 type Claims struct {
 	Subject       string
@@ -89,6 +89,7 @@ type Claims struct {
 	Groups        []string
 	Providers     []string
 	Nonce         string
+	Name          string
 	Email         string
 	EmailVerified bool
 	HostedDomain  string
@@ -146,11 +147,18 @@ type audienceVerifier struct {
 // and that set refreshes on whatever context the verification runs on, so a
 // boot context cancelling later never disables key rotation.
 func New(ctx context.Context, issuer, audience string) (*Verifier, error) {
+	return NewOn(ctx, issuer, audience, nil)
+}
+
+// NewOn is New judging a token's exp against c's present, as NewWithKeysOn does: nil is the real
+// clock, as New's, and a test's clocktest.Fake names the moment a token is judged at, so a row
+// whose issuer stamps its tokens on that fake (oidctest.NewOn) verifies them on it too.
+func NewOn(ctx context.Context, issuer, audience string, c clock.Clock) (*Verifier, error) {
 	keys, err := NewKeys(ctx, issuer)
 	if err != nil {
 		return nil, err
 	}
-	return NewWithKeys(issuer, audience, keys), nil
+	return NewWithKeysOn(issuer, audience, keys, c), nil
 }
 
 // NewWithKeys returns a verifier for tokens issuer issued to audience, checking
@@ -187,15 +195,24 @@ func NewWithKeysOn(issuer, audience string, keys *Keys, c clock.Clock) *Verifier
 // audience. Each token gets one signature check. An aud written into a forged token gains
 // nothing, because the verifier chosen checks aud again on the payload the signature covers.
 func NewWithKeysFor(issuer string, audiences []string, keys *Keys) (*Verifier, error) {
+	return NewWithKeysForOn(issuer, audiences, keys, nil)
+}
+
+// NewWithKeysForOn is NewWithKeysFor judging a token's exp against c's present, as NewWithKeysOn
+// is NewWithKeys: nil is the real clock, as NewWithKeysFor's, and a test's clocktest.Fake names the
+// moment a token is judged at, so a row whose issuer stamps its tokens on that fake verifies them
+// on it too.
+func NewWithKeysForOn(issuer string, audiences []string, keys *Keys, c clock.Clock) (*Verifier, error) {
 	if len(audiences) == 0 {
 		return nil, errors.New("oidc: a verifier needs one or more audiences")
 	}
-	return newWithKeys(issuer, audiences, keys, nil), nil
+	return newWithKeys(issuer, audiences, keys, c), nil
 }
 
-// newWithKeys is the verifier NewWithKeys, NewWithKeysOn and NewWithKeysFor return, of audiences,
-// which holds one or more: one go-oidc verifier of each audience, in the order listed, all on keys,
-// judging exp against the verifier's now, as classify does.
+// newWithKeys is the verifier NewWithKeys, NewWithKeysOn, NewWithKeysFor and NewWithKeysForOn
+// return, and the code flow's ID-token verifier (discoverCodeFlow), of audiences, which holds one
+// or more: one go-oidc verifier of each audience, in the order listed, all on keys, judging exp
+// against the verifier's now, as classify does.
 func newWithKeys(issuer string, audiences []string, keys *Keys, c clock.Clock) *Verifier {
 	v := &Verifier{byAudience: make([]audienceVerifier, len(audiences)), issuer: issuer, clock: c}
 	set := keySet{keys: keys}
@@ -222,17 +239,6 @@ func supportedSigningAlgs() []string {
 		algs = append(algs, string(alg))
 	}
 	return algs
-}
-
-// newVerifier is the sign-in flow's verifier, built on a discovered provider
-// and so on go-oidc's own RemoteKeySet: a CodeFlow verifies the ID tokens of
-// the person signing in, which no other part of this package reads keys for,
-// so there is no second reader to share a *Keys with (codeflow.go).
-func newVerifier(provider *gooidc.Provider, issuer, audience string) *Verifier {
-	return &Verifier{
-		byAudience: []audienceVerifier{{audience: audience, verifier: provider.Verifier(&gooidc.Config{ClientID: audience})}},
-		issuer:     issuer,
-	}
 }
 
 // Verify checks raw against the issuer's published keys, a listed audience
@@ -271,9 +277,7 @@ func (v *Verifier) VerifyClaims(ctx context.Context, raw string, into ...any) (C
 // joined by dots, and anything else is refused as malformed before go-oidc sees it: go-jose also
 // verifies the JWS JSON serialization, whose text can carry a second, unsigned claim set between
 // dots, so the one serialization taken is the one whose middle segment is the signed payload.
-// This refusal is the only compact check the sign-in's verifier has, since its keys come from
-// go-oidc's own RemoteKeySet (newVerifier). A refusal's class is read from raw as given, as it
-// was before.
+// A refusal's class is read from raw as given, as it was before.
 func (v *Verifier) verify(ctx context.Context, raw string) (*gooidc.IDToken, Claims, error) {
 	compact := stripSpaces(raw)
 	if !compactSerialization(compact) {

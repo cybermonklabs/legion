@@ -10,6 +10,9 @@
 # from (its checkout, or a scratch tree of a base commit), and reads the subshell's status and the
 # driver's proof.log afterwards, to count the proof's checks and judge its negative control. In a
 # run of both parts it hands each part's run the driver its plan check built (DRIVER).
+# merger-queued-conflict.sh calls it in a subshell of its own too, over its checkout, hands that
+# run the driver its plan check built (DRIVER), and reads the subshell's status and the driver's
+# proof.log afterwards, to count each scenario's runs and judge each one's control.
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
 # goes on to read the run's proof.log.
@@ -37,9 +40,10 @@
 # `--- PASS: TEST (` line, which go_tests_passed (lib/go-tests-passed.sh) reads, since a driver
 # that skipped, or whose -test.run matched no test, exits 0 too. It runs under the test binary's
 # own deadline TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
-# approved-version-news.sh's part two runs real model sessions for longer than that. The driver
-# check builds with STAMP when the caller gives one (build_daemon_driver's second argument), and
-# owner-steps-client.sh alone gives one; a handed DRIVER was stamped, or not, by its caller.
+# approved-version-news.sh's part two and merger-queued-conflict.sh run real model sessions for
+# longer than that. The driver check builds with STAMP when the caller gives one
+# (build_daemon_driver's second argument), and owner-steps-client.sh alone gives one; a handed
+# DRIVER was stamped, or not, by its caller.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
 # when it is unset), which holds the broker's store and the driver binary SLUG.test, where the
@@ -54,7 +58,12 @@
 # runs the EXIT trap with status 0 when a signal (TERM, INT or HUP) ends the shell, so the status
 # alone would read such a run as a pass. A run that ended before its last check with status 0
 # says so on the line before its FAIL line, and exits 1, or with the signal's status when a signal
-# ended it.
+# ended it. The PASS or FAIL line is the run's last: cleanup then waits until the transcript's tee
+# has written it and every line before it (lib/transcript.sh's transcript_close) before the shell
+# exits, so a caller that makes the run in a subshell, or in a shell of its own as
+# plan-guidance.sh makes its control, prints its own next line after all of the run's. A run that
+# a signal ended does not wait (transcript_close says why), so there the caller's next line can
+# come before the run's last lines.
 
 # shellcheck source-path=SCRIPTDIR source=transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
@@ -89,6 +98,45 @@ require_dispatch_cli() {
     exit 1
   }
   export LEGION_E2E_REPO_ROOT="$root"
+}
+
+# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
+# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
+# on PATH otherwise. approved-version-news.sh and merger-queued-conflict.sh call it in their
+# arguments checks: each of their runs boots the whole daemon over the tmux runtime with a project,
+# and its boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver the run has
+# built by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening
+# the first line of `jj --version`, a build's suffix after it ignored.
+check_jj() {
+  local jj=${LEGION_JJ_PATH:-jj} said
+  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
+  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
+    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
+  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
+    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
+}
+
+# key_leaks KEY_FILE EVIDENCE prints how many times the key in the file KEY_FILE, or a part of it,
+# occurs in the evidence directory EVIDENCE, and prints nothing of the key: grep reads what it
+# looks for from a pipe, and only the count of matches leaves it. approved-version-news.sh and
+# merger-queued-conflict.sh call it in their key-leak checks, once their runs ended. It looks for
+# the key's first 8 characters, or, where the key is a JWT (three base64url parts joined by dots),
+# for its header, the part before its first dot: a JWT's first 8 characters are those of every JWT
+# whose header names its algorithm first, so they would count any token the evidence holds. The
+# key stands in a variable of this function alone, which turns the shell's xtrace off for itself
+# (`local -`) before it reads the file, so a run under `bash -x` writes no part of the key into
+# its transcript. It fails, and prints no count, where the key file cannot be read or holds
+# nothing: its caller runs it in a command substitution, where bash clears -e, so a read that
+# failed would otherwise count the empty key's no characters and pass the check.
+key_leaks() {
+  local -
+  set +x
+  local key needle
+  key=$(<"$1") || return 1
+  [ -n "$key" ] || return 1
+  needle=${key:0:8}
+  [[ ! "$key" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || needle=${key%%.*}
+  { grep -rFoa -f <(printf '%s\n' "$needle") "$2" || true; } | wc -l
 }
 
 # The nats-server the run installs when the caller names none: v2.15.1, the version
@@ -173,15 +221,21 @@ require_nats_server() {
 }
 
 cleanup() {
-  local status=$?
+  local status=$? verdict_status=0
   if [ -n "$nats_pid" ] && kill -0 "$nats_pid" 2>/dev/null; then
     kill -TERM "$nats_pid" 2>/dev/null || true
     wait "$nats_pid" 2>/dev/null || true
   fi
   rm -rf "$work"
-  run_verdict "$status" \
+  # run_verdict prints the run's last line and ends the shell it runs in, here a subshell of its
+  # own, so that this shell can then wait until the transcript's tee has written that line and
+  # every one before it (transcript_close), and exit with run_verdict's status.
+  (run_verdict "$status" \
     "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
-    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
+    "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)") ||
+    verdict_status=$?
+  transcript_close
+  exit "$verdict_status"
 }
 
 live_daemon_proof() {
@@ -190,12 +244,14 @@ live_daemon_proof() {
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
   transcript_to "$evidence/transcript.log"
-
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
-  driver=${handed:-$work/$slug.test}
+  # The trap is set as soon as the transcript is, so a run that ends at any later command, the
+  # mktemp below included, prints its FAIL line and waits for the transcript (cleanup).
   started=$SECONDS
   check_started=$SECONDS
   trap cleanup EXIT
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
+  driver=${handed:-$work/$slug.test}
 
   begin prerequisites
   require_test_pg_dsn go awk python3

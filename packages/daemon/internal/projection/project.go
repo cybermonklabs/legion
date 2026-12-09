@@ -38,7 +38,8 @@ type Inputs struct {
 	// intake give-ups the state lists.
 	Project string
 	// Cap is the deployment's admission cap (config.Config.AdmissionCap), which the admission
-	// block carries beside the lists judged under it (blockers.JudgeAdmission).
+	// block carries beside the lists judged under it (blockers.JudgeAdmission), and which the slots
+	// reading names beside the slots in use (record.SlotsReadingOf, api.Admission.Slots).
 	Cap int
 	// Steps are the design-gate steps the deployment gates (config.Gates.Steps). Each root's
 	// view answers the steps its tree is gated on, which these steps and the root's gate rows
@@ -61,20 +62,35 @@ type Inputs struct {
 	// to compare with the locator's — and a claim with none shows no capabilities. Nil is no
 	// reports.
 	Reports map[claim.Token]capabilities.Report
-	// Wakes is every wake the daemon's pacing still holds, both lanes as one list
-	// (api.WakesWaitingOf): the state names them under `wakesWaiting`, and each claim view names
-	// the one its own claim waits for, so the two come from one list and cannot disagree. Nil is
-	// a daemon holding none, which is every moment outside a wave.
+	// Wakes is every wake a claim waits on as one list (api.WakesWaitingOf): both lanes the
+	// daemon's pacing holds, and the launches it holds out of the pacing for their claims' failed
+	// launches. The state names the paced ones under `wakesWaiting` (api.PacedWakes), and each
+	// claim view names the one its own claim waits on, so the two come from one list and cannot
+	// disagree. Nil is a daemon holding none, which is every moment outside a wave and a hold.
 	Wakes []api.WakeWaiting
 	// Now is the instant the held rows are read at (record.Store.HeldRows) and their waits are
 	// measured from.
 	Now time.Time
+	// SlotRule is the slot rule the state is read under (record.SlotRule), so the line, the held
+	// words and the answer of `why` name each issue by the rule that placed it. The zero value is
+	// the daemon's own rule (record.SlotRule.OrMain), the one the daemon reads its state under.
+	SlotRule record.SlotRule
+	// HolderClaims are the roles of the project's slot holders as a slot holder's state reads them
+	// (each claim with the oldest start of its role the outbox holds and the wake of a released pod
+	// coming back for it, and each role with a start and no claim yet), read by the caller in this
+	// transaction through the statement the admission pass's tick reads them through
+	// (record.Store.HolderClaims), which is the one that holds when a suspended or a retired claim
+	// stopped. They are the only claims the slots reading reads: nil reads no claim, so every
+	// holder reads as one no role of which has a claim or a start on its way.
+	HolderClaims []record.HolderClaim
 }
 
 // ObservedInputs are the facts the observed view's part of the state is built from (Observe): the
 // fields of Inputs that it reads, each the same fact as the field of Inputs of the same name. They
 // are a value of their own so that the parameter's type says what Observe reads, and the facts of
-// the full state alone (Inputs' Experiments, Stranded, Reports and Wakes) cannot reach it.
+// the full state alone (Inputs' Experiments, Stranded, Reports, Wakes and HolderClaims) cannot
+// reach it. It names no slot rule: the observed view is the daemon's alone, read under the
+// daemon's own rule (Inputs.SlotRule's zero value).
 type ObservedInputs struct {
 	Tx      pgx.Tx
 	Store   record.Store
@@ -147,6 +163,15 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
+	// The starts that wait because their issue's pod was built without the slot their claim runs in
+	// or the role of their step, or, for a start on a task's own branch, by a daemon whose shim
+	// cannot adopt that branch, by issue, each by its role and the claim it acts on
+	// (record.WaitingStart, record.SuperviseRequest.ClaimOf): a start waiting on its backoff, one for
+	// each role and claim.
+	waitingForPod, err := in.Store.StartsWaitingForPodSince(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
+	}
 	giveUps, err := in.Store.OpenIntakeGiveUps(ctx, in.Tx, in.Project, stateNewestGiveUps)
 	if err != nil {
 		return api.State{}, err
@@ -157,9 +182,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	checks := make(map[string]record.ProductionCheck, len(openChecks))
+	checks := make(map[string][]api.CheckView, len(openChecks))
 	for _, check := range openChecks {
-		checks[check.Issue] = check
+		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
 	// The three facts each issue's view reads of its own rows — its phase rows, its pull request and
 	// its design gates — are each read once for every issue the state lists, before the loop below,
@@ -168,10 +193,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// (record.Store.AllPhases beside Phases, PullRequestsOf beside PullRequest, Gates beside
 	// GatesOf), and leaves the rest out: the phase rows are read for the issues of project alone,
 	// as the assignments above are, with only the columns this state reads of them
-	// (record.Store.AllPhases), and PullRequestsOf loads none of what each pull request remembers
-	// of its settled heads, since the state shows none of it and writes no record back. An issue
-	// holding no row has no entry, which reads as the empty list, the nil pull request and the
-	// empty gates.
+	// (record.Store.AllPhases), the claim and the step's task among them, which name the worker on
+	// each role's step (record.WorkerClaim, below), and PullRequestsOf loads none of what each
+	// pull request remembers of its settled heads, since the state shows none of it and writes no
+	// record back. An issue holding no row has no entry, which reads as the empty list, the nil
+	// pull request and the empty gates.
 	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
@@ -184,22 +210,38 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-
-	// The wake each claim's own view names, read from the one list the state names under
-	// `wakesWaiting`, so a claim view and that list report the same wake (api.ClaimWakes).
-	claimWakes := api.ClaimWakes(in.Wakes)
-	// The entry each claim was last queued a task of, by the issue and role the claim holds
-	// (supervise.Claim.GivenEntry), and beside it the claim's handshake of the last entry it was
-	// queued a task of (supervise.Claim.Handshake): the numbers and the two times an issue's view
-	// shows beside the entry its phases row names. They are keyed by issue and role rather than by
-	// claim token because the token on the phases row can be empty, for a role no claim was ever
-	// created for, or stale, from a claim an earlier run retired, where the claim of this issue and
-	// this role is the one the admission pass weighs (admit's resumeSlottedWorkers). One claim
-	// stands per issue and role (claim.NewToken), so one entry holds both readings of it.
-	entries := make(map[issueRole]roleEntry, len(in.Claims))
-	for _, current := range in.Claims {
-		entries[issueRole{issue: current.Issue, role: current.Role}] = roleEntry{given: current.GivenEntry, handshake: current.Handshake}
+	// The refusal for good of each issue's branch row at the generation it stands in now, in one
+	// statement for the project's issues (record.Store.BranchRefusals), by issue.
+	refusals, err := in.Store.BranchRefusals(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
 	}
+	refusedBranches := make(map[string]record.BranchRefusal, len(refusals))
+	for _, refusal := range refusals {
+		refusedBranches[refusal.Issue] = refusal
+	}
+
+	// The wake each claim's own view names, read from the one list the state's `wakesWaiting` is
+	// taken from, so a claim view and that list report the same wake (api.ClaimWakes); a launch held
+	// out of the pacing is on its claim's view alone.
+	claimWakes := api.ClaimWakes(in.Wakes)
+	// The entry each claim was last queued a task of, by its token (supervise.Claim.GivenEntry),
+	// and beside it the claim's handshake of the last entry it was queued a task of
+	// (supervise.Claim.Handshake): the numbers and the two times an issue's view shows beside the
+	// entry its phases row names. An issue's view reads them off the claim of the worker on the
+	// role's step (record.WorkerClaim over the issue's phases rows): the claim the role's row names
+	// while that row runs a step of the issue's plan, and otherwise the role's own claim, which is
+	// the claim the admission pass weighs. Two claims can hold one role (record.WorkerClaim: a
+	// numbered agent `<role>-<n>` of it beside the role's own claim) — so the issue and the role do
+	// not name the claim, and the worker's token does.
+	entries := make(map[claim.Token]claimEntry, len(in.Claims))
+	for _, current := range in.Claims {
+		entries[current.Token] = claimEntry{given: current.GivenEntry, handshake: current.Handshake}
+	}
+	// The project's token, as the claims of its issues spell it (claim.ProjectToken of the
+	// Dispatch project key); "" for a key that spells none, whose worker lookup then reaches no
+	// claim and reads as given nothing.
+	projectToken, _ := claim.ProjectToken(in.Project)
 
 	claimViews := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
@@ -229,11 +271,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, slots, in.Claims)
+	listed, unrecorded := listIssues(issues, phases, slots, in.Claims, projectToken)
 
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
-	projected := api.State{Issues: make(map[string]api.Issue, len(issues)+len(unrecorded)), WakesWaiting: in.Wakes}
+	projected := api.State{Issues: make(map[string]api.Issue, len(issues)+len(unrecorded)), WakesWaiting: api.PacedWakes(in.Wakes)}
 	for _, issue := range issues {
 		entry := listed[issue.Key]
 		// The issue's own Dispatch priority, null on the wire for none (api.Issue.Priority).
@@ -253,6 +295,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Ancestry: issue.Ancestry,
 			Priority: &priority,
 			Workers:  map[claim.Role]api.PhaseView{},
+		}
+		// Each waiting start by its role and the claim it acts on (record.SuperviseRequest.ClaimOf,
+		// api.StartWaitView), once for each role and claim: the starts of one claim on two task
+		// branches (record.WaitingStart.Branch) are one entry here.
+		for _, start := range waitingForPod[issue.Key] {
+			if entry := (api.StartWaitView{Role: start.Role, Token: start.Token}); !slices.Contains(view.StartWaitsForPod, entry) {
+				view.StartWaitsForPod = append(view.StartWaitsForPod, entry)
+			}
 		}
 		// The priority Dispatch resolves the issue to, absent where Dispatch sent none
 		// (api.Issue.ResolvedPriority), and the issue it resolves it from, empty where it is the
@@ -316,12 +366,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return api.State{}, err
 		}
 		view.CloseWait = closeWait
+		// The refusal for good of the issue's branch row, where one stands at its generation.
+		if refusal, refused := refusedBranches[issue.Key]; refused {
+			view.BranchRefused = &api.BranchRefusedView{Row: refusal.Row, Write: refusal.Write, Kind: refusal.Kind, Reason: refusal.Reason,
+				At: refusal.RefusedAt}
+		}
 
 		rows := phases[issue.Key]
-		// The reviewer's row now (record.PhaseRowOf), the role's one row while the phases table keys
-		// a row by issue and role: the round's decision is read from it, and so is what the round
-		// waits on from GitHub (mergeWaitView). The zero row is an issue whose reviewer has never
-		// had one.
+		// The reviewer's row now (record.PhaseRowOf), the row of the step the reviewer works now or
+		// worked last: the round's decision is read from it, and so is what the round waits on from
+		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
 		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
@@ -337,8 +391,15 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
 		// the same role's claim against, so the state shows what the admission pass weighs.
 		role := issue.WorkerAt(issue.Phase)
+		workerEntry := func(role claim.Role) claimEntry {
+			token, err := record.WorkerClaim(projectToken, issue.Key, role, rows)
+			if err != nil {
+				return claimEntry{}
+			}
+			return entries[token]
+		}
 		if role != "" {
-			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, entries[issueRole{issue: issue.Key, role: role}].given
+			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, workerEntry(role).given
 		}
 		// Beside them the two times of a handshake: when a task of an entry was first queued to a
 		// claim and when a turn of its worker first confirmed one (api.Issue.EntryQueuedAt and
@@ -355,8 +416,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			handshakeRole = claim.RoleArchitect
 		}
 		if handshakeRole != "" {
-			view.EntryQueuedAt, view.EntryConfirmedAt =
-				handshakeTimes(entries[issueRole{issue: issue.Key, role: handshakeRole}].handshake, issue.Generation)
+			view.EntryQueuedAt, view.EntryConfirmedAt = handshakeTimes(workerEntry(handshakeRole).handshake, issue.Generation)
 		}
 
 		var pr *record.PullRequest
@@ -400,8 +460,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if issue.Key == issue.Tree {
 			view.GatedSteps = api.GatedStepViewsOf(record.TreeSteps(in.Steps, gates), gates)
 		}
-		if check, ok := checks[issue.Key]; ok {
-			view.Check = checkView(check)
+		if open := checks[issue.Key]; len(open) > 0 {
+			view.ProductionChecks = open
+			view.Check = &open[len(open)-1]
 		}
 		projected.Issues[issue.Key] = view
 	}
@@ -434,14 +495,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			own = append(own, issue)
 		}
 	}
-	// The admission block is the one judgement of it (blockers.JudgeAdmission, which builds it with
-	// blockers.AdmissionOf), read in this transaction's snapshot like every other fact here.
-	// The line it judged, the mirror rows it judged the links from and the facts it read are what
-	// each issue's view below is read from, so a member's place and every issue's `why` come from
-	// the judgement whose lists the block serves. The block carries the P0 holders as well, the
-	// count admission's cap readers make (record.HoldersOf), so the number the state gives is the
-	// number the pass admitted under.
-	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, slots, in.Cap, in.Now)
+	// The admission block is the one judgement of it (blockers.JudgeAdmissionUnder, which builds it
+	// with blockers.AdmissionOf), read in this transaction's snapshot like every other fact here,
+	// under the rule the state is read under (Inputs.SlotRule), so the line, the held words and the
+	// answer of `why` below place each issue by the rule that placed it in the pass. The line it
+	// judged, the mirror rows it judged the links from and the facts it read are what each issue's
+	// view below is read from, so a member's place and every issue's `why` come from the judgement
+	// whose lists the block serves. The block
+	// carries the P0 holders as well, the count admission's cap readers make (record.HoldersOf), so
+	// the number the state gives is the number the pass admitted under.
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -454,45 +517,40 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// already, so the place is set where the key is listed: the line is built from the project's
 	// live records, each of them an issue of `own` the loop above gave a view to.
 	//
-	// Beside the place, each member carries the line's own fields for a program to read
-	// (api.WaitingLineView): the priority that placed it, the part it waits in within that
-	// priority's band and why, its place within that band and part and the length of that band's
-	// part, whether it holds a slot, and what placed it — all of them read from the entry the
-	// line holds beside the issue (record.LineEntry), which the loop below walks, so that the
-	// fields a member carries and the key listed beside them come from one entry. The parts are
-	// counted once over the whole line before the loop, per band, because this pass holds every
-	// entry of it: a member's `partLength` is the count of the entries carrying its priority and
-	// its part and nothing else, and the count of the other part of its band is what the sentence
-	// below names.
+	// The parts are counted within the decision's bands. An unordered line still lists its
+	// members, but gives no place within a ranked part.
 	type bandPart struct {
-		priority record.Priority
-		part     record.LinePart
+		band string
+		part record.LinePart
 	}
-	parts := make(map[bandPart]int)
-	for _, entry := range line {
-		parts[bandPart{entry.Priority, entry.Part}]++
+	var parts map[bandPart]int
+	if facts.RankCurrent {
+		parts = make(map[bandPart]int)
+		for _, entry := range line {
+			parts[bandPart{entry.Band, entry.Part}]++
+		}
 	}
 	for i, entry := range line {
 		key := entry.Issue.Key
 		holds := entry.Holds
-		placed := api.PriorityView(entry.Priority)
-		standsIn := bandPart{entry.Priority, entry.Part}
+		standsIn := bandPart{entry.Band, entry.Part}
 		view := projected.Issues[key]
 		view.WaitingLine = &api.WaitingLineView{
 			Place: i + 1, Length: len(line),
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
-			PartPlace: entry.PartPlace, PartLength: parts[standsIn],
+			PartPlace: entry.PartPlace,
 			HoldsSlot: &holds,
-			RootRank:  entry.RootRank,
-			Priority:  &placed,
 		}
-		// The two ranks and the root's key are what placed a member of the starting part, and
-		// that part alone carries them: a member of the returned part was placed by the moment
-		// its work came back and answers neither. The entry carries its tree root's rank, the
-		// one fact it is placed by that its own record does not hold; the other two are read
-		// off that record, which is the entry's own issue (record.LineEntry.RootRank).
+		if facts.RankCurrent {
+			view.WaitingLine.PartLength = parts[standsIn]
+			if judged.Block.Rank.Setting == record.PriorityFirst {
+				placed := api.PriorityView(entry.Priority)
+				view.WaitingLine.Priority = &placed
+			}
+		}
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
+			view.WaitingLine.LegacyRootRank = listed[entry.Issue.Tree].boardRank
 		}
 		// The moment the work came back is on a member of the returned part alone, and even
 		// there the record may not know it — a gate approved by a registration that read no
@@ -502,16 +560,49 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		// The sentence a person reads (waitingLineReason), rendered from the entry itself, the
-		// length of the part of its band it stands in and the length of that band's other part,
-		// which is what a member of the starting part waits behind. The render reads those and
-		// nothing else, so the words have one source and a test of them needs no database.
-		other := bandPart{entry.Priority, record.PartReturned}
-		if entry.Part == record.PartReturned {
-			other.part = record.PartStarting
+		// New starts wait behind returned work in the same band.
+		returned := bandPart{entry.Band, record.PartReturned}
+		view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
+		if facts.RankFallback {
+			view.WaitingLine.Reason = fallbackLineReason(entry)
 		}
-		view.WaitingLine.Reason = waitingLineReason(entry, parts[standsIn], parts[other])
 		projected.Issues[key] = view
+	}
+	// What the slots in use are spent on: each holder counted by what it is doing, the two
+	// readings of started work that waits without a slot, and the holders that rank below the
+	// first issue that waits for one, with the sentence `legion state` prints for them. It is read
+	// by the one assembly the admission pass's tick reads it by (blockers.SlotsReading), over the
+	// judgement, the line and the block's `blocked`, so the body, its line and the tick notice give
+	// one reading of one project. Each holder's `slot` carries the state it was counted under and
+	// when it entered it.
+	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
+		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+	})
+	projected.Admission.Slots = &reading
+	for key, holder := range holders {
+		view, shown := projected.Issues[key]
+		if !shown || view.Slot == nil {
+			continue
+		}
+		slot := *view.Slot
+		slot.State, slot.Since = string(holder.State), holder.Since
+		view.Slot = &slot
+		projected.Issues[key] = view
+	}
+	// State reports each issue's own and tree root's Dispatch board ranks for this project.
+	// An issue listed only for a foreign claim carries neither.
+	ownByKey := make(map[string]record.Issue, len(own))
+	for _, issue := range own {
+		ownByKey[issue.Key] = issue
+	}
+	for _, issue := range own {
+		view := projected.Issues[issue.Key]
+		view.Rank = issue.Rank
+		if root, recorded := ownByKey[issue.Tree]; recorded {
+			view.RootRank = root.Rank
+		}
+		projected.Issues[issue.Key] = view
 	}
 	// Why each issue that is not working now is not working, one rendered answer on its own view.
 	// It is decided here, after the line and `blocked` are both in hand, because three of the four
@@ -520,17 +611,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	//
 	// It reads the held list above for the sentence of most issues it answers, and it is not
 	// that list: the list says where every issue the daemon holds in the workflow stands and why
-	// nothing of it runs, and this answers why an issue is not working now. The two part at an
-	// issue whose work runs in accepting, retro or merging, which the list names and this answers for not at
-	// all; where they part and why is written once, with the arm that parts them
-	// (atWorkInSlotlessPhase).
+	// nothing of it runs, and this answers why an issue is not working now. The held list names
+	// an issue working in accepting, retro or merging without a live binding, but `why` gives it
+	// no answer (atWorkInSlotlessPhase). An issue in those phases with a slot is in `active`.
 	//
-	// The running roots are the term that says an issue in accepting, retro or merging is at work: it holds no
-	// slot since dispatch://INFRA-2560, so no list of the three places it and the answer turns
-	// on whether its tree runs at all (whyStates, atWorkInSlotlessPhase). They are read from the
-	// records and the facts this pass already holds, so the reading costs no query, and they
-	// are read from the same facts as the live trees of the block (record.LiveRoots) — live is
-	// wider than running, and a parked root's tree is neither.
+	// SlotRule.KeepsSlotAt requires a live binding to keep a slot in accepting, retro or merging.
+	// For an issue there without a slot, `why` uses the running roots to distinguish work in
+	// progress from a tree that does not run (whyStates, atWorkInSlotlessPhase). The running roots
+	// use the facts this pass already holds, so the reading costs no query. Those facts also
+	// give the live trees of the block (record.LiveRoots). Live is wider than running, and a
+	// parked root's tree is neither.
 	running := record.RunningRoots(own, facts)
 	whyStates(&projected, own, running, in.Stranded, rows, facts)
 	// Every root of this project's own records carries whether its tree runs (`treeRuns`), read
@@ -553,9 +643,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// the newest movement the daemon has seen anywhere in the tree, and `quietHours`, how long
 	// it has been still at the instant the rest of this state is measured at. The pair is the
 	// tree's, so every issue of one tree carries the same two values — a child in accepting,
-	// retro or merging, which holds no slot, and a done child recorded under the tree among
-	// them, since what has stopped is the tree and not the issue a reader happens to hold. A
-	// tree that is no longer live is measured for nobody: its root is in no `admission.trees`
+	// retro or merging with no slot bound by the effective review approval of its head, and a
+	// done child recorded under the tree among them. What has stopped is the tree, not the issue
+	// a reader happens to hold.
+	// A tree that is no longer live is measured for nobody: its root is in no `admission.trees`
 	// entry, there is nothing of the deployment's left to wait on, and each of its issues carries
 	// neither key.
 	//
@@ -604,12 +695,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 // (api.StateSource.ObservedState), read through in.Tx, the caller's repeatable-read transaction:
 // all of that part but its daemon block and its settings, which the caller sets as it sets them on
 // the full state (Project). The admission block is the full state's own: the same judgement
-// (blockers.JudgeAdmission) over the same reads, unfiltered and in the same order. The issues are
-// every issue the full state lists, each with the members the definition of the full state's views
-// decides (listIssues), put on by the function that puts them on the full state's issues
-// (putListed), and each claim view as api.ClaimViewOf builds it. Every other member of an issue is
-// empty. It reads the issues, the project's phase rows in one statement, the slots and what the
-// admission judgement reads, and it makes no statement for any one issue.
+// (blockers.JudgeAdmission) over the same reads, unfiltered and in the same order, but for the
+// slots reading (api.Admission.Slots), which only the full state serves, since it is for `legion
+// state` alone and reads the holders' claims and the stranded judgement, which this read leaves
+// out. The issues are every issue the full state lists, each with the members the definition of
+// the full state's views decides (listIssues), put on by the function that puts them on the full
+// state's issues (putListed), and each claim view as api.ClaimViewOf builds it. Every other member
+// of an issue is empty. It reads the issues, the project's phase rows in one statement, the slots
+// and what the admission judgement reads, and it makes no statement for any one issue.
 func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	issues, err := in.Store.Issues(ctx, in.Tx)
 	if err != nil {
@@ -627,7 +720,8 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	listed, _ := listIssues(issues, phases, slots, in.Claims)
+	observeProject, _ := claim.ProjectToken(in.Project)
+	listed, _ := listIssues(issues, phases, slots, in.Claims, observeProject)
 	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
 		views[current.Token] = api.ClaimViewOf(current)
@@ -647,7 +741,8 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 type listedIssue struct {
 	// observed is what Dispatch observes of the issue's own record (record.ObservationOf), and for
 	// an issue the workflow does not record its phase alone, api.Unrecorded.
-	observed record.IssueObservation
+	observed  record.IssueObservation
+	boardRank string
 	// slot is the admission slot the issue holds, nil where it holds none. Only an issue the record
 	// holds is given one.
 	slot *record.Slot
@@ -677,12 +772,13 @@ type shownWorker struct {
 //   - an issue's own record decides its phase, its tree and its wait (record.ObservationOf);
 //   - an issue the record holds shows the slot it holds, and a slot of a key the record does not
 //     hold is shown nowhere;
-//   - each role's phases row now (record.PhaseRowOf), whose claim token names a claim of claims,
-//     shows that claim: the architect's row as the issue's `architect`, which is no worker of its
-//     `workers`, and every other role's row as that role's entry of `workers`. Rows that hold
-//     several of one role show the claim of its row now alone, the row the admission pass weighs
-//     it against. A row whose claim is not among claims shows nothing, so a worker's view, and the
-//     counts its row carries, exist only while its claim does;
+//   - each role's phases row now (record.PhaseRowOf), whose worker (record.WorkerClaim, the row's
+//     claim read as the role's own token where its step names none) is a claim of claims, shows that
+//     claim: the architect's row, by its own claim token, as the issue's `architect`, which is no
+//     worker of its `workers`, and every other role's row as that role's entry of `workers`. Rows
+//     that hold several of one role show the claim of its row now alone, the row the admission pass
+//     weighs it against. A row whose worker is not among claims shows nothing, so a worker's view,
+//     and the counts its row carries, exist only while its claim does;
 //   - then each claim, in claims' order, that no row showed: on its issue's `architect` where that
 //     is empty, and on its role's entry of `workers` where that is empty. The daemon's own
 //     controller (`controller: daemon`) holds a claim on no issue and is skipped: the state shows it
@@ -690,19 +786,35 @@ type shownWorker struct {
 //     whole document at every client;
 //   - a claim on an issue the record does not hold lists that issue at api.Unrecorded, with no
 //     tree, no slot and no wait.
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slots []record.Slot, claims []supervise.Claim) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slots []record.Slot, claims []supervise.Claim, projectToken string) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
 	}
 	listed := make(map[string]listedIssue, len(issues))
 	for _, issue := range issues {
-		entry := listedIssue{observed: record.ObservationOf(issue)}
+		entry := listedIssue{observed: record.ObservationOf(issue), boardRank: issue.Rank}
 		rows := phases[issue.Key]
 		for i := range rows {
 			row := &rows[i]
-			shown, live := byToken[row.Claim]
-			if !live || record.PhaseRowIndex(rows, row.Role) != i {
+			if record.PhaseRowIndex(rows, row.Role) != i {
+				continue
+			}
+			// The claim the row shows is the one that works the role's step, read as the fences
+			// read it (record.WorkerClaim): a row that runs a step but names none is the role's own
+			// token, so a worker whose step the role's own claim works shows that claim, and the
+			// counts its row carries, rather than no row at all. The architect is no step worker, so
+			// its own row names its claim.
+			token := row.Claim
+			if row.Role != claim.RoleArchitect {
+				worker, err := record.WorkerClaim(projectToken, issue.Key, row.Role, rows)
+				if err != nil {
+					continue
+				}
+				token = worker
+			}
+			shown, live := byToken[token]
+			if !live {
 				continue
 			}
 			if row.Role == claim.RoleArchitect {
@@ -753,12 +865,15 @@ func (l *listedIssue) showWorker(role claim.Role, worker shownWorker) {
 }
 
 // putListed puts onto view, an issue of either view of the state (Project, Observe), what
-// listIssues decided of it: the phase, the tree and the wait its own record decides, the slot it
-// holds, and the claims its `architect` and its `workers` show (putClaims). It is the one place
-// those members are built from the records, so each member the observed view reads (api's
-// observedOf) is the full view's.
+// listIssues decided of it: the phase, the tree, the wait and the running step's role its own
+// record decides, the slot it holds, and the claims its `architect` and its `workers` show
+// (putClaims). It is the one place those members are built from the records, so each member the
+// observed view reads (api's observedOf) is the full view's. The step role is named where the issue
+// stands at step or its hold took it out of step, beside the phase that hold left
+// (api.Issue.StepRole, record.ObservationOf); at every other phase the phase names the role, so the
+// view names none.
 func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimView) {
-	view.Phase, view.WaitingOn = l.observed.Phase, l.observed.WaitingOn
+	view.Phase, view.WaitingOn, view.StepRole = l.observed.Phase, l.observed.WaitingOn, l.observed.StepRole
 	if l.observed.Tree != nil {
 		view.Tree = *l.observed.Tree
 	}
@@ -773,7 +888,7 @@ func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimV
 // its handoff, its pass, its rounds and its counts of the moves back. Those counts ride with the
 // claim: a role whose claim has gone shows none of them, and the record keeps them for the role's
 // next claim. The architect's own row is read all the same by Project, for the entry of a root at
-// admitted (phase.RoleFor). view's `workers` is made here where it is nil and a worker is shown.
+// admitted (record.Issue.RoleAt). view's `workers` is made here where it is nil and a worker is shown.
 func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimView) {
 	if l.architect != nil {
 		architect := views[l.architect.Token]
@@ -969,17 +1084,12 @@ func quietTrees(own []record.Issue, claims []supervise.Claim, now time.Time) map
 	return record.QuietTrees(own, record.TreeClaimsOf(claims), now)
 }
 
-// issueRole is one issue and one of its roles, the pair a claim is held under (supervise.Claim's
-// Issue and Role): the key of the lookup that answers what each role was last given.
-type issueRole struct {
-	issue string
-	role  claim.Role
-}
-
-// roleEntry is what the claim of one issue and role says of its entry: the entry it was last
-// queued a task of (supervise.Claim.GivenEntry), and its handshake of the last entry it was
-// queued a task of (supervise.Claim.Handshake), the zero handshake where it was queued none.
-type roleEntry struct {
+// claimEntry is what one claim says of its entry: the entry it was last queued a task of
+// (supervise.Claim.GivenEntry), and its handshake of the last entry it was queued a task of
+// (supervise.Claim.Handshake), the zero handshake where it was queued none. The projection holds
+// one per claim, by its token, and reads the one of the claim that works a role's step
+// (record.WorkerClaim).
+type claimEntry struct {
 	given     int64
 	handshake supervise.EntryHandshake
 }
@@ -1013,12 +1123,12 @@ func handshakeTimes(h supervise.EntryHandshake, generation uint64) (*time.Time, 
 // whichever names the next look, the time the checking agent named for itself on a pending report
 // or the retry of a look nobody reported (record.ProductionCheck.WakeAt), and the check's bound,
 // the moment its last look starts, where neither stands.
-func checkView(check record.ProductionCheck) *api.CheckView {
+func checkView(check record.ProductionCheck) api.CheckView {
 	next := check.BoundAt
 	if check.WakeAt != nil {
 		next = *check.WakeAt
 	}
-	view := &api.CheckView{
+	view := api.CheckView{
 		Repo: check.Repo, PullRequest: check.Number, MergeCommit: check.MergeSHA, OpenedAt: check.OpenedAt,
 		Role: string(check.Role), Looks: check.Looks, LookOpen: check.LookOpen, NextWakeAt: next, Last: check.Last,
 	}

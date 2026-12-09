@@ -57,6 +57,7 @@ import {
   addPriorityControlName,
   IssuePriorityLine,
   priorityTriggerName,
+  savingPriorityTriggerName,
 } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -3371,9 +3372,9 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
 });
 
 // Outside the new issue page Referenced by is as on every other page: a read that fails after the
-// list answered draws its line over that list, and Retry is disabled while the read it sent is
-// out.
-test("outside Details, Referenced by draws its line over the list it holds, and its Retry is disabled while the read it sent is out", async () => {
+// list answered draws its line over that list, and Retry is held while the read it sent is out,
+// never disabled, as it is in Details.
+test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
@@ -3398,9 +3399,12 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
     getReferences.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
-      expect(retry, "Retry outside Details is not disabled while its read is out").toBeDisabled()
+      expect(retry, "Retry outside Details is not held while its read is out").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
     );
-    expect(retry, "Retry outside Details reads aria-disabled").not.toHaveAttribute("aria-disabled");
+    expect(retry, "Retry outside Details is disabled while its read is out").not.toBeDisabled();
   } finally {
     view.unmount();
     queryClient.clear();
@@ -3471,12 +3475,10 @@ test("closing References or Details takes an open Referenced by list, and its re
   }
 });
 
-// Details' reads of the titles of the issues this one waits on, of what waits on it and the
-// titles of those, of what references it and of the projects, whose gated steps a top-level
-// issue's approvals name and whose default repository the Repository row suggests, are each read
-// again by the events that change them (`api/event-refresh.ts`), so in Details a window focus
-// past the app's 30 s staleness reads none of them again. The reader's state keeps the app's
-// defaults, so its second read shows the focus was handled.
+// Events refresh the blocker titles, Blocks, their titles, the Referenced by list and the
+// project list for Repository. Approval reads the gate from the issue instead. A window focus
+// past the app's 30 s staleness reads none of those lists again. The reader's state keeps the
+// default, so its second read shows that the focus was handled.
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
@@ -4010,7 +4012,11 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
     await user.click(await evalsOption());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
+    // While its write is out the control says so, and is named for it
+    // (`savingPriorityTriggerName`).
+    const control = await screen.findByRole("button", {
+      name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+    });
     // Refused while its write is out, by the rule Add reads (`usableControl`): `disabled`, or
     // `aria-disabled` where the shared control stays focusable while it is busy.
     await waitFor(() =>
@@ -4240,7 +4246,12 @@ test.each(FIRST_ADDED)(
         expect(
           document.activeElement,
           "the add landed, and the line gave the focus back to no add control beside Add"
-        ).toBe(screen.queryByRole("button", { name: addPriorityControlName("CORE-1") }))
+        ).toBe(
+          // Held until the read after its write is drawn, the control is named for its save.
+          screen.queryByRole("button", {
+            name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+          })
+        )
       );
       await act(async () => reread.resolve(readBack));
       const row = await waitFor(() => detailsRow(PROPERTY_LABELS.advances));
@@ -4647,7 +4658,12 @@ test("a refused first priority whose read draws another session's priority leave
       expect(
         document.activeElement,
         "the line gave the focus back to no add control beside Add"
-      ).toBe(screen.queryByRole("button", { name: addPriorityControlName("CORE-1") }))
+      ).toBe(
+        // Held until the read after its write is drawn, the control is named for its save.
+        screen.queryByRole("button", {
+          name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+        })
+      )
     );
     await act(async () =>
       reread.resolve({ ...advancesOnly, advances: [{ id: "PRI-9", inherited: false }] })
@@ -4680,7 +4696,11 @@ test("an event's read of another session's first priority while the reader's is 
   try {
     await addFirstPriority(user);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    // Held while the write is out, the control is named for its save
+    // (`savingPriorityTriggerName`).
+    const control = await screen.findByRole("button", {
+      name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+    });
     await waitFor(() => expect(document.activeElement).toBe(control));
     expect(
       control,
@@ -4718,7 +4738,9 @@ test("a refused first priority whose set an event's read draws after the write e
   try {
     await addFirstPriority(user);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    // Named for its save until the write and the reads after it have ended
+    // (`savingPriorityTriggerName`), so it is found by its own name once they have.
+    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
     await waitFor(() =>
       expect(
         control,
@@ -7482,10 +7504,10 @@ test("a pinned comment written in markdown is drawn by its words, without the ma
 });
 
 // R5 and R8 over a pin: its line is its record's one line as the outline draws a node's
-// (`useNodeLine`), so a bare address in the record reads as its target's name - the name the
-// page published for it, an issue's key and then its title - and never as the address. Drawn
-// from the words of the record's reading alone, the line spelled the address out.
-test("a pin's line reads a reference as its target's name", async () => {
+// (`useNodeLine`), so a bare address in the record reads, once the page has named it, as plain
+// text writes an issue reference - its key alone, with no status and no title - and never as the
+// address. Drawn from the words of the record's reading alone, the line spelled the address out.
+test("a pin's line reads an issue reference as its key alone", async () => {
   await warmMarkdownRenderer();
   const id = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
   const address = buildDispatchReference({ key: "CORE-2", kind: "issue" });
@@ -7501,8 +7523,8 @@ test("a pin's line reads a reference as its target's name", async () => {
     await waitFor(() =>
       expect(
         within(pins).getByRole("link").textContent,
-        "the pin does not read its reference as its target's name"
-      ).toBe("Wait on CORE-2 Ship the release first.")
+        "the pin does not read its issue reference as its key alone"
+      ).toBe("Wait on CORE-2 first.")
     );
     expect(within(pins).getByRole("link").textContent).not.toContain("dispatch://");
   } finally {
@@ -8386,20 +8408,21 @@ test.each(TAKEN_AWAY)(
 // on the document that waits on the reader takes them to the header.
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 3,
+    state: "stale",
+    version: 2,
+  };
   const stale: IssueDetails = {
     ...issue,
-    artifacts: [
-      {
-        ...specArtifact,
-        approval: {
-          at: "2026-09-10T00:00:00Z",
-          by: { id: "alice", kind: "user" },
-          latest_version: 3,
-          state: "stale",
-          version: 2,
-        },
-      },
+    approval_gate: [
+      { approval: null, artifact_id: null, step: "criteria" },
+      { approval, artifact_id: specArtifact.id, step: "spec" },
     ],
+    artifacts: [{ ...specArtifact, approval }],
   };
   getIssue.mockResolvedValue(stale);
   const { queryClient, unmount } = renderDetails();
@@ -8411,7 +8434,15 @@ test("a stale approval moves no approval control", async () => {
   try {
     await waitFor(() => expect(pinReads.asks).toHaveBeenCalledWith("CORE-1", "open"));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    await screen.findByTestId("issue-details-approval-steps");
+    const steps = await screen.findByTestId("issue-details-approval-steps");
+    expect(
+      Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
+        step.getAttribute("data-approval-step")
+      )
+    ).toEqual(["criteria", "spec"]);
+    expect(within(steps).getByText("Not requested")).not.toBeNull();
+    // The Repository control still reads the shared project list; Approval takes no second read.
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(actions().length, "the stale approval moved Details' approval controls").toBeGreaterThan(
       0
     );

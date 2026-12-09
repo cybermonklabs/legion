@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // The people and projects of verification v15's seed, plus the group case R2 adds. PUB is public
 // and PRIV private; OTHER is private and lists only the group crew, whose members are dave, a
@@ -113,20 +113,20 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	}
 }
 
-// countingQuerier is a Querier that counts the statements it is asked to run.
+// countingQuerier counts the statements it is asked to run.
 type countingQuerier struct {
-	Querier
+	store.Queryer
 	reads int
 }
 
 func (q *countingQuerier) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	q.reads++
-	return q.Querier.QueryRow(ctx, sql, args...)
+	return q.Queryer.QueryRow(ctx, sql, args...)
 }
 
 func (q *countingQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	q.reads++
-	return q.Querier.Query(ctx, sql, args...)
+	return q.Queryer.Query(ctx, sql, args...)
 }
 
 // TestResolveRefusesARecordedActor: the list and the broker flag Resolve reads live on the
@@ -145,7 +145,7 @@ func TestResolveRefusesARecordedActor(t *testing.T) {
 		refused = append(refused, seededCaller{name: caller.name + ", as a write records it", actor: caller.actor.Recorded()})
 	}
 	for _, caller := range refused {
-		q := &countingQuerier{Querier: database.Pool}
+		q := &countingQuerier{Queryer: database.Pool}
 		if got, err := Resolve(ctx, q, caller.actor); !errors.Is(err, ErrUnresolvedActor) || q.reads != 0 {
 			t.Errorf("%s: Resolve = %+v, %v after %d reads, want ErrUnresolvedActor and no read", caller.name, got, err, q.reads)
 		}

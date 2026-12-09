@@ -221,6 +221,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
 		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
+		"/api/v1/issues/{key}/map":                    "/api/v1/issues/" + c.issue + "/map",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
 		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
@@ -669,10 +670,13 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	record(shotRoomChannel, seen)
 
 	// The planted edit: a person's keystroke in the room is named by the room and its table.
+	stored := storedUpdateCount(t, database, corpus.spec)
 	statements.watch()
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
+	// Closing the socket does not wait for settlement once the room's timer has fired.
+	awaitStoredUpdates(t, database, corpus.spec, stored+1)
 	served.detached.wait()
 	nothingOwed(t, database)
 	edited := statements.stop()

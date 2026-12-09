@@ -81,7 +81,7 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 		if len(held) != 1 || held[0].Kind != OutboxKindSupervise || held[0].WaitsOn != branch.ID {
 			t.Fatalf("held rows of LEGION-208 = %#v, want its start, waiting on the running task_branch row %d", held, branch.ID)
 		}
-		must(t, records.RetryOutbox(ctx, tx, branch.ID, branch.LeaseToken, now.Add(time.Minute), "GitHub answered 500"))
+		must(t, records.RetryOutbox(ctx, tx, branch.ID, branch.LeaseToken, now.Add(time.Minute), "GitHub answered 500", nil))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)

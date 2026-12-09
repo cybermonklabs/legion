@@ -14,20 +14,15 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Subprocess } from "bun"
-import {
-  codexSessionRecordFile,
-  processStarted,
-  writeCodexSessionRecord,
-} from "../src/codex/codex-session-record"
+import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import { processStarted } from "../src/session-identity"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
 export interface CodexServer {
   readonly process: Subprocess<"pipe", "pipe", "pipe">
-  /** Everything the server has written to stderr so far. */
   stderr(): string
-  /** Stops the server: SIGTERM, then SIGKILL after 5 s. */
   stop(): Promise<void>
 }
 
@@ -105,7 +100,6 @@ export async function recordFor(
   })
 }
 
-/** Polls `condition` every 50 ms until it holds; throws naming `what` after `ms`. */
 export async function until(
   condition: () => boolean,
   what: string,

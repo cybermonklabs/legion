@@ -51,6 +51,7 @@ function publication({
     edited: new Set(),
     gone: new Set(),
     readings: new Map([...names].map(([reference, words]) => [reference, { words }])),
+    statuses: new Map(),
     unnamed: new Set(unnamed),
   };
 }
@@ -95,14 +96,12 @@ test("a plain line is drawn once for each change of what it reads, and never for
   const queries = client();
   const view = render(page(queries, publication({ names }), line));
   try {
-    await waitFor(() =>
-      expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 Fix the thing here.")
-    );
+    await waitFor(() => expect(view.getByTestId("line").textContent).toBe("Tied to CORE-1 here."));
     expect(drawn, "the line was drawn again for nothing it reads").toEqual([
       undefined,
       `Tied to ${reference} here.`,
       `Tied to ${reference} here.`,
-      "Tied to CORE-1 Fix the thing here.",
+      "Tied to CORE-1 here.",
     ]);
     const settled = drawn.length;
     view.rerender(page(queries, publication({ names }), line));
@@ -226,6 +225,7 @@ test("an ask's citation reads the same from the page's batch, from its own read 
     edited: new Set(),
     gone: new Set(),
     readings: new Map([[LONG_ASK, { cited: { author: asker }, tree }]]),
+    statuses: new Map(),
     unnamed: new Set(),
   };
   const view = render(

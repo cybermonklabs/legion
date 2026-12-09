@@ -303,7 +303,7 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 }
 
 // write writes to over from on issue's rows (record.RenameIssueRepository) in one transaction
-// under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of a
+// under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of each
 // pull request row it deleted, and the written hook, are hooks of its commit.
 func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
 	attempt, cancel := context.WithTimeout(ctx, bootTimeout)
@@ -314,7 +314,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 		if written, err = record.RenameIssueRepository(ctx, tx, issue, from, to); err != nil {
 			return err
 		}
-		wrote := written.Deleted != nil
+		wrote := len(written.Deleted) > 0
 		for _, rows := range written.Rows {
 			wrote = wrote || rows > 0
 		}
@@ -323,7 +323,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 		}
 		deleted := written.Deleted
 		store.OnCommit(ctx, func() {
-			if deleted != nil {
+			for _, deleted := range deleted {
 				p.log.Warn(renameDeletedLine, "issue", deleted.Issue, "kept", deleted.Holder, "repo", deleted.Repo, "to", deleted.To,
 					"branch", deleted.Branch, "number", deleted.Number)
 			}

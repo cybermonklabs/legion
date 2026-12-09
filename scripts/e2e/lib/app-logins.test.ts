@@ -28,6 +28,10 @@ import {
   tokenOf,
 } from "./stand-in-github-fixtures";
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 // lib/app-logins.ts run as the stage proofs run it, against the stand-in GitHub of
 // stand-in-github-fixtures.ts, which answers GraphQL's viewer and GET /apps/<slug> under an
 // installation token of one of its Apps, and the two App-JWT routes a key-configured App is
@@ -80,12 +84,12 @@ function config(implement: string, review: string): string {
   );
   return path;
 }
-const app = (id: string, command = `cat ${join(dir, `release-${id}.json`)}`) =>
+const app = (id: string, command = `cat ${shellQuote(join(dir, `release-${id}.json`))}`) =>
   `    app_id: "${id}"\n    token_command: ${JSON.stringify(command)}`;
 /** The `github_apps` entry of an App proved from its key: its id and a private_key_command that
  * reads that App's PEM out of a file of this test's own, the `cat --` shape
- * lib/github-apps.sh writes under --token-dir. */
-const keyApp = (id: string, command = `cat -- ${join(dir, `key-${id}.pem`)}`) =>
+ * lib/github-apps.sh writes under --key-dir. */
+const keyApp = (id: string, command = `cat -- ${shellQuote(join(dir, `key-${id}.pem`))}`) =>
   `    app_id: "${id}"\n    private_key_command: ${JSON.stringify(command)}`;
 
 // The run is asynchronous: the stand-in GitHub answers from this test's own event loop. The child
@@ -249,7 +253,7 @@ describe("app-logins.ts", () => {
 
   test("an App without its role's write permission is refused, the two Apps swapped whole too", async () => {
     const { code, stdout, stderr } = await run(
-      config(app("202", `cat ${join(dir, "release-202.json")}`), app("101"))
+      config(app("202", `cat ${shellQuote(join(dir, "release-202.json"))}`), app("101"))
     );
     expect(code).toBe(1);
     expect(stdout).toBe("");
@@ -601,7 +605,9 @@ describe("app-logins.ts", () => {
   test("a token GitHub refuses is named by the App and GitHub's status, its echo of the token masked", async () => {
     const unknown = join(dir, "release-unknown.json");
     writeFileSync(unknown, release({ sjawhar: "ghs_unknown_token" }));
-    const { code, stderr } = await run(config(app("101", `cat ${unknown}`), app("202")));
+    const { code, stderr } = await run(
+      config(app("101", `cat ${shellQuote(unknown)}`), app("202"))
+    );
     expect(code).toBe(1);
     expect(stderr).toMatch(namesApp("implement", "101"));
     expect(stderr).toContain("401");
@@ -649,6 +655,38 @@ describe("app-logins.ts", () => {
     const { code, stderr } = await run(config(app("202"), app("202")));
     expect(code).toBe(1);
     expect(stderr).toContain("both github_apps roles are the App example-review[bot]");
+  });
+
+  // The daemon's own setting for a test deployment that runs one App in both roles, as the Claude
+  // Code test deployment's proxy route does (lib/github-apps.sh, write_github_apps --proxy). App 202
+  // holds contents and checks at write, as Legion's own implement App does on GitHub, so both roles'
+  // write checks pass and the one-App rule alone decides each run: the setting takes one login for
+  // both roles, and a block that sets it false, or not at all, is refused as above.
+  test("two roles on one App are taken where github_apps sets one_app_for_both_roles: true, and refused where it does not", async () => {
+    const oneApp = (setting: string) => {
+      const path = join(dir, `legion-${++configs}.yaml`);
+      writeFileSync(
+        path,
+        `project: ACME\ngithub_apps:\n  implement:\n${app("202")}\n  review:\n${app("202")}\n${setting}`
+      );
+      return path;
+    };
+    const taken = await run(oneApp("  one_app_for_both_roles: true\n"));
+    expect(taken.stderr).toBe("");
+    expect(taken.code).toBe(0);
+    expect(JSON.parse(taken.stdout)).toEqual({
+      implement: "example-review[bot]",
+      review: "example-review[bot]",
+    });
+    holdsNoToken(taken.stdout);
+    for (const setting of ["", "  one_app_for_both_roles: false\n"]) {
+      const refused = await run(oneApp(setting));
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toContain(
+        "both github_apps roles are the App example-review[bot]: the workflow needs two, unless github_apps.one_app_for_both_roles is true"
+      );
+    }
   });
 
   test("--roles reads only the roles it names, and refuses one it does not know", async () => {
@@ -732,7 +770,7 @@ describe("app-logins.ts", () => {
 
   test("a key command that fails is named by its field, exit code and stderr, its key never quoted", async () => {
     // It prints the key on stdout before it fails, so the row says what becomes of that too.
-    const failing = `cat -- ${join(dir, "key-202.pem")}; echo 'the key command refused' >&2; exit 5`;
+    const failing = `cat -- ${shellQuote(join(dir, "key-202.pem"))}; echo 'the key command refused' >&2; exit 5`;
     const { code, stderr } = await run(config(app("101"), keyApp("202", failing)));
     expect(code).toBe(1);
     expect(stderr).toBe(
@@ -787,7 +825,7 @@ describe("app-logins.ts", () => {
     const staleBy = 20 * 60 * 1000;
     // The marker is written before the key is printed, so every reading of this clock after the
     // command returns sees it and every reading before the command runs does not.
-    const command = `touch -- ${marker}; cat -- ${join(dir, "key-202.pem")}`;
+    const command = `touch -- ${shellQuote(marker)}; cat -- ${shellQuote(join(dir, "key-202.pem"))}`;
     const source: AppCredentialSource = { appId: "202", kind: "private_key_command", command };
     const now = () => new Date(existsSync(marker) ? Date.now() : Date.now() - staleBy);
     verified.length = 0;
@@ -861,7 +899,7 @@ describe("app-logins.ts", () => {
 });
 
 describe("read_app_logins", () => {
-  test("gives each role its App's login as GitHub answered it, and GraphQL the bare slug", async () => {
+  test("gives each role its App's login as GitHub answered it", async () => {
     const roles = [
       "implementer",
       "merger",
@@ -873,19 +911,19 @@ describe("read_app_logins", () => {
     ];
     const { code, stdout, stderr } = await readAppLogins(
       config(app("101"), app("202")),
-      `for role in ${roles.join(" ")}; do echo "$role $(role_app "$role") $(role_app_slug "$role")"; done`
+      `for role in ${roles.join(" ")}; do echo "$role $(role_app "$role")"; done`
     );
     expect(stderr).toBe("");
     expect(code).toBe(0);
     const answers = stdout.split("\n").filter((line) => roles.includes(line.split(" ")[0]));
     expect(answers).toEqual([
-      "implementer example-implement[bot] example-implement",
-      "merger example-implement[bot] example-implement",
-      "planner example-review[bot] example-review",
-      "tester example-review[bot] example-review",
-      "reviewer example-review[bot] example-review",
-      "architect example-review[bot] example-review",
-      "controller example-review[bot] example-review",
+      "implementer example-implement[bot]",
+      "merger example-implement[bot]",
+      "planner example-review[bot]",
+      "tester example-review[bot]",
+      "reviewer example-review[bot]",
+      "architect example-review[bot]",
+      "controller example-review[bot]",
     ]);
   });
 

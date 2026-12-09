@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2.json newTourContract (the path built runtime-relative ../../../../.., then opened: the committed /api/v2 document the route tour's contract subtest holds every answer to)
-
 // routes_v2_tour_test.go is the route tour of dispatch://INFRA-4071: one step per /api/v2 route
 // the rules of /api/v2 bind - every route but the rows of the INFRA-979 tree and the test hooks -
 // each a request the route answers with a status the step names, on a server of its own
@@ -36,7 +34,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -99,6 +96,9 @@ type tourRequest struct {
 	// none: a tourRefusal's change sets it to draw a refusal of the keyed layer, which holdRefusal
 	// sends unkeyed (refusalKeyedStatusChange).
 	Key string
+	// Header is the request's own headers beside the ones send sets, such as the If-Match a
+	// conditional write names; nil for none.
+	Header http.Header
 }
 
 // tourUpload is a multipart upload's body: its fields, and its file.
@@ -187,6 +187,10 @@ func tourSteps() []tourStep {
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
 //     replay, with no second event; a route whose answer holds a secret answers the repeat 409
 //     KEY_COMMITTED (R8).
+//   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
+//     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
+//     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
+//     body to its own tag, and a row that names NoETag carries no ETag.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -337,11 +341,12 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("replays", func(t *testing.T) {
 		for _, step := range steps {
-			if step.Method == http.MethodGet {
+			route := tour.stepRoute(t, step)
+			// A route that does not accept an Idempotency-Key has no replay to check.
+			if !keyedMethod(route) {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
 				request := step.Setup(t, tour)
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
@@ -372,6 +377,40 @@ func TestV2RouteTour(t *testing.T) {
 					t.Fatalf("the repeat appended %d events, want none", after-events)
 				}
 			})
+		}
+	})
+
+	// A step whose answer is no JSON gets its line and no assertion, since the layer tags only
+	// JSON; it never skips, which the skip counter would fail (scripts/database-skips.sh).
+	t.Run("conditional-reads", func(t *testing.T) {
+		held := 0
+		for _, step := range steps {
+			if step.Method != http.MethodGet || step.Status != http.StatusOK {
+				continue
+			}
+			t.Run(step.name(), func(t *testing.T) {
+				route := tour.stepRoute(t, step)
+				request := step.Setup(t, tour)
+				// A write the setup left running would land between two reads and move the answer
+				// as a write does, which is no fault of the layer's.
+				awaitBackgroundWrites(t, tour.served)
+				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+					sending := tour.request(t, route, request, "")
+					if gzip {
+						sending.Header.Set("Accept-Encoding", "gzip")
+					}
+					if ifNoneMatch != "" {
+						sending.Header.Set("If-None-Match", ifNoneMatch)
+					}
+					return tour.serve(sending)
+				}
+				if requireConditionalReads(t, route, read) {
+					held++
+				}
+			})
+		}
+		if held == 0 {
+			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
 }
@@ -444,6 +483,11 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	}
 	sending := httptest.NewRequest(route.Method, target, body)
 	sending.Header.Set("Content-Type", contentType)
+	for name, values := range request.Header {
+		for _, value := range values {
+			sending.Header.Add(name, value)
+		}
+	}
 	if request.As.Login != "" {
 		sending.Header.Set("X-Dispatch-User", request.As.Login)
 	}
@@ -719,12 +763,7 @@ func newTourContract(t *testing.T) *tourContract {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(location)
-	if err != nil {
-		t.Fatalf("open the committed /api/v2 document: %v", err)
-	}
-	defer file.Close()
-	read, err := jsonschema.UnmarshalJSON(file)
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}

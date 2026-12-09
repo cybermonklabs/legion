@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
 )
 
@@ -52,11 +51,11 @@ func TestTheOutboxTakesTheClaimReleaseKindWith20261108000545(t *testing.T) {
 	}
 	t.Logf("after the whole set the outbox takes every kind this release writes, claim_release among them")
 	for _, retired := range []string{"merge_queue_publish", "auto_merge_disable", "ready_merge"} {
-		if err := queue(retired); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-			t.Fatalf("queueing a %s row = %v, want the constraint to refuse it: this release writes no merge-lane row", retired, err)
+		if err := queue(retired); !refusedForItsKind(err) {
+			t.Fatalf("queueing a %s row = %v, want the outbox kinds' foreign key to refuse it (23503): this release writes no merge-lane row", retired, err)
 		}
 	}
-	if err := queue("quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
+	if err := queue("quiesce"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
 }

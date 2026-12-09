@@ -13,12 +13,12 @@ package daemon
 //
 // Each row runs the real Sandbox runtime's PodDrift over the fake Kubernetes API of
 // sandbox_api_test.go. A runtime of the deployment the pod was built under writes the issue's
-// Sandbox: its launch sets the Sandbox Running with the pod template it builds, then fails, as no
-// launcher answers here, and leaves the Sandbox Suspended. The rig sets that Sandbox Running again
-// and the controller stand-in makes its pod from that template. A runtime of the deployment as it
-// stands now reads that pod's drift, and the pod-update rig is scripted with the reasons that read
-// gives, kinds and all, over a workspace that holds one commit origin does not hold. So the kind of
-// each reason is the one drift.go gives it under the row's settings, and the outcome is the
+// Sandbox: its launch sets the Sandbox Running with the pod template it builds, then fails at
+// the wait for a pod the fixture never creates and leaves the Sandbox Suspended. The rig sets
+// that Sandbox Running again and the controller stand-in makes its pod from that template.
+// A runtime of the deployment as it stands now reads that pod's drift, and the pod-update rig
+// is scripted with the reasons that read gives, kinds and all, over a workspace that holds one
+// commit origin does not hold. Each reason's kind comes from drift.go; the outcome is the
 // sweep's own: a round that replaces the pod after the read and tells the architect the commit, or
 // no round at all.
 
@@ -130,6 +130,7 @@ func exchangeDriftOf(t *testing.T, built, now func(*sandbox.Options), lifetime i
 	t.Helper()
 	api := newIssueSandboxAPI()
 	url := api.serve(t)
+	stopController := api.runSuspensionOnly(t)
 	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
 	name := sandbox.SandboxName(token)
 	prompt := filepath.Join(t.TempDir(), "role.md")
@@ -156,6 +157,7 @@ func exchangeDriftOf(t *testing.T, built, now func(*sandbox.Options), lifetime i
 		t.Fatalf("the launch that builds the pod = %v, want it to set the Sandbox Running and wait out a pod the stand-in never made", err)
 	}
 	stopBuild()
+	stopController()
 	if mode := api.mode(name); mode != "Suspended" {
 		t.Fatalf("the Sandbox %s after the failed launch is %s, want it Suspended with the template that launch wrote", name, mode)
 	}

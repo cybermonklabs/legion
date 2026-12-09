@@ -47,8 +47,9 @@ interface DueDateLayout {
  *   `pr-8` beside the clear control laid over its right end.
  * - `page-details`: inside `NoTooltips`, the value of a row of the new issue page's Details. The
  *   line and the box fill the row's value, and the clear control is on the line under the box, at
- *   the line's start: below 1280 px `styles.css` sets every input in 16 px and gives every button
- *   a 44 px minimum width, which leaves a narrow row's box no room beside a control laid over it.
+ *   the line's start: below 1280 px `styles.css` sets every input in 16 px and, where a pointer
+ *   is coarse, gives every button a 44 px minimum width, which leaves a narrow row's box no room
+ *   beside a control laid over it.
  *   The box keeps its calendar button.
  */
 const DUE_DATE_LAYOUTS: Readonly<Record<DueDateLayoutMode, DueDateLayout>> = {

@@ -84,7 +84,7 @@ func TestDeepBudgetCountsEachFamilyOnce(t *testing.T) {
 	f.model["inputs"] = []fields{one, two}
 	// The entry's one transpile costs 1s, which leaves the families a second less.
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
-	f.valid(1) // With the ordinary 30m hold run and that transpile, this is exactly 350m.
+	f.valid(1)
 	two["timeout"] = "159m59s1ns"
 	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit")
 }

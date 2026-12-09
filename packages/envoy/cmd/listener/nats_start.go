@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // listenerCredentialWait is how long the listener's start waits out a refusal of its NATS
@@ -67,10 +68,19 @@ func newNATSStart(wait time.Duration) *natsStart {
 // same bound. A connect made once the bound has passed gets no wait (a bound of zero or less): it
 // tries ten times, a second apart, whatever the error, as every connect did before the wait. A
 // dial that fails for another reason than a refusal gets those ten tries whatever is left of the
-// bound.
+// bound. Each connect takes storeRequestWait too, before the extra options, as its connection's
+// request wait (bus.WithRequestWait, whose doc names each wait it bounds), as the start's hang
+// guard of each bucket opened on its connection, its stream's ensure and its keeper's steps
+// (bus.WithStartHangGuard), and as the bound of each bucket read the bus bounds itself on it
+// (bus.WithBucketReadTimeout): a test build's wait (storeRequestWaitBuild), and 0 in every deployed
+// build, which keeps the bus's own waits: the defaults bus.WithRequestWait's doc names for the
+// request wait, 36 s for the start's hang guard and 10 s for the bucket reads; in a build whose
+// route budget is above production, listenerRequestWaitOptions' scaled bus.WithRequestWait comes
+// later in s.extra and wins over it for the request wait.
 func (s *natsStart) options() []bus.ConnectOption {
 	s.once.Do(func() { s.began = s.clock.Now() })
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted)}, s.extra...)
+	wait := storeRequestWait()
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
 }
 
 // refused records err as the last refusal of the credential.
@@ -118,16 +128,16 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 	return line
 }
 
-// openListenerBus is main's Phase 5 step, the start's first connect (connectListenerBus), with the
-// whole of its failure path: a start that failed writes the line that ends it (startFailureLine,
-// naming environment's credential when the start met a refusal of it) to lines, and calls exit with
-// 1. main passes the log package's logger and os.Exit, so the line is the process's last, as
-// log.Fatal wrote it, and the process ends 1 at it. A failed connect leaves no connection to close:
-// each of its tries closed its own client before it returned. The error returns only when exit
-// does, as a test's exit does, so a test runs the step's whole failure on the start's held clock
-// (heldStart) without ending its process.
-func openListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
-	client, err := connectListenerBus(cfg, edge, start)
+// openListenerBus is main's Phase 5 step, the start's first connect (connectListenerBus, its main
+// client named after instance), with the whole of its failure path: a start that failed writes the
+// line that ends it (startFailureLine, naming environment's credential when the start met a refusal
+// of it) to lines, and calls exit with 1. main passes the log package's logger and os.Exit, so the
+// line is the process's last, as log.Fatal wrote it, and the process ends 1 at it. A failed connect
+// leaves no connection to close: each of its tries closed its own client before it returned. The
+// error returns only when exit does, as a test's exit does, so a test runs the step's whole failure
+// on the start's held clock (heldStart) without ending its process.
+func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
+	client, err := connectListenerBus(cfg, edge, instance, start)
 	if err != nil {
 		lines.Print(startFailureLine(err, start, environment))
 		exit(1)
@@ -147,11 +157,11 @@ func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, s
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal
 // of its credential: 503, "unhealthy", with an error naming the last refusal and, as every answer
-// does, the fields issuers adds (writeHealth). A readiness probe that runs curl -f against /healthz
+// does, the fields issuers sets (writeHealth). A readiness probe that runs curl -f against /healthz
 // so keeps a listener whose credential the hub refuses out of its Service, which a 200 "starting"
 // would not. Before the first refusal and once the connect that met it has got in (admitted), next
 // answers.
-func (s *natsStart) healthz(next http.Handler, issuers func() map[string]any) http.Handler {
+func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		refusal := s.refusal.Load()
 		if refusal == nil {
@@ -159,7 +169,10 @@ func (s *natsStart) healthz(next http.Handler, issuers func() map[string]any) ht
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		writeHealth(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "nats credential refused: " + *refusal}, issuers)
+		writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
+			Status: listenerwire.HealthUnhealthy,
+			Error:  "nats credential refused: " + *refusal,
+		}}, issuers)
 	})
 }
 
@@ -169,9 +182,8 @@ func (s *natsStart) healthz(next http.Handler, issuers func() map[string]any) ht
 //
 // /healthz is always reachable, before NATS setup as well as after it: start's answer while the
 // start waits out a refusal of the credential (natsStart.healthz), and healthzHandler's otherwise,
-// over deps and the copied buckets the listener last found missing (missing). Every answer carries
-// what issuers adds, the identity token issuers' fields (issuerHealthFields), which never decide
-// its status.
+// over deps and the copied buckets the listener last found missing. Every answer carries the
+// identity token issuer fields (issuerHealthFields), which never decide its status.
 //
 // /livez answers 204 and touches nothing: no flush to NATS, no cache ping and no read of the
 // durable consumer. It says only that the process answers, for the startup and liveness probes,
@@ -179,7 +191,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func() map[string]any) ht
 // whose credential is refused waits for the hub to admit it, and a restart would only drop its
 // warm caches. /healthz stays the readiness route, the one that reads the bus, because its HTTP
 // status is what tells a starting pod from a serving one.
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, start *natsStart, issuers func() map[string]any) {
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, start *natsStart, issuers func(*listenerwire.Health)) {
 	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

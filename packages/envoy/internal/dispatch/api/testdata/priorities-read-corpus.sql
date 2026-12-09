@@ -1,10 +1,11 @@
--- The corpus of production's shape that the priorities read is measured and compared over
--- (dispatch://INFRA-5791, R1 to R3). seedPrioritiesReadCorpus (priority_read_corpus_test.go) runs
--- it on one connection, after it has written the projects and the first issue of each, and holds
--- what it wrote to its counts.
+-- The corpus of production's shape that the priorities read is measured and compared over.
+-- seedPrioritiesReadCorpus (priority_read_corpus_test.go) runs it on one connection, after it has
+-- written the projects and the first issue of each, and holds what it wrote to its counts.
 --
--- Every count below was read from production. This shape is held exactly; what this file could
--- not reach is named at the end of this comment. Each
+-- Its counts are production's as two reads of it answered them: the counts the read's plans showed
+-- where those plans show them, and an earlier read's shares, scaled to those counts, where they
+-- do not; each count below says which. This shape is held exactly; what this file could not reach
+-- is named at the end of this comment. Each
 -- row has the shape its writer stores: prioritystore's Create and Advance for the priorities and
 -- the advances tuples, events.Broker's append for the events of the issues, and the ask writer's
 -- row for the open asks. No value is random: what is drawn is drawn by the md5 of a fixed text.
@@ -22,84 +23,92 @@
 --
 -- The issues take production's shape:
 --
---   * 15,771 issues over 23 projects that hold one, in production's spread: 6,796 in the largest,
---     then 2,634, 2,082, 1,909, 1,043, 987, 96, 49, 38, 22, 22, 21, 16, 12, 11, 8, 7, 6, 4, 4, 2,
---     1 and 1. The largest holds 43% of them, as production's does, which is what the generic
---     plan's estimate for member_issue runs through (`project_key = any($2)`).
---   * 14 live priorities and 6 gone ones. 874 issues state an `advances` relation of their own,
---     one live priority each: those are the walk's seeds. The walk down the parent links from
---     them is 10 levels deep (11 steps) and holds 874, 4,174, 3,601, 1,950, 430, 151, 56, 38, 38,
---     22 and 2 rows by depth, 11,336 in all, which are 10,242 (issue, priority) pairs over 9,586
---     issues.
---   * The priorities are uneven, as production's are. Members (distinct issues, seeds included),
---     seeds and deepest level: 3,392 (119, 10), 2,414 (351, 5), 1,266 (65, 6), 893 (103, 3),
---     530 (27, 3), 437 (12, 5), 369 (18, 4), 332 (102, 2), 251 (44, 2), 145 (16, 4), 143 (8, 4),
---     36 (3, 3), 30 (5, 2), 4 (1, 1).
+--   * 17,646 issues over 23 projects that hold one, in the earlier read's spread
+--     scaled to that count: 7,621 in the largest, then 2,954, 2,335, 2,141, 1,170, 1,105, 96, 49,
+--     38, 22, 22, 21, 16, 12, 11, 8, 7, 6, 4, 4, 2, 1 and 1. The largest holds 43% of them, as
+--     production's does, which is what the generic plan's estimate for member_issue runs through
+--     (`project_key = any($2)`).
+--   * 14 live priorities and 6 gone ones. 899 issues state an `advances` relation of their own,
+--     one live priority each, 899 relations: those are the walk's seeds. The walk
+--     down the parent links from them is 10 levels deep (11 steps) and holds 899, 4,943, 4,557,
+--     2,380, 586, 159, 53, 30, 30, 18 and 2 rows by depth, 13,657 in all, which are 12,273
+--     (issue, priority) pairs over 11,225 issues: the walk, the pairs and the member issues the
+--     read's plans show.
+--   * The priorities are uneven, as production's are, the largest 2,977 members.
+--     Members (distinct issues, seeds included), seeds and deepest level: 2,977 (115, 10),
+--     2,650 (348, 5), 1,860 (77, 6), 1,290 (103, 3), 790 (36, 3), 662 (17, 5), 560 (24, 4),
+--     480 (98, 2), 380 (40, 2), 280 (20, 4), 240 (10, 4), 60 (4, 3), 40 (6, 2), 4 (1, 1).
 --   * The tree below each priority is its own: corpus_levels holds the rows at each depth of the
 --     14 generation trees, whose depth-0 rows are seeds with no parent, and corpus_blocks the 21
---     blocks of issues that hang under a level of another priority's tree. A block states its own
---     priority on its seed: where that priority is not its host's, the block's issues advance two
---     (the 656 issues that make the 10,242 pairs out of 9,586 issues), and where it is the
---     host's, they advance one. Each level's rows hang under the first ceil(rows / 5) issues of
---     the level above, so an issue that has children has about five, as production's have about
---     six.
---   * Of the 15,771 issues, 11,864 have a parent (75.2%, production's share). The 9,199 member
---     issues below a seed are 2,089 parents' children; the other 2,665 hang under 6 issues that
---     advance no priority, 1,397 under the widest of them, which is production's widest parent.
---   * Issues by status are production's, less 18 of its 11,601 done, which the issues this file
---     holds elsewhere take up: done 11,583, in_progress 1,119, backlog 1,064, todo 857,
---     triage 444, icebox 312, needs_review 219, testing 133, retro 40.
+--     blocks of issues that hang under a level of another priority's tree or their own. A block
+--     states its own priority on its seed: where that priority is not its host's, the block's
+--     issues advance two (the 1,048 issues that make the 12,273 pairs out of 11,225 issues), and
+--     where it is the host's, they advance one and the seed restates what the issues above it
+--     carry. Each level's rows hang under the first ceil(rows / 5) issues of the level above, so
+--     an issue that has children has about five, as production's have about six.
+--   * Of the 17,646 issues, 13,585 have a parent (77.0%). The 10,845 member
+--     issues below a seed are 2,528 parents' children; the other 2,740 hang under 6 issues that
+--     advance no priority, 1,397 under the widest of them, which was production's widest parent
+--     at the earlier read.
+--   * Issues by status are the earlier read's shares scaled to 17,646, with the open issues in
+--     flight at production's 1,756: done 12,897, in_progress 1,287, backlog 1,167, todo 989,
+--     triage 491, icebox 346, needs_review 265, testing 155, retro 49.
 --   * Each issue's row is written twice: once as it stands but for its search vector and its
 --     newest-event pair, and once with both, as this release's append writes the pair
 --     (20261125143901) and as 20261105145242's re-index writes the vector. The second write
---     leaves the first row version dead, as a deployment's updates do, and that is what gives the
---     table production's pages for its rows: 3,512 heap pages for 15,802 rows there.
---   * search carries production's bytes: 11,871 of the issues hold a vector of about 6.5 KB, 20
---     hold one of about 156 KB and the rest one of a few hundred bytes, which is 11,891 rows out
---     of line at an average of 6,767 bytes and 156,180 at most, against production's 11,913 of
---     15,802 at an average of 6,317 and 162,532 at most. The bulk of each vector is a spec's
---     half (weight C) as issue_search_vector joins it to the key and the title the row's trigger
---     wrote (weight A); it is built as a vector of its own rather than parsed from a text of 240
---     MB, from lexemes drawn by md5, which no two of one vector share, so nothing of it
---     compresses and the toaster stores it as production stores a spec's.
+--     leaves the first row version dead, as a deployment's updates do, which gives the table pages
+--     near production's for its rows (3,512 heap pages for 17,646 rows there; the end of this
+--     comment says what it reaches).
+--   * search carries production's bytes: 13,283 of the issues hold a vector of about 6.5 KB, 20
+--     hold one of about 156 KB and the rest one of a few hundred bytes, which is 13,303 rows out
+--     of line, the earlier read's share of 11,913 of 15,802 at an average of 6,317 bytes and
+--     162,532 at most. The bulk of each vector is a spec's half (weight C) as issue_search_vector
+--     joins it to the key and the title the row's trigger wrote (weight A); it is built as a
+--     vector of its own rather than parsed from a text of 240 MB, from lexemes drawn by md5,
+--     which no two of one vector share, so nothing of it compresses and the toaster stores it as
+--     production stores a spec's.
 --   * created_by, claimed_by, title, rank and title_lexemes carry production's widths (271, 286,
 --     118, 45 and 172 bytes by pg_stats; here 275, 292, 106, 41 and 135), which with the search
 --     pointer make the heap row.
---   * The open pairs of an issue and a priority by status are production's answer: in_progress
---     1,139, todo 794, backlog 706, triage 245, icebox 245, needs_review 216, testing 127 and
---     retro 44 (3,516). 531 of them are claimed by a session, 72 open asks stand on them, one
---     each, and 1,840 pairs closed in the last 7 days. 193 open issues in flight advance no
---     priority (the first fault), and 222 issues in backlog or icebox state a priority no issue
---     above them carries (the second).
+--   * The open pairs of an issue and a priority by status are the earlier read's answer scaled
+--     to these counts: in_progress 1,388, todo 952, backlog 811, triage 297, icebox 282,
+--     needs_review 278, testing 152 and retro 57 (4,217). 590 of them are claimed by a session,
+--     77 open asks stand on them, one each, as 77 stood on member issues in production, and 2,040
+--     pairs closed in the last 7 days. 214 open issues in flight advance no priority (the first
+--     fault), 255 of the relations' own issues stand open in backlog or icebox, and 225 of those
+--     state a priority no issue above them carries (the second fault): all three as the read's
+--     plans show them.
 --   * Each issue has its events, seq 1 to its count, created_at rising with seq, and its row's
 --     last_seq at the newest. The counts are drawn from production's events per issue at the
 --     median, 15; the rest of that spread is cut to what a build can write in the time it has
 --     (production's p90 194, p99 1,356, most 17,360, mean 94; here 120, 300, 499 and 44, which is
---     699,947 events).
---   * The relations: 1,533 priority_tuples rows, as production holds. 1,254 are `advances`
---     (1,069 asserted, 185 retracted): 874 asserted on the seeds, 31 seeds that also assert and
---     retract a second live priority, and 164 relations on gone priorities, 154 of them
---     retracted. The other 279 are the priorities' own attributes, written as prioritystore's
---     Create and the writes after it store them: description 109, owner 45, rank 42, title 37,
---     state 26 and visibility 20. Those values are what give to_id its 215 distinct values, which
---     is what sizes members_seed under the generic plan (production: 238).
+--     783,292 events).
+--   * The relations: 1,558 priority_tuples rows. 1,279 are `advances` (1,094
+--     asserted, 185 retracted): 899 asserted on the seeds, 31 seeds that also assert and retract
+--     a second live priority (961 tuples of the live priorities over 930 pairs),
+--     and 164 relations on gone priorities, 154 of them retracted. The other 279 are the
+--     priorities' own attributes, written as prioritystore's Create and the writes after it store
+--     them: description 109, owner 45, rank 42, title 37, state 26 and visibility 20. Those values
+--     are what give to_id its 215 distinct values, which is what sizes members_seed under the
+--     generic plan (production at the earlier read: 238).
 --
 -- What this file does not reach, and why (read back from the corpus it writes):
 --   * events per issue above the median (above), which build time bounds.
---   * 2,095 distinct parents against production's 1,897, 2,089 of them in the tree, since the
---     tree's depth and width are held first and the rows at a level are spread five to a parent.
---   * 3,401 heap pages for the issues against production's 3,512 for 31 more rows, and 12,265
---     TOAST pages against 13,379: the rows here are a few bytes narrower than production's
---     (pg_column_size 5,884 a row against 7,133).
---   * priority_tuples in 31 pages against production's 116, and priority_nodes in 1 against 13:
---     the rows are production's rows, but its values are wider. Both tables are read by an index
---     here, and the read's statements take the same plan over them.
+--   * 2,534 distinct parents, 2,528 of them in the tree, against the earlier read's 1,897, since
+--     the tree's depth and width are held first and the rows at a level are spread five to a
+--     parent.
+--   * 3,807 heap pages for the issues against production's 3,512 for as many rows, and 13,677
+--     TOAST pages: the rows keep the width the earlier read gave them (pg_column_size 5,864 a row
+--     here against that read's 7,133), and production's table holds its rows more densely now.
+--   * priority_tuples in a few dozen pages against production's 116, and priority_nodes in 1
+--     against 13: the rows are production's rows, but its values are wider. Both tables are read
+--     by an index here, and the read's statements take the same plan over them.
 --   * route and repo are null on every issue, where production holds them on some (pg_stats
 --     avg_width 38 and 27).
 
 create temp table corpus_counts as
 select now() as written_at, 14 as priorities, 6 as gone,
-       531 as claimed, 72 as asks, 1840 as closed_recently, 1476 as closed_recently_unadvanced,
+       590 as claimed, 77 as asks, 2040 as closed_recently, 1640 as closed_recently_unadvanced,
        164 as on_gone, 154 as gone_retracted;
 
 -- The projects, in the order the caller wrote them, with the issues production holds in each.
@@ -110,7 +119,7 @@ select p.key, p.place,
        c.issues - 1 as written,
        sum(c.issues - 1) over (order by p.place) - (c.issues - 1) as start
 from unnest(string_to_array(current_setting('priorities_read_corpus.projects'), ',')) with ordinality as p(key, place)
-join unnest(array[6796, 2634, 2082, 1909, 1043, 987, 96, 49, 38, 22, 22, 21, 16, 12, 11, 8, 7, 6, 4, 4, 2, 1, 1])
+join unnest(array[7621, 2954, 2335, 2141, 1170, 1105, 96, 49, 38, 22, 22, 21, 16, 12, 11, 8, 7, 6, 4, 4, 2, 1, 1])
      with ordinality as c(issues, place) on c.place = p.place;
 
 -- Each live priority's generation tree: the rows at depth 0, 1, 2 ... below it. The depth-0 rows
@@ -118,19 +127,19 @@ join unnest(array[6796, 2634, 2082, 1909, 1043, 987, 96, 49, 38, 22, 22, 21, 16,
 create temp table corpus_levels as
 select t.priority, g.depth - 1 as depth, g.nodes
 from (values
-  (1, array[89,1080,1029,538,38,60,40,38,38,22,2]),
-  (2, array[111,671,345,174,24,40]),
-  (3, array[45,289,302,248,80,30,16]),
-  (4, array[53,309,275,147]),
-  (5, array[12,163,170,80]),
-  (6, array[4,130,126,44,40,21]),
-  (7, array[8,121,130,40,20]),
-  (8, array[32,78,104]),
-  (9, array[14,47,50]),
-  (10, array[10,41,38,10,10]),
-  (11, array[4,41,48,8,10]),
-  (12, array[2,11,12,2]),
-  (13, array[3,7,12]),
+  (1, array[85,866,825,431,30,48,32,30,30,18,2]),
+  (2, array[108,684,351,177,24,41]),
+  (3, array[45,372,389,319,103,39,21]),
+  (4, array[53,431,383,205]),
+  (5, array[12,241,251,118]),
+  (6, array[4,195,189,66,60,31]),
+  (7, array[8,184,197,61,30]),
+  (8, array[32,127,170]),
+  (9, array[14,85,91]),
+  (10, array[10,87,81,21,21]),
+  (11, array[4,72,84,14,18]),
+  (12, array[2,18,19,3]),
+  (13, array[3,10,18]),
   (14, array[]::int[])
 ) as t(priority, levels)
 cross join lateral unnest(t.levels) with ordinality as g(nodes, depth);
@@ -143,25 +152,25 @@ create temp table corpus_blocks as
 select * from (values
   (1, 1, 1, 2, array[1,2,1], 18),
   (2, 1, 1, 2, array[1,3,2], 12),
-  (3, 2, 2, 1, array[1,1], 120),
+  (3, 2, 2, 1, array[1,2], 100),
   (4, 2, 2, 2, array[1,2], 80),
-  (5, 2, 2, 2, array[1,3,2], 40),
-  (6, 4, 4, 1, array[1,2], 25),
-  (7, 4, 4, 1, array[1], 25),
-  (8, 8, 8, 1, array[1,1], 30),
-  (9, 8, 8, 1, array[1], 30),
-  (10, 9, 9, 1, array[1,1], 20),
-  (11, 3, 1, 1, array[1,4,4,2], 20),
-  (12, 7, 1, 1, array[1,3,1], 10),
+  (5, 2, 2, 2, array[1,3,2], 60),
+  (6, 4, 4, 1, array[1,3,2], 30),
+  (7, 4, 4, 1, array[1], 20),
+  (8, 8, 8, 1, array[1,2], 30),
+  (9, 8, 8, 1, array[1], 20),
+  (10, 9, 9, 1, array[1,2], 10),
+  (11, 3, 1, 1, array[1,4,4,2], 32),
+  (12, 7, 1, 1, array[1,3,1], 16),
   (13, 14, 1, 1, array[1,3], 1),
-  (14, 6, 2, 1, array[1,3,3,2], 8),
-  (15, 5, 2, 2, array[1,4,2], 15),
-  (16, 11, 2, 1, array[1,4,3], 4),
-  (17, 9, 2, 1, array[1,5,4], 10),
-  (18, 8, 2, 2, array[1,1], 10),
-  (19, 10, 3, 1, array[1,3,2], 6),
-  (20, 12, 4, 1, array[1,5,3], 1),
-  (21, 13, 8, 1, array[1,3], 2)
+  (14, 6, 2, 1, array[1,3,3,2], 13),
+  (15, 5, 2, 2, array[1,4,2], 24),
+  (16, 11, 2, 1, array[1,4,3], 6),
+  (17, 9, 3, 1, array[1,5,4], 16),
+  (18, 8, 2, 2, array[1,1], 16),
+  (19, 10, 3, 1, array[1,3,2], 10),
+  (20, 12, 4, 1, array[1,5,3], 2),
+  (21, 13, 8, 1, array[1,2], 3)
 ) as b(place, priority, host, level, shape, copies);
 
 -- The generation trees' issues, numbered in one order so a child can name its parent's number.
@@ -204,8 +213,9 @@ create index corpus_block_nodes_at on corpus_block_nodes (place, copy, j, i);
 --   stated         a seed with no parent, the depth-0 row of a generation tree;
 --   crossed        a block's seed whose priority is not its host's, so it advances two;
 --   below_crossed  an issue below one of those, which advances two;
---   inherited      every other member issue, which advances the one it inherits or, on a block
---                  seed of its host's own priority, states.
+--   restated       a block's seed whose priority is its host's, which states the priority an
+--                  issue above it carries;
+--   inherited      every other member issue, which advances the one it inherits.
 create temp table corpus_tree as
 select g.id, up.id as parent, case when g.depth = 0 then g.priority end as stated,
        case when g.depth = 0 then 'stated' else 'inherited' end as part
@@ -216,38 +226,43 @@ left join corpus_gen up on up.priority = g.priority and up.depth = g.depth - 1
 union all
 select n.id, case when n.j = 0 then n.host_parent else up.id end,
        case when n.j = 0 then n.priority end,
-       case when n.priority = n.host then 'inherited'
+       case when n.priority = n.host and n.j = 0 then 'restated'
+            when n.priority = n.host then 'inherited'
             when n.j = 0 then 'crossed' else 'below_crossed' end
 from corpus_block_nodes n
 left join corpus_block_nodes up on up.place = n.place and up.copy = n.copy and up.j = n.j - 1
                                and up.i = n.i * n.shape[n.j] / n.shape[n.j + 1];
 
 -- How many issues of each part stand in each status. The pairs of an issue and a priority by
--- status are production's answer, and `crossed` and `below_crossed` carry two pairs each, so the
--- four parts' counts are what make that answer; `unadvanced` is production's count by status less
--- the members, and its issues in flight are the first fault.
+-- status are the read's answer, and `crossed` and `below_crossed` carry two pairs each, so the
+-- five parts' counts are what make that answer; `unadvanced` is the count by status less the
+-- members, and its issues in flight are the first fault. The seeds in backlog or icebox are the
+-- `stated`, `crossed` and `restated` ones there, and the first two of those are the second fault.
 create temp table corpus_shares (part text, turn int, status text, n int);
 insert into corpus_shares values
-  ('stated', 1, 'in_progress', 50), ('stated', 2, 'testing', 4), ('stated', 3, 'needs_review', 6),
+  ('stated', 1, 'in_progress', 52), ('stated', 2, 'testing', 5), ('stated', 3, 'needs_review', 7),
   ('stated', 4, 'retro', 2), ('stated', 5, 'todo', 30), ('stated', 6, 'triage', 15),
-  ('stated', 7, 'icebox', 60), ('stated', 8, 'backlog', 120), ('stated', 9, 'done', 100),
-  ('crossed', 1, 'in_progress', 20), ('crossed', 2, 'todo', 10), ('crossed', 3, 'icebox', 12),
-  ('crossed', 4, 'backlog', 30), ('crossed', 5, 'done', 15),
-  ('below_crossed', 1, 'in_progress', 140), ('below_crossed', 2, 'testing', 6),
-  ('below_crossed', 3, 'needs_review', 33), ('below_crossed', 4, 'retro', 9),
-  ('below_crossed', 5, 'todo', 40), ('below_crossed', 6, 'triage', 20),
-  ('below_crossed', 7, 'icebox', 8), ('below_crossed', 8, 'backlog', 28),
-  ('below_crossed', 9, 'done', 285),
-  ('inherited', 1, 'in_progress', 769), ('inherited', 2, 'testing', 111),
-  ('inherited', 3, 'needs_review', 144), ('inherited', 4, 'retro', 24),
-  ('inherited', 5, 'todo', 664), ('inherited', 6, 'triage', 190),
-  ('inherited', 7, 'icebox', 145), ('inherited', 8, 'backlog', 470),
-  ('inherited', 9, 'done', 6026),
-  ('unadvanced', 1, 'in_progress', 140), ('unadvanced', 2, 'testing', 12),
-  ('unadvanced', 3, 'needs_review', 36), ('unadvanced', 4, 'retro', 5),
-  ('unadvanced', 5, 'todo', 113), ('unadvanced', 6, 'triage', 196),
-  ('unadvanced', 7, 'icebox', 87), ('unadvanced', 8, 'backlog', 416),
-  ('unadvanced', 9, 'done', 5157);
+  ('stated', 7, 'icebox', 60), ('stated', 8, 'backlog', 121), ('stated', 9, 'done', 88),
+  ('crossed', 1, 'in_progress', 32), ('crossed', 2, 'todo', 16), ('crossed', 3, 'icebox', 13),
+  ('crossed', 4, 'backlog', 31), ('crossed', 5, 'done', 47),
+  ('restated', 1, 'in_progress', 40), ('restated', 2, 'testing', 5), ('restated', 3, 'needs_review', 6),
+  ('restated', 4, 'retro', 1), ('restated', 5, 'todo', 30), ('restated', 6, 'triage', 9),
+  ('restated', 7, 'icebox', 10), ('restated', 8, 'backlog', 20), ('restated', 9, 'done', 259),
+  ('below_crossed', 1, 'in_progress', 224), ('below_crossed', 2, 'testing', 10),
+  ('below_crossed', 3, 'needs_review', 53), ('below_crossed', 4, 'retro', 14),
+  ('below_crossed', 5, 'todo', 64), ('below_crossed', 6, 'triage', 32),
+  ('below_crossed', 7, 'icebox', 13), ('below_crossed', 8, 'backlog', 45),
+  ('below_crossed', 9, 'done', 454),
+  ('inherited', 1, 'in_progress', 784), ('inherited', 2, 'testing', 122),
+  ('inherited', 3, 'needs_review', 159), ('inherited', 4, 'retro', 26),
+  ('inherited', 5, 'todo', 732), ('inherited', 6, 'triage', 209),
+  ('inherited', 7, 'icebox', 160), ('inherited', 8, 'backlog', 518),
+  ('inherited', 9, 'done', 6707),
+  ('unadvanced', 1, 'in_progress', 155), ('unadvanced', 2, 'testing', 13),
+  ('unadvanced', 3, 'needs_review', 40), ('unadvanced', 4, 'retro', 6),
+  ('unadvanced', 5, 'todo', 117), ('unadvanced', 6, 'triage', 203),
+  ('unadvanced', 7, 'icebox', 90), ('unadvanced', 8, 'backlog', 432),
+  ('unadvanced', 9, 'done', 5342);
 
 -- Every issue this file writes: the member issues above, and the issues that advance no priority
 -- after them. Each takes its status by its place in the md5 order of its part, so each part's
@@ -272,12 +287,12 @@ select p.id, p.parent, p.part,
        p.place
 from placed p;
 
--- The issues that advance no priority but stand below one that does not either: the six widest
--- parents production holds, and the issues under them, both drawn in the md5 order of that part.
--- The widest holds 1,397 children, as production's widest parent does.
+-- The issues that advance no priority but stand below one that does not either: six wide
+-- parents and the issues under them, both drawn in the md5 order of that part. The widest holds
+-- 1,397 children, as production's widest parent did when it was read.
 create temp table corpus_broods as
 select e.place, e.children, sum(e.children) over (order by e.place) - e.children as before
-from (values (1, 1397), (2, 523), (3, 226), (4, 196), (5, 160), (6, 163)) as e(place, children);
+from (values (1, 1397), (2, 553), (3, 241), (4, 208), (5, 168), (6, 173)) as e(place, children);
 
 create temp table corpus_unadvanced_parent as
 with placed as (
@@ -343,7 +358,7 @@ with drawn as (
          c.written_at - interval '1 day' - d.moment_place * interval '59 days' as opened_at,
          d.part = 'inherited' and d.status = 'in_progress' and d.claim_place <= c.claimed as claimed,
          d.part = 'inherited' and d.status = 'todo' and d.ask_place <= c.asks as asked,
-         case when d.vector_place <= 20 then 'huge' when d.vector_place <= 11891 then 'big' else 'small' end as vector
+         case when d.vector_place <= 20 then 'huge' when d.vector_place <= 13303 then 'big' else 'small' end as vector
   from drawn d
   cross join corpus_counts c
 )
@@ -472,7 +487,7 @@ join corpus_tree t on t.id = i.id
 where t.stated is not null;
 
 -- The advances tuples (prioritystore.Advance): stated on the issue, its far end the priority, 10
--- minutes into the issue's life. A relation whose place is a multiple of 28 is a second live
+-- minutes into the issue's life. A relation whose place is a multiple of 29 is a second live
 -- priority the issue asserted and then retracted, as production holds 31 of; the first 164 places
 -- also carry a relation on a priority that has since gone, 154 of them retracted after it was
 -- stated.
@@ -482,8 +497,8 @@ select 'issue', r.key, 'advances', 'priority', 'priority-' || lpad(stated.priori
 from corpus_relations r
 cross join corpus_counts c
 cross join lateral (values
-  (1, interval '4 minutes', r.priority % c.priorities + 1, true, r.own % 28 = 0),
-  (2, interval '7 minutes', r.priority % c.priorities + 1, false, r.own % 28 = 0),
+  (1, interval '4 minutes', r.priority % c.priorities + 1, true, r.own % 29 = 0),
+  (2, interval '7 minutes', r.priority % c.priorities + 1, false, r.own % 29 = 0),
   (3, interval '10 minutes', r.priority, true, true),
   (4, interval '14 minutes', c.priorities + r.own % c.gone + 1, true, r.own <= c.on_gone),
   (5, interval '17 minutes', c.priorities + r.own % c.gone + 1, false, r.own <= c.gone_retracted)

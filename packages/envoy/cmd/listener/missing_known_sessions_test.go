@@ -40,9 +40,9 @@ const knownBucketNotOpenLine = "the known-session bucket is not open; this liste
 // at WARN (the store's line at its open), and through the self-health monitor's first tick neither
 // missingBucketLine at ERROR, which pages, nor a failed tick. The control is the same start with
 // the session bucket missing instead: it waits at its gates, 503 "waiting" naming that bucket,
-// refuses the registration and logs missingBucketLine at ERROR, which the count here reads. At
-// b20f45e30a the start with the known-session bucket missing waited the same way, 503 "waiting"
-// naming it, every route answering 503.
+// refuses the registration and logs missingBucketLine at ERROR, which the count here reads. A
+// start that waits the same way with the known-session bucket missing, 503 "waiting" naming it
+// and every route answering 503, fails this test.
 func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")

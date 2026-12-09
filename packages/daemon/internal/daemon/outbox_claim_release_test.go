@@ -93,6 +93,16 @@ func (d *claimReleaseDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, 
 	return dispatch.Issue{}, nil
 }
 
+// SetAcceptanceStatus is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *claimReleaseDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+
+// SetStatusMarked is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *claimReleaseDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // releases is each key a DELETE was sent for, in order, and statusWrites each status written.
 func (d *claimReleaseDispatch) releases() []string {
 	d.mu.Lock()

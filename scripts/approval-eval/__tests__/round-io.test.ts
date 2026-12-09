@@ -23,21 +23,18 @@ import {
  * that has written no row rather than a failure for some readers and nothing for others.
  */
 
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "round-io-"));
   made.push(directory);
   return directory;
 }
 
-/** One row as the runner writes it. */
 function judgementRow(overrides: Partial<JudgementRow> = {}): JudgementRow {
   return {
     arm: "bare-opus-5-5",
@@ -69,7 +66,6 @@ function judgementRow(overrides: Partial<JudgementRow> = {}): JudgementRow {
   };
 }
 
-/** One cache entry as the runner writes it. */
 function cachedEvidence(overrides: Partial<CachedEvidence> = {}): CachedEvidence {
   return {
     version: CACHE_VERSION,
@@ -133,7 +129,6 @@ describe("rowOf", () => {
       fault: "model",
       faultDetail: "asked jev-latest, and the answer names no model",
     });
-    // A faulted row keeps the fault it was written with.
     const faulted = { ...unrecorded, fault: "transport" as const, faultDetail: "closed" };
     expect(rowOf(JSON.stringify(faulted))).toMatchObject({ fault: "transport" });
   });
@@ -253,7 +248,6 @@ describe("readEvidenceNeighbours", () => {
     });
   });
 
-  /** One file per case, read many at a time, and handed back in the order of their names. */
   test("holds the order of the directory's own names, whatever order the reads answer in", async () => {
     const round = await scratch();
     await mkdir(evidenceDirectory(round), { recursive: true });

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // followHead is the per-issue read's check of pr's head against pull, GitHub's own read of it.
@@ -89,14 +90,15 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 	return w.openRecord(ctx, pr)
 }
 
-// openRecord is pr's issue's pull request record as it stands now, which must still be pr's and
-// open. It is the row alone (record.Store.PullRequestRow): the per-issue read builds facts from it
-// and writes nothing of it.
+// openRecord is the record of pr's own row, the row of the branch it is on
+// (record.Store.PullRequestRowOnBranch), which is its task's (record.PullRequest.Task), as it
+// stands now, which must still be pr's and open. It is the row alone: the per-issue read builds
+// facts from it and writes nothing of it.
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
 	var current *record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		current, err = w.records.PullRequestRow(ctx, tx, pr.Issue)
+		current, err = w.records.PullRequestRowOnBranch(ctx, tx, pr.Issue, pr.Branch)
 		return err
 	}); err != nil {
 		return pr, fmt.Errorf("read the pull request record of %s: %w", pr.Issue, err)
@@ -117,8 +119,9 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // applies an intake.PullRequestMergeability fact: GitHub's lazily computed mergeability, its own
 // merge state for the head, the base it names - this read is the one that records the base, both
 // for a pull request whose record has none and as the answer to a push onto its base, which
-// GitHub recomputed the mergeability for and sent no event about - and the moment the answer was
-// in hand (intake.PullRequestMergeability.ReadAt).
+// GitHub recomputed the mergeability for and sent no event about - the base commit it names, which
+// the workflow logs with the read and records nowhere (intake.PullRequestMergeability.BaseSHA),
+// and the moment the answer was in hand (intake.PullRequestMergeability.ReadAt).
 //
 // A read GitHub answered `mergeable: false` (record.MergeabilityConflicting) also reads the base's
 // rules for its required status checks (readBaseRules), with github, the implement App's client
@@ -162,7 +165,10 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // base), the count of open review requests and the head's rollup - from one GraphQL answer, the
 // query readWholeAnswer asks before the fact is applied, as a base's batch does in its own query:
 // a push to the base or a review requested between two responses cannot then be missed by one
-// and seen by the other. A conflicting REST answer at a reviewed head also needs that rollup.
+// and seen by the other. A conflicting REST answer at the head of a confirmed conflict, or of a
+// first conflicting read that stands, takes it too wherever the decision on that conflict reads
+// the head's checks (conflictReadsHeadChecks): a required check with no pass waits there while a
+// check of the head runs.
 //
 // The fact names the head GitHub answered for (`head.sha` of the same answer), which the engine
 // records the verdict against only while the record still stands at it: every read that applies
@@ -181,9 +187,9 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 		if pull.mergeability() == record.MergeabilityConflicting && pull.Head.SHA == pr.HeadSHA &&
 			(pr.ConflictingHead == pr.HeadSHA || pr.ConflictRead != nil) {
 			var err error
-			whole, err = w.conflictingReviewNeedsRollup(ctx, pr)
+			whole, err = w.conflictReadsHeadChecks(ctx, pr)
 			if err != nil {
-				w.log.Warn("read the review before checking the conflicting head's rollup", "issue", pr.Issue, "error", err)
+				w.log.Warn("read where the issue stands before checking the conflicting head's rollup", "issue", pr.Issue, "error", err)
 			}
 		}
 		if whole {
@@ -191,7 +197,7 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 		}
 	}
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
-	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, HeadSHA: pull.Head.SHA,
+	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, BaseSHA: pull.Base.SHA, HeadSHA: pull.Head.SHA,
 		Mergeable: mergeable, MergeState: state, ReviewsRequested: pull.reviewsRequested(), ReadAt: readAt}
 	if pull.batch != nil {
 		fact.HeadChecks = pull.batch.checks
@@ -207,26 +213,37 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 	return fact, err
 }
 
-// A confirmation can find a reviewer already done. Check the reviewer's row now (record.PhaseRowOf)
-// before using the whole GraphQL answer, so an active testing or review round needs no extra GitHub
-// call. An issue with no reviewer's row reads the zero row, which reviewed no head.
-func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr record.PullRequest) (bool, error) {
-	var needed bool
+// conflictReadsHeadChecks says whether a read that finds pr's head conflicting with its base reads
+// that head's checks too, in the whole GraphQL answer (readWholeAnswer), by the rule the decision
+// on the conflict reads them by (classify.ConflictReadsHeadChecks): wherever the base's rules
+// decide, and held from each, and in reviewing after a technical handoff at the head; not in
+// testing, reviewing otherwise, retro, merging or an acceptance no step of the task follows, where
+// an active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
+// transaction, the issue as it stands for pr's task and that task's line
+// (workflow.StandingOfPullRequest), the scope the workflow decides the conflict on (workflow's
+// mergeability), and in reviewing the reviewer's row now (record.PhaseRowOf), since a
+// confirmation can find a reviewer already done; an issue with no reviewer's row reads the zero
+// row, which reviewed no head. A pull request whose issue the record does not hold reads nothing.
+func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record.PullRequest) (bool, error) {
+	var reads bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, pr.Issue)
-		if err != nil || issue == nil || issue.Phase != phase.Reviewing {
+		issue, line, ok, err := workflow.StandingOfPullRequest(ctx, w.records, tx, pr)
+		if err != nil || !ok {
 			return err
 		}
-		rows, err := w.records.Phases(ctx, tx, pr.Issue)
-		if err != nil {
-			return err
+		var reviewer *record.PhaseRow
+		if issue.Phase == phase.Reviewing {
+			rows, err := w.records.Phases(ctx, tx, pr.Issue)
+			if err != nil {
+				return err
+			}
+			row := record.PhaseRowOf(rows, claim.RoleReviewer)
+			reviewer = &row
 		}
-		pr.ConflictingHead = pr.HeadSHA
-		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
-		needed = classify.ReviewedConflictingHead(&reviewer, &pr)
+		reads = classify.ConflictReadsHeadChecks(issue, line, reviewer, pr)
 		return nil
 	})
-	return needed, err
+	return reads, err
 }
 
 // readWholeAnswer is pr's pull request as GitHub's GraphQL API answers the query a base's batch

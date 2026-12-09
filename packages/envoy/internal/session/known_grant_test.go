@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,6 +42,7 @@ func knownBucketGrant() []string {
 // (`nats: key-value requires at least server version 2.6.2`), since a reconnecting connection
 // reports no server version, and those words name no reconnect.
 func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
 	if err != nil {
@@ -52,7 +54,7 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
 	}
 
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1); !errors.Is(err, bus.ErrReconnecting) {
+	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
@@ -74,10 +76,11 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // A store whose NATS user may not open the bucket opens all the same, within one attempt's wait:
 // it stops no start, waits for no cache, answers no record and writes nothing, and says so once.
 // When the grant arrives an attempt of its own opens the bucket, with no restart, and the store
-// writes and reads from then on. The denial is the server's own: the user's publish grant names
-// none of the bucket's subjects, so the request is dropped as a denied JetStream request is in
-// production, and the attempt costs the whole wait rather than ending on a refusal.
+// writes and reads from then on. The grant names none of the bucket's subjects. The test uses a
+// raw NATS connection, so the denied request times out instead of returning a permission refusal
+// immediately as a bus client's connection would.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
@@ -93,8 +96,8 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		// The production schedule's first wait is a second and its cap five minutes, which a
-		// test would spend waiting; every attempt it makes is the same.
+		// Shorten the retry for unanswered opens. This raw connection does not trigger the
+		// ten-minute grant backoff used by the listener's bus client.
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
 	opening := time.Since(started)
 	if err != nil {
@@ -137,18 +140,13 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	grant.Grant(t, knownBucketGrant()...)
 
-	deadline := time.Now().Add(30 * time.Second)
-	for !known.Opened() && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !known.Opened() {
-		t.Fatalf("the store did not open the bucket within 30s of the grant:\n%s", logged())
-	}
+	// The reading is the store's log, so a give-up prints what the store said of its bucket.
+	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*lockedWriter, bool) {
+		return logs, known.Opened()
+	})
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
 	// waited for it, so the two are not ordered: wait for the line before counting it.
-	for !strings.Contains(logged(), "the known-session bucket is open") && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
+	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
 	}
@@ -177,6 +175,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 // (cmd/listener/main.go); nothing waits on the attempt that opens the bucket later, so the store
 // itself must not answer before its cache is filled.
 func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
@@ -223,13 +222,10 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	}
 
 	grant.Grant(t, knownBucketGrant()...)
-	deadline := time.Now().Add(60 * time.Second)
-	for !known.Opened() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if !known.Opened() {
-		t.Fatal("the store did not open the bucket within 60s of the grant")
-	}
+	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	if answered := len(matchedIDs(known, topic)); answered != records {
 		t.Fatalf("the store answered %d of the %d records the bucket holds at the moment it reported its bucket open; until its cache is filled a send to each of the other sessions is refused 404 no live session and a publish counts them for nothing",
 			answered, records)
@@ -237,5 +233,34 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	last := fmt.Sprintf("ses_late_open_%04d", records-1)
 	if _, ok := known.Get(last); !ok {
 		t.Fatalf("the store answers no record for %s, the last the bucket was given, at the moment it reported its bucket open", last)
+	}
+}
+
+// A permission refusal the bus recorded no wait for - a refused watcher create, or a refusal whose
+// recorded wait ran out before the store read it - waits the backoff of the bus client that owns
+// the connection (bus.WithCopiedBucketNoGrantBackoff), and bus.CopiedBucketNoGrantBackoff on a
+// connection no client owns. It catches a store that waits the ten-minute default on a client
+// whose backoff is shorter, as the listener's test build sets it: the start's attempt
+// (OpenKnownSessions), the background repair (repairUntilStopped) and a move (Rewatch) each wait
+// knownGrantWait after such a refusal.
+func TestAnUnrecordedPermissionRefusalWaitsTheClientsBackoff(t *testing.T) {
+	t.Parallel()
+	const backoff = 100 * time.Millisecond
+	uri := testnats.URL(t)
+	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()), bus.WithCopiedBucketNoGrantBackoff(backoff))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	refused := fmt.Errorf("%w for Publish to %q", nats.ErrPermissionViolation,
+		"$JS.API.CONSUMER.CREATE.KV_"+bus.KnownSessionBucket+".watcher")
+
+	if wait := knownGrantWait(client.Conn, refused); wait != backoff {
+		t.Errorf("an unrecorded refusal on the client's connection waits %s, want the client's backoff %s", wait, backoff)
+	}
+	raw := testnats.Connect(t, uri)
+	t.Cleanup(raw.Close)
+	if wait := knownGrantWait(raw, refused); wait != bus.CopiedBucketNoGrantBackoff {
+		t.Errorf("an unrecorded refusal on a connection no client owns waits %s, want the default %s", wait, bus.CopiedBucketNoGrantBackoff)
 	}
 }

@@ -1,7 +1,5 @@
 package main
 
-//ci:reads-set refgen_api TestTheApprovalPagesRoutesAreReadInTheirOwnPackage and TestAVerbatimJSONFieldIsNamedAsTheJSONItIs and TestTheSignInClassRefusesPastTheRateLimit and TestTheReleaseDocumentsEachNamesVariables readAPI(repo root) and apiPage of what it read parse it
-
 import (
 	"net/http"
 	"path/filepath"
@@ -318,5 +316,42 @@ func TestTheReleaseDocumentsEachNamesVariables(t *testing.T) {
 	}
 	if got, want := fields[at].Type, "array of strings or absent"; got != want {
 		t.Errorf("the variables field of %s reads as %q; want %q, since a capability's entry leaves it out", name.spec.Name.Name, got, want)
+	}
+}
+
+func TestAnAliasedResponseWithNoDocNamesItsOwnSource(t *testing.T) {
+	t.Parallel()
+	g, err := newGraph(writeTree(t, map[string]string{
+		apiDir + "/api.go": `package api
+
+import "github.com/sjawhar/envoy/internal/cipher/wire"
+
+type response = wire.Response
+
+// alternative is another successful answer.
+type alternative struct{}
+
+type server struct{}
+func (*server) answer() {}
+`,
+		envoyDir + "/internal/cipher/wire/response.go": `package wire
+
+type Response struct{}
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = apiPage(&api{
+		g:      g,
+		routes: []route{{Method: http.MethodPost, Pattern: "/answer", Handler: "answer", Dir: apiDir}},
+		outcomes: [][]outcome{{
+			{Status: http.StatusOK, RespType: "response"},
+			{Status: http.StatusAccepted, RespType: "alternative"},
+		}},
+	})
+	const want = "packages/envoy/internal/cipher/wire/response.go:3: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "needs a doc comment") {
+		t.Fatalf("missing aliased response documentation returned %v; want a missing-doc error starting %q", err, want)
 	}
 }

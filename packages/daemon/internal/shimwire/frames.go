@@ -222,11 +222,17 @@ type LauncherHello struct {
 	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
 	// that wait sends no member.
 	CredentialWait bool `json:"credentialWait,omitempty"`
+	// ActsAfterGiveUp says this launcher's guard, in an issue pod, acts again at each further rise
+	// of 1% of the limit after it gave a rise up. A launcher of an image before those steps sends
+	// no member, and the daemon sends it an issue pod's act share for a guard that reads nothing
+	// after a give-up (MemoryGuardIssueEarlierActDefault) where the deployment sets none.
+	ActsAfterGiveUp bool `json:"actsAfterGiveUp,omitempty"`
 }
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
 // settings its memory guard and its cache trimmer run by, when this daemon has any to hand it,
-// and whether this daemon knows a kill report the pod's own kernel made.
+// whether this daemon knows a kill report the pod's own kernel made, and whether it knows the
+// guard's report of a role's own agent.
 type LauncherHelloAck struct {
 	// MemoryGuard is absent rather than zero when no settings are sent, and that absence is what
 	// turns the guard off: a daemon built before the guard and a deployment that turned it off
@@ -254,6 +260,18 @@ type LauncherHelloAck struct {
 	// ignores it and sends its guard's reports where MemoryGuard came. It is left out when false,
 	// so an acknowledgement without it is the bytes an older daemon writes.
 	KernelKills bool `json:"kernelKills,omitempty"`
+	// AgentKills says the daemon reads a launcher_memory_kill whose cause is
+	// MemoryKillCauseGuardAgent, the memory guard's end of a role's own agent, and tells that role
+	// why its agent stopped. The daemon sets it on every issue pod launcher's acknowledgement and
+	// on no controller pod's, whose guard ends no agent; a microVM pod's launcher runs no guard and
+	// ignores it. A gVisor issue pod's guard ends a role's agent only where that role's own newest
+	// acknowledgement carried it, and its launcher sends such a report only on a connection whose
+	// own acknowledgement carried it, so a daemon built before it, which sends no member and whose
+	// LauncherMemoryKill.Validate refuses the cause, is sent none and its roles lose no agent. It is
+	// left out when false, so an acknowledgement without it is the bytes an older daemon writes,
+	// and a launcher built before it ignores the member, since Decode refuses no member it does not
+	// know.
+	AgentKills bool `json:"agentKills,omitempty"`
 }
 
 // LauncherMemoryGuard is what a launcher's memory guard runs by: it reads the pod's anonymous
@@ -292,8 +310,15 @@ type LauncherMemoryGuard struct {
 // both. The act share's default is the one a measurement may move. Every minimum is above zero
 // because a guard cannot be armed with a zero interval or wait.
 //
+// MemoryGuardIssueActDefault is an issue pod's act share, 75: the highest share below every kill
+// point read in INFRA's issue pods, five of which bound the kill point from below at 85.24% to
+// 89.65% of the limit, while two pods lived on with AnonPages at 75% or more; its band starts at
+// 65% and its urgent share is 87.5%. MemoryGuardControllerActDefault is the controller pod's, 85:
+// its guard's two starts (memoryguard.ControllerDefaults, memoryguard.ControllerRolesDirStart) and
+// the daemon's default for `runtime.kubernetes.memory_guard.controller_pod`.
+//
 // MemoryGuardControllerWaitDefault is the controller pod's wait after a kill in place of
-// MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its guard's start
+// MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its single-role guard's start
 // (memoryguard.ControllerDefaults) and the daemon's default for
 // `runtime.kubernetes.memory_guard.controller_pod`. It is below the 3.4 seconds this issue's tester
 // measured from a kill that freed nothing to the host's kill of a 4 GiB pod, so the controller's
@@ -307,6 +332,13 @@ type LauncherMemoryGuard struct {
 // would be 97.5%, at or above that kill point. Both kinds run the guard's one core, so both take
 // the same bound. The wire keeps MemoryGuardActMax, and Validate with it, so a launcher of this
 // release still takes the settings a daemon of an earlier release sends, which may name 91 to 95.
+//
+// MemoryGuardIssueEarlierActDefault is the act share the daemon sends, where the deployment sets
+// no `issue_pods.act_percent`, to an issue pod launcher whose hello does not say that its guard
+// acts again after a give-up (LauncherHello.ActsAfterGiveUp): such a guard reads nothing from a
+// give-up until the reading falls below the mark, and few busy pods rest above 85% of the limit,
+// where many rest above 75%. It is no launcher's start and no key of its own: a deployment that
+// sets the share sends that value to every issue pod launcher.
 const (
 	MemoryGuardActMin      = 50
 	MemoryGuardActMax      = 95
@@ -317,13 +349,16 @@ const (
 	MemoryGuardIntervalMin = 50
 	MemoryGuardIntervalMax = 5000
 
-	MemoryGuardActDefault      = 85
+	MemoryGuardIssueActDefault = 75
 	MemoryGuardFloorDefault    = 10
 	MemoryGuardWaitDefault     = 5
 	MemoryGuardIntervalDefault = 100
 
+	MemoryGuardControllerActDefault  = 85
 	MemoryGuardControllerWaitDefault = 1
 	MemoryGuardConfigActMax          = 90
+
+	MemoryGuardIssueEarlierActDefault = 85
 )
 
 // LauncherMemoryKill is one process of a role that was stopped because the pod was out of memory:
@@ -342,11 +377,13 @@ const (
 // (/proc/meminfo's AnonPages) when it acted, CounterBytes the cgroup's memory counter then, and
 // LimitBytes the container's memory limit.
 //
-// Cause is MemoryKillCauseGuard, empty, for the guard's own kill, the only kill a launcher that
-// predates the member reports, and MemoryKillCauseKernel or MemoryKillCauseKernelProtected for a
-// process the pod's kernel stopped, which the launcher's watch of that kernel reports with an
-// identifier and a count of its own in Guard and Sequence. It is left out when empty, so the
-// guard's report is the bytes it was before the member existed; Validate refuses any other value.
+// Cause is MemoryKillCauseGuard, empty, for the guard's own kill of a process it may end, the only
+// kill a launcher that predates the member reports; MemoryKillCauseGuardAgent for a role's own
+// agent that the guard ended where it would otherwise give a rise up; and MemoryKillCauseKernel or
+// MemoryKillCauseKernelProtected for a process the pod's kernel stopped, which the launcher's watch
+// of that kernel reports with an identifier and a count of its own in Guard and Sequence. It is
+// left out when empty, so the guard's report is the bytes it was before the member existed;
+// Validate refuses any other value.
 type LauncherMemoryKill struct {
 	Guard        string          `json:"guard"`
 	Sequence     uint64          `json:"sequence"`
@@ -361,9 +398,17 @@ type LauncherMemoryKill struct {
 }
 
 // MemoryKillCause is what stopped the process a launcher_memory_kill names, which chooses the
-// note its role is told. It is one kind with three values, since a kill has exactly one of them,
+// note its role is told. It is one kind with four values, since a kill has exactly one of them,
 // and its empty value, MemoryKillCauseGuard, is the guard's own kill, which every launcher built
 // before the member reports.
+//
+// MemoryKillCauseGuardAgent is a role's own agent, the Oh My Pi process its shim started, that a
+// gVisor issue pod's memory guard ended: where it would otherwise give a rise up, the agent that
+// grew the most, by the floor or more, since the first scan of the pod's stay near its limit. Its
+// end ends the role's turn, so the role is told why and the daemon starts the same session again.
+// A launcher sends it only on a connection whose acknowledgement carried
+// LauncherHelloAck.AgentKills, and its guard ends a role's agent only where that role's own newest
+// acknowledgement carried it.
 //
 // MemoryKillCauseKernel and MemoryKillCauseKernelProtected are a process the pod's own kernel
 // stopped because the pod ran out of memory: in a microVM pod, whose kernel is the pod's alone and
@@ -376,6 +421,7 @@ type MemoryKillCause string
 
 const (
 	MemoryKillCauseGuard           MemoryKillCause = ""
+	MemoryKillCauseGuardAgent      MemoryKillCause = "guard-agent"
 	MemoryKillCauseKernel          MemoryKillCause = "kernel"
 	MemoryKillCauseKernelProtected MemoryKillCause = "kernel-protected"
 )
@@ -664,20 +710,18 @@ type LauncherStart struct {
 	Files         map[string]string `json:"files,omitempty"`
 	ResumeFile    string            `json:"resumeFile,omitempty"`
 	ResumeSession string            `json:"resumeSession,omitempty"`
-	// AgentExecutable is the agent's executable as /proc/<pid>/exe reads it once any start
-	// wrapper has exec'd it: an absolute path, such as the image's /opt/omp/bin/omp. Argv cannot
+	// AgentExecutable is the absolute path of the agent's command, such as the image's
+	// /opt/omp/bin/omp. The launcher resolves it to the executable the process runs. Argv cannot
 	// say it, because a deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`.
 	// The daemon fills it for an Oh My Pi launch, and a launcher with a session writer token
 	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
 	// Claude Code launch, whose agent writes no session itself.
 	AgentExecutable string `json:"agentExecutable,omitempty"`
-	// GitHubCredential is what the role's gh files must hold before the child starts, set by a
-	// launch into a pod the daemon keeps, which writes the role's credential just before: the
-	// kubelet then projects the role's Secret anew within its sync period, and a child started
-	// before that would act as the App the files held. Absent for a launch that built its pod,
-	// whose Secret was written before the pod started, and from a daemon that writes no
-	// credential into a pod it keeps, as this release's daemon writes none; the child then starts
-	// at once.
+	// GitHubCredential is what the slot's gh files must hold before the child starts.
+	// For a kept pod, the daemon writes the slot's credential and sets this field only
+	// if the launcher's hello advertised CredentialWait. The kubelet then projects the
+	// slot's Secret anew within its sync period. A new pod's Secret was written before
+	// the pod started, so its start omits this field and the child starts without a wait.
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 }
 
@@ -892,7 +936,7 @@ type PromptResult struct {
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
 // PromptResult event. The daemon distinguishes failures by Code, not Message:
 // CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
-// HTTPStatus and Code: a `cyber_policy` failure holds the issue whatever its status, and a
+// HTTPStatus and Code: a `cyber_policy` failure clears whatever its status, and a
 // `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
 // survives this package whole, the way every other frame does. A decode that kept only what
 // today's reader wants would quietly drop the class, the provider, the model and the status
@@ -954,12 +998,10 @@ type Shutdown struct{}
 
 // AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
 // the working copy of the task whose branch Branch is. The daemon names the identity, the branch
-// and the budget, never a command or a path. Branch "" is the issue's own working copy, the shim's
-// own workspace, and is left off the wire, so a shim built before the key reads such a frame as it
-// always has. This release's shim adopts the issue's own working copy alone, for "" or the issue's
-// own branch: it refuses a frame that names a task's branch, answering ok false, and makes no
-// working copy of a task, whose branch is adopted from a later release on (internal/shim's
-// adoptsBranch). This release's daemon sends no branch.
+// and the budget, never a command or a path: the shim derives the working copy's directory from
+// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
+// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
@@ -977,12 +1019,13 @@ type AdoptWorkingCopyResult struct {
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
 // on origin holds: a read, which moves no bytes of the work and writes only jj's snapshot of the
-// working copy. The daemon names the issue whose workspace it asks about and the budget, never a
-// command or a path: the shim reads the one workspace its environment names, which is that
-// issue's, with the jj it already works with. The daemon sends the same frame to an issue pod's
-// launcher whose hello said readsWorkspace (LauncherHello.ReadsWorkspace), where no role process
-// runs to read through, and that launcher answers WorkspaceWorkResult on its own connection with
-// the same count (internal/launcher's readWorkspace, workspace.ReadWork).
+// working copy. The daemon names the issue whose workspace it asks about, the budget and the final
+// heads of the issue's merged pull requests, never a command or a path: the shim reads the one
+// workspace its environment names, which is that issue's, with the jj it already works with. The
+// daemon sends the same frame to an issue pod's launcher whose hello said readsWorkspace
+// (LauncherHello.ReadsWorkspace), where no role process runs to read through, and that launcher
+// answers WorkspaceWorkResult on its own connection with the same count (internal/launcher's
+// readWorkspace, workspace.ReadWork).
 type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
@@ -991,7 +1034,21 @@ type WorkspaceWork struct {
 	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
 	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
 	AllHeads bool `json:"allHeads,omitempty"`
+	// MergedHeads are the final heads of the issue's merged pull requests, which the read, the
+	// ordinary one and the all-head one alike, leaves out with their ancestors (workspace.ReadWork,
+	// workspace.ReadAllWork): a squash merge leaves a pull request's final head on no branch of
+	// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working
+	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
+	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
+	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
+	// decoding ignores a member it does not know.
+	MergedHeads []string `json:"mergedHeads,omitempty"`
 }
+
+// MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
+// pull requests are more than one issue's tree merges, and a hundred ids, about 4 KiB, keep the
+// request one line far inside MaxFrameBytes and the launcher's read's command line short.
+const MaxWorkspaceWorkMergedHeads = 100
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
 // enough for a person to find the work, and they keep the answer one short line whatever the
@@ -1025,7 +1082,8 @@ type WorkspaceWorkResult struct {
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its
 // role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
-// own branch, as it refuses such a branch of an adoption (internal/shim's adoptsBranch).
+// own branch (internal/shim's startsAtBranch): a task's branch has a working copy of its own, which
+// the adoption makes, and a branch of another issue is no branch of this shim's.
 type StartAtBranch struct {
 	ID         string `json:"id"`
 	Bookmark   string `json:"bookmark"`
@@ -1357,7 +1415,7 @@ func (f Hello) Validate() error {
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
 // (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
-// since the shim decides from it which working copy the adoption is of.
+// since the shim derives a directory from it.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1393,7 +1451,10 @@ func (f Handoff) Validate() error {
 // than acted on.
 var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
-// Validate refuses a workspace read the shim would refuse. The daemon is its only sender.
+// Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
+// head is put into the read's jj revset and git command line (workspace.ReadWork,
+// workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
+// MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1402,6 +1463,13 @@ func (f WorkspaceWork) Validate() error {
 		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	case len(f.MergedHeads) > MaxWorkspaceWorkMergedHeads:
+		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
+	}
+	for i, head := range f.MergedHeads {
+		if !commitIDShape.MatchString(head) {
+			return fmt.Errorf("%w: workspace-work mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(head))
+		}
 	}
 	return nil
 }
@@ -1748,7 +1816,7 @@ func (g LauncherMemoryGuard) Validate() error {
 // Validate refuses a kill report the daemon could not apply once or tell a role of: one naming no
 // guard or a sequence below the 1 the guard counts from, which together are the report's
 // identity; one naming no process or no limit; one whose executable is longer than the bound a
-// role's note is held to; and one whose cause is none of the three MemoryKillCause values, which
+// role's note is held to; and one whose cause is none of the four MemoryKillCause values, which
 // no note says.
 func (f LauncherMemoryKill) Validate() error {
 	switch {
@@ -1762,9 +1830,10 @@ func (f LauncherMemoryKill) Validate() error {
 		return fmt.Errorf("%w: launcher_memory_kill carries no limitBytes", ErrMalformedFrame)
 	case len(f.Executable) > MemoryKillExecutableBytes:
 		return fmt.Errorf("%w: launcher_memory_kill executable is %d bytes, limit %d", ErrMalformedFrame, len(f.Executable), MemoryKillExecutableBytes)
-	case f.Cause != MemoryKillCauseGuard && f.Cause != MemoryKillCauseKernel && f.Cause != MemoryKillCauseKernelProtected:
-		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q or none",
-			ErrMalformedFrame, f.Cause, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
+	case f.Cause != MemoryKillCauseGuard && f.Cause != MemoryKillCauseGuardAgent && f.Cause != MemoryKillCauseKernel &&
+		f.Cause != MemoryKillCauseKernelProtected:
+		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q, %q or none",
+			ErrMalformedFrame, f.Cause, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
 	}
 	return nil
 }

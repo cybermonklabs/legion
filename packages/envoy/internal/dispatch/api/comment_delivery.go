@@ -1031,14 +1031,15 @@ type mentionHeldForOrder struct {
 // send is the mention sender's send that takes the held attempt up again, for a caller that holds
 // no lane of its own (resumeOwedDelivery, retryCommentMention): bound to the attempt and the
 // claim the held call left on it, queued on the lane of the session it waits to reach, as actor,
-// with a take-over window of its own, held from now behind the event it waits behind, or behind
-// none when the read of the rule failed (held).
-func (h *mentionHeldForOrder) send(created model.Event, actor model.Actor, takeover takeoverRetry) mentionSend {
+// with a take-over window of its own, held from now, a moment the caller read on the mention
+// sender's clock (mentionSender.sendClock), behind the event it waits behind, or behind none when
+// the read of the rule failed (held).
+func (h *mentionHeldForOrder) send(created model.Event, actor model.Actor, takeover takeoverRetry, now time.Time) mentionSend {
 	item := mentionSend{
 		comment: h.comment, created: created, mention: h.target, actor: actor,
 		attempt: h.claim.attempt, claimed: h.claim.claimedAt, takeover: takeover,
 	}
-	item.held(h)
+	item.held(h, now)
 	return item
 }
 
@@ -1242,8 +1243,16 @@ func commentEventOwner(comment model.Comment) (column, id string) {
 }
 
 // commentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
-// scan order.
+// scan order. commentSideTablesQuery unions it with commentMentionColumns, which must change with
+// it.
 const commentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at`
+
+// commentMentionColumns is the comment_mentions select list that commentSideTablesQuery unions
+// with commentDeliveryColumns. It must list the same columns in the same order and types as
+// commentDeliveryColumns, a typed null where a mention has no value: a column it lacks fails the
+// union, and a column out of place is read as another. scanCommentSideTables reads a mention's
+// comment id, target, delivery and resolved session id by their places in this list.
+const commentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
 
 // scanCommentDelivery decodes one commentDeliveryColumns row; extra receives any columns
 // selected after them.
@@ -1383,7 +1392,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		// attempt is pending, and the mention sender's lane for that session sends it once the
 		// outbox has sent that event. The answer is the pending attempt, as a send still on its
 		// way is.
-		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry()))
+		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry(), s.mentions.sendClock().Now()))
 	}
 	WriteJSON(w, http.StatusCreated, attempt)
 }
@@ -1460,7 +1469,7 @@ func (s *server) planCommentReply(
 	if err != nil {
 		return plan, err
 	}
-	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, nil, comment.ArtifactID, replyProject, replyParties); err != nil {
+	if plan.stored, err = commentStored(ctx, tx, plan.id, who, plan.createdAt, graphstore.VisibilityProject, nil, comment.ArtifactID, replyProject, replyParties); err != nil {
 		return plan, err
 	}
 	plan.changes, plan.write, err = s.planPendingItem(ctx, tx, who, refs.ItemComment, plan.id, body, refs.PendingSource{

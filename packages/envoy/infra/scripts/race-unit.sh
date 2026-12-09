@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # packages/envoy/infra/scripts/race-unit.sh
 #
-# The race build of envoy-infra's tests: the one command envoy-infra-build's unit step runs, the
-# one envoy-infra-go's hold step runs, and what ci-caches.yaml's envoy-infra fill compiles into
-# the build cache both steps restore.
+# The host-Go race runs of envoy-infra. envoy-infra-build race-tests the database-free packages
+# through Bazel (--config=race, .github/workflows/ci-job-envoy-infra-go.yaml). envoy-infra-go runs
+# this script's hold mode over Postgres. ci-caches.yaml's envoy-infra fill compiles no race build.
 #
-#   race-unit.sh run       go test -json -count=1 -race over PACKAGES (envoy-infra-build's unit step)
+#   race-unit.sh run       go test -json -count=1 -race over PACKAGES
 #   race-unit.sh hold      go test -json -count=1 -timeout 40m -race over HOLD (envoy-infra-go's hold
 #                          step), failing on any skipped test
-#   race-unit.sh compile   go test -c -o /dev/null -race over PACKAGES and HOLD (the fill's arm64 leg)
+#   race-unit.sh compile   go test -c -o /dev/null -race over PACKAGES and HOLD
 #
 # PACKAGES is every package of the module, from `go list ./...`, less those EXCLUDE matches: the
 # text checks, whose tests the text-check job runs, and HOLD's packages. HOLD is the writer hold's
@@ -19,14 +19,7 @@
 # a pass, so hold refuses to run without BROKER_TEST_DATABASE_URL and fails naming each test that
 # skipped: a row that lost its database is a failure, never a green run. The 40 m -timeout is
 # longer than go test's 10 m because the rows run one after another.
-# Every mode shares -race, and only the flags of a run against those of a compile differ, so the
-# objects the fill compiles are the objects the two steps link. A fill built from another list or
-# other flags holds objects no step reads, and nothing fails: the steps compile them from nothing on
-# every run. .github/scripts/ci_job_reads.py pins the unit step to `scripts/race-unit.sh run` and
-# the hold step to `scripts/race-unit.sh hold`, and refuses an EXCLUDE other than its
-# INFRA_PLAIN_PATTERN or a HOLD other than its INFRA_HOLD_PACKAGES, which its coverage model of the
-# steps is built from; .github/scripts/ci_workflow_rules.py's check_race_fill_scripts holds the fill
-# to `scripts/race-unit.sh compile` and to no race build of its own.
+# All modes use -race. Run and compile share PACKAGES; compile includes HOLD too.
 #
 # It runs from the module whatever the caller's directory, takes exactly one argument, and exits
 # 2 on any other; it exits 1 when go list fails or keeps no package, and hold exits 1 without

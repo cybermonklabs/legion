@@ -149,6 +149,8 @@ From the repository root, run `bash .github/actions/install-model-tools/install.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
 The tests fail if Quint or its evaluator is missing.
 
+`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fails without them.
+
 Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
 Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
 evaluator versions, the contents of both executables, every run option, every `QUINT_` variable
@@ -186,17 +188,16 @@ date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion`
 every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
 the next request asks git again.
 
-It keeps one bare, blobless clone per repository and fetches, once for a request, only the
-commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server
-sends only what the clone does not hold. The existence probe cannot fetch: it runs without a
-promisor remote. If the batch fetch fails, each question fetches its own commits. A commit the
-origin no longer serves then fails only the questions that name it. The worker merges
-with `git merge-tree` and checks out no tree. Every git it runs ignores the system and global
-configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names
-can run. After every 256 fetches, comparisons and forward-merge answers it repacks a clone's
-fetched objects into one pack, deletes the loose objects its merges wrote, and keeps the 1,024
-fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates. The
-method needs git 2.43 or later.
+It keeps one bare, blobless clone per repository and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+The existence probe cannot fetch: it runs without a promisor remote.
+If the batch fetch fails, each question fetches its own commits.
+A commit the origin no longer serves then fails only the questions that name it.
+The worker merges with `git merge-tree` and checks out no tree.
+Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
+After every 32,768 fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the 1,024 fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
+The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+A forward-merge request moves no base, since its answer reads only the base it names.
+The method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment,
 lazy blob reads included: no argument, configuration file or answer holds it. The worker has
@@ -281,7 +282,9 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 
 - **GitHub repositories**: the edge asks the secrets broker which repositories each project's issues resolve to, `GET <ENVOY_AGENT_SECRETS_URL>/v1/project-repositories?project=<KEY>`, with its own broker account.
   It asks at each registration that follows a GitHub topic, and every 30 seconds for each project it serves, each project's read on its own (`cmd/listener/edge_repositories.go`), and it compares owner and name ignoring case.
+  When the broker answers a read `503` with `Retry-After`, as it does while it cannot read the key set of the issuer of the edge's own account token, the 30-second refresh skips that project until the wait, read as at most a minute, has passed; a registration still asks at once.
   A registration for which it gets no whole answer gets `503` with the reason `repositories_unknown`, whose text is the listener's own: what the broker answered goes to the log alone.
+  That `503` carries the broker's `Retry-After`, rounded up to whole seconds, where the broker's own `503` named one, and none otherwise.
   The relay delivers a GitHub event only while an answer no older than 60 seconds names the repository the event's own payload names.
   A subject writes a dot in a name as `_`, so `acme/a.b` and `acme/a_b` publish on one subject, and an answer that names one admits only that one's events.
   It acknowledges any other GitHub event undelivered and counts it in `envoy_edge_github_withheld_total`:
@@ -289,7 +292,7 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
   In that second case the session's next frame carries `Envoy-Gap: true` with `Envoy-Gap-Reason: repository_withheld`, and every frame that is not GitHub's is delivered as before.
   The mark is kept for the session until a frame carrying it is published: across the session's relay runs on this listener, and on the session's entry in `envoy_sessions` (`session.SessionEntry.RepositoryGap`), which the next listener to relay the session reads after a move or a restart.
   The relay writes the mark on the entry before it acknowledges such an event, and gives the event back for redelivery when the write fails, does not answer within 2 seconds (`repositoryGapWriteTimeout`, which bounds the clear after a frame too), or the bucket holds no entry of the session; every other write of the entry, a registration's and the outage renewal's among them, keeps the mark the stored entry holds (`session.SessionRegistry.PutWithin`, `RenewWithin`).
-  Each of those writes is conditional on the revision it read, reads the entry again from the bucket stream's leader after a write it lost, and ends with an error once it has lost 32 writes to other writers (`entryWriteLosses`).
+  Each of those writes is conditional on the revision it read, reads the entry again from the bucket stream's leader after a write it lost, and ends with an error once it has lost 32 writes to other writers (`entryWriteLosses`), but for a role claim's refresh of the claimant's entry, which then reads the leader once more and succeeds where the session's own record already carries its change (`session.SessionRegistry.PutClearingGap`).
   Each withheld event's mark is a new id, and the clear after a frame removes the mark that frame carried alone (`ClearRepositoryGap`), so while two relays of one session run at once, as while it moves, a mark either relay wrote since, for an event withheld later, stays on the entry for a later frame, also where the relay that clears adopted the mark from the entry (`noteRepositoryGap`).
   A relay run reads the mark its listener's copy of the entry carries before each frame it owes no mark for (`owedRepositoryGap`), so a mark another relay of the session writes while the run is live rides the first frame of the run after that copy shows it: the copy follows the bucket, so that can be a frame later than the write, and the other relay's own next frame carries it too. A mark a frame of the run carried is not taken again, so a copy that trails the clear sends the session no second notice.
   A gap mark with no reason is the stream's own retention gap, and a frame that marks both carries no reason.
@@ -385,7 +388,9 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
   It closes `1013 nats_unavailable` when its subscription is lost, and `1013 slow_consumer` when its client reads its frames slower than they come: past 32 frames or 16 MiB that the socket holds for it, past 64 MiB that one person's sockets on the replica hold together (`relaySocketCallerPendingBytes`, a quarter of the replica's budget), or past 256 MiB that all of the replica's sockets hold together, whoever opened them (`relaySocketReplicaPendingBytes`, a quarter of the listener container's default 1Gi).
   Each socket holds its frames in a queue of its own, which one writer drains in order, so the replica's count of what its sockets' queues hold is exact, a frame blocked on a client that reads nothing included; a frame still in the NATS client's own buffer ahead of a queue is not in the count.
   The listener's stop closes every socket `1012 listener_stopping`.
-  A close takes at most one second (`relaySocketCloseGrace`), also for a client that reads nothing: a close or a ping waits for the 4 KiB fragment being written, not for the whole data frame, so it can reach a client that reads slowly in the middle of a frame; a close frame the socket cannot write within the second, as for a client that reads too little of that fragment, is not sent, and the connection is dropped; and a write that fails drops the connection at once.
+  When `relaySocket.end` starts a close with a non-zero code, it first unsubscribes, drops queued frames and logs.
+  For these closes, the close-frame write and the client's answer share up to one second (`relaySocketCloseGrace`), even when the client reads nothing.
+  A close or a ping waits for the 4 KiB fragment being written, not for the whole data frame, so it can reach a client that reads slowly in the middle of a frame; a close frame the socket cannot write within the second, as for a client that reads too little of that fragment, is not sent, and the connection is dropped; and a write that fails drops the connection at once.
   A frame unanswered at a close, or held by a socket that closed `slow_consumer`, is sent again by the owning relay, so a reopen loses nothing.
   So is a frame the NATS client drops past its own pending limits ahead of the queue (the socket's 32 frames and 16 MiB): the socket stays open, and the frame comes again after the owning relay's ack wait.
 

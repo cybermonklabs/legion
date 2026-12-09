@@ -165,15 +165,15 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	relay := startUnansweredRelayOn(t, testnats.URL(t), createSubject(SessionBucket))
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), createSubject(SessionBucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
-	relay.arm(1)
+	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
 		return CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
 	})
-	relay.awaitSent(t, 1, "the create-only open's first create, which the relay drops")
+	awaitSent(t, relay, 1, "the create-only open's first create, which the relay drops")
 	moveTo(t, fake, start.Add(RequestTimeout), "the lost create's wait")
 	kv, err := opened.await(t, "the create-only open to go on once the lost create's wait passed")
 	if err != nil {
@@ -182,7 +182,7 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	if _, err := kv.ReadStreamState(context.Background()); err != nil {
 		t.Fatalf("read the bucket's stream through the handle: %v", err)
 	}
-	if sends := relay.sent(); sends != 2 {
+	if sends := relay.Sent(); sends != 2 {
 		t.Fatalf("creates sent = %d, want 2: the lost one and the one that made the bucket", sends)
 	}
 }
@@ -198,15 +198,15 @@ func TestAnUnansweredLookupOfAMissingCopiedBucketIsSentAgainOnTheClientsClock(t 
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	relay := startUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
-	relay.arm(1)
+	relay.Arm(1)
 	created := runCall(func() (KeyValue, error) {
 		return CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
 	})
-	relay.awaitSent(t, 1, "the create-only open's first lookup, which the relay drops")
+	awaitSent(t, relay, 1, "the create-only open's first lookup, which the relay drops")
 	moveTo(t, fake, start.Add(firstReadLimit), "the lost lookup's read limit, on the client's clock")
 	kv, err := created.await(t, "the create-only open to go on once the lost lookup's read limit passed")
 	if err != nil {
@@ -215,7 +215,7 @@ func TestAnUnansweredLookupOfAMissingCopiedBucketIsSentAgainOnTheClientsClock(t 
 	// Four reads ride the bucket's STREAM.INFO up to here: the lost lookup, the lookup that found
 	// no bucket, the lookup after the create, which found it, and the handle open. The stream read
 	// below is a fifth.
-	if sends := relay.sent(); sends != 4 {
+	if sends := relay.Sent(); sends != 4 {
 		t.Fatalf("reads of the bucket's stream sent = %d, want 4: the lost lookup, the one that found no bucket, the one after the create, and the handle open", sends)
 	}
 	if _, err := kv.ReadStreamState(context.Background()); err != nil {
@@ -234,11 +234,11 @@ func TestAnUnansweredLookupOfAMissingCopiedBucketIsSentAgainOnTheClientsClock(t 
 func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	relay := startUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(SessionBucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(SessionBucket) })
 
-	relay.misdirect(1, 1, openSubject("envoy_not_applied_yet"))
+	relay.Misdirect(1, 1, openSubject("envoy_not_applied_yet"))
 	kv, err := CreateMissingCopiedBucket(t.Context(), conn, js, SessionBucket, 1)
 	if err != nil {
 		t.Fatalf("a create-only open whose member first answered its lookup after the create \"stream not found\" = %v, want the bucket opened once the member has it", err)
@@ -246,7 +246,7 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 	// Four reads ride the bucket's STREAM.INFO up to here: the lookup, the lookup after the create
 	// answered "stream not found", that lookup again, which found the bucket, and the handle open.
 	// The stream read below is a fifth.
-	if sends := relay.sent(); sends != 4 {
+	if sends := relay.Sent(); sends != 4 {
 		t.Fatalf("reads of the bucket's stream sent = %d, want 4: the lookup, the lookup after the create answered as a member behind, that lookup again, and the handle open", sends)
 	}
 	if _, err := kv.ReadStreamState(context.Background()); err != nil {

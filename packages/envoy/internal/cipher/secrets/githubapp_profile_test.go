@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -572,10 +573,10 @@ func TestAValueTokenProfileOfAnAccountWithTwoInstallationsIsRefusedBeforeAnyToke
 	}
 }
 
-// TestAMintWithNoProfileScopeIsRefused: every GitHub App token the broker mints is a profile's
-// (policy.ReasonGitHubAppNoProfile), so a request that carries no scope is a programming error
-// in the broker, refused (class refused) before GitHub is asked anything, for a release and a
-// check alike.
+// TestAMintWithNoProfileScopeIsRefused: every GitHub App token the broker mints is a profile's or
+// access word's (policy.ReasonGitHubAppByName), so a request that carries no scope is a
+// programming error in the broker, refused (class refused) before GitHub is asked anything, for a
+// release and a check alike.
 func TestAMintWithNoProfileScopeIsRefused(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -591,6 +592,40 @@ func TestAMintWithNoProfileScopeIsRefused(t *testing.T) {
 	}
 	if requests, _ := github.take(); requests != 0 {
 		t.Fatalf("GitHub received %d requests, want none", requests)
+	}
+}
+
+// TestAnAppScopeSignsAndAsksGitHubNothing: a scope whose value is app is released as the App's own
+// JSON Web Token, signed with the stored key at the minter's clock, for a release and a check
+// alike, with the token's exp as the release's expiry, and GitHub is asked nothing for it. Its
+// give-back sends nothing either, since a JSON Web Token cannot be revoked.
+func TestAnAppScopeSignsAndAsksGitHubNothing(t *testing.T) {
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	github := newProfileGitHub(t)
+	now := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
+	app := secrets.GitHubApp{Base: github.server.URL, HTTP: github.server.Client(), Now: func() time.Time { return now }}
+	scope := &secrets.GitHubScope{Accounts: []string{"acme-org"}, Permissions: map[string]string{"metadata": "read"}, Value: githubname.ValueApp}
+	var released string
+	for _, check := range []bool{false, true} {
+		minted, err := app.Mint(t.Context(), secrets.MintRequest{Value: githubAppValue(t, "123456", key), GitHub: scope, Check: check})
+		if err != nil {
+			t.Fatalf("Mint (check %t) of an app scope: %v", check, err)
+		}
+		verifyAppJWT(t, "Bearer "+minted.Value, &key.PublicKey, "123456", now)
+		if want := now.Add(9 * time.Minute); !minted.Expires.Equal(want) || minted.LeftOut != nil {
+			t.Errorf("Mint (check %t) of an app scope expires %v, leaving out %v; want the token's exp, %v, and nothing left out", check, minted.Expires, minted.LeftOut, want)
+		}
+		released = minted.Value
+	}
+	app.GiveBack(t.Context(), "github.alice.app", released, githubname.ValueApp)
+	if requests, tokens := github.take(); requests != 0 || len(tokens) != 0 {
+		t.Errorf("GitHub received %d requests, %d of them token requests; want none for the App's own token", requests, len(tokens))
+	}
+	if revoked := github.takeRevoked(); len(revoked) != 0 {
+		t.Errorf("GitHub was asked to revoke %d tokens; want none for a JSON Web Token", len(revoked))
 	}
 }
 

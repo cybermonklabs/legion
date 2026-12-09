@@ -108,9 +108,14 @@ type issueResults struct {
 	Checks                 []model.CheckBlock `json:"checks"`
 }
 
-// resultBody is a well-formed record body with the given check and verdict.
+// resultBody is a well-formed record body with the given check and verdict. It states a negative
+// control, since a pass of a before_merge check that states none is refused (recordCheckResult); a
+// test of a body without one deletes the field or sets it in fields.
 func resultBody(check, verdict, commit string, fields map[string]any) map[string]any {
-	body := map[string]any{"check": check, "role": "implementer", "verdict": verdict, "commit": commit}
+	body := map[string]any{
+		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
+		"negative_control": "Broke what the check proves and the run failed.",
+	}
 	for name, value := range fields {
 		body[name] = value
 	}
@@ -157,6 +162,31 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("give %s the role %s on %s: status=%d body=%s", session, role, issue, response.Code, response.Body.String())
+	}
+}
+
+// resultRoleOf reads issue_role_session_holders, so a result the second session of a role records —
+// the session the fold drops — stores that role. The fold, issue_role_holders, keeps one session
+// per role, so a reader of the fold would store "" for the dropped session.
+func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	tok := claimTokenOf(issue, "tester")
+	// Two sessions hold the tester: ses-keyed works the step, the fold's winner; ses-own does not,
+	// the session the fold drops.
+	publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
+		{Role: "tester", Session: "ses-keyed", Claim: tok, WorksStep: true},
+		{Role: "tester", Session: "ses-own"},
+	})
+	for _, session := range []string{"ses-own", "ses-keyed"} {
+		role, err := resultRoleOf(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
+		if err != nil {
+			t.Fatalf("resultRoleOf for %s: %v", session, err)
+		}
+		if role.role != "tester" {
+			t.Fatalf("a result of %s stores role %q, want tester", session, role.role)
+		}
 	}
 }
 
@@ -336,6 +366,37 @@ func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 				t.Fatalf("the line carries the check's own words: %q", line)
 			}
 		})
+	}
+}
+
+func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
+	t.Parallel()
+	handler, db, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "RESROLE", "Result role", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", twoChecks)
+	const role, session = "qa2", "ses-qa2"
+	holdRole(t, handler, issue.Key, role, session)
+	body := resultBody("k1", "pass", headCommit, map[string]any{
+		"role": role, "actor": map[string]any{"kind": "session", "id": session},
+	})
+	recorded := bearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("record a result naming %s: status=%d body=%s", role, recorded.Code, recorded.Body.String())
+	}
+	id := decodeBody[recordedResult](t, recorded).Result.ID
+	var storedRole string
+	if err := db.Pool.QueryRow(t.Context(), `select role from check_results where id = $1`, id).Scan(&storedRole); err != nil {
+		t.Fatalf("read the stored result role: %v", err)
+	}
+	if storedRole != role {
+		t.Fatalf("stored role = %q, want %q", storedRole, role)
+	}
+
+	body["role"] = "Qa"
+	refused := bearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "RESULT_INPUT" {
+		t.Fatalf("record a result naming Qa: status=%d body=%s, want 400 RESULT_INPUT", refused.Code, refused.Body.String())
 	}
 }
 

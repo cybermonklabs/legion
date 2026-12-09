@@ -974,7 +974,7 @@ func (r *retrying) ran(retry bootprobe.Retry) {
 // isDue is whether at, a job's due time, has come by now; a zero at never does.
 func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 
-// refreshRepositories is the refresher: one goroutine that runs seven jobs until ctx ends, each
+// refreshRepositories is the refresher: one goroutine that runs eight jobs until ctx ends, each
 // started by its own cause, and none of them a read of a repository mapping, which Dispatch
 // keeps for no daemon any longer.
 //
@@ -1001,6 +1001,10 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 //  7. The recorded issues' follow of Dispatch's resolution (followRecorded), at once when a
 //     request wakes it (followWake; requestFollowOf says which requests do), and on
 //     reads().retry while one is owed (followReasons).
+//  8. The retry after the boot of each recorded issue a listing left out of admission on a read of
+//     the write of its listed status that failed on Dispatch's side (retryListedWritesOnce), on
+//     reads().retry while any is owed (owesListedWrites). Only the boot's listing, before the
+//     refresher starts, and the job's own passes change what is owed, so no wake asks for it.
 //
 // Each job's clock is its own (retrying), so a wake of one never moves another's wait. The jobs
 // share the goroutine, so one waits while another runs: a recovery woken during the first job's
@@ -1013,7 +1017,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
-	var reread, recovery, heard, live, follow retrying
+	var reread, recovery, heard, live, follow, listedWrites retrying
 	liveFailed := false
 	for {
 		now := time.Now()
@@ -1025,13 +1029,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		live.stand(liveFailed, now, retry)
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
+		listedWrites.stand(w.owesListedWrites(), now, retry)
 		recoverAt, cut := recovery.due, false
 		if left, due := w.recoveryHoldLeft(); due && !recoverAt.IsZero() && now.Add(left).Before(recoverAt) {
 			recoverAt, cut = now.Add(left), true
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -1089,6 +1094,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 					"waiting", owed, "waited", follow.wait.String())
 				w.followRecorded(ctx)
 				follow.ran(retry)
+			}
+			if isDue(listedWrites.due, now) {
+				w.retryListedWritesOnce(ctx)
+				listedWrites.ran(retry)
 			}
 		}
 	}
@@ -1367,23 +1376,23 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	defer cancel()
 	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
 	// deferred is each issue of the listing that the pass reads GitHub for and does not record:
-	// unrecorded, in scope, one admission would record (admissionBound), and resolved to a
-	// repository still unread as the pass took its set. An issue admission would not record reads
-	// GitHub for nothing (prepareUnrecorded), so it is reconciled as before: noted silent, it would
-	// keep its repository listed for ever, since nothing would ever record it.
+	// unrecorded, in scope, one admission would record (intake.DispatchIssue.AdmissionBound), and
+	// resolved to a repository still unread as the pass took its set. An issue admission would not
+	// record reads GitHub for nothing (prepareUnrecorded), so it is reconciled as before: noted
+	// silent, it would keep its repository listed for ever, since nothing would ever record it.
 	var deferred []dispatch.IssueSummary
 	// scopedOn is the repository that brought each issue of the scope into it (recoveredOn).
 	scopedOn := map[string]string{}
 	var refused []string
 	if err == nil {
 		scope := recoveredOn(repos, silenced, issues)
-		refused, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
+		refused, _, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			repo, in := scope(records, summary)
 			if !in {
 				return false
 			}
 			scopedOn[summary.Key] = repo
-			if records[summary.Key] == nil && admissionBound(intake.ListedIssue(summary)) && unread[strings.ToLower(summary.ResolvedRepo)] {
+			if records[summary.Key] == nil && intake.ListedIssue(summary).AdmissionBound() && unread[strings.ToLower(summary.ResolvedRepo)] {
 				deferred = append(deferred, summary)
 				return false
 			}
@@ -1770,7 +1779,7 @@ func (w *workflowRuntime) leaveUnread(repo ghrepo.Repository, reason string) {
 // at the boot, since a restart loses them all, so a recovery that lets it go — its issue having
 // left todo before GitHub answered — tells an architect only of a child released after the boot,
 // and what its notice says is true of that child: no todo issue labelled for Legion or under a
-// parent names the repository any longer.
+// parent of its own project names the repository any longer.
 func (w *workflowRuntime) leaveForRecovery(repo ghrepo.Repository) {
 	if _, held := w.markUnread(repo, unreadAtBoot); held {
 		return
@@ -1924,8 +1933,8 @@ func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, 
 // release_children left to the recovery of the repositories a pass has just let go
 // (settleRecovery), so that no recovery will ever record them. The notice opens with why the
 // repositories were let go, since that is what decides what is true of them: no todo issue
-// labelled for Legion or under a parent names any of them now, the only issues whose preparation
-// reads GitHub for such a repository. Its notices are written in one transaction.
+// labelled for Legion or under a parent of its own project names any of them now, the only issues
+// whose preparation reads GitHub for such a repository. Its notices are written in one transaction.
 //
 // Each child is named with the status listing, Dispatch's own project listing of this pass, gives
 // it, since that status is why nothing records it: a child a person moved out of todo is recorded
@@ -1958,7 +1967,7 @@ func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, l
 	for _, summary := range listing {
 		listed[summary.Key] = summary.Status
 	}
-	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent names it now; these children a release_children released while it was unread were never recorded",
+	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent of its own project names it now; these children a release_children released while it was unread were never recorded",
 		strings.Join(repos, ", "))
 	return w.tellWaitingArchitects(ctx, why, waits, func(child string, wait releaseWait, parentRecorded bool) string {
 		status := listed[child]
@@ -2063,7 +2072,7 @@ func recoveredOn(repos map[string]bool, silenced map[string]string, listing []di
 			return repo, true
 		}
 		seen := map[string]bool{summary.Key: true}
-		for parent := parentKey(summary.Parent); parent != "" && !seen[parent]; {
+		for parent := intake.ParentKey(summary.Parent); parent != "" && !seen[parent]; {
 			above, listed := byKey[parent]
 			if !listed {
 				return "", false
@@ -2072,7 +2081,7 @@ func recoveredOn(repos map[string]bool, silenced map[string]string, listing []di
 				return repo, true
 			}
 			seen[parent] = true
-			parent = parentKey(above.Parent)
+			parent = intake.ParentKey(above.Parent)
 		}
 		return "", false
 	}
@@ -2097,12 +2106,6 @@ func (w *workflowRuntime) repositoryUnread(resolved string) bool {
 	defer w.recoveringMu.Unlock()
 	_, waiting := w.unread[strings.ToLower(resolved)]
 	return waiting
-}
-
-// admissionBound is whether issue's event is one admission records an unrecorded issue from: in
-// todo, handed to Legion or a child of a tree.
-func admissionBound(issue intake.DispatchIssue) bool {
-	return issue.Status == "todo" && (issue.HandedOver || issue.Parent != "")
 }
 
 // heardAtBoot is what GitHub intake hears when the boot opens it: every repository a record of
@@ -2610,13 +2613,12 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // another repository, which the record follows Dispatch onto and whose reads the correction is
 // written from (prepareRecorded). For an issue not yet recorded, a retained event's repository is
 // read from Dispatch's row of the issue (dispatch.Client.IssueRow), a read that fails leaving the
-// event to be retried; then, for an event in todo that
-// admission would record (handed to Legion, or a child of a tree), what the workflow reads in
-// memory when it records the issue (ResolveRepository) is readied: a repository an entry records
-// issues on has its default branch read again once the read Legion holds is older than its TTL,
-// and any other is read from GitHub now (prepareRead), so a repository just made, or an App just
-// installed, is taken at this preparation. An unrecorded issue's event in any other status asks
-// GitHub nothing.
+// event to be retried; then, for an event in todo that admission would record (handed to Legion,
+// or under a parent of its own project), what the workflow reads in memory when it records the
+// issue (ResolveRepository) is readied: a repository an entry records issues on has its default
+// branch read again once the read Legion holds is older than its TTL, and any other is read from
+// GitHub now (prepareRead), so a repository just made, or an App just installed, is taken at this
+// preparation. An unrecorded issue's event in any other status asks GitHub nothing.
 //
 // An unrecorded issue has no sequence to fence a stale event with, and its admission event may come
 // after the issue's newer events: redelivered after its preparation or apply failed or its
@@ -2671,7 +2673,7 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
-	if !admissionBound(issue) {
+	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
 			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
 				return issue, err
@@ -2776,13 +2778,14 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	return fact, nil
 }
 
-// prepareListed readies an issue of a listing — the boot's (reconcile, boot set) or a recovery's
-// (recoverRepositories) — as prepareRepository readies an event's, from the listing the daemon has
-// just read: a recorded issue, whatever its status, as a recorded issue's event is
-// (prepareRecorded), keeping the repository the listing resolves it to, and an unrecorded todo's
-// repository as an unrecorded issue's event's is (prepareUnrecorded), with no read of Dispatch's
-// view. Its Dispatch chain is read up walk, the one cache over the listing (listingAncestry), and
-// no other root's is read again: the listing holds every queued root's own todo.
+// prepareListed readies an issue of a listing — the boot's (reconcile, boot set), a recovery's
+// (recoverRepositories) or the retry's after the boot (retryListedWritesOnce) — as prepareRepository
+// readies an event's, from the listing the daemon has just read: a recorded issue, whatever its
+// status, as a recorded issue's event is (prepareRecorded), keeping the repository the listing
+// resolves it to, and an unrecorded todo's repository as an unrecorded issue's event's is
+// (prepareUnrecorded), with no read of Dispatch's view. Its Dispatch chain is read up walk, the one
+// cache over the listing (listingAncestry), and no other root's is read again: the listing holds
+// every queued root's own todo.
 //
 // The boot's listing reads GitHub for no repository. The reconcile has one deadline
 // (admissionReconcileBound), and per-repository installation reads would spend that budget
@@ -2790,13 +2793,17 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 // (leaveForRecovery), and the refresher reads it outside the boot deadline and takes the
 // issue from its own listing (recoverRepositories).
 // A recorded issue the listing resolves to another repository waits for the follow the
-// boot requests (prepareRecorded), since the recovery takes no recorded issue.
+// boot requests (prepareRecorded), since the recovery takes no recorded issue. The retry after the
+// boot takes the recorded issues the boot's listing left out, whose preparation reads GitHub as an
+// event's does, and owes each a follow whose correction's reads GitHub did not answer, as an
+// event's preparation does (requestFollowOf).
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	recorded := records[issue.Key]
 	if recorded != nil {
-		// The boot's listing reads nothing for a recorded issue (prepareRecorded asks for the
-		// follow instead), and a recovery's takes none (recoveredOn), so no follow here is owed.
-		issue, _ = w.prepareRecorded(ctx, issue, recorded, boot, nil)
+		var owesFollow bool
+		if issue, owesFollow = w.prepareRecorded(ctx, issue, recorded, boot, nil); owesFollow {
+			w.requestFollowOf(issue.Key)
+		}
 	} else {
 		prepared, err := w.prepareUnrecorded(ctx, issue, boot)
 		if err != nil {
@@ -2804,7 +2811,7 @@ func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]
 		}
 		issue = prepared
 	}
-	if !queuesUnderParent(issue, recorded) {
+	if !issue.QueuesUnderParent(recorded) {
 		return issue, nil
 	}
 	chain, err := w.chainOf(ctx, walk, issue.Key, issue.Parent)
@@ -3312,7 +3319,7 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 	records := recordsByKey(issues)
 	walk := make(ancestry, len(listed))
 	for _, summary := range listed {
-		walk[summary.Key] = parentKey(summary.Parent)
+		walk[summary.Key] = intake.ParentKey(summary.Parent)
 	}
 	return records, walk, nil
 }
@@ -3321,8 +3328,8 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 // it), with what its preparation reads up Dispatch's parent chains, outside the fact lock as the
 // rest of the preparation reads. Its Ancestry (intake.DispatchIssue.Ancestry) is read for a
 // labelled todo of an issue unrecorded or recorded as a root under a parent, recorded or not
-// (queuesUnderParent); any other issue's is empty: an unlabelled todo never queues, and a child
-// already runs in its tree.
+// (intake.DispatchIssue.QueuesUnderParent); any other issue's is empty: an unlabelled todo never
+// queues, and a child already runs in its tree.
 //
 // With reread set, an event of an issue the workflow does not record, or a fresh event of a
 // recorded issue whose Dispatch parent differs from its record's (a person moved it), reads again
@@ -3340,7 +3347,7 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 // record, and holds no transaction open across a read of Dispatch.
 func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, reread bool) (intake.DispatchIssue, error) {
 	walk := ancestry{}
-	if queuesUnderParent(issue, recorded) {
+	if issue.QueuesUnderParent(recorded) {
 		chain, err := w.chainOf(ctx, walk, issue.Key, issue.Parent)
 		if err != nil {
 			return issue, err
@@ -3350,7 +3357,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 	// The record holds what the store kept of a parent and a chain, so Dispatch's are compared as
 	// the store would keep them (storetext.Text, storetext.Strings); the walk itself reads Dispatch
 	// by the keys as Dispatch gave them.
-	if !reread || recorded != nil && (storetext.Text(issue.Parent) == parentKey(recorded.Parent) || recorded.Outdates(record.EventSeq, issue.Seq)) {
+	if !reread || recorded != nil && (storetext.Text(issue.Parent) == intake.ParentKey(recorded.Parent) || recorded.Outdates(record.EventSeq, issue.Seq)) {
 		return issue, nil
 	}
 	var roots []record.Issue
@@ -3366,7 +3373,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 	}
 	for i := range roots {
 		root := &roots[i]
-		chain, err := w.chainOf(ctx, walk, root.Key, parentKey(root.Parent))
+		chain, err := w.chainOf(ctx, walk, root.Key, intake.ParentKey(root.Parent))
 		if err != nil {
 			w.log.Warn("workflow: a queued root's Dispatch chain was not read again, so its record keeps the one it has",
 				"root", root.Key, "event", issue.Key, "ancestry", root.Ancestry, "error", err)
@@ -3383,25 +3390,31 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 	return issue, nil
 }
 
-// queuesUnderParent says whether issue, recorded as recorded (nil when the workflow does not record
-// it), is a root the waiting line may hold under an unreleased child of an ancestor's tree (the
-// ancestry hold): a labelled todo under a Dispatch parent, unrecorded or recorded as a root.
-func queuesUnderParent(issue intake.DispatchIssue, recorded *record.Issue) bool {
-	return issue.Status == "todo" && issue.HandedOver && issue.Parent != "" &&
-		(recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree))
-}
-
 // ancestry is what one preparation's walks up Dispatch's parent chains read, each issue once: the
 // Dispatch parent ("" for none) of every issue read from Dispatch or shown to the walk.
 type ancestry map[string]string
 
-// chainOf is the keys of key's Dispatch parent chain, read up walk from parent upward to the top,
-// stopping only at a repeated key or back at key; nil when parent is "". It reads no record: it is
-// the chain release_children's own walk reads (api's releasableChild), so an ancestry hold lasts
-// exactly while a live root on it could release the issue into its tree (record.Waiting).
+// chainOf is the keys of key's Dispatch parent chain, read up walk from parent upward, stopping at
+// a repeated key, back at key, or before the first ancestor of another project than key's; nil
+// when parent is "" or is of another project. It reads no record: it is the chain
+// release_children's own walk reads (api's releasableChild), which ends at the same edge, so an
+// ancestry hold lasts exactly while a live root on it could release the issue into its tree
+// (record.Waiting).
+//
+// The chain ends before an ancestor of another project because that ancestor's own project's
+// daemon runs its tree, and this daemon runs none of it: a key's project is the text before its
+// first '-' (`<PROJECT>-<number>`), by the one rule for the project of a key (claim.KeyOfProject).
+// So an issue under a parent of another project is at the top of a tree of its own, held under no
+// other tree, also where a live tree of its own project stands above that parent; the other
+// project's ancestor counts it as an open child (record.ChildOpen), and no read of that ancestor is
+// made here.
 func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, parent string) ([]string, error) {
+	project := claim.ProjectOfKey(key)
 	var chain []string
 	for ancestor := parent; ancestor != "" && ancestor != key && !slices.Contains(chain, ancestor); {
+		if !claim.KeyOfProject(project, ancestor) {
+			break
+		}
 		chain = append(chain, ancestor)
 		next, ok := walk[ancestor]
 		if !ok {
@@ -3409,7 +3422,7 @@ func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, paren
 			if err != nil {
 				return nil, fmt.Errorf("read %s from Dispatch, an ancestor of %s: %w", ancestor, key, err)
 			}
-			next = parentKey(shown.Parent)
+			next = intake.ParentKey(shown.Parent)
 			walk[ancestor] = next
 		}
 		ancestor = next
@@ -3417,20 +3430,13 @@ func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, paren
 	return chain, nil
 }
 
-// parentKey is the key a Dispatch parent names, "" for none.
-func parentKey(parent *string) string {
-	if parent == nil {
-		return ""
-	}
-	return *parent
-}
-
 // prepareUnrecorded readies the event of an issue the workflow does not record, as
-// prepareRepository says. Only an issue admission would record reads anything (admissionBound):
+// prepareRepository says. Only an issue admission would record reads anything
+// (intake.DispatchIssue.AdmissionBound):
 // admission records an unrecorded issue only from a todo handed to Legion or released under a
-// parent (admission's putNewRoot, the engine's recordChild), so a person's own todo issue, whose
-// apply never resolves its repository, reads GitHub for nothing and leaves nothing unread, since
-// nothing would ever recover it.
+// parent of its own project (admission's putNewRoot, the engine's recordChild), so a person's own
+// todo issue, whose apply never resolves its repository, reads GitHub for nothing and leaves
+// nothing unread, since nothing would ever recover it.
 //
 // A repository an entry records issues on (lookup) is read from GitHub no further than its
 // default branch, which defaultBranches.Named reads again once the read Legion holds is older
@@ -3449,7 +3455,7 @@ func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.Di
 		}
 		issue.ResolvedRepo, issue.ResolvedRepoMissing = shown.ResolvedRepo, false
 	}
-	if !admissionBound(issue) || issue.ResolvedRepo == "" {
+	if !issue.AdmissionBound() || issue.ResolvedRepo == "" {
 		return issue, nil
 	}
 	read, recorded := w.repositories.lookup(issue.ResolvedRepo)

@@ -8,6 +8,7 @@ import {
   type Anchor,
   type AnchorInput,
   type AnswerAskInput,
+  ArtifactApprovalSchema,
   type ArtifactBlock,
   ArtifactReviewEventPayloadSchema,
   type ArtifactText,
@@ -46,8 +47,13 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
   type IdempotencyLandedCode,
+  type IssueClaimEventPayload,
+  IssueClaimEventPayloadSchema,
   IssueDeployedEventPayloadSchema,
   IssueEventPayloadSchema,
+  IssuePullRequestClosedEventPayloadSchema,
+  type IssueReleasedEventPayload,
+  IssueReleasedEventPayloadSchema,
   IssueSchema,
   type ItemBlocks,
   inboxThreadRow,
@@ -74,6 +80,7 @@ import {
   type TmuxPlace,
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
+  WrittenArtifactReviewEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
 
@@ -92,6 +99,56 @@ test("review event validation preserves approved byte hashes and their provenanc
     artifact_id: "doc-1",
     version: 2,
   });
+});
+
+// A review's carries_version is the version of the person's approval that Dispatch carried to it,
+// however many carries stand between, null on every other review; the payload of a Dispatch
+// released before it holds no such key.
+test("a review's carries_version is a version or null, and a payload of an earlier Dispatch may lack it", () => {
+  const payload = {
+    artifact_id: "doc-1",
+    name: "spec.md",
+    version: 3,
+    actor: { kind: "user", id: "alice" },
+    reason: null,
+    ask_id: null,
+    kind: "person",
+  } as const;
+  for (const carries of [2, null]) {
+    expect(
+      WrittenArtifactReviewEventPayloadSchema.parse({ ...payload, carries_version: carries })
+        .carries_version
+    ).toBe(carries);
+    expect(
+      ArtifactReviewEventPayloadSchema.parse({ ...payload, carries_version: carries })
+        .carries_version
+    ).toBe(carries);
+    expect(
+      ArtifactApprovalSchema.parse({
+        state: "approved",
+        latest_version: 3,
+        version: 3,
+        carries_version: carries,
+      }).carries_version
+    ).toBe(carries);
+  }
+  expect(ArtifactReviewEventPayloadSchema.parse(payload)).not.toHaveProperty("carries_version");
+  expect(WrittenArtifactReviewEventPayloadSchema.parse(payload)).not.toHaveProperty(
+    "carries_version"
+  );
+  for (const carries of [1.5, "2"]) {
+    expect(
+      WrittenArtifactReviewEventPayloadSchema.safeParse({ ...payload, carries_version: carries })
+        .success
+    ).toBe(false);
+    expect(
+      ArtifactApprovalSchema.safeParse({
+        state: "approved",
+        latest_version: 3,
+        carries_version: carries,
+      }).success
+    ).toBe(false);
+  }
 });
 
 test("a project.access_changed payload names the project and the change, and no access list", () => {
@@ -334,6 +391,33 @@ test("keeps what an issue write changed, its ancestors and its thread logins, an
   expect(IssueEventPayloadSchema.parse({ title: "Older event" })).toEqual({ title: "Older event" });
 });
 
+// A claim and a release name the issue's ancestors as `issue.created`, `issue.updated` and
+// `issue.closed` do, [] for a root, and an event written before the member existed carries none.
+test("keeps the ancestors of a claim and a release, [] for a root, and accepts an event without them", () => {
+  const claim = { actor: { kind: "session", id: "ses_1" }, at: "2026-12-04T05:00:00Z" } as const;
+  const claimed = {
+    key: "CORE-3",
+    status: "in_progress",
+    repo: null,
+    resolved_repo: null,
+    claim,
+    reason: "claimed",
+    ancestors: ["CORE-2", "CORE-1"],
+  } satisfies IssueClaimEventPayload;
+  expect(IssueClaimEventPayloadSchema.parse(claimed)).toEqual(claimed);
+  const released = {
+    ...claimed,
+    key: "CORE-1",
+    claim: null,
+    previous_claim: claim,
+    reason: "released",
+    ancestors: [],
+  } satisfies IssueReleasedEventPayload;
+  expect(IssueReleasedEventPayloadSchema.parse(released)).toEqual(released);
+  const { ancestors: _, ...older } = released;
+  expect(IssueReleasedEventPayloadSchema.parse(older)).toEqual(older);
+});
+
 // An issue carries its due date, a day or null, on every read and every issue.* event of a
 // Dispatch that has the field, and a Dispatch older than due dates sends no member. IssueSchema
 // and WrittenIssueEventPayloadSchema refuse a member they do not declare, so each must take all
@@ -389,6 +473,65 @@ test("an issue and an issue event parse with a due date, with null, and without 
   }
 });
 
+// The issue event of a marked status write (POST /api/v2/issues/{key}/status-writes) carries the
+// UUID its caller sent, `write_id`, and every other issue event, and every event of a Dispatch
+// older than the route, carries no member. WrittenIssueEventPayloadSchema refuses a member it
+// does not declare, so it must take both, and a write_id that is no UUID it refuses. The bus's
+// reading drops the member, as it drops the due date: a frame with it reads as the same frame
+// without it.
+test("an issue event parses with a write id and without the member", () => {
+  const issue = {
+    key: "ACME-3",
+    project: "ACME",
+    number: 3,
+    title: "Start the next change",
+    status: "todo",
+    priority: 1,
+    rank: "0|hzzzzz:",
+    labels: ["legion"],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-07T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-3",
+    last_seq: 9,
+    changed: ["status"],
+  };
+  for (const [reading, fields] of [
+    ["a marked status write's event", { write_id: "0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71" }],
+    ["no member, as every other write's event and an older Dispatch's send it", {}],
+  ] as const) {
+    const payload = { ...issue, ...fields };
+    expect<unknown>(
+      WrittenIssueEventPayloadSchema.safeParse(payload),
+      `WrittenIssueEventPayloadSchema, ${reading}`
+    ).toEqual({ success: true, data: payload });
+    const read = {
+      title: issue.title,
+      status: issue.status,
+      priority: issue.priority,
+      changed: issue.changed,
+    };
+    expect<unknown>(
+      IssueEventPayloadSchema.parse({ ...read, ...fields }),
+      `IssueEventPayloadSchema, ${reading}`
+    ).toEqual(read);
+  }
+  expect(
+    WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
+    "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
+  ).toBe(false);
+});
+
 test("keeps the thread logins on comment, message and ask event payloads", () => {
   const thread_logins = ["alice@example.com", "bob@example.com"];
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", thread_logins })).toMatchObject({
@@ -434,6 +577,45 @@ test("models the deployed event exactly as the delivery timeline writes it", () 
     IssueDeployedEventPayloadSchema.safeParse({ ...payload, completed_at: "yesterday" }).success
   ).toBe(false);
   expect(IssueDeployedEventPayloadSchema.safeParse({ ...payload, number: 0 }).success).toBe(false);
+});
+
+test("models the pull request close, its reason and its GitHub comment", () => {
+  const payload = {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-09-10T12:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  } as const;
+  const event: DispatchEvent = {
+    actor: { id: "pull-request-close", kind: "system" },
+    created_at: "2026-09-11T00:00:00Z",
+    id: 91,
+    issue_key: "CORE-1",
+    notify: false,
+    payload,
+    seq: 4,
+    type: "issue.pull_request_closed",
+  };
+  expect(IssuePullRequestClosedEventPayloadSchema.parse(event.payload)).toEqual(payload);
+  for (const rule of ["backlog", "idle"] as const) {
+    expect(IssuePullRequestClosedEventPayloadSchema.parse({ ...payload, rule }).rule).toBe(rule);
+  }
+  for (const invalid of [
+    { rule: "stale" },
+    { since: "yesterday" },
+    { number: 4.2 },
+    { comment_id: 12.3 },
+    { comment_url: undefined },
+    { extra: true },
+  ]) {
+    expect(
+      IssuePullRequestClosedEventPayloadSchema.safeParse({ ...payload, ...invalid }).success
+    ).toBe(false);
+  }
 });
 
 test("models a handoff record and its event, which never carries the body", () => {
@@ -1601,6 +1783,8 @@ test("models a comment's and a direct message's blocks", () => {
       changed_at: "2026-10-28T00:00:00Z",
       parent: { kind: "issue", id: "CORE-1", ref: "dispatch://CORE-1" },
       parent_version: null,
+      state: "live",
+      visibility: "project",
     },
     revision: 2,
     indexed: true,
@@ -1630,6 +1814,8 @@ test("models a comment's and a direct message's blocks", () => {
       // A direct message belongs to no issue, so its node has no parent.
       parent: null,
       parent_version: null,
+      state: "live",
+      visibility: "project",
     },
     indexed: true,
     blocks: [

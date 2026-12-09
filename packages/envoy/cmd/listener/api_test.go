@@ -1,8 +1,5 @@
 package main
 
-//ci:reads packages/contracts/fixtures/dispatch-targeted-delivery.json TestDispatchClientSendUsesListenerWireContract and TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload and TestDispatchClientSendFrameModeIsGuardedEndToEnd
-//ci:reads packages/contracts/fixtures/envoy-session-no-interests.json readNoInterestRecordFixture
-
 import (
 	"bytes"
 	"context"
@@ -31,6 +28,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -160,6 +158,8 @@ func TestSendHandler_StampsSenderAndReturnsRecipient(t *testing.T) {
 // TestDispatchClientSendUsesListenerWireContract keeps Dispatch's client and the
 // listener's real send handler on the same JSON boundary. In particular, payload
 // is an opaque JSON string on this HTTP API, rather than an embedded JSON value.
+// Dispatch sends on its own identity to a listener that names its principal
+// (dispatchsListener), the one caller whose send may carry source dispatch.
 func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 	t.Parallel()
 	publisher := setupPublishTestClient(t)
@@ -173,7 +173,7 @@ func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
 
 	var wire string
-	handler := sendHandler(state, logging.New("test"))
+	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -190,7 +190,7 @@ func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 	}
 	payload := string(payloadBytes)
 
-	result, err := dispatchenvoy.New(listener.URL).Send(context.Background(), dispatchenvoy.SendInput{
+	result, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(context.Background(), dispatchenvoy.SendInput{
 		TargetSession:  "ses_target",
 		Message:        "Can this ship?",
 		Payload:        json.RawMessage(payload),
@@ -424,7 +424,8 @@ func TestSendHandlerRefusesAModeThatIsNotADeliveryMode(t *testing.T) {
 // TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload proves the guard
 // checks the envelope's effective payload (contracts.MessageEnvelope), not only
 // the optional HTTP payload field. A long structured message becomes the
-// receiver's payload.
+// receiver's payload, whatever its source: the send is an agent's, which takes no
+// principal, so the refusal is the guard's alone.
 func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -445,7 +446,7 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 
 	rr := httptest.NewRecorder()
 	request := fmt.Sprintf(
-		`{"target_session":"ses_target","source":"dispatch","message":%s}`,
+		`{"target_session":"ses_target","source":"agent","message":%s}`,
 		mustJSONString(t, string(frame)),
 	)
 	sendHandler(state, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(request)))
@@ -467,7 +468,9 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 // TestDispatchClientSendFrameModeIsGuardedEndToEnd proves the guard reads the mode from a
 // real Dispatch client Send call, using the same targeted-delivery fixture the existing
 // wire-contract test uses (delivery.mode "btw"), through the real listener handler -- not a
-// synthetic minimal payload -- so the parsing is proven against production shape.
+// synthetic minimal payload -- so the parsing is proven against production shape. Dispatch
+// sends on its own identity to a listener that names its principal (dispatchsListener), so the
+// refusal is the guard's and not the source's.
 func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
 	t.Parallel()
 	publisher := setupPublishTestClient(t)
@@ -479,7 +482,7 @@ func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
 		t.Fatalf("register target session: %v", err)
 	}
 	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
-	handler := sendHandler(state, logging.New("test"))
+	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
 	payloadBytes, err := os.ReadFile("../../../contracts/fixtures/dispatch-targeted-delivery.json")
 	if err != nil {
 		t.Fatalf("read targeted delivery fixture: %v", err)
@@ -487,7 +490,7 @@ func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
 
 	listener := httptest.NewServer(handler)
 	defer listener.Close()
-	result, sendErr := dispatchenvoy.New(listener.URL).Send(context.Background(), dispatchenvoy.SendInput{
+	result, sendErr := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(context.Background(), dispatchenvoy.SendInput{
 		TargetSession: "ses_target",
 		Message:       "Can this ship?",
 		Payload:       payloadBytes,
@@ -660,15 +663,15 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			kept.LastSeen != lastSeen || kept.Topic != "notifications.role.reviewer" {
 			t.Fatalf("kept response = %+v, want kept with reason %s, holder %q as %q last seen %d, on the role topic", kept, reason, holder, holderState, lastSeen)
 		}
-		// kept_until is the end of the hour of the copy the stream stored for this message
-		// (keptCopyHourEnd of its store time), the moment a walk starts to drop it: read from the
+		// kept_until is the end of the default hour of the copy the stream stored for this
+		// message, when a walk starts to drop it: read from the
 		// copy itself, which the keep stored before the route answered and which no handover has
 		// moved, since the subtest holds the role's handover guard.
 		item, stored, held := readKeptRoleCopy(t, client, "reviewer")
 		if !held || item.EventID != kept.EventID {
 			t.Fatalf("role reviewer's kept lane holds event %q (any copy: %t), want the copy of event %s the answer kept", item.EventID, held, kept.EventID)
 		}
-		if want := keptCopyHourEnd(stored).UnixMilli(); kept.KeptUntil != want {
+		if want := stored.Add(roleKeepWindow).UnixMilli(); kept.KeptUntil != want {
 			t.Fatalf("kept response names kept_until %d, want %d: the end of the hour of the copy the stream stored at %s", kept.KeptUntil, want, stored)
 		}
 	}
@@ -960,7 +963,7 @@ func TestARoleClaimWritesTheServingPortOutOfTheClaimantsEntry(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	// withRoleClaimDrain, because a claim that lands hands the role's kept lane to its new
-	// holder (runKeptRoleDrain), which needs the delivery configuration and a bus.
+	// holder (runTakenRoleDrain), which needs the delivery configuration and a bus.
 	deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 	roleSetHandler(deps, "test-machine", logging.New("test")).ServeHTTP(recorder,
 		httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"`+sessionID+`","role":"ported-claimant"}`)))
@@ -1160,7 +1163,7 @@ type stalledReadKV struct {
 
 // stalledRead is a read stalledReadKV holds, as it begins: the key it reads, and the context a
 // leader read was made under. A direct get takes no context (nats.KeyValue.Get): its caller's
-// bound is bus.Bounded's wait around the get, which hands the get nothing, so ctx is nil for it.
+// bound is bus.BoundedOn's wait around the get, which hands the get nothing, so ctx is nil for it.
 type stalledRead struct {
 	key string
 	ctx context.Context
@@ -1281,7 +1284,7 @@ type sessionRead int
 
 const (
 	// directGet is session.SessionRegistry.Refresh, a direct get. nats.go's KV Get takes no
-	// context: the caller's bound is bus.Bounded's wait around the get, and nothing that ends
+	// context: the caller's bound is bus.BoundedOn's wait around the get, and nothing that ends
 	// with that bound reaches the bucket, so no read of the stalled bucket can show which clock
 	// ended the read. The answer that comes once the fake passed the bound is all the row reads.
 	directGet sessionRead = iota
@@ -2194,6 +2197,40 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 	})
 }
 
+// A soft claim that states no client instance is weighed against its named predecessor with the
+// instance the claimant's registration carries, read from the record the refresh of that
+// registration read from the stream leader (session.SessionRegistry.PutClearingGap), not from the
+// entry a trailing cache still holds. The observer cached the claimant registered under one
+// instance; the claimant then registered again, through the other listener, under the instance its
+// live predecessor runs in, which the observer's cache has not followed. The predecessor gives the
+// role up to the instance it runs in. Control: with the fallback taken from the cached entry alone
+// (roleSetHandler's `if own` block deleted), the claimant reads as another instance and the live
+// predecessor keeps the role, a 409 naming it.
+func TestASoftClaimFallsBackToTheClaimantsInstanceTheRefreshReadNotATrailingCache(t *testing.T) {
+	t.Parallel()
+	const (
+		cachedInstance = "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+		bucketInstance = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+	)
+	claimant, observer := trailingListeners(t)
+	claimRole(t, claimant, "ses_pred", "trailing-claimant")
+	registerInstance(t, claimant.sessions, "ses_pred", bucketInstance)
+	registerInstance(t, observer.sessions, "ses_claimant", cachedInstance)
+	registerInstance(t, claimant.sessions, "ses_claimant", bucketInstance)
+	if cached, _ := observer.sessions.Lookup("ses_claimant"); cached.ClientInstanceID != cachedInstance {
+		t.Fatalf("the observer's cached claimant carries instance %q, want %q: its cache does not trail the bucket, so this test proves nothing", cached.ClientInstanceID, cachedInstance)
+	}
+	recorder := httptest.NewRecorder()
+	roleSetHandler(observer, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+		strings.NewReader(`{"session_id":"ses_claimant","role":"trailing-claimant","soft":true,"previous_session_id":"ses_pred"}`)))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("soft claim naming a predecessor live in the instance the claimant's registration carries, through a listener whose cache holds the claimant's earlier instance: status %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	if holder, err := claimant.registry.RoleHolder("trailing-claimant"); err != nil || holder != "ses_claimant" {
+		t.Fatalf("holder after the claim = %q, %v; want ses_claimant", holder, err)
+	}
+}
+
 func TestSubscribeHandlerWarnsWhenGitHubRepositoryIsUnwired(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -2610,6 +2647,30 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	}
 	if want := busUnansweredPrefix + ": session registry unavailable: "; !strings.HasPrefix(refusal.Error, want) {
 		t.Fatalf("body = %q, want it to begin %q", refusal.Error, want)
+	}
+	if got := recorder.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1", got)
+	}
+}
+
+// An interest write that loses its compare-and-set on every attempt is a 503 with Retry-After: 1,
+// not a 500: nothing was written, and the row holds the status and the header the listener
+// answers, not a client's reading of them. envoy-client's listener client
+// (packages/envoy-client/src/transport.ts) reads no Retry-After and sends a 500 again as it sends
+// a 503, after the same fixed delay. The interest writer gives up with
+// store.ErrInterestTopicsNotMerged, and the 503's error opens with busUnansweredPrefix
+// (writeNATSError): TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage checks that
+// opening, so this row names the status and the header rather than the error's spelling. Its
+// control: with that error taken out of writeNATSError's case, the answer is a 500 with no
+// Retry-After.
+func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
+	t.Parallel()
+	recorder := httptest.NewRecorder()
+	status := writeNATSError(recorder, fmt.Errorf("merge topics into %s's interest record: %w after %d attempts",
+		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record")
+	if status != http.StatusServiceUnavailable || recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("writeNATSError answered %d (recorder %d), want 503: a write that gave up is retryable",
+			status, recorder.Code)
 	}
 	if got := recorder.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After = %q, want 1", got)
@@ -3569,13 +3630,19 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 
 // A dispatch envelope's dedupe key is recognised by every host as the Dispatch event it names, and
 // Dispatch's outbox numbers its keys in sequence, so a key a caller chose there would make a host
-// drop the real event when it arrives. The key is still the caller's on any other source. The
-// route refuses Dispatch's own lane by name (TestThePublishRouteRefusesDispatchAndGitHubLanes), so
-// the envelope here goes to a team topic, which any source may publish.
+// drop the real event when it arrives. The route takes two dispatch envelopes, each from
+// Dispatch's own principal alone: its delivery of a post (refuseDispatchPost), and a role publish
+// that asks for a keep time (parseKeepFor). Each choosing its key is refused 400 naming dedupe_key
+// and keeps nothing; a keep-time copy under an outbox-shaped key would otherwise read as Dispatch's
+// outbox copy (bus.ClassifyKeptCopyFor). The post under the key the route mints is kept, the
+// control. Any other publish under source dispatch is refused for its source before its key is
+// read (publisherSourceRefusal), and publishes nothing. The key is still the caller's on any other
+// source: a publish as agent to a team topic under a dispatch- key is taken.
 func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
-	state := &listenerDeps{client: client}
+	d, client := keptRoleDeps(t)
+	useDispatchPrincipal(d, rigDispatchPrincipal)
+	withLegionAgent(t, d, legionAgentEntry("ses_squat_other_role", "INFRA-320", "reviewer"))
 	const topic = "notifications.team.squat-1"
 	probe, err := client.Conn.SubscribeSync(topic)
 	if err != nil {
@@ -3585,50 +3652,82 @@ func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 	if err := client.Conn.Flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	publish := func(body string) *httptest.ResponseRecorder {
+	// publish is one POST /v1/messages/publish of body, from Dispatch's own verified principal
+	// where asDispatch is set, as the API auth hands such a request to the route.
+	publish := func(asDispatch bool, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body))
+		if asDispatch {
+			request = request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))
+		}
 		recorder := httptest.NewRecorder()
-		publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(body)))
+		publishHandler(d, logging.New("test")).ServeHTTP(recorder, request)
 		return recorder
 	}
+	marshal := func(request listenerwire.PublishRequest) string {
+		body, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
 
-	refused := publish(`{"topic":"` + topic + `","source":"dispatch","message":"squat","dedupe_key":"dispatch-1000"}`)
-	if refused.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body = %s", refused.Code, refused.Body.String())
-	}
-	var response listenerwire.APIError
-	if err := json.NewDecoder(refused.Body).Decode(&response); err != nil {
-		t.Fatalf("decode 400 body: %v", err)
-	}
-	if response.Error != "dedupe_key cannot be chosen for a dispatch envelope" || len(response.Expected) != 1 || response.Expected[0] != "dedupe_key" {
+	refused := publish(false, `{"topic":"`+topic+`","source":"dispatch","message":"squat","dedupe_key":"dispatch-1000"}`)
+	requireRefusalNaming(t, "a publish as source dispatch with no post under a chosen key", refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
+
+	role := legionclaim.RoleToken("infra", "INFRA-321", "planner")
+	chosen := dispatchRolePublish(role)
+	chosen.IdempotencyKey, chosen.DedupeKey = "", "dispatch-1000"
+	refused = publish(true, marshal(chosen))
+	response := requireRefusalNaming(t, "Dispatch's delivery of a post under a chosen key", refused.Code, refused.Body.String(), http.StatusBadRequest, "dedupe_key")
+	if response.Error != "dedupe_key cannot be chosen for a dispatch envelope" {
 		t.Fatalf("400 body = %+v", response)
 	}
+	assertNothingKept(t, client, role)
 
-	// The publishes below go out on the route's connection, the one probe listens on, after the
-	// refusal, so the first message the probe hears is the first of them: a message the refused
-	// publish put on that connection would reach the probe before it.
-	for _, body := range []string{
-		`{"topic":"` + topic + `","source":"dispatch","message":"no chosen key"}`,
-		`{"topic":"` + topic + `","source":"agent","message":"a re-send","dedupe_key":"dispatch-1000"}`,
-	} {
-		recorder := publish(body)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("%s: status = %d, want 200; body = %s", body, recorder.Code, recorder.Body.String())
-		}
-		var answered contracts.Envelope
-		if err := json.Unmarshal(recorder.Body.Bytes(), &answered); err != nil {
-			t.Fatalf("%s: decode the answer %s: %v", body, recorder.Body.String(), err)
-		}
-		message, err := probe.NextMsgWithContext(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("%s: read published envelope: %v", body, err)
-		}
-		var wire contracts.Envelope
-		if err := json.Unmarshal(message.Data, &wire); err != nil {
-			t.Fatalf("%s: decode the published envelope %s: %v", body, message.Data, err)
-		}
-		if wire.EventID != answered.EventID {
-			t.Fatalf("%s: the probe heard event %s (%s) where the publish answered event %s: a message was published before it, the refused publish's among them", body, wire.EventID, message.Data, answered.EventID)
-		}
+	timedRole := legionclaim.RoleToken("infra", "INFRA-323", "planner")
+	timed := dispatchRolePublish(timedRole)
+	timed.DispatchPost, timed.KeepFor = nil, "3h"
+	timed.IdempotencyKey, timed.DedupeKey = "", "dispatch-1000"
+	refused = publish(true, marshal(timed))
+	response = requireRefusalNaming(t, "Dispatch's role publish with a keep time under a chosen key", refused.Code, refused.Body.String(), http.StatusBadRequest, "dedupe_key")
+	if response.Error != "dedupe_key cannot be chosen for a dispatch envelope" {
+		t.Fatalf("keep-time 400 body = %+v", response)
+	}
+	assertNothingKept(t, client, timedRole)
+	if _, err := client.LastStoredMessage(testwait.Context(t), bus.KeptRoleForSubject(3*time.Hour, timedRole)); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("Dispatch's role publish with a keep time under a chosen key: read of its keep-time lane = %v, want nothing stored", err)
+	}
+
+	control := legionclaim.RoleToken("infra", "INFRA-322", "planner")
+	kept := publish(true, marshal(dispatchRolePublish(control)))
+	var answer listenerwire.PublishResponse
+	if err := json.Unmarshal(kept.Body.Bytes(), &answer); kept.Code != http.StatusAccepted || err != nil || !answer.Kept {
+		t.Fatalf("control: Dispatch's delivery of a post under the key the route mints: status %d body %s (%v); want 202 kept", kept.Code, kept.Body.String(), err)
+	}
+	waitForKeptRoleMessage(t, client, control, answer.EventID)
+
+	// The re-send goes out on the route's connection, the one probe listens on, after the
+	// refusals, so the first message the probe hears is the re-send: a message a refused publish
+	// put on that connection would reach the probe before it.
+	const resend = `{"topic":"` + topic + `","source":"agent","message":"a re-send","dedupe_key":"dispatch-1000"}`
+	recorder := publish(false, resend)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("%s: status = %d, want 200; body = %s", resend, recorder.Code, recorder.Body.String())
+	}
+	var answered contracts.Envelope
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answered); err != nil {
+		t.Fatalf("%s: decode the answer %s: %v", resend, recorder.Body.String(), err)
+	}
+	message, err := probe.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("%s: read published envelope: %v", resend, err)
+	}
+	var wire contracts.Envelope
+	if err := json.Unmarshal(message.Data, &wire); err != nil {
+		t.Fatalf("%s: decode the published envelope %s: %v", resend, message.Data, err)
+	}
+	if wire.EventID != answered.EventID {
+		t.Fatalf("%s: the probe heard event %s (%s) where the publish answered event %s: a message was published before it, a refused publish's among them", resend, wire.EventID, message.Data, answered.EventID)
 	}
 }
 
@@ -3656,17 +3755,21 @@ func TestSendHandler_IgnoresDedupeKeyBesideIdempotencyKey(t *testing.T) {
 
 // Dispatch's outbox keys the copy of a comment it publishes to a session whose mention failed by
 // contracts.AgentSendDedupeKey, so a host that holds the mention drops the copy; that holds only
-// while the listener keys the mention's send by the same function, byte for byte.
+// while the listener keys the mention's send by the same function, byte for byte. The mention's
+// send is Dispatch's, from its own verified principal, the one caller whose send may carry source
+// dispatch.
 func TestSendHandler_KeysASendByAgentSendDedupeKey(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	useDispatchPrincipal(state, rigDispatchPrincipal)
 	const idempotencyKey = "00000000-0000-0000-0000-000000000001:role:reviewer:steer"
-	recorder := httptest.NewRecorder()
-	sendHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(
 		`{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"`+idempotencyKey+`"}`,
-	)))
+	))
+	recorder := httptest.NewRecorder()
+	sendHandler(state, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -3710,17 +3813,25 @@ func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 // never happened. A send under a key its caller chose carries no MsgId, so it can never be one;
 // a key minted once for its message can. Each send names the key-taken answer as one it reads,
 // as Dispatch's client does: a Dispatch copy names no session, so its repeat is answered with the
-// copy's ids alone (requestSender.answer), whose event_id is the first send's.
+// copy's ids alone (requestSender.answer), whose event_id is the first send's. Dispatch's sends
+// are made from its own verified principal, the one caller whose send may carry source dispatch.
 func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	useDispatchPrincipal(state, rigDispatchPrincipal)
 
-	send := func(t *testing.T, body string) listenerwire.SendResponse {
+	// sendAs is one send of body from principal, as the API auth hands the route a request whose
+	// credential proved it, or from no principal where principal is empty.
+	sendAs := func(t *testing.T, principal, body string) listenerwire.SendResponse {
 		t.Helper()
+		request := readingKeyTaken(httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body)))
+		if principal != "" {
+			request = request.WithContext(withVerifiedPrincipal(request.Context(), principal))
+		}
 		recorder := httptest.NewRecorder()
-		sendHandler(state, logging.New("test")).ServeHTTP(recorder, readingKeyTaken(httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body))))
+		sendHandler(state, logging.New("test")).ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 		}
@@ -3730,13 +3841,21 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		}
 		return response
 	}
+	send := func(t *testing.T, body string) listenerwire.SendResponse {
+		t.Helper()
+		return sendAs(t, "", body)
+	}
+	dispatchSends := func(t *testing.T, body string) listenerwire.SendResponse {
+		t.Helper()
+		return sendAs(t, rigDispatchPrincipal, body)
+	}
 
 	const dispatchSend = `{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"message-dup:steer"}`
-	first := send(t, dispatchSend)
+	first := dispatchSends(t, dispatchSend)
 	if first.Duplicate {
 		t.Fatalf("first send reported a duplicate; the stream held nothing")
 	}
-	second := send(t, dispatchSend)
+	second := dispatchSends(t, dispatchSend)
 	if !second.Duplicate {
 		t.Fatalf("a repeat of a landed idempotency key must answer duplicate: %+v", second)
 	}
@@ -3746,7 +3865,7 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 
 	// The control: a different key is not a duplicate, so the flag is not simply what every
 	// send after the first answers.
-	fresh := send(t, `{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"message-dup:btw"}`)
+	fresh := dispatchSends(t, `{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"message-dup:btw"}`)
 	if fresh.Duplicate {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
@@ -3978,17 +4097,17 @@ func TestSessionRoutesReportEachSessionsDeliveryMode(t *testing.T) {
 	}
 }
 
-// A registration naming a notifications. topic no stream subject captures keeps every other
-// topic: that topic is left out of the stored row and named in a warning, and the answer stays
-// 200. The session would otherwise hold an interest that delivers nothing, since its consumer
-// carries only what the stream stored; refusing the whole registration would leave it no
-// consumer at all. A role lane is no such topic: its holder registers it and the listener stores
-// each role message for it on its agent subject, which the stream does capture (startRoleForward).
-// A team topic is stored as it always was. A topic that does not begin with the literal
-// notifications. is left out of the row too, with a warning of its own and not the uncaptured
-// one: the session's consumer filter carries no such topic, so the plan keeps it out of the row
-// and the answer names it in that filter's words (planWithoutLeftOut).
-func TestSubscribeHandlerDropsAnUncapturedNotificationTopicByName(t *testing.T) {
+// A registration naming a notifications. topic no stream subject captures stores it with every
+// other topic, names it in a warning, and answers 200: a subject a later build adds captures it
+// from then on, and the session's consumer, which filters on it already, delivers what the stream
+// stores on it, where a topic left out until the next registration would lose every message
+// stored on it before then. A role lane draws no such warning: its holder registers it and the
+// listener stores each role message for it on its agent subject, which the stream does capture
+// (startRoleForward). A team topic is stored as it always was. A topic that does not begin with
+// the literal notifications. is left out of the row, with a warning of its own and not the
+// uncaptured one: the session's consumer filter carries no such topic, so the plan keeps it out of
+// the row and the answer names it in that filter's words (planWithoutLeftOut).
+func TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	// withRoleClaimDrain, because the last registration names a role lane, and a registration
@@ -4017,12 +4136,12 @@ func TestSubscribeHandlerDropsAnUncapturedNotificationTopicByName(t *testing.T) 
 			if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
 				t.Fatalf("decode the answer: %v", err)
 			}
-			want := []string{contracts.LegacyAgentSubject(sessionID), "notifications.team.kept"}
+			want := slices.Sorted(slices.Values([]string{contracts.LegacyAgentSubject(sessionID), "notifications.team.kept", topic}))
 			if !slices.Equal(answer.Topics, want) {
-				t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
+				t.Fatalf("answered topics = %v, want %v: the topic no stream subject captures is kept", answer.Topics, want)
 			}
-			if len(answer.Warnings) != 1 || answer.Warnings[0] != contracts.UncapturedTopicRefusal(topic, sessionID) {
-				t.Fatalf("warnings = %q, want only %q", answer.Warnings, contracts.UncapturedTopicRefusal(topic, sessionID))
+			if len(answer.Warnings) != 1 || answer.Warnings[0] != listenerwire.UncapturedTopicWarning(topic, sessionID) {
+				t.Fatalf("warnings = %q, want only %q", answer.Warnings, listenerwire.UncapturedTopicWarning(topic, sessionID))
 			}
 			stored, err := registry.Get(context.Background(), sessionID)
 			if err != nil {
@@ -4066,13 +4185,11 @@ func TestSubscribeHandlerDropsAnUncapturedNotificationTopicByName(t *testing.T) 
 	}
 }
 
-// Which warning a dropped topic earns, sentence for sentence. A wildcard such as
+// Which warning a topic a registration names earns, sentence for sentence. A wildcard such as
 // notifications.> is both uncaptured (no stream subject captures it, read literally) and a reach
-// into every session's inbox, and what it earns is the private one: the uncaptured sentence
-// tells its caller to follow a notifications.team.<name> topic instead, which is no answer to a
-// wildcard over every private subject there is. The hosts' own refusal asks the two rules in
-// that order too (subscribeRefusesTopic in @legion/envoy-client), so a caller reads one rule
-// wherever it is told.
+// into every session's inbox, and what it earns is the private one, which also leaves it out of
+// the row: the uncaptured sentence tells its caller to follow a notifications.team.<name> topic,
+// which is no answer to a wildcard over every private subject there is.
 func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
@@ -4088,8 +4205,8 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 		{topic: "notifications.>", want: private},
 		{topic: "notifications.*.x", want: private},
 		{topic: "notifications.agent.ses_other", want: private},
-		{topic: "notifications.lxspec.probe.all", want: contracts.UncapturedTopicRefusal},
-		{topic: "notifications.teamx.deploy", want: contracts.UncapturedTopicRefusal},
+		{topic: "notifications.lxspec.probe.all", want: listenerwire.UncapturedTopicWarning},
+		{topic: "notifications.teamx.deploy", want: listenerwire.UncapturedTopicWarning},
 	} {
 		t.Run(tc.topic, func(t *testing.T) {
 			sessionID := fmt.Sprintf("ses_warned_%d", index)
@@ -4252,68 +4369,12 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 	}
 }
 
-// A registration naming a topic no stream subject captures keeps the rest of itself: the topic
-// is left out, the answer stays 200 and one warning names it, as a private stream subject beside
-// it is handled. The body here is the one a session on an older plugin build sends during the
-// rollout of INFRA-771: its stored row holds the bare notifications.team that build expanded
-// notifications.team.> to, so it registers that topic beside the team topic it follows, and a
-// refusal would leave it with no session consumer at all, at every heartbeat.
-func TestInterestSubscribeDropsAnUncapturedTopicAndStoresTheRest(t *testing.T) {
-	t.Parallel()
-	rig := newInterestRig(t)
-	own := contracts.LegacyAgentSubject(interestSession)
-	const stale, team = "notifications.team", "notifications.team.deploy-squad"
-
-	answer := subscribeInterest(t, rig.mux, []string{stale, team})
-
-	want := []string{own, team}
-	if !slices.Equal(answer.Topics, want) {
-		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
-	}
-	if len(answer.Warnings) != 1 || answer.Warnings[0] != contracts.UncapturedTopicRefusal(stale, interestSession) {
-		t.Fatalf("warnings = %q, want only %q", answer.Warnings, contracts.UncapturedTopicRefusal(stale, interestSession))
-	}
-	stored, err := rig.deps.registry.Get(context.Background(), interestSession)
-	if err != nil {
-		t.Fatalf("read the stored interest: %v", err)
-	}
-	if !slices.Equal(stored.Topics, want) {
-		t.Fatalf("stored topics = %v, want %v", stored.Topics, want)
-	}
-}
-
-// A registration whose every named topic is one no stream subject captures is answered 200 too,
-// with the session's own agent subject stored and nothing else: the session is registered, so its
-// consumer is created and its entry written, and the warning tells it what was left out.
-func TestInterestSubscribeStoresOnlyTheAgentSubjectWhenEveryTopicIsUncaptured(t *testing.T) {
-	t.Parallel()
-	rig := newInterestRig(t)
-	own := contracts.LegacyAgentSubject(interestSession)
-	const stale = "notifications.team"
-
-	answer := subscribeInterest(t, rig.mux, []string{stale})
-
-	if want := []string{own}; !slices.Equal(answer.Topics, want) {
-		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
-	}
-	if len(answer.Warnings) != 1 || answer.Warnings[0] != contracts.UncapturedTopicRefusal(stale, interestSession) {
-		t.Fatalf("warnings = %q, want only %q", answer.Warnings, contracts.UncapturedTopicRefusal(stale, interestSession))
-	}
-	stored, err := rig.deps.registry.Get(context.Background(), interestSession)
-	if err != nil {
-		t.Fatalf("read the stored interest: %v", err)
-	}
-	if want := []string{own}; !slices.Equal(stored.Topics, want) {
-		t.Fatalf("stored topics = %v, want %v", stored.Topics, want)
-	}
-	if _, err := rig.deps.sessions.Get(interestSession); err != nil {
-		t.Fatalf("the registration wrote no session entry: %v", err)
-	}
-}
-
-// The two kinds of topic a registration drops are told apart: one reaching another session's
-// inbox and one no stream subject captures each draw their own warning, naming themselves, and
-// the topics the listener does store are stored.
+// The two kinds of topic a registration warns about are told apart: one reaching another
+// session's inbox, which it leaves out, and one no stream subject captures, which it stores, each
+// draw their own warning, naming themselves. The registration is still answered 200, its session
+// entry is written, and the topics the listener does store are stored. The uncaptured topic is the
+// bare notifications.team, the base a plugin registers beside the team topic it follows under
+// notifications.team.>. A refusal would leave that session with no consumer at every heartbeat.
 func TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether(t *testing.T) {
 	t.Parallel()
 	rig := newInterestRig(t)
@@ -4322,15 +4383,15 @@ func TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether(t *t
 
 	answer := subscribeInterest(t, rig.mux, []string{stale, other, team})
 
-	want := []string{own, team}
+	want := []string{own, stale, team}
 	if !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}
 	if len(answer.Warnings) != 2 {
 		t.Fatalf("warnings = %q, want one for %s and one for %s", answer.Warnings, stale, other)
 	}
-	if answer.Warnings[0] != contracts.UncapturedTopicRefusal(stale, interestSession) {
-		t.Fatalf("warning for %s = %q, want %q", stale, answer.Warnings[0], contracts.UncapturedTopicRefusal(stale, interestSession))
+	if answer.Warnings[0] != listenerwire.UncapturedTopicWarning(stale, interestSession) {
+		t.Fatalf("warning for %s = %q, want %q", stale, answer.Warnings[0], listenerwire.UncapturedTopicWarning(stale, interestSession))
 	}
 	if !strings.HasPrefix(answer.Warnings[1], other+" was not registered: it reaches a private stream subject") {
 		t.Fatalf("warning for %s = %q, want it named as reaching a private stream subject", other, answer.Warnings[1])
@@ -4341,6 +4402,9 @@ func TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether(t *t
 	}
 	if !slices.Equal(stored.Topics, want) {
 		t.Fatalf("stored topics = %v, want %v", stored.Topics, want)
+	}
+	if _, err := rig.deps.sessions.Get(interestSession); err != nil {
+		t.Fatalf("the registration wrote no session entry: %v", err)
 	}
 }
 
@@ -4999,12 +5063,16 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 	// source dispatch makes the key name an upstream event, which is what earns the publish a
 	// Nats-Msg-Id and so lets the stream recognise the repeat below as the duplicate it is
-	// (contracts.DedupeKeyNamesTheUpstreamEvent).
+	// (contracts.DedupeKeyNamesTheUpstreamEvent). Each send is Dispatch's, from its own verified
+	// principal, the one caller whose send may carry that source, the last one too, through a
+	// listener whose client is stopped, so that its refusal is the bus's and not the source's.
+	useDispatchPrincipal(d, rigDispatchPrincipal)
 	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","source_session":"ses_sender","message":"stored for you","idempotency_key":"counted-1"}`, target)
 	send := func(through *listenerDeps) *httptest.ResponseRecorder {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		sendHandler(through, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body)))
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body))
+		sendHandler(through, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 		return recorder
 	}
 
@@ -5036,9 +5104,10 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 		t.Fatalf("connect the sender that will be stopped: %v", err)
 	}
 	closed.Close()
-	unsent := send(&listenerDeps{client: closed, registry: d.registry, sessions: d.sessions, sendsToUnresponsive: d.sendsToUnresponsive})
-	if unsent.Code == http.StatusOK {
-		t.Fatalf("the send through a stopped client: status %d %s, want a refusal", unsent.Code, unsent.Body.String())
+	unsent := send(&listenerDeps{client: closed, registry: d.registry, sessions: d.sessions, sendsToUnresponsive: d.sendsToUnresponsive, dispatchPrincipal: d.dispatchPrincipal})
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(unsent.Body.Bytes(), &refusal); unsent.Code == http.StatusOK || err != nil || slices.Contains(refusal.Expected, "source") {
+		t.Fatalf("the send through a stopped client: status %d %s, want the bus's refusal", unsent.Code, unsent.Body.String())
 	}
 	if got := counted(); got != "1" {
 		t.Fatalf("envoy_sends_unresponsive_total = %s after a send the bus never took, want 1", got)

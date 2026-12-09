@@ -35,7 +35,11 @@ import (
 // The test reads the slots and judges the admission as a pass does (blockers.JudgeAdmission), in a
 // new transaction. Then it reads in that same transaction each user table that Postgres counts a
 // scan of (pg_stat_xact_user_tables), and fails with the name of each scanned table that is not on
-// the list.
+// the list. It reads those counts at the start of the transaction too, and takes as scanned only
+// the tables whose count rose: Postgres shows there a backend's counts of earlier transactions it
+// has not flushed yet, and the pool gives the judgement the backend the seed ran on, so the seed's
+// reads, such as the outbox's foreign key reading outbox_kinds at each row the seed queues, would
+// else read as the judgement's.
 func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_record_test")
@@ -105,6 +109,25 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// scans is the count of scans of each user table that Postgres shows the transaction.
+	scans := func(when string) map[string]int64 {
+		t.Helper()
+		rows, err := tx.Query(ctx, `select relname, seq_scan + coalesce(idx_scan, 0) from pg_stat_xact_user_tables`)
+		if err != nil {
+			t.Fatalf("read the scans of the transaction %s: %v", when, err)
+		}
+		counts := map[string]int64{}
+		var table string
+		var count int64
+		if _, err := pgx.ForEachRow(rows, []any{&table, &count}, func() error {
+			counts[table] = count
+			return nil
+		}); err != nil {
+			t.Fatalf("read the scans of the transaction %s: %v", when, err)
+		}
+		return counts
+	}
+	before := scans("before the judgement")
 	slots, err := records.Slots(ctx, tx)
 	if err != nil {
 		t.Fatalf("read the slots: %v", err)
@@ -134,15 +157,13 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		t.Fatalf("the judgement did not read %s: the seed no longer makes every read of a judgement", strings.Join(unread, ", "))
 	}
 
-	rows, err := tx.Query(ctx, `select relname from pg_stat_xact_user_tables
-		where seq_scan + coalesce(idx_scan, 0) > 0 order by relname`)
-	if err != nil {
-		t.Fatalf("read the scans of the transaction: %v", err)
+	var scanned []string
+	for table, count := range scans("after the judgement") {
+		if count > before[table] {
+			scanned = append(scanned, table)
+		}
 	}
-	scanned, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the scans of the transaction: %v", err)
-	}
+	slices.Sort(scanned)
 	if !slices.Contains(scanned, "issues") {
 		t.Fatalf("the transaction counts scans of %v and none of issues: Postgres counted none of the judgement's reads", scanned)
 	}

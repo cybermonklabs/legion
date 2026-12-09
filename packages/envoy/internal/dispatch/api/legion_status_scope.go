@@ -115,6 +115,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -285,7 +286,10 @@ func (options statusChangeOptions) architectWrites(status string) bool {
 // it stops at parentDepthCap links above the step's issue. The step's own row names no key, as
 // legionManagedStatusOfRowSQL's does, so its role holders do not count. A pair is marked when the daemon's own broker token published it
 // (daemon_proven, putIssueRoleHolders). The role holders key (issue_key, role) finds each issue's
-// architect.
+// architect. This check reads issue_role_holders, the fold, not the by-session set the spec-writer
+// guard reads, because daemon_proven exists only in the fold: issue_role_session_holders carries no
+// such mark, so a second architect session the daemon published by session may write the issue's
+// spec but not these statuses, which only the fold's one marked architect per issue writes.
 var owningArchitectSQL = `with recursive ` + issueChainSQL(`select null::text as key, $1::text as parent_key, '{}'::text[] as labels, $2::text as project_key, 0 as depth`) + `
 	select exists (
 		select 1 from chain c join issue_role_holders h on h.issue_key = c.key
@@ -357,7 +361,7 @@ func (step issueWriteStep) legionIssueAfter(ctx context.Context, q pgx.Tx, store
 // holdsLegionLabel says whether labels hold the legion label in any letter case. Labels keep the
 // case they were typed in, and are de-duplicated where strings.EqualFold matches them (labelKey).
 func holdsLegionLabel(labels []string) bool {
-	return slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, legionLabel) })
+	return slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, legion.Label) })
 }
 
 // legionStatusScopeRefusal is R26's refusal of write on key, a Legion issue. It is

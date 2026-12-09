@@ -27,6 +27,14 @@ const NAMES = new Map([
 /** The issue the rows belong to. */
 const ISSUE = "CORE-1";
 
+/** Each issue's status the page read, by its reference, whose mark a row draws before its key. */
+const STATUSES = new Map([["dispatch://CORE-7", "in_progress"]]);
+
+/** The accessible name of a reference to CORE-7 in `NAMES` with the status in `STATUSES`. */
+const CORE_7_NAME = "CORE-7, In progress, The header draws the approval of each step";
+
+const NO_STATUSES: ReadonlyMap<string, string> = new Map();
+
 test("what a text cites is every whole address and every bare key, each once", () => {
   expect(
     citedReferences(
@@ -57,7 +65,11 @@ test("an address that writes its id short is asked for as written, and named fro
   if (link === undefined) throw new Error("the text holds one reference");
   expect(link.reference).toBe(short);
   expect(
-    rowReferenceWords(link, new Map([[short, "The comment its short id names"]]), ISSUE)
+    rowReferenceWords(
+      link,
+      { names: new Map([[short, "The comment its short id names"]]), statuses: NO_STATUSES },
+      ISSUE
+    )
   ).toEqual({
     key: undefined,
     words: "The comment its short id names",
@@ -85,17 +97,17 @@ test("a party is never asked for", () => {
   expect(citedReferences(parties)).toEqual(["dispatch://CORE-7"]);
 });
 
-/** The links a pass over `text` makes, each as its href and its words, with `names` the names
- *  each reference has. */
+/** The links a pass over `text` makes, each as its href and its accessible name - the name an
+ *  issue's link carries, or its words - with `names` the names each reference has. */
 function partyLinks(text: string, names: ReadonlyMap<string, string> = NAMES): (string | null)[][] {
   const root = document.createElement("div");
   root.innerHTML = `<p>${text}</p>`;
-  linkRowReferences(root, names, knownIssueKeys(names), ISSUE);
+  linkRowReferences(root, { issues: knownIssueKeys(names), names, statuses: STATUSES }, ISSUE);
   // A second pass, as a page makes once names arrive, keeps each party's words.
-  linkRowReferences(root, names, knownIssueKeys(names), ISSUE);
+  linkRowReferences(root, { issues: knownIssueKeys(names), names, statuses: STATUSES }, ISSUE);
   return [...root.querySelectorAll("a")].map((link) => [
     link.getAttribute("href"),
-    link.textContent,
+    link.getAttribute("aria-label") ?? link.textContent,
   ]);
 }
 
@@ -123,46 +135,71 @@ test("a role links to the agents list that role filters, and reads as its token 
 test("a person links to nothing, and reads as their login once named", () => {
   const person = "dispatch://person/alice@example.com";
   const text = `Ask ${person} about dispatch://CORE-7.`;
-  expect(partyLinks(text)).toEqual([
-    ["/issues/CORE-7", "CORE-7 The header draws the approval of each step"],
-  ]);
+  expect(partyLinks(text)).toEqual([["/issues/CORE-7", CORE_7_NAME]]);
   expect(rowReferences(text, []).map((one) => [one.reference, one.path])).toEqual([
     [person, undefined],
     ["dispatch://CORE-7", "/issues/CORE-7"],
   ]);
   const root = document.createElement("div");
   root.innerHTML = `<p>${text}</p>`;
-  linkRowReferences(root, new Map([[person, "alice@example.com"]]), [], ISSUE);
+  linkRowReferences(
+    root,
+    { issues: [], names: new Map([[person, "alice@example.com"]]), statuses: NO_STATUSES },
+    ISSUE
+  );
   expect(root.textContent).toBe("Ask alice@example.com about dispatch://CORE-7.");
   expect(root.querySelector(`[data-row-reference="${person}"]`)?.localName).toBe("span");
 });
 
-test("an issue reads as its key and title, and a post as its citation, whole", () => {
-  const [issue, unnamed, ask] = rowReferences(
-    "dispatch://CORE-7 dispatch://CORE-9 dispatch://CORE-1/ask/ask-1",
+test("an issue reads as its status mark and key, its title in its name, and a post as its citation, whole", () => {
+  const [issue, unnamed, ask, tab] = rowReferences(
+    "dispatch://CORE-7 dispatch://CORE-9 dispatch://CORE-1/ask/ask-1 dispatch://CORE-7/plan",
     []
   );
-  if (issue === undefined || unnamed === undefined || ask === undefined) {
-    throw new Error("the text holds three references");
+  if (issue === undefined || unnamed === undefined || ask === undefined || tab === undefined) {
+    throw new Error("the text holds four references");
   }
-  expect(rowReferenceWords(issue, NAMES, ISSUE)).toEqual({
+  // A row opens no peek, so the title is drawn nowhere but the reference's accessible name: the
+  // row draws the status mark from `status` and then `key`, and names it by its key, its status's
+  // words and its title, each held apart.
+  expect(rowReferenceWords(issue, { names: NAMES, statuses: STATUSES }, ISSUE)).toEqual({
     key: "CORE-7",
-    words: "The header draws the approval of each step",
+    status: "in_progress",
+    title: "The header draws the approval of each step",
+  });
+  // A tab address of the issue reads as the issue itself, under the issue's own address.
+  expect(tab.reference).toBe("dispatch://CORE-7");
+  expect(
+    rowReferenceWords(
+      tab,
+      { names: NAMES, statuses: new Map([["dispatch://CORE-7", "done"]]) },
+      ISSUE
+    )
+  ).toEqual({
+    key: "CORE-7",
+    status: "done",
+    title: "The header draws the approval of each step",
+  });
+  // An issue the read has named but whose status it has not answered reads as the words its
+  // writer wrote, with no mark and no name of its own.
+  expect(rowReferenceWords(issue, { names: NAMES, statuses: NO_STATUSES }, ISSUE)).toEqual({
+    key: undefined,
+    words: "dispatch://CORE-7",
   });
   // An issue the read has not named yet reads as the words its writer wrote, and so does any
   // other target, as a link of any body does until its title resolves (R8, issue page decision
   // 350, which replaces decision 95's short form).
-  expect(rowReferenceWords(unnamed, NAMES, ISSUE)).toEqual({
+  expect(rowReferenceWords(unnamed, { names: NAMES, statuses: STATUSES }, ISSUE)).toEqual({
     key: undefined,
     words: "dispatch://CORE-9",
   });
   // The page publishes a name as a link to its target reads it (R8): a post by its citation,
   // which the row draws whole, where a chip's cut would take its author (`chipName`).
-  expect(rowReferenceWords(ask, NAMES, ISSUE)).toEqual({
+  expect(rowReferenceWords(ask, { names: NAMES, statuses: STATUSES }, ISSUE)).toEqual({
     key: undefined,
     words: "CORE-1 · question by release-planner@example.test",
   });
-  expect(rowReferenceWords(ask, new Map(), ISSUE)).toEqual({
+  expect(rowReferenceWords(ask, { names: new Map(), statuses: STATUSES }, ISSUE)).toEqual({
     key: undefined,
     words: "dispatch://CORE-1/ask/ask-1",
   });
@@ -210,8 +247,14 @@ test("a reference is named by its citation, else its chip's line, else its publi
   if (ofNotes === undefined || ofUnnamed === undefined) {
     throw new Error("the text holds five references");
   }
-  expect(rowReferenceWords(ofNotes, names, ISSUE).words).toBe(NODE_TYPE_NAMES.document);
-  expect(rowReferenceWords(ofUnnamed, names, ISSUE).words).toBe(unnamed);
+  expect(rowReferenceWords(ofNotes, { names, statuses: NO_STATUSES }, ISSUE)).toEqual({
+    key: undefined,
+    words: NODE_TYPE_NAMES.document,
+  });
+  expect(rowReferenceWords(ofUnnamed, { names, statuses: NO_STATUSES }, ISSUE)).toEqual({
+    key: undefined,
+    words: unnamed,
+  });
 });
 
 test("the pass links what painted words cite, and names it again when the names arrive", () => {
@@ -219,7 +262,7 @@ test("the pass links what painted words cite, and names it again when the names 
   root.innerHTML =
     "<p>From: dispatch://CORE-7, and <code>dispatch://CORE-7</code> in UTF-16.</p>" +
     '<p><a href="https://example.com">dispatch://CORE-7</a></p>';
-  linkRowReferences(root, new Map(), [], ISSUE);
+  linkRowReferences(root, { issues: [], names: new Map(), statuses: NO_STATUSES }, ISSUE);
   const links = () => [...root.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")];
   expect(
     links().map((link) => [link.getAttribute("href"), link.textContent, link.tabIndex])
@@ -232,13 +275,86 @@ test("the pass links what painted words cite, and names it again when the names 
   expect(root.querySelector('a[href="https://example.com"]')?.textContent).toBe(
     "dispatch://CORE-7"
   );
-  linkRowReferences(root, NAMES, knownIssueKeys(NAMES), ISSUE);
-  expect(links().map((link) => link.textContent)).toEqual([
-    "CORE-7 The header draws the approval of each step",
-  ]);
+  linkRowReferences(
+    root,
+    { issues: knownIssueKeys(NAMES), names: NAMES, statuses: STATUSES },
+    ISSUE
+  );
+  // An issue's link draws its status mark, then its key, on one line, and names its title.
+  expect(
+    links().map((link) => [
+      link.getAttribute("aria-label"),
+      link.querySelector("span.whitespace-nowrap > svg[role='img']")?.getAttribute("aria-label"),
+      link.querySelector("svg")?.getAttribute("data-status-glyph"),
+      link.textContent,
+    ])
+  ).toEqual([[CORE_7_NAME, "In progress", "◐", " CORE-7"]]);
   // A second pass over the same words makes no second link.
-  linkRowReferences(root, NAMES, knownIssueKeys(NAMES), ISSUE);
+  linkRowReferences(
+    root,
+    { issues: knownIssueKeys(NAMES), names: NAMES, statuses: STATUSES },
+    ISSUE
+  );
   expect(links()).toHaveLength(1);
+});
+
+// The page reads an issue's status again when it changes (`eventRefreshTargets`) and publishes
+// it beside the names, so the row's next pass draws the new mark and the new name in place.
+test("a status change redraws a row's mark and name, and an issue with no status reads as written", () => {
+  const root = document.createElement("div");
+  root.innerHTML = "<p>See dispatch://CORE-7 today</p>";
+  const link = () => {
+    const found = root.querySelector<HTMLAnchorElement>("a[data-row-reference]");
+    if (found === null) throw new Error("the pass linked no reference");
+    return found;
+  };
+  const drawn = () => [
+    link().getAttribute("aria-label"),
+    link().querySelector("svg")?.getAttribute("data-status-glyph"),
+    link().querySelectorAll("svg").length,
+    link().textContent,
+  ];
+  // Named, but with no status read: the words written, with no mark and no name of its own.
+  linkRowReferences(
+    root,
+    { issues: knownIssueKeys(NAMES), names: NAMES, statuses: NO_STATUSES },
+    ISSUE
+  );
+  expect(drawn()).toEqual([null, undefined, 0, "dispatch://CORE-7"]);
+
+  linkRowReferences(
+    root,
+    { issues: knownIssueKeys(NAMES), names: NAMES, statuses: STATUSES },
+    ISSUE
+  );
+  expect(drawn()).toEqual([CORE_7_NAME, "◐", 1, " CORE-7"]);
+  // A pass whose names and statuses changed nothing writes nothing.
+  const mark = link().querySelector("svg");
+  linkRowReferences(
+    root,
+    { issues: knownIssueKeys(NAMES), names: NAMES, statuses: STATUSES },
+    ISSUE
+  );
+  expect(link().querySelector("svg")).toBe(mark);
+
+  const done = new Map([["dispatch://CORE-7", "done"]]);
+  linkRowReferences(root, { issues: knownIssueKeys(NAMES), names: NAMES, statuses: done }, ISSUE);
+  expect(drawn()).toEqual([
+    "CORE-7, Done, The header draws the approval of each step",
+    "✓",
+    1,
+    " CORE-7",
+  ]);
+  expect(link().querySelector("svg")?.getAttribute("aria-label")).toBe("Done");
+
+  // A status the read no longer answers puts the words written back.
+  linkRowReferences(
+    root,
+    { issues: knownIssueKeys(NAMES), names: NAMES, statuses: NO_STATUSES },
+    ISSUE
+  );
+  expect(drawn()).toEqual([null, undefined, 0, "dispatch://CORE-7"]);
+  expect(root.textContent).toBe("See dispatch://CORE-7 today");
 });
 
 // A short reference two or more targets carry the id of is answered ambiguous, and drawn as
@@ -260,27 +376,58 @@ test("a reference the read answered ambiguous is no reference a row links", () =
 
 test("the pass draws an ambiguous reference as written, and a link it made for one as written", () => {
   const painted = `<p>See ${AMBIGUOUS} and dispatch://CORE-7 today</p>`;
-  const drawn = `See ${AMBIGUOUS} and CORE-7 The header draws the approval of each step today`;
+  const drawn = `See ${AMBIGUOUS} and  CORE-7 today`;
   const linked = (root: HTMLElement) =>
     [...root.querySelectorAll("a[data-row-reference]")].map((link) =>
       link.getAttribute("data-row-reference")
     );
   const root = document.createElement("div");
   root.innerHTML = painted;
-  linkRowReferences(root, NAMES, knownIssueKeys(NAMES), ISSUE, new Set([AMBIGUOUS]));
+  linkRowReferences(
+    root,
+    {
+      ambiguous: new Set([AMBIGUOUS]),
+      issues: knownIssueKeys(NAMES),
+      names: NAMES,
+      statuses: STATUSES,
+    },
+    ISSUE
+  );
   expect(linked(root)).toEqual(["dispatch://CORE-7"]);
   expect(root.textContent).toBe(drawn);
 
   // A pass before the read answered linked it, and the pass after puts the words back.
   const earlier = document.createElement("div");
   earlier.innerHTML = painted;
-  linkRowReferences(earlier, NAMES, knownIssueKeys(NAMES), ISSUE);
+  linkRowReferences(
+    earlier,
+    { issues: knownIssueKeys(NAMES), names: NAMES, statuses: STATUSES },
+    ISSUE
+  );
   expect(linked(earlier)).toEqual([AMBIGUOUS, "dispatch://CORE-7"]);
-  linkRowReferences(earlier, NAMES, knownIssueKeys(NAMES), ISSUE, new Set([AMBIGUOUS]));
+  linkRowReferences(
+    earlier,
+    {
+      ambiguous: new Set([AMBIGUOUS]),
+      issues: knownIssueKeys(NAMES),
+      names: NAMES,
+      statuses: STATUSES,
+    },
+    ISSUE
+  );
   expect(linked(earlier)).toEqual(["dispatch://CORE-7"]);
   expect(earlier.textContent).toBe(drawn);
   // A second pass over the same words finds nothing to do.
-  linkRowReferences(earlier, NAMES, knownIssueKeys(NAMES), ISSUE, new Set([AMBIGUOUS]));
+  linkRowReferences(
+    earlier,
+    {
+      ambiguous: new Set([AMBIGUOUS]),
+      issues: knownIssueKeys(NAMES),
+      names: NAMES,
+      statuses: STATUSES,
+    },
+    ISSUE
+  );
   expect(linked(earlier)).toEqual(["dispatch://CORE-7"]);
   expect(earlier.textContent).toBe(drawn);
 });
@@ -297,24 +444,36 @@ test("an edited post's citation longer than a chip's room keeps its author and `
   const [link] = rowReferences(`see ${EDITED}`, []);
   if (link === undefined) throw new Error("the text holds one reference");
   const names = new Map([[EDITED, LONG_CITATION]]);
-  expect(rowReferenceWords(link, names, undefined, new Set([EDITED]))).toEqual({
+  expect(
+    rowReferenceWords(link, { edited: new Set([EDITED]), names, statuses: NO_STATUSES }, undefined)
+  ).toEqual({
     key: undefined,
     words: `${LONG_CITATION} · edited`,
   });
   // A post nobody edited takes no mark.
-  expect(rowReferenceWords(link, names, undefined)).toEqual({
+  expect(rowReferenceWords(link, { names, statuses: NO_STATUSES }, undefined)).toEqual({
     key: undefined,
     words: LONG_CITATION,
   });
   // A target the read has not named reads as the words its writer wrote, unmarked (R8).
-  expect(rowReferenceWords(link, new Map(), undefined, new Set([EDITED]))).toEqual({
+  expect(
+    rowReferenceWords(
+      link,
+      { edited: new Set([EDITED]), names: new Map(), statuses: NO_STATUSES },
+      undefined
+    )
+  ).toEqual({
     key: undefined,
     words: EDITED,
   });
   // The pass draws the same words.
   const root = document.createElement("div");
   root.innerHTML = `<p>See ${EDITED} today</p>`;
-  linkRowReferences(root, names, [], undefined, undefined, new Set([EDITED]));
+  linkRowReferences(
+    root,
+    { edited: new Set([EDITED]), issues: [], names, statuses: NO_STATUSES },
+    undefined
+  );
   expect(root.textContent).toBe(`See ${LONG_CITATION} · edited today`);
 });
 

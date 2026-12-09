@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,6 +51,7 @@ const (
 // verdict and the head's check suite all write. The stand-in serves no listing of open pull
 // requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
 // head before the process starts, so the record read is a write of this process.
+// Under -timeout 0, the pass has no deadline of its own.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -72,7 +74,9 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 			"DISPATCH_GITHUB_API_BASE": github.URL,
 			"DISPATCH_REVIEWER_APP_ID": ciReconcileReviewerApp,
 			// Five minutes is longer than any test may wait for a pass.
-			"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1s",
+			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
+			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
+			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 		},
 	})
 	process.waitHealthy(t)
@@ -188,13 +192,15 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 // a deployment, here through a fixture's connection (bustest.Connect), on which the listener's own
 // store creates it. The pass binds that bucket through cistore.OpenWriter and creates none, so a
 // process whose NATS has no bucket writes nothing at all.
-func makeCIStateBucket(t *testing.T, natsURL string) {
+func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 	t.Helper()
 	conn := bustest.Connect(t, natsURL)
 	t.Cleanup(conn.Close)
-	if _, err := cistore.Open(t.Context(), conn, logging.New("ci-reconcile-test"), cistore.WithTTL(time.Hour)); err != nil {
+	ci, err := cistore.Open(t.Context(), conn, logging.New("ci-reconcile-test"), cistore.WithTTL(time.Hour))
+	if err != nil {
 		t.Fatalf("make the CI state bucket: %v", err)
 	}
+	return ci
 }
 
 // startCIReconcileGitHub is the loopback GitHub the process's App calls go to, so none leaves

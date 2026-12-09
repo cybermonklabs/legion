@@ -3,12 +3,10 @@ import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } 
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import {
-  projectsQuery,
-  type ReferenceTargetsAnswer,
-  referenceTargetsQuery,
-} from "../../api/queries";
+import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
+import { StatusGlyph } from "../../components/StatusGlyph";
+import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
   pageAvatar,
   pageFailedText,
@@ -77,7 +75,6 @@ import { IssueClaimControl } from "./IssueClaimControl";
 import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
-import { statusGlyph, statusTone } from "./issue-status";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -89,7 +86,6 @@ import {
   PROGRESS_NOUNS,
 } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { StatusGlyph } from "./StatusGlyph";
 import { firstUsable } from "./usable-control";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -515,19 +511,10 @@ export function IssueMarginPanel({
   // The status as the header draws it: the one being saved while any caller's write of it is
   // in flight, so the page never says two statuses at once.
   const status = writes.pendingStatus ?? issue.status;
-  // The project's gated steps, for a top-level issue. The events that change a project refresh
-  // its read (`api/event-refresh.ts`), so a window focus past the app's staleness reads it again
-  // only while its last read failed.
-  const projects = useQuery({
-    ...projectsQuery(),
-    ...EVENT_FRESH,
-    enabled: issue.parent === null,
-  });
-  const gated = gatedStepEntries(
-    projects.data?.find((candidate) => candidate.key === issue.project),
-    issue
-  );
-  const approvalEntries = gated.some((entry) => entry.document?.id === issue.primary_artifact_id)
+  const gated = gatedStepEntries(issue);
+  const approvalEntries = gated.some(
+    (entry) => entry.step === "spec" || entry.document?.id === issue.primary_artifact_id
+  )
     ? gated
     : [{ document: documentArtifact, label: STEP_LABELS.spec, step: "spec" as const }, ...gated];
   const pullRequests = (issue.external_links ?? []).filter((link) => link.kind === "github_pr");

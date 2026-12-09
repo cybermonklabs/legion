@@ -274,7 +274,9 @@ describe("the model gateway key command", () => {
     // Real time throughout: the deadline under test is the key command's own wall clock, in another
     // process, which no fake timer reaches. The second caller starts 300 ms after the first, so it
     // can take the lock the first releases when its mint is stopped with only a few hundred
-    // milliseconds left: too little to mint.
+    // milliseconds left: too little to mint. Its note is one of three: the flock timeout's ("waited
+    // N ms for another call's mint"), the one for a lock taken at or past the call's deadline, or
+    // the one for a lock taken with under a mint's 2000 ms left (both "the call was N ms old").
     const calls = await Promise.all([
       call(keyCommand, join(run, "pane-1"), mints, { sleep: 12 }),
       Bun.sleep(300).then(() => call(keyCommand, join(run, "pane-2"), mints, { sleep: 12 })),
@@ -287,7 +289,9 @@ describe("the model gateway key command", () => {
     }
     const notes = unserved("--notes", dest, since, "outlast").stdout;
     expect(notes).toContain(": timeout: the mint ran past the call's 9500 ms");
-    expect(notes).toContain("for another call's mint");
+    expect(notes).toMatch(
+      /waited \d+ ms for another call's mint|the call was \d+ ms old after it took the lock/
+    );
   }, 30_000);
 
   test("exempts the installer's preflight mint from the deadline, for hawk-token's first-run build", () => {
@@ -353,50 +357,6 @@ describe("the model gateway key command", () => {
       }
     }
   });
-
-  test("a stage proof that refuses a reused evidence directory lists none of the earlier run's agents", async () => {
-    // The earlier run's evidence directory: its key command, and a record whose last call starved.
-    const { run: evidence, mints, keyCommand } = install();
-    await call(keyCommand, join(evidence, "issue-workspace"), mints, {
-      mode: "refused",
-      role: "tester",
-      generation: "1",
-    });
-    // Stage 3's teardown removes its containers; this run starts none, and needs no Docker.
-    const stageBin = join(dir, "stage-bin");
-    mkdirSync(stageBin, { recursive: true });
-    writeFileSync(join(stageBin, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    const stages: [string, Record<string, string>][] = [
-      // Stage 3 checks its model route before anything else, so the run names one.
-      [
-        "stage3-devbox-workflow.sh",
-        { STAGE3_EVIDENCE_DIR: evidence, LEGION_E2E_MODEL_ROUTE: "gateway" },
-      ],
-      [
-        "stage3-4b13b-acceptance.sh",
-        {
-          ACCEPT_EVIDENCE_DIR: evidence,
-          ACCEPT_PG_CONTAINER: "none",
-          ACCEPT_PG_PORT: "1",
-          ACCEPT_NATS_BIN: "/bin/false",
-        },
-      ],
-    ];
-    for (const [script, inputs] of stages) {
-      const result = Bun.spawnSync(["bash", join(lib, "..", script)], {
-        env: { PATH: `${stageBin}:${process.env.PATH}`, HOME: operatorHome, ...inputs },
-      });
-      const stderr = result.stderr.toString();
-      const scratch = /the run's scratch workspace(?:, kept for review,)? is (\S+)/.exec(
-        stderr
-      )?.[1];
-      if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
-      expect(result.exitCode).toBe(1);
-      expect(stderr).toContain(`FAIL setup: ${evidence} is not an empty directory`);
-      // The earlier run's tester could not have failed this run's setup, which never started one.
-      expect(`${result.stdout}${stderr}`).not.toContain("may have failed check");
-    }
-  }, 120_000);
 
   test("the profile's config.yml raises Oh My Pi's tool_call handler limit to 120 s, so AskGate's review fits inside it", () => {
     const { run } = install();

@@ -26,8 +26,8 @@ const (
 	// DefectKindProduction is a production check's fail. The production check of the newest merge
 	// answers it.
 	DefectKindProduction DefectKind = "production"
-	// DefectKindDefect is a defect of the change a role reported. It holds the close until a merged
-	// change carries it or a withdrawal ends it.
+	// DefectKindDefect is a defect of the change a role reported (report_defect). It holds the
+	// close until a merged change carries it or a withdrawal ends it.
 	DefectKindDefect DefectKind = "defect"
 	// DefectKindRequest is a request for new work on an issue whose work merged. Its Role says who
 	// asked (RequesterPerson, claim.RoleController or claim.RoleArchitect). It holds the close until
@@ -74,11 +74,11 @@ type Defect struct {
 // it.
 func (d Defect) Open() bool { return d.WithdrawnAt == nil && d.MergedAt == nil }
 
-// CheckRead is one read of Dispatch's states of an issue's checks, as the record stores it: the
-// generation it was read for, the moment its row began its first Dispatch call (ReadAt), and what
-// Dispatch answered, kept as the read's fact carried it (Answer: the results, the issue's children
-// and the Verification document's approval). A read that failed has no answer and says why
-// (Failure). RecordedAt is when the read was stored.
+// CheckRead is one read of Dispatch's states of an issue's checks, as the close read stores it:
+// the generation it was read for, the moment its row began its first Dispatch call (ReadAt), and
+// what Dispatch answered, kept as the read's fact carried it (Answer: the results, the issue's
+// children and the Verification document's approval). A read that failed has no answer and says
+// why (Failure). RecordedAt is when the read was stored.
 type CheckRead struct {
 	Issue      string
 	Generation uint64
@@ -139,8 +139,9 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 }
 
 // Defects is every reason of a next change the issue holds, of any kind and whatever its state,
-// oldest first: the one read of a check's whole history, so a check's fail whose deciding result an
-// earlier change already carried is recorded no second time.
+// oldest first: the one read of a check's whole history, which the judge of the close asks before
+// it records a check's fail as a reason, so a fail whose deciding result an earlier change already
+// carried is recorded no second time.
 func (s *Postgres) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
 	return queryDefects(ctx, tx, fmt.Sprintf("read the defects of %s", issue),
 		"select "+defectColumns+" from defects where issue = $1 order by id", issue)

@@ -140,7 +140,7 @@ func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *tes
 	s := outboxShim()
 	frame, sequence := ompSequence(t, "omp-agent-end")
 
-	first := attachConn(s, 3) // a plain line and chunks 0 and 1, and it breaks under chunk 2
+	first := attachConn(s, 3)
 	stdout, pumped := pumpOf(t, s)
 	writeStdout(t, stdout, plain(1))
 	writeStdout(t, stdout, sequence...)

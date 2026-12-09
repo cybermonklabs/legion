@@ -2,14 +2,14 @@
 # The pmdoc differential: one corpus read at two revisions, each rendering read back by Go and by
 # the browser editor's engine, and the head judged against the base (differential_test.go).
 #
-#   bash differential.sh --base <rev> [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>]
+#   bash differential.sh --base <rev> [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
 #
 # --base and --head are git revisions of this repository (a jj commit id is one); --head defaults
 # to the working tree. The in-repo corpus (testdata/corpus/*.md and testdata/corpus-display/*.md)
 # is always read; each --corpus adds a JSONL file of {"id", "md"} lines, or every *.jsonl in a
-# directory, ids prefixed with the file's name. It prints the gate's counts - regressions,
-# misreads, churn and panics, each on its own line - and exits non-zero when any is above zero;
-# every flagged document is in <out>/report.jsonl.
+# directory, ids prefixed with the file's name. It prints the counts and exits non-zero when
+# any GATE count is above zero. With --rendering-reported, churn, engine-tree churn and lost
+# fixed points are REPORTED instead of gating. Every flagged document is in <out>/report.jsonl.
 #
 # Two of its gates are not base-against-head: the cross-reader gates, which hold Go's display read
 # (ReadForDisplay) against the browser's engines over the head alone. The display read does not
@@ -25,7 +25,7 @@ set -euo pipefail
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
 repo=$(git -C "$gen" rev-parse --show-toplevel)
-base="" head="" out=""
+base="" head="" out="" rendering_reported=0
 corpora=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -33,6 +33,7 @@ while [ $# -gt 0 ]; do
     --head) head=$2; shift 2 ;;
     --corpus) corpora+=("$2"); shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --rendering-reported) rendering_reported=1; shift ;;
     *) echo "differential.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -121,6 +122,7 @@ compare=0
 PMDOC_DIFF_CORPUS=$corpus PMDOC_DIFF_ENGINE=$out/engine.jsonl PMDOC_DIFF_BASE=$out/base.jsonl PMDOC_DIFF_HEAD=$out/head.jsonl \
   PMDOC_DIFF_BASE_ENGINE=$out/base-engine.jsonl PMDOC_DIFF_HEAD_ENGINE=$out/head-engine.jsonl \
   PMDOC_DIFF_ENGINE_READONLY=$out/engine-readonly.jsonl \
+  PMDOC_DIFF_RENDERING_REPORTED=$rendering_reported \
   PMDOC_DIFF_REPORT=$out/report.jsonl \
   "$out/head.test" -test.run '^TestDifferentialCompare$' -test.count=1 -test.timeout=0 \
   2>&1 | tee "$out/compare.log" || compare=$?

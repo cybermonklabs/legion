@@ -15,6 +15,7 @@ import (
 // at that config. The age is written as the horizon plus an hour, not as the constant, so the test
 // names the age it requires.
 func TestANewSessionBucketOutlivesTheGoneHorizon(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
 	if err != nil {

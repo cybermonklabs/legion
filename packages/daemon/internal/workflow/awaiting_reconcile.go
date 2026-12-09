@@ -36,7 +36,7 @@ import (
 // decideAwait's rule 0); the wait itself keeps that row (record.KeepsSlot). For an admitted
 // root the work it hands over is the architect writing the spec, before
 // the design gate first opens. That is the spec's own condition, and the boot's catch-up reads
-// the roots this pass can move (the daemon's catchesUp) by that same predicate.
+// the roots this pass can move (record.CatchesUp) by that same predicate.
 func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project string, issues []record.Issue, held func(string) bool) ([]string, bool, error) {
 	changed, err := e.answerOpenGates(ctx, tx, issues, held)
 	if err != nil {
@@ -71,7 +71,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 			continue
 		}
 		tokens[i] = architect
-		runKeys = append(runKeys, record.RoleRunKey{Token: architect, Issue: root.Key, Role: claim.RoleArchitect, Generation: root.Generation})
+		runKeys = append(runKeys, record.RunKey(architect, root, claim.RoleArchitect))
 	}
 	asks, err := e.store.RootAsks(ctx, tx, keys)
 	if err != nil {
@@ -351,7 +351,7 @@ type awaitDecision struct {
 // its first slot holds none, so it starts no wait however its architect's hand-back stands —
 // a re-admitted root the old architect declared on again before the linger's suspend ran is
 // kept out by this rule, not by rule 1. The boot's catch-up of the roots this pass can move
-// calls the same predicate (the daemon's catchesUp).
+// calls the same predicate (record.CatchesUp).
 //
 // The predicate reads the design gate as well, because a root whose gate has opened waits for
 // its children by the children-first rule: the row says the daemon started the root and nothing
@@ -684,7 +684,7 @@ func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.I
 		return err
 	}
 	if err := e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
-		Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation, Awaiting: &waiting, Entry: entry,
+		Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: &waiting, Entry: entry,
 	}); err != nil {
 		return err
 	}
@@ -773,12 +773,11 @@ const DesignApprovedWake = "this resume is your design-approved wake"
 //
 // Every sentence about the gate names step's own document (record.DesignStep.Document), which is
 // the document gate holds and the one whose version it prints: under a deployment that gates the
-// decisions or the criteria step first, the step in question is not the spec, and a task saying
-// "your spec" would send the architect to the wrong document. The READY refusal names a step's
-// document the same way (Engine.handoff). The sentence about the act that answered — a person's
-// review, or a newer version — names the document that act was of, which need not be step's
-// (answeredStep below). gates are the root's rows by step, and step the step in question
-// (stepInQuestion).
+// criteria step first, the step in question is not the spec, and a task saying "your spec" would
+// send the architect to the wrong document. The READY refusal names a step's document the same
+// way (Engine.handoff). The sentence about the act that answered — a person's review, or a newer
+// version — names the document that act was of, which need not be step's (answeredStep below).
+// gates are the root's rows by step, and step the step in question (stepInQuestion).
 func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gates map[record.DesignStep]record.DesignGate,
 	asks []record.RootAsk, armed bool) string {
 	gate := gateOf(gates, step)
@@ -857,7 +856,7 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 	case record.AnsweredByVersion:
 		fmt.Fprintf(&task, "A newer version of your %s on %s, %s, handed the approval request back to you. Read it and the request's thread.", actDocument, key, answer)
 	case record.AnsweredByRetraction:
-		fmt.Fprintf(&task, "Your ask %s on %s was retracted when its decision block left the spec, so no person will answer it. "+
+		fmt.Fprintf(&task, "Your ask %s on %s was retracted when its ask block left the spec, so no person will answer it. "+
 			"Read the spec as it stands; if you still need the decision, ask again.", waiting.Ask, key)
 	case record.AnsweredByClosed:
 		fmt.Fprintf(&task, "Your ask %s on %s was closed by %s, so no person will answer it. Read its thread; if you still need the decision, ask again.",

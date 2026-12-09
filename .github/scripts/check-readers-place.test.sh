@@ -62,16 +62,16 @@ fixture() {
 }
 
 # a surface of the Dispatch web app, written from this harness's stdin.
-surface() { # surface <root>
+surface() {
   cat > "$1/packages/dispatch/web/src/features/doc/Surface.tsx"
 }
 
 # a file of the Proof editor, the other root, written from this harness's stdin.
-editor() { # editor <root>
+editor() {
   cat > "$1/packages/proof-editor/src/editor.ts"
 }
 
-run_check() { # run_check <root>
+run_check() {
   set +e
   out=$("$1/.github/scripts/check-readers-place.sh" 2>&1)
   status=$?

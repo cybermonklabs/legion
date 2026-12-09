@@ -70,8 +70,9 @@ func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
 // owner-step with the run the start just counted and told(at), the whole task the agent of the
 // step would get, composed from where the work stands (standingPart). An issue that stands at
 // no acceptance of the owner's tells nothing.
-func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, told func(Standing) string) error {
-	step, ok := ownersAcceptance(w, issue)
+func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, told func(Standing) string) error {
+	issue := s.issue
+	step, ok := ownersAcceptance(s.walk, issue)
 	if !ok {
 		return nil
 	}
@@ -79,7 +80,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w)
+	at, err := e.standingPart(ctx, tx, s, nil)
 	if err != nil {
 		return err
 	}
@@ -131,10 +132,11 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !record.InWorkflow(issue) {
 		return owedStep{}, false, nil
 	}
-	w, err := e.walk(ctx, tx, issue)
+	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return owedStep{}, false, err
 	}
+	w := s.walk
 	step, ok := ownersAcceptance(w, issue)
 	if !ok {
 		return owedStep{}, false, nil
@@ -161,7 +163,7 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, issue, w)
+	task, err := e.resumeTaskOn(ctx, tx, s, nil)
 	if err != nil {
 		return owedStep{}, false, err
 	}
@@ -292,7 +294,7 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if err != nil {
 		return intake.Result{}, nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -346,7 +348,7 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 	}
 	now := e.now()
 	nextReminder, lastStep := released.ActivityNextReminderAt, released.Step.LastStep()
-	run, err := e.store.RoleRun(ctx, tx, released.Token, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, released.Token, *issue, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}
@@ -417,8 +419,7 @@ const (
 // owner that fails at each start for a cause that stays: the architect above a child by stopping
 // its task (stop_task), which holds the issue, or, where stop_task answers PLAN_NOT_TAKEN, by
 // asking a person whether to park the child; the controller a root by asking whether to park it.
-// A stopped task, or a park, leaves the issue at no acceptance, so a later failure starts nothing. A caller reads noStartOfItsOwn first: a
-// failure whose cause starts nothing by itself is not restarted.
+// A stopped task, or a park, leaves the issue at no acceptance, so a later failure starts nothing.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
@@ -429,18 +430,18 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if stoppedAtAcceptance(issue) {
 		return ownerStopped, nil
 	}
-	w, err := e.walk(ctx, tx, issue)
+	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return ownerLeft, err
 	}
-	if _, ok := ownersAcceptance(w, issue); !ok {
+	if _, ok := ownersAcceptance(s.walk, issue); !ok {
 		return ownerElsewhere, nil
 	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
 		return ownerElsewhere, nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
 	if err != nil {
 		return ownerLeft, err
 	}
@@ -520,8 +521,7 @@ const (
 //     acceptance. The one restart of a failed owner queues a start of the claim
 //     (restartFailedOwner), and the owner is told its acceptance once where its run is open
 //     (tellOwedStep), unless an owner-step of the run is still queued (owedOwnersStep), as run 2's
-//     is where the first repair ran too. An owner held for OpenAI's cyber-policy refusal is left
-//     held, as claimFailed leaves it (noStartOfItsOwn): its start is a person's or the controller's.
+//     is where the first repair ran too.
 //
 // A second apply finds nothing more to repair: run 2 names the owner, and the start is queued.
 func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
@@ -533,11 +533,11 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if !record.InWorkflow(issue) {
 			continue
 		}
-		w, err := e.walk(ctx, tx, issue)
+		s, err := e.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		step, ok := ownersAcceptance(w, issue)
+		step, ok := ownersAcceptance(s.walk, issue)
 		if !ok {
 			continue
 		}
@@ -556,15 +556,15 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		if start.Run == record.RunOpen && start.Agent != string(owner) {
-			if err := e.restartOwnersRun(ctx, tx, issue, w, step, start.Agent); err != nil {
+			if err := e.restartOwnersRun(ctx, tx, s, step, start.Agent); err != nil {
 				return err
 			}
 		}
-		run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+		run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
 		if err != nil {
 			return err
 		}
-		if run.Claim == nil || run.Claim.State != supervise.StateFailed || run.Claim.HeldForCyberPolicy() {
+		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
 			continue
 		}
 		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {
@@ -588,15 +588,16 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 // restartOwnersRun ends the open run of issue's acceptance, step, which a release before started
 // under agent, an architect above the owner, and starts run 2 of it under the owner, telling the
 // owner run 2 with the task of the acceptance (ownersAcceptanceRepair).
-func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, step standing, agent string) error {
-	if err := e.startStandingStep(ctx, tx, issue, w); err != nil {
+func (e *Engine) restartOwnersRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, agent string) error {
+	issue := s.issue
+	if err := e.startStandingStep(ctx, tx, s); err != nil {
 		return err
 	}
 	start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 	if err != nil {
 		return err
 	}
-	task, err := e.resumeTaskOn(ctx, tx, issue, w)
+	task, err := e.resumeTaskOn(ctx, tx, s, nil)
 	if err != nil {
 		return err
 	}
@@ -617,11 +618,11 @@ func (e *Engine) forgetOwnerTold(ctx context.Context, tx pgx.Tx, issue record.Is
 	if issue.Phase != phase.Accepting {
 		return nil
 	}
-	w, err := e.walk(ctx, tx, issue)
+	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	step, ok := ownersAcceptance(w, issue)
+	step, ok := ownersAcceptance(s.walk, issue)
 	if !ok {
 		return nil
 	}

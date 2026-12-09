@@ -7,16 +7,15 @@ import {
   wordsFormatting,
   wordsPieceUnder,
 } from "@legion/contracts/dispatch-mentions";
-import { documentFromJSON } from "@legion/proof-editor/document-json";
-import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import type {
-  Attrs,
-  DOMOutputSpec,
   DOMSerializer,
   Mark,
-  Node as ProseMirrorNode,
+  ProseMirrorNode,
+  RenderSpecWithAttrs,
   Schema,
-} from "prosemirror-model";
+} from "@legion/proof-editor/display";
+import { documentFromJSON } from "@legion/proof-editor/document-json";
+import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import { useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -29,6 +28,7 @@ import { keyMayNameIssue } from "./project-keys";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  issueOfRoute,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -53,21 +53,6 @@ import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 export type { RawHtml, SoftBreaks };
 
 /**
- * `DOMSerializer.renderSpec` with the attribute object prosemirror-model's own serializer passes
- * it. Upstream's signature is `renderSpec(doc, structure, xmlNS = null, blockArraysIn)`, and
- * `blockArraysIn` is what makes it refuse a spec array that came out of an attribute object
- * (`suspiciousAttributes`), the guard a node's own `toDOM` is held to everywhere else.
- * prosemirror-model 1.25.11 declares only the first three in `dist/index.d.ts`, so the fourth is
- * passed through this one named type rather than at each call (sjawhar/legion#2519).
- */
-export type RenderSpecWithAttrs = (
-  doc: Document,
-  structure: DOMOutputSpec,
-  xmlNS: string | null,
-  blockArraysIn: Attrs
-) => { dom: HTMLElement; contentDOM?: HTMLElement };
-
-/**
  * The one headless Proof engine every Markdown-bearing surface parses with - `MarkdownBody` for a
  * whole body, `MarkdownPreview` for the clamped line of one - so a question, a comment, a hover
  * card and a search hit all read their source the way the document editor does. Its
@@ -76,11 +61,9 @@ export type RenderSpecWithAttrs = (
  */
 export interface MarkdownEngine {
   readonly serializer: DOMSerializer;
-  /** `DOMSerializer.renderSpec`, which opens one node where the serializer would write it whole,
-   *  for the painter that fills an element a batch at a time (`MarkdownBody`,
-   *  `paintBlockInSlices`). It is a static of that class, and this module names the class as a
-   *  type alone: everything written against prosemirror-model's own classes is built in the
-   *  chunk the engine loads with, so the first route parses none of them
+  /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
+   *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
+   *  from the engine chunk so the first route does not parse prosemirror-model's classes
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
   /** The schema this engine parses with, which the parse worker is built from too: what turns
@@ -552,8 +535,7 @@ export function renderWithEngine(
 
 /** `.dispatch-markdown` in styles.css overrides Tailwind Typography's fixed palette, heading
  * scale and font size, so a rendered body takes the surrounding text's size and colour. */
-export const markdownClassName =
-  "dispatch-markdown prose prose-sm prose-slate break-words dark:prose-invert";
+export const markdownClassName = "dispatch-markdown prose prose-sm break-words";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
  *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its
@@ -563,13 +545,17 @@ export const markdownClassName =
  *  of it, a bare key or a `#id` (`TextReferenceForm`), and `mention`, what a party's mention of it
  *  reads as, undefined where the mention keeps its author's words. Only an address reads a post
  *  as its citation (`useReferenceLabel`), so a `#id` reads the ask it names by its question, and
- *  `pointer` is `name` for every target but a post. An issue's name is its title alone, which
- *  the projection writes after its key (`standingName`), so a surface that sets the key apart
- *  reads the title alone. A reference the lookup does not answer has not been read yet. */
+ *  `pointer` is `name` for every target but a post. An issue's name is its title, which the
+ *  projection never writes: once its issue is read, an issue reference reads as its key alone
+ *  (`standingName`), as a rendered body draws the key beside the issue's status mark
+ *  (`RefLink`). `status` is an issue's status where its read answered one, which the projection
+ *  never writes either and a surface that draws the status mark draws
+ *  (`issue-page/RowText.tsx`). A reference the lookup does not answer has not been read yet. */
 export interface ReferenceName {
   readonly name: string | undefined;
   readonly pointer: string | undefined;
   readonly mention: string | undefined;
+  readonly status?: string;
 }
 
 /** What each reference a projected text writes resolved to, by its `dispatch://` reference: a
@@ -580,16 +566,17 @@ export interface ReferenceNameLookup {
 }
 
 /** The words `answer` names a reference to `route` by standing on its own, as the text wrote
- *  it (`written`): an issue's key and then its title, as a link to an issue reads (`RefLink`),
- *  and any other target's name, or where the text points at it by words that are no address of
- *  it, its `pointer`. Undefined where it names none. */
+ *  it (`written`): an issue - its own address or a tab of its page (`issueOfRoute`) - by its key
+ *  alone, once its issue is read, with no status and no title, as a link to an issue reads in
+ *  plain words, and any other target by its name, or where the text points at it by words that
+ *  are no address of it, by its `pointer`. Undefined where it names none. */
 function standingName(
   route: DispatchReferenceRoute,
   answer: ReferenceName | undefined,
   written: TextReferenceForm
 ): string | undefined {
   const name = written === "address" ? answer?.name : answer?.pointer;
-  return name === undefined || route.kind !== "issue" ? name : `${route.key} ${name}`;
+  return name === undefined ? undefined : (issueOfRoute(route) ?? name);
 }
 
 /** What a caller knows of the references a projected text writes: what each one resolved to

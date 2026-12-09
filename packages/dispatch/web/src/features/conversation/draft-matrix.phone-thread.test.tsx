@@ -1,14 +1,12 @@
 /**
- * The draft matrix, phone thread row (INFRA-1503).
+ * The draft matrix, phone thread row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. Each cell writes a draft in one state - typed and never sent,
- * refused by Dispatch, or stopped by the reader - makes one move, and asserts where the text
- * ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. Each cell writes a draft in one state -
+ * typed and never sent, refused by Dispatch, or stopped by the reader - makes one move, and asserts
+ * where the text ends.
  *
  * Host: on a phone, a comment's Reply answers in the comment's full-screen thread, by the thread
  * view's own composer (`usePhoneThread`, `ConversationTab`'s thread dialog).
@@ -105,8 +103,8 @@ const HOST = "phone thread";
 const THREAD_KEY: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
 
 /** What a composer says of a stopped reply the reader took off its comment with the composer's
- *  own control. */
-const MOVED_NOTE = movedNote("as a reply");
+ *  own control: a reply to a comment is a comment. */
+const MOVED_NOTE = movedNote("comment", "as a reply");
 
 /** Comment A as the thread composer answers it, the reply a stopped send below was sent as. */
 const replyToA: ReplyTarget = {

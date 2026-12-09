@@ -449,7 +449,7 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 			limit $6 offset $7`
 	tallyRows := `post_body_history
 			where ` + column + ` = p.id`
-	if _, atCut := asof.CutFrom(ctx); atCut {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
 		rowsAtCut := asof.CommentHistoryRowsAtCut
 		if kind == refs.ItemMessage {
 			rowsAtCut = asof.MessageHistoryRowsAtCut
@@ -461,7 +461,7 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 					from post_body_history
 					where ` + column + ` = p.id
 				) numbered
-				where numbered.place <= ` + rowsAtCut + `
+				where numbered.place <= ` + rowsAtCut(cut.Literal()) + `
 			) kept`
 		page = `
 			select id, body, edited_by, edited_at

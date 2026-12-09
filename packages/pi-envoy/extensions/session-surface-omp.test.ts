@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
+import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import {
   type Block,
   type Cleanup,
@@ -21,7 +22,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
 import { z } from "zod";
-import { SHELL_OUTPUT_MAX, SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
+import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
 import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 
 // What the live view's three session-side surfaces do on the real Oh My Pi (dispatch://INFRA-812,

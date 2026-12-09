@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // roomState is what the service keeps for one document while ygo holds a room for it or something
@@ -93,8 +94,12 @@ type roomState struct {
 	parked []parkedBytes
 	// shadow is what the latest committed live write left the room to measure again the classes
 	// of the browser updates stored after its own (roomShadow), nil while none is left.
-	shadow     *roomShadow
-	settle     clock.Timer
+	shadow *roomShadow
+	settle clock.Timer
+	// settleDue is when settle was armed to fire, on the service's clock (Deps.Clock): the moment
+	// scheduleSettleAfterLocked armed it plus its delay. Only IdleForTest reads it
+	// (settlesBeforeForTest).
+	settleDue  time.Time
 	unrecorded map[pmdoc.MarkRef]time.Time
 	// departed is when each user whose browsers have all left this room lost the last of them,
 	// under both spellings a mark's `by` can carry (recordMarkAuthorDeparture). An unrecorded
@@ -174,7 +179,7 @@ type roomState struct {
 // observer of the commit (sameUpdate), whether it changed the content, whether it is durable
 // work the room's state waits on, the browser edit's in-flight credit, nil for an update no
 // browser edit credited, and cursor, the durable version the room instance the update was made in
-// stands at, which gates and then takes in the update's own append (StoreUpdateContext). seq is the
+// stands at, which gates and then takes in the update's own append (StoreUpdateStored). seq is the
 // update's commit position in that room instance (renderedReplica.seq): updates of one instance are
 // stored in seq order (flushThrough). roomCredit is, for a browser update measured as no change
 // while a live write was open, the peers connected as the room took it, outside F and with no
@@ -349,7 +354,7 @@ func (s *Service) forgetLocked(room string, state *roomState) {
 // and what the failed room left is the failed room's, except the
 // updates its persistence has not taken yet. Those are carried, with the counts that hold the
 // record for them: a failed room's update is dropped while the room is failed
-// (StoreUpdateContext), but ygo's stranded persistence can hand one on after the eviction has
+// (StoreUpdateStored), but ygo's stranded persistence can hand one on after the eviction has
 // cleared that failure, and a class the successor does not hold is an append stored with no
 // credit at all - the author of that keystroke is then on no version and in no pending row. An
 // in-flight credit the record still holds is reached through its update's UpdateCredit, which
@@ -697,7 +702,7 @@ type issueRead struct {
 
 // readIssue reads whether room's issue is open (issueOpen) on q, stamped with when the read began:
 // the stamp is taken before the query, so the read is never taken for fresher than it is.
-func (s *Service) readIssue(ctx context.Context, q Queryer, room string) (issueRead, error) {
+func (s *Service) readIssue(ctx context.Context, q store.Queryer, room string) (issueRead, error) {
 	read := issueRead{at: time.Now()}
 	var err error
 	read.open, err = s.issueOpen(ctx, q, room)

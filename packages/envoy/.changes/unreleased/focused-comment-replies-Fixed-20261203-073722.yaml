@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Reading a reply by its comment ID now shows the replies below it. Reading the
+  first comment still shows the whole thread.
+time: 2026-12-03T07:37:22Z
+custom:
+  Issue: focused-comment-replies

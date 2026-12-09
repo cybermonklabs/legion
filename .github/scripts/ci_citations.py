@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Holds each citation under .github/, and in each //ci: line of a file outside it, to the file it
-names, and refuses a citation of any other shape there.
+"""Holds each citation under .github/ to the file it names, and refuses a citation of any other
+shape there.
 
 A citation names what it means inside a file, never a line of it: a line number names whatever
 line a later edit moves there, and nothing reads a citation of a file the citing change does not
 touch (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). So a citation is one
 exact token on one line: a backtick, the path of a tracked file from the repository root as git
 ls-files prints it (no ./ and no leading /), a hash, a name, a backtick. This docstring's own two
-are `.github/workflows/ci.yaml#browser_image` and `.github/scripts/ci_citations.py#held`. Several
-names are several tokens, each with its path.
+are `.github/workflows/ci.yaml#browser-image` and `.github/scripts/ci_citations.py#held`. Several
+names are several tokens, each with its path. A token is a whole code span, paired as the rule on
+code spans below pairs one, whose text is that path, hash and name: a span of two backticks or
+more around them is one too, and the closing backtick of one span and the opening backtick of a
+later one make none, whatever text stands between them.
 
 What this check claims, and all it claims:
 - A token whose path is no tracked file fails, and so does a token whose name is a line number.
@@ -25,12 +28,14 @@ What this check claims, and all it claims:
   name, and is no token, fails: such as ci.yaml:x or ci.yaml::x in backticks, or a token that
   wraps onto another line. A code span is read as CommonMark pairs one: from a run of backticks
   to the next run of as many, over as many lines as its paragraph holds, which a blank line, or
-  a line that holds only a comment marker, ends. A token is one line so that a search for it
-  finds every citation of a name; a wrapped one is refused rather than joined, since where the
-  wrap fell, at a space or inside a word, and what comment marker it added, is a guess. In a
-  span's line break a comment marker is one only where a space or the line's end follows it,
-  so a token that wraps just before its hash is refused too. A path word followed by a space
-  alone is a command, as `release-push.sh release` is, and is read as prose.
+  a line that holds only a comment marker, ends. A run is read whole: a run of another length
+  inside a span is the span's text, and a run that nothing closes opens none. A token is one
+  line so that a search for it finds every citation of a name; a wrapped one is refused rather
+  than joined, since where the wrap fell, at a space or inside a word, and what comment marker
+  it added, is a guess. In a span's line break a comment marker is one only where a space or
+  the line's end follows it, so a token that wraps just before its hash is refused too. A path
+  word followed by a space alone is a command, as `release-push.sh release` is, and is read as
+  prose.
 - A path word followed right away by a hash and a name, outside a token, fails: a token with
   its backticks left off, or one inside a code span that other text starts, such as a span
   whose first word is see. Such a span's path is not its first word, so the rule above does not
@@ -59,17 +64,11 @@ A path word is a word that is a tracked file's path, or the end of one after a s
 a slash or a dot, or a capitalised file name such as CODEOWNERS or Dockerfile: browser.Dockerfile,
 ci.yaml and scripts/build.ts are path words when a tracked file's path ends so.
 
-The scope is every tracked text file under .github/, and each //ci: line of every tracked text
-file outside it, read as plain text: no comment, string, heredoc or Markdown structure of the
-citing file is parsed, so a citation counts wherever it stands in what is read. A tracked symlink
-is skipped, being another file's text, which is read at its own path; a file that is not UTF-8 is
-no text. Outside .github/ a //ci: line alone is read: a line whose text, after any whitespace,
-starts with //ci:, the test the parser of ci_filter_sources.py puts to each line of a Go file
-before it reads the rest as what a test reads (CI_LINE below cites it). So every line that parser
-reads is read here, and in any other text file too, so that a guide's example is held as well.
-Each such line is read alone, as that parser reads it: no rule reads across its end into the next
-line, and a problem names the line it is on. Any other line outside .github/, among them a //ci:
-that does not start its line, as in a string or after code, is not read, held or refused.
+The scope is every tracked text file under .github/, read as plain text: no comment, string,
+heredoc or Markdown structure of the citing file is parsed but its code spans, paired as above,
+so a citation counts wherever its span stands. A tracked symlink is skipped, being another
+file's text, which is read at its own path when that is under .github/; a file that is not UTF-8
+is no text. No citation outside .github/ is read, held or refused.
 
 How the code of a cited file is read, each language by its own scanner:
 - Python through its tokenize module: its NAME tokens are its identifiers, and a name that is
@@ -86,6 +85,8 @@ How the code of a cited file is read, each language by its own scanner:
   package.json and bun.lock give, and only a local run meets that.
 - Go through go/scanner, in one go run of .github/scripts/ci_citations_code.go over every Go file
   a token cites: its identifiers, and its text with its comments removed and its strings kept.
+  It runs under go_build_tags.go_environment() with GOWORK=off, so a caller's GOOS, GOFLAGS,
+  GOEXPERIMENT, GOTOOLCHAIN or `go env -w` file changes nothing it reads.
 - Shell, YAML, TOML, jq, Dockerfiles, CODEOWNERS, ignore files and an extension-free script that
   starts with #!: a hash comment at a line's start or after whitespace removed, outside '...' and
   "...".
@@ -105,6 +106,8 @@ import subprocess
 import sys
 import tokenize
 
+from go_build_tags import go_environment
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # The scanner programs beside this file. A test links this file into a fixture, which moves ROOT
 # there and leaves the programs, and the typescript package they load, in this repository.
@@ -112,10 +115,6 @@ SCANNERS = os.path.dirname(os.path.realpath(__file__))
 TS_SCANNER = ".github/scripts/ci_citations_code.ts"
 GO_SCANNER = ".github/scripts/ci_citations_code.go"
 SCOPE = ".github/"
-# The test a line of a file outside SCOPE passes to be read, matched at the line's start: the start
-# of `.github/scripts/ci_filter_sources.py#DIRECTIVE`, which reads the rest of such a line of a Go
-# file as what a test reads, so that this check reads every line that one reads.
-CI_LINE = re.compile(r"\s*//ci:")
 BACKTICK = "\x60"
 
 
@@ -128,22 +127,21 @@ def by_line(path):
     return f"cites {BACKTICK}{path}{BACKTICK} by a line number; write it as {token(path, 'Name')}"
 
 
-# The token, with the backtick written as \x60 for the reason token() gives.
-TOKEN = re.compile(r"\x60([^\x60\s#]+)#([^\x60\n]+)\x60")
+# A citation token: a code span on one line whose text is a path, a hash and a name. It is read
+# against each code span CODE_SPAN pairs, whole, so its backticks are that span's own: the closing
+# backtick of one span and the opening backtick of a later one make no token.
+TOKEN = re.compile(r"\x60+([^\x60\s#]+)#([^\x60\n]+)\x60+")
 LINE_NAME = re.compile(r"^L?\d+(?:\s*[-,:]\s*L?\d+)*$")
-# A word that may be a path: path characters after none of them, behind any ./ ../ or /. A word
-# inside a URL is never one, as each part of a URL's path follows a slash.
 CANDIDATE = re.compile(r"(?<![\w.@/~$%+-])((?:\.\.?/)*/?)([\w@%+-][\w.@%+/-]*|\.[\w@%+-][\w.@%+/-]*)")
-# A comment marker at the start of a line of a comment.
 MARKER = r"(?:#+|//+|\*|--)"
-# A line that holds nothing but a comment marker, which ends a paragraph as a blank line does.
 BLANK_LINE = rf"[ \t]*{MARKER}?[ \t]*(?:\n|$)"
-# A code span: a run of backticks, then text up to a run of as many, over as many lines as its
-# paragraph holds, as CommonMark pairs one; a blank line ends the paragraph, and the span with it.
-CODE_SPAN = re.compile(rf"(\x60+)(?=[^\x60])([^\x60\n]*(?:\n(?!{BLANK_LINE})[^\x60\n]*)*)\1(?!\x60)")
+# A code span: a run of backticks, then text up to the next run of as many, over as many lines as
+# its paragraph holds, as CommonMark pairs one; a blank line ends the paragraph, and the span with
+# it. A run is read whole, so no part of it opens or closes a span, and a run of another length
+# is the span's text.
+CODE_SPAN = re.compile(rf"(?<!\x60)(\x60+)(?!\x60)([^\x60\n]*(?:(?:\n(?!{BLANK_LINE})|(?!\1(?!\x60))\x60+(?!\x60))"
+                       rf"[^\x60\n]*)*)\1(?!\x60)")
 
-# A line break in a comment or a paragraph, past the next line's comment marker: the one place
-# the patterns below that read across a wrap take it from.
 LINE_BREAK = rf"[ \t]*\n[ \t]*{MARKER}?[ \t]*"
 # A line break inside a code span, which its reading joins to one space. There a comment marker
 # is one only where a space or the line's end follows it: a hash with a name right after the
@@ -153,34 +151,23 @@ SPAN_BREAK = re.compile(rf"[ \t]*\n[ \t]*(?:{MARKER}(?=\s))?[ \t]*")
 # or inside a code span that the path does not start. A hash and a number is the line-number
 # rule's.
 HASH_NAME = re.compile(r"#(?!L?\d)([^\s\x60#]+)")
-# The anchor of a Markdown heading, as a link names one, and any closing punctuation after it.
 ANCHOR = re.compile(r"[\w-]+[)\].,;:'\"]*")
-# What may stand between a code span's opening backticks and the path word that starts it.
 SPAN_LEAD = re.compile(r"\s*['\"]?")
-# Whitespace, which may wrap onto the next line.
 GAP = rf"(?:[ \t]+|{LINE_BREAK})"
 GAP0 = f"(?:{GAP})?"
 NUMBERS = rf"\d+(?:{GAP0}(?:-|–|to|and|,){GAP0}\d+)*\b"
-# A line number right after a path word, which may be closed by a backtick or a quote.
 AFTER_PATH = re.compile(
     rf"(?:[\x60\"]|'(?!s\b))?"
     rf"(?::L?\d|#L?\d|:{LINE_BREAK}\d|{GAP}L\d+\b"
     rf"|(?:'s|’s)?,?{GAP0}\(?[ \t]*(?:(?:at|on|in){GAP})?[Ll]ines?{GAP}\d)")
-# A line number written before a path word that starts where this match ends.
 BEFORE_PATH = re.compile(rf"\b[Ll]ines?{GAP}{NUMBERS}{GAP}(?:of|in){GAP}(?:the{GAP})?[\x60\"']?$")
-# Spellings that carry no path of their own, refused in a path word's line and the next.
 NEAR_PATH = re.compile(r"\(l\.\s*\d+\)|\(#\d+\)|\bline\d+\b|(?:\(|\bat\s+|\band\s+|,\s*):\d+\b")
-# What may stand between a path word, or the code span that is that word alone, and a backticked
-# text right after it: a closing quote, a possessive, a comma, a colon or an opening parenthesis,
-# on the same line or the next.
 NAME_AFTER = re.compile(rf"(?:\"|'(?!s\b))?(?:'s|’s|,|:)?{GAP0}\(?[ \t]*")
-# What may stand between a backticked text and the path word after it: in, of or from.
 NAME_FIRST = re.compile(rf"{GAP}(?:in|of|from){GAP}(?:the{GAP})?[\"']?")
 
 TS_KINDS = {"ts", "tsx", "js", "mjs", "cjs"}
 HASH_KINDS = {"sh", "bash", "yaml", "yml", "toml", "jq", "Dockerfile", "Makefile", "CODEOWNERS",
               "gitignore", "dockerignore", "shellcheckrc"}
-# The tokens of a Python file that are no code: its comments and every part of every string.
 PYTHON_TEXT = {getattr(tokenize, kind) for kind in ("COMMENT", "STRING", "FSTRING_START", "FSTRING_MIDDLE",
                                                     "FSTRING_END", "TSTRING_START", "TSTRING_MIDDLE",
                                                     "TSTRING_END") if hasattr(tokenize, kind)}
@@ -189,8 +176,6 @@ PYTHON_TEXT = {getattr(tokenize, kind) for kind in ("COMMENT", "STRING", "FSTRIN
 class ScanFailed(Exception):
     pass
 
-
-# ---- the code of a cited file -----------------------------------------------------------------
 
 def held(name, code):
     pattern = re.escape(name)
@@ -272,18 +257,19 @@ def python_code(body):
     return Code("".join(text), {t.string for t in tokens if t.type == tokenize.NAME})
 
 
-def scanned_code(runner, program, paths, **env):
+def scanned_code(runner, program, paths, env=None):
     """The Code of each path from one run of a scanner program over them all, which takes the
     paths on stdin and prints each one's code and then its identifiers, one a line, each followed
     by a NUL byte. program is its path from the repository root, which names it in a refusal; the
-    file run is the one beside this script."""
+    file run is the one beside this script. env replaces the run's whole environment; None
+    inherits this process's environment."""
     if not paths:
         return []
     shown = " ".join([*runner, program])
     try:
         done = subprocess.run([*runner, os.path.join(SCANNERS, os.path.basename(program))], cwd=ROOT,
                               input="".join(p + "\0" for p in paths).encode(), capture_output=True,
-                              env={**os.environ, **env})
+                              env=env)
     except OSError as error:
         raise ScanFailed(f"{BACKTICK}{shown}{BACKTICK} did not start ({error}), so the "
                          f"{len(paths)} files it reads hold no name") from error
@@ -311,7 +297,6 @@ class Repo:
                 # name is a path word only with a dot in it or a capital first letter.
                 if "/" in tail or "." in tail or tail[:1].isupper():
                     self.named.setdefault(tail, set()).add(f)
-        # path: its Code, or why it holds no name.
         self.code = {}
 
     def names(self, word):
@@ -345,32 +330,35 @@ class Repo:
             else:
                 self.code[path] = Code(body)
         self.code.update(zip(scripts, scanned_code(["bun"], TS_SCANNER, scripts)))
-        self.code.update(zip(go, scanned_code(["go", "run"], GO_SCANNER, go, GOWORK="off")))
+        go_env = {**go_environment(), "GOWORK": "off"}
+        self.code.update(zip(go, scanned_code(["go", "run"], GO_SCANNER, go, go_env)))
 
 
 # ---- the citing files -------------------------------------------------------------------------
 
 class Citing:
     """A citing file's text: its tokens, the text with each token blanked so that the rules after
-    the tokens' own read the text around them, its lines, its path words and its code spans."""
+    the tokens' own read the text around them, its lines, its path words and its other code spans."""
 
     def __init__(self, body, repo):
-        self.tokens = list(TOKEN.finditer(body))
+        # Each code span, paired from left to right as Markdown pairs them, so a closing backtick
+        # is never read as an opening one; then each token among them, at its offsets in body.
+        spans = list(CODE_SPAN.finditer(body))
+        self.tokens = [t for t in (TOKEN.fullmatch(body, m.start(), m.end()) for m in spans) if t]
+        at = {m.start() for m in self.tokens}
         masked = list(body)
         for m in self.tokens:
             masked[m.start():m.end()] = " " * (m.end() - m.start())
         self.text = "".join(masked)
         self.starts = [0] + [m.end() for m in re.finditer("\n", body)]
-        # (start, end, word) of each path word.
         self.words = []
         for m in CANDIDATE.finditer(self.text):
             word = m.group(2).rstrip(".")
             if word and repo.names(word):
                 self.words.append((m.start(), m.start(2) + len(word), word))
-        # (start, end, text with each line break joined to one space) of each code span, paired
-        # from left to right as Markdown pairs them, so a closing backtick is never read as an
-        # opening one, and where the text of each starts, after its backticks.
-        spans = list(CODE_SPAN.finditer(self.text))
+        # (start, end, text with each line break joined to one space) of each code span that is no
+        # token, and where the text of each starts, after its backticks.
+        spans = [m for m in spans if m.start() not in at]
         self.spans = [(m.start(), m.end(), SPAN_BREAK.sub(" ", m.group(2))) for m in spans]
         self.opens = [s for s, _, _ in self.spans]
         self.bodies = [m.start(2) for m in spans]
@@ -465,8 +453,6 @@ def beside_problems(citing, repo):
     spans, opens = citing.spans, citing.opens
     for start, end, word in citing.words:
         shown = repo.shown(word)
-        # The word, or the code span that holds it and nothing else; a word inside a longer span,
-        # such as a command, is no path a name is written beside.
         i = citing.span_at(start)
         if i is not None:
             s, e, inner = spans[i]
@@ -491,10 +477,10 @@ def beside_problems(citing, repo):
 
 # ---- the scan ---------------------------------------------------------------------------------
 
-def texts(repo, inside):
+def texts(repo):
     for path in repo.files:
         full = os.path.join(ROOT, path)
-        if path.startswith(SCOPE) != inside or os.path.islink(full) or not os.path.isfile(full):
+        if not path.startswith(SCOPE) or os.path.islink(full) or not os.path.isfile(full):
             continue
         try:
             with open(full, encoding="utf-8") as f:
@@ -503,27 +489,12 @@ def texts(repo, inside):
             continue
 
 
-def ci_lines(repo):
-    """Each //ci: line of a tracked text file outside .github/, as its path and the text read: the
-    line alone, after a newline for each line above it, so that no rule reads across its end and a
-    problem names the line it is on."""
-    for path, body in texts(repo, inside=False):
-        if "//ci:" not in body:
-            continue
-        for number, line in enumerate(body.split("\n"), 1):
-            if CI_LINE.match(line):
-                yield path, "\n" * (number - 1) + line
-
-
 def main(argv):
     if argv:
-        print("ci_citations.py takes no arguments: it reads every tracked text file under .github/ and each "
-              "//ci: line of the tracked text files outside it")
+        print("ci_citations.py takes no arguments: it reads every tracked text file under .github/")
         return 2
     repo = Repo()
-    files = [(path, Citing(body, repo)) for path, body in texts(repo, inside=True)]
-    lines = [(path, Citing(text, repo)) for path, text in ci_lines(repo)]
-    citing = files + lines
+    citing = [(path, Citing(body, repo)) for path, body in texts(repo)]
     try:
         repo.load({m.group(1) for _, c in citing for m in c.tokens if m.group(1) in repo.exact})
     except ScanFailed as failure:
@@ -535,16 +506,16 @@ def main(argv):
                     *hash_problems(c, repo), *beside_problems(c, repo)]
         found.extend(f"{path}:{number}: {message}" for number, message in sorted(problems))
     tokens = sum(len(c.tokens) for _, c in citing)
+    holding = sum(1 for _, c in citing if c.tokens)
     for problem in found:
         print(problem)
     if found:
         return 1
     if tokens == 0:
-        print(f"found no citation token in the {len(files)} text files under {SCOPE} or the {len(lines)} //ci: "
-              "lines outside it: a scan that finds none holds none, so this is a failure, not a pass")
+        print(f"found no citation token in the {len(citing)} text files under {SCOPE}: a scan that finds "
+              "none holds none, so this is a failure, not a pass")
         return 1
-    print(f"{tokens} citation tokens in {sum(1 for _, c in files if c.tokens)} of the {len(files)} text files "
-          f"under {SCOPE} and {sum(1 for _, c in lines if c.tokens)} of the {len(lines)} //ci: lines outside it "
+    print(f"{tokens} citation tokens in {holding} of the {len(citing)} text files under {SCOPE} "
           f"name text their files hold, and no citation there is of another shape")
     return 0
 

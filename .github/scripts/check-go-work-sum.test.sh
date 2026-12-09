@@ -2,10 +2,12 @@
 # Tests for check-go-work-sum.sh over fixture workspaces. A file proxy serves their requirements,
 # so no case reaches the network. Each download uses GOTOOLCHAIN=local and a cold module cache.
 #
-# With every hash committed, the check passes. It names a missing content hash, a missing go.mod
-# hash of an unselected version, and a hash held only outside the workspace. Each case checks
-# that the checkout's sum files stay unchanged. The last case kills the check with SIGKILL while
-# a stand-in Go is writing to the copy.
+# With every hash committed and each go.mod at the workspace's resolution, the check passes. It
+# names a missing content hash, a missing go.mod hash of an unselected version, a hash held only
+# outside the workspace, and a go.mod that requires a version below the one the workspace
+# resolves, with the diff go work sync makes to it, also where the caller's GOCACHE is read-only.
+# Each case checks that the checkout's sum files stay unchanged. The fifth case kills the check
+# with SIGKILL while a stand-in Go is writing to the copy.
 #
 # Run from anywhere: .github/scripts/check-go-work-sum.test.sh
 # CI runs it in ci.yaml's test job.
@@ -47,8 +49,7 @@ for name, version, directives in (
 PY
 
 # tree <name>: create a workspace using ./a and echo its root. It keeps a Git index, as a
-# checkout does, so that the Verification document's negative control can run these cases over
-# the script at b836532eab4f, which read the tracked go.sum files with `git ls-files`.
+# checkout does.
 tree() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/a"
@@ -105,8 +106,9 @@ root=$(tree complete)
 cp "$seed/go.work.sum" "$root/go.work.sum"
 run_check "$root"
 check "exits 0 (got $status)" "$(is "$status" 0)"
-check "prints the success line" \
-  "$(is "$out" 'no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum')"
+check "prints the two success lines" \
+  "$(is "$out" 'no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum
+each go.mod holds the workspace resolution: go work sync in the copy changed no go.mod')"
 assert_unchanged "$root"
 
 echo "case 2: a selected module's content hash is missing"
@@ -177,6 +179,50 @@ kill -KILL -- "-$pid" 2> /dev/null || true
 status=0
 wait "$pid" 2> /dev/null || status=$?
 check "the check ends on SIGKILL" "$(is "$status" 137)"
+assert_unchanged "$root"
+
+# behind_tree <name>: a workspace using ./a and ./b, whose b requires dep v1.0.0, below the v1.1.0
+# a requires and the workspace resolves, and imports it. Echoes its root.
+behind_tree() {
+  local root
+  root=$(tree "$1")
+  cp "$seed/go.work.sum" "$root/go.work.sum"
+  printf 'go 1.21\n\nuse (\n\t./a\n\t./b\n)\n' > "$root/go.work"
+  mkdir "$root/b"
+  printf 'module example.com/b\n\ngo 1.21\n\nrequire example.com/dep v1.0.0\n' > "$root/b/go.mod"
+  printf 'package b\n\nimport _ "example.com/dep"\n' > "$root/b/b.go"
+  cp "$root/b/go.mod" "$root.b.go.mod"
+  echo "$root"
+}
+
+echo "case 6: a module's go.mod requires a version below the one the workspace resolves"
+root=$(behind_tree behind)
+run_check "$root"
+check "exits 1 (got $status)" "$(is "$status" 1)"
+check "names b/go.mod" \
+  "$(contains "$out" '^::error file=b/go\.mod::go work sync in a copy of the root workspace changed this go\.mod, so it does not hold the versions the workspace resolves\.')"
+check "shows the requirement the sync raised" \
+  "$(grep -Fxq -- '  -require example.com/dep v1.0.0' <<< "$out" && grep -Fxq -- '  +require example.com/dep v1.1.0' <<< "$out" && echo true || echo false)"
+check "names no other go.mod" "$(is "$(contains "$out" '^::error file=a/go\.mod')" false)"
+check "finds no checksum missing" "$(is "$(contains "$out" '^::error file=go\.work\.sum')" false)"
+check "b/go.mod is still the committed file, byte for byte" \
+  "$(cmp -s "$root/b/go.mod" "$root.b.go.mod" && echo true || echo false)"
+check "no b/go.sum was created" "$([[ ! -e "$root/b/go.sum" ]] && echo true || echo false)"
+assert_unchanged "$root"
+
+# Bazel's sandbox mounts the caller's GOCACHE read-only. go work sync writes the module index
+# there, and a package whose index it cannot write does not load, silently.
+echo "case 7: the caller's GOCACHE is read-only"
+root=$(behind_tree read-only-cache)
+cache="$work/gocache-read-only"
+mkdir "$cache"
+for i in $(seq 0 255); do mkdir "$(printf '%s/%02x' "$cache" "$i")"; done
+chmod -R a-w "$cache"
+GOCACHE="$cache" run_check "$root"
+check "exits 1 (got $status)" "$(is "$status" 1)"
+check "names b/go.mod" "$(contains "$out" '^::error file=b/go\.mod::go work sync in a copy')"
+check "shows the requirement the sync raised" \
+  "$(grep -Fxq -- '  +require example.com/dep v1.1.0' <<< "$out" && echo true || echo false)"
 assert_unchanged "$root"
 
 summary "check-go-work-sum.sh and the checkout's unchanged sum files"

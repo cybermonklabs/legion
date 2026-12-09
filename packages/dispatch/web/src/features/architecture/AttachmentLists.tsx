@@ -231,8 +231,9 @@ function useListWrite<Row extends ArchitectureTreeIssueRef>(
 function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
   return (
     <div className="flex min-w-0 flex-1 basis-full items-center gap-x-3 sm:basis-0">
-      {/* Phone styles.css makes every `a` inline-flex, so `truncate` must sit on an inner
-          span: a flex container cannot ellipsize its own nowrap text. */}
+      {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the link
+          inline-flex. `truncate` must sit on an inner span: a flex container cannot ellipsize
+          its own nowrap text. */}
       <Link
         className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
         to={buildIssuePath({ key: issue.key, kind: "issue" })}

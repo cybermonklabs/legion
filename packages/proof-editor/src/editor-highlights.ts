@@ -3,13 +3,20 @@ import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown
 import { ReplaceStep } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import {
+  ACTIVE_BLOCK_CLASS,
+  ACTIVE_MARK_CLASS,
+  type BlockMark,
+  blockMarkDrawings,
+} from "./display-decorations";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { canReadTheCaret, readThePage } from "./progressive-build";
 
 type HighlightTarget = "mark" | "block";
 
 const ACTIVE_CLASS: Readonly<Record<HighlightTarget, string>> = {
-  mark: "dispatch-mark-active",
-  block: "dispatch-block-active",
+  mark: ACTIVE_MARK_CLASS,
+  block: ACTIVE_BLOCK_CLASS,
 };
 const PULSE_CLASS = "dispatch-mark-pulse";
 const PULSE_DURATION_MS = 1200;
@@ -19,11 +26,6 @@ const PULSE_DURATION_MS = 1200;
 interface TargetHighlights {
   active: ReadonlySet<string>;
   pulsed: ReadonlyMap<string, number>;
-}
-export interface BlockMark {
-  readonly blockId: string;
-  readonly className: string;
-  readonly title?: string;
 }
 
 interface BlockMarkDrawing {
@@ -184,10 +186,19 @@ function mapsHighlights(transaction: Transaction, value: EditorHighlights): bool
   });
 }
 
+/**
+ * The redraw of the decorations this dispatch changes has ProseMirror write the selection it
+ * holds over the page's (`selectionToDOM`). A highlight change can arrive after a key moved the
+ * caret and before ProseMirror read the move: the pulse's end on its timer, a spec's marks once
+ * their reads answer, a margin card's hover, which takes no focus. So this has ProseMirror read
+ * the page first (`readThePage`), where `canReadTheCaret` says the page's caret may be read, and
+ * the redraw then writes the caret the page already shows.
+ */
 function dispatchHighlightChange(view: EditorView, change: HighlightChange): void {
   // A host writes its highlights from an effect, which can run after the effect that tore this
-  // editor down (INFRA-2409); the pulse's own timer reads the same flag.
+  // editor down; the pulse's own timer reads the same flag.
   if (view.isDestroyed) return;
+  if (canReadTheCaret(view)) readThePage(view);
   view.dispatch(view.state.tr.setMeta(highlightsKey, change).setMeta("addToHistory", false));
 }
 
@@ -239,17 +250,7 @@ export function setActiveHighlights(
 }
 
 export function setBlockMarks(view: EditorView, marks: readonly BlockMark[]): void {
-  const drawings = new Map<string, { classes: string[]; titles: string[] }>();
-  for (const { blockId, className, title } of marks) {
-    let drawing = drawings.get(blockId);
-    if (drawing === undefined) {
-      drawing = { classes: [], titles: [] };
-      drawings.set(blockId, drawing);
-    }
-    if (!drawing.classes.includes(className)) drawing.classes.push(className);
-    if (title !== undefined && !drawing.titles.includes(title)) drawing.titles.push(title);
-  }
-  dispatchHighlightChange(view, { kind: "block-marks", marks: drawings });
+  dispatchHighlightChange(view, { kind: "block-marks", marks: blockMarkDrawings(marks) });
 }
 
 export function pulseHighlight(view: EditorView, target: HighlightTarget, id: string): void {

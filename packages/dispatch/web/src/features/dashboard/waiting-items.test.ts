@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type {
   Comment,
-  Decision,
+  DecisionEntry,
   IssueAskRow,
   IssueCoverage,
   IssueDecisions,
@@ -10,6 +10,8 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { decisionBlockId } from "../decision-card/change-anchor";
+import { decisionHeading } from "../issue/decision-heading";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
@@ -29,9 +31,17 @@ import {
 // its decisions, the decisions document's comments after one Change, its coverage and the
 // reader's unread threads of the issue.
 const READER = "alice";
-const ISSUE: WaitingIssue = issueBody;
+// Captured from a server of the release before `carries_version`; each approval reads as the
+// seed's do, its latest review no carry.
+const ISSUE: WaitingIssue = {
+  ...issueBody,
+  artifacts: issueBody.artifacts.map((artifact) => ({
+    ...artifact,
+    approval: { ...artifact.approval, carries_version: null },
+  })),
+};
 const ASKS: readonly IssueAskRow[] = asksOpenBody;
-const DECISIONS: IssueDecisions = decisionsBody;
+const DECISIONS = decisionsBody as IssueDecisions;
 const CHANGES: readonly Comment[] = changesBody;
 const COVERAGE: IssueCoverage = coverageBody;
 // Captured from a server of the release before `resolved_priority` and `priority_from`; each row
@@ -47,12 +57,17 @@ function askOf(question: string): IssueAskRow {
   return found;
 }
 
-function decisionOf(heading: string): Decision {
-  const found = (DECISIONS.decisions ?? []).find((decision) => decision.heading === heading);
+function decisionOf(heading: string): DecisionEntry {
+  const found = (DECISIONS.entries ?? []).find((decision) => decisionHeading(decision) === heading);
   if (found === undefined) throw new Error(`the captured decisions hold no "${heading}"`);
   return found;
 }
 
+function blockIdOf(decision: DecisionEntry): string {
+  const id = decisionBlockId(decision);
+  if (id === undefined) throw new Error(`decision ${decision.ref} has no block id`);
+  return id;
+}
 function rowOf(subject: string): MyReplyRow {
   const found = (REPLIES.rows ?? []).find((row) => row.subject === subject);
   if (found === undefined) throw new Error(`the captured threads hold no "${subject}"`);
@@ -139,7 +154,7 @@ const NOTHING: WaitingReads = {
   asks: [],
   changes: [],
   coverage: COVERAGE,
-  decisions: { ...DECISIONS, decisions: [] },
+  decisions: { ...DECISIONS, entries: [] },
   issue: ISSUE_WITHOUT_APPROVALS,
   replies: repliesOf([]),
   viewer: READER,
@@ -179,29 +194,29 @@ describe("the item table", () => {
   });
 
   test("D1: a decision in the review list is one decision", () => {
-    expect(drawn({ decisions: { ...DECISIONS, decisions: [FIRST] } })).toEqual([
-      `decision-${FIRST.block_id}`,
+    expect(drawn({ decisions: { ...DECISIONS, entries: [FIRST] } })).toEqual([
+      `decision-${blockIdOf(FIRST)}`,
     ]);
   });
 
   test("D2: a kept decision is none", () => {
     expect([KEPT.kept?.kept_by, KEPT.waiting_review]).toEqual([READER, false]);
-    expect(drawn({ decisions: { ...DECISIONS, decisions: [KEPT] } })).toEqual([]);
+    expect(drawn({ decisions: { ...DECISIONS, entries: [KEPT] } })).toEqual([]);
   });
 
   test("D3: a decision with a person's Change newer than its words, matched by the anchor of a comments?artifact= row, is none", () => {
-    const second = { ...DECISIONS, decisions: [SECOND] };
+    const second = { ...DECISIONS, entries: [SECOND] };
     // The captured Change: the reader's comment anchored on the second decision's words.
     expect(CHANGES.map((comment) => [comment.author.id, comment.anchor?.quote])).toEqual([
       [READER, "Chosen so the count and the list agree."],
     ]);
     expect(drawn({ changes: CHANGES, decisions: second })).toEqual([]);
     // Without it, the decision waits for the reader's review.
-    expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${SECOND.block_id}`]);
+    expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${blockIdOf(SECOND)}`]);
   });
 
   test("D4: a decision whose every tie names no statement of the coverage read is none", () => {
-    const tied = new Set((FIRST.links ?? []).map((link) => link.to.ref));
+    const tied = new Set((FIRST.shaped ?? []).map((link) => link.to.ref));
     const untied: IssueCoverage = {
       ...COVERAGE,
       requirements: (COVERAGE.requirements ?? []).filter(
@@ -209,9 +224,7 @@ describe("the item table", () => {
       ),
     };
     expect(untied.requirements?.length).toBeGreaterThan(0);
-    expect(drawn({ coverage: untied, decisions: { ...DECISIONS, decisions: [FIRST] } })).toEqual(
-      []
-    );
+    expect(drawn({ coverage: untied, decisions: { ...DECISIONS, entries: [FIRST] } })).toEqual([]);
   });
 
   test("A1: an approval request on the spec waiting on the reader is one item naming the spec and its version", () => {
@@ -246,6 +259,24 @@ describe("the item table", () => {
     ]);
   });
 
+  test("A4: an approval without a listed document uses its lead, if the row supplies one", () => {
+    const items = waitingItems({
+      ...NOTHING,
+      asks: [requestOn([]), { ...APPROVAL, approval: undefined, id: "no-approval" }],
+    });
+    expect(items.map((item) => (item.kind === "approval" ? item.documents : null))).toEqual([
+      [
+        {
+          artifact_id: ISSUE.primary_artifact_id,
+          name: "spec.md",
+          requested_version: 2,
+          version: 2,
+        },
+      ],
+      [],
+    ]);
+  });
+
   test("S1: the Verification document's approval reads stale, by the reader: one stale item", () => {
     expect([VERIFICATION?.approval?.state, VERIFICATION?.approval?.by?.id]).toEqual([
       "stale",
@@ -268,10 +299,12 @@ describe("the item table", () => {
 
   test("S4: it reads approved after the server carried it: none", () => {
     const approval = VERIFICATION?.approval;
-    if (approval === undefined)
-      throw new Error("the captured Verification document has no approval");
+    if (approval?.version === undefined)
+      throw new Error("the captured Verification document has no approval of a version");
+    // The carry records the version of the approval it carries, the version the reader approved.
     const carried = issueWithVerification({
       ...approval,
+      carries_version: approval.version,
       state: "approved",
       version: approval.latest_version,
     });
@@ -317,14 +350,14 @@ describe("the item table", () => {
 
   test("V2: a decision to review whose node reads overtaken is none", () => {
     const node = (state: string): NodeStateRead => ({
-      block_id: FIRST.block_id,
+      block_id: blockIdOf(FIRST),
       id: "7d0e3c1a-2b4f-4e6d-9a8b-1c2d3e4f5a6b",
       state,
     });
-    const first = { ...DECISIONS, decisions: [FIRST] };
+    const first = { ...DECISIONS, entries: [FIRST] };
     expect(drawn({ decisions: first, nodes: [node("overtaken")] })).toEqual([]);
     expect(drawn({ decisions: first, nodes: [node("live")] })).toEqual([
-      `decision-${FIRST.block_id}`,
+      `decision-${blockIdOf(FIRST)}`,
     ]);
   });
 
@@ -337,8 +370,8 @@ describe("the item table", () => {
       `thread-${COMMENT.thread_id}`,
       `stale-${VERIFICATION_ID}`,
       `approval-${APPROVAL.id}`,
-      `decision-${SECOND.block_id}`,
-      `decision-${FIRST.block_id}`,
+      `decision-${blockIdOf(SECOND)}`,
+      `decision-${blockIdOf(FIRST)}`,
       `question-${REPLIED.id}`,
       `question-${IN_WORDS.id}`,
       `question-${BY_OPTION.id}`,
@@ -395,7 +428,5 @@ test("nothing waits on a reader whose login has not resolved", () => {
 });
 
 test("no decision is drawn until the Changes read answers, so none drawn leaves on its answer", () => {
-  expect(drawn({ changes: undefined, decisions: { ...DECISIONS, decisions: [SECOND] } })).toEqual(
-    []
-  );
+  expect(drawn({ changes: undefined, decisions: { ...DECISIONS, entries: [SECOND] } })).toEqual([]);
 });

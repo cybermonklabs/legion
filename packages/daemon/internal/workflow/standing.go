@@ -63,12 +63,12 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 // copy line alone: WorkingCopy's for "" and for the issue's own branch, the line of today, and for
 // the branch of a task of its own `Working copy: branch legion/<KEY>.<part>, directory <dir>.`,
 // with the directory dir gives the name of that task's working copy, <KEY>.<part>
-// (workingCopyName), on the repository the issue's record holds for the worker of the issue's
-// phase, as WorkingCopy asks it: the directory the runtime places that working copy at, beside the
-// issue's in the same directory of workspaces (workspace.Location), or of reviewers' clones for the
-// reviewer (workspace.ReviewLocation). A branch of another issue, or of no task, is refused, naming
-// it: no task's row holds one, since record.Store.AssignTaskBranch gives each task a name of its
-// own issue's.
+// (workingCopyName), on the repository the issue's record holds: the directory the runtime places
+// that working copy at, beside the issue's in the same directory of workspaces
+// (workspace.Location), for the reviewer too, since the reviewer's adoption of a task's branch
+// takes that task's working copy in the issue's clone and nothing is built on the reviewer's own
+// clone. A branch of another issue, or of no task, is refused, naming it: no task's row holds one,
+// since record.Store.AssignTaskBranch gives each task a name of its own issue's.
 func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return WorkingCopy(issue, dir), nil
@@ -362,10 +362,11 @@ const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defau
 // (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
 // daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
 // after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
-// them; and the task of the owner's acceptance an owner-step notice carries as its Reason
-// (tellOwner), rewritten at the outbox's publish of the notice. A task that holds text already,
-// as a task composed after the version does, and a task that holds no owners part
-// (HoldsTaskText), are answered as they are, with no copy made.
+// them; the task of the owner's acceptance an owner-step notice carries as its Reason (tellOwner),
+// rewritten at the outbox's publish of the notice; and a task a send reads by its own plan task
+// (SentTask), which gives it the text of that task alone. A task that holds text already, as a
+// task composed after the version does, and a task that holds no owners part (HoldsTaskText), are
+// answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
 	before, held, after, ok := ownersPart(task)
 	if !ok {
@@ -444,17 +445,24 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // what its owner decided, such as a learning to record, so it is told the text of the task's block
 // last, as a step is. The merge acts on GitHub's state and on Legion's rules, and is told no text.
 //
-// The phase the worker starts in is issue.Phase, the phase each caller has put the issue in
-// before it composes the task, and w is the walk of its run as the caller read it, after any move
+// The phase the worker starts in is the phase of s's copy, which each caller has put there before
+// it composes the task, and s's walk is the walk of its task as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
-// with no plan rows.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (Standing, error) {
+// with no plan rows. workers is the issue's phases rows where the caller read them in this fact
+// (a ready's, claimReady), nil for none: a step's reports are written from them, and the rows are
+// read here only where none were passed.
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
+	issue, w := s.issue, s.walk
 	var rows []record.PhaseRow
-	var err error
-	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
-		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
-			return Standing{}, err
+	if place, _ := w.placeIn(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
+		if workers != nil {
+			rows = workers.rows
+		} else {
+			var err error
+			if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
+				return Standing{}, err
+			}
 		}
 	}
 	return standingText(issue, e.cfg.WorkspaceDir, w, rows)
@@ -471,50 +479,60 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if !w.Stored {
 		return at, nil
 	}
-	place, ok := w.PlaceOf(issue.Phase)
+	place, ok := w.placeIn(issue.Phase)
 	if !ok {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, issue.Phase, w.Task, issue.Phase)
 	}
-	lines := fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
+	lines := taskSentence(w)
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words)}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge)}, nil
 	case record.PlaceRetro:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words), owners: ownersText(strings.TrimSpace(w.Text))}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge), owners: ownersText(strings.TrimSpace(w.Text))}, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words) + reportsBefore(rows, w, words, place.Position)
+	lines += stepsLine(words, w.RetroBesideMerge) + reportsBefore(rows, w, words, place.Position)
 	return Standing{workingCopy: at.workingCopy, lines: lines, owners: ownersText(strings.TrimSpace(w.Text))}, nil
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.`: each step of a
 // task by its place, words, the steps as its plan writes them (plan.Words), in the order they run,
-// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them.
-func stepsLine(words []string) string {
+// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them. A
+// run of the retro beside the merge (besideMerge) ends it ` then Legion's merge, with Legion's
+// retro beside it.`: the last step's pass starts both, and the merge waits for no retro.
+func stepsLine(words []string, besideMerge bool) string {
 	named := make([]string, len(words))
 	for i, word := range words {
 		named[i] = fmt.Sprintf("%d %s", i+1, word)
 	}
-	return fmt.Sprintf(" %s: %s then Legion's retro and merge.", stepsLabel, strings.Join(named, ", "))
+	after := "Legion's retro and merge"
+	if besideMerge {
+		after = "Legion's merge, with Legion's retro beside it"
+	}
+	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
 }
 
 // reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's
-// task before the step at place whose role's phases row holds a handoff record: the record that
-// role's completion of that step named, which `dispatch handoff-read --phase <word> --version <v>`
-// reads. Each step is named as its plan writes it, its word of words (plan.Words). A role runs at
-// most one step of an issue, so its row holds that step's facts, and each step before a running
-// one completed in the run that led to it: a step that runs again after a return writes its new
-// record on the row before the step after it starts. A step whose role writes no handoff (the
-// owner's acceptance) has no line.
+// task before the step at place whose row holds a handoff record: the record that role's
+// completion of that step named, which `dispatch handoff-read --phase <word> --version <v>` reads.
+// Each step is named as its plan writes it, its word of words (plan.Words). The run of each step
+// keeps a row of its own, its role's row of its task's step at its place (record.StepRowOf, which
+// reads a role's row of no step, one that ran before the plan's rows, as its step's until the
+// step's own row stands), and each step before a running one completed in the run that led to it:
+// a step that runs again after a return writes its new record on its row before the step after it
+// starts. A step whose role writes no handoff record has no line: the owner's acceptance, the
+// architect's, and a step of a role the deployment defines, which runs as step, the phase RoleFor
+// names no role for.
 func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) string {
 	var text strings.Builder
 	for j := 1; j < place; j++ {
 		role := phase.RoleFor(w.Line[j-1])
-		for _, row := range rows {
-			if row.Role == role && row.HandoffRecord != "" {
-				fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)
-			}
+		if role == "" || role == claim.RoleArchitect {
+			continue
+		}
+		if row, _ := record.StepRowOf(rows, role, w.Task, j); row.HandoffRecord != "" {
+			fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)
 		}
 	}
 	return text.String()

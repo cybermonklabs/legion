@@ -50,9 +50,9 @@ import (
 // issue's scratch is `/legion/scratch` (scratchRoot) on its volume, and the roles of the issue
 // share it: one temporary directory, one cache home, one data home and one bun install cache,
 // `/legion/scratch/{tmp,cache,data,bun/install/cache}`, every role told the same four
-// (roleEnvironment). The one directory of it that is one per role is its state home,
-// `/legion/scratch/state/<role>` (roleStateHome), which keeps one role's browser broker lock from
-// blocking its siblings'. The go command's two caches are the issue's too, one pair every role of
+// (roleEnvironment). Each agent has its own state home, `/legion/scratch/state/<agent>`
+// (roleStateHome), so one agent's browser broker lock cannot block its siblings'.
+// The go command's two caches are the issue's too, one pair every role of
 // it is told, `/legion/go/build` and `/legion/go/mod` (goBuildCache, goModCache) under
 // `/legion/go`, a top-level directory of the volume beside the workspaces, the repositories and
 // uv's own (uvPythonRoot, uvCacheDir). The pod's ephemeral storage bounds none of them.
@@ -294,6 +294,11 @@ const (
 	dispatchTokenKey  = "DISPATCH_TOKEN"
 	cacheTokenKey     = "LEGION_REPOSITORY_CACHE_TOKEN"
 )
+
+// envoyTokenKey is the launch secret that carries the daemon's Envoy bearer to every launch
+// (internal/daemon's launchSecrets), which a daemon that holds none (Options.ListenerBroker) names
+// in no launch.
+const envoyTokenKey = "ENVOY_TOKEN"
 
 // The keys of a role's Secret that carry its GitHub credential beside the launcher token: each
 // bundle directory's rendered hosts.yml and config.yml (ghconfig.Bundle), the bundle's

@@ -26,25 +26,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A role process's addresses are fixed when it is launched, and a daemon restarted with its key
+// An agent process's addresses are fixed when it is launched, and a daemon restarted with its key
 // changed hands other ones (handedAddresses): the worker stream is fixed for the issue pod's life,
 // in the pod's one container's launcher command, and the other five for one generation's life, in the
 // start command the launcher keeps to itself. So the stream is read from the pod spec, and each
-// role's five are recorded on the issue Sandbox when the daemon starts a generation, one annotation
-// per role, which a later daemon reads from its informer cache (evaluate).
+// slot's five are recorded on the issue Sandbox when the daemon starts a generation, one annotation
+// per slot, the slot being the name of the claim's agent whatever role its step is on
+// (claim.Token.Slot), so a re-roled claim's record never overwrites the record of that role's own
+// claim. A later daemon reads the records from its informer cache (evaluate).
 //
 // A record names each address without its credentials — its scheme, host and port, or its scheme
 // and `[a URL with credentials]` when it carries userinfo, never its path, query or fragment — and
 // holds the sha256 of its whole value, which is what is compared. The raw values travel only in the
 // start command, so a URL's credentials never land in a cluster object.
 
-// addressesAnnotation is the Sandbox annotation that records the addresses role's running
-// generation was started with.
+// addressesAnnotation is the Sandbox annotation that records the addresses the running generation
+// in the slot named by role (launcherOf) was started with.
 func addressesAnnotation(role claim.Role) string {
 	return "legion.dev/addresses-" + string(role)
 }
 
-// addressRecord is one role generation's recorded addresses, and whether its start carried a
+// addressRecord is one slot generation's recorded addresses, and whether its start carried a
 // Dispatch token.
 //
 // DispatchToken is whether the generation's start command carried DISPATCH_TOKEN in its Files
@@ -159,9 +161,9 @@ func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispat
 	return string(encoded), nil
 }
 
-// recordAddresses records on s, the issue Sandbox as read, the addresses a generation of role
-// started now with the enrollment decision enrolled is handed, and whether its start carries
-// DISPATCH_TOKEN (dispatchToken): a merge patch of role's one annotation, so the other roles'
+// recordAddresses records on s, the issue Sandbox as read, the addresses a generation in the slot
+// named by role (launcherOf) is handed, and whether its start carries DISPATCH_TOKEN
+// (dispatchToken). The merge patch writes that slot's annotation alone, so the other slots'
 // records stand.
 // The patch carries s's uid, which the API server refuses to change on a live object, so a Sandbox
 // deleted and recreated in between is never written. It runs before the generation's start command
@@ -216,12 +218,12 @@ func describeMoved(moved []movedAddress) string {
 	return strings.Join(named, "; ")
 }
 
-// movedEnvironment compares role's recorded generation with the addresses a generation launched
-// now in pod, the live pod that generation runs in, is handed, one movedAddress for each that
-// moved, its held name the record's. The pod is what decides the broker: a generation in a pod
+// movedEnvironment compares the recorded generation of the slot named by role (launcherOf) with
+// the addresses a generation launched now in pod is handed. It returns one movedAddress for each
+// that moved, its held name the record's. The pod is what decides the broker: a generation in a pod
 // that carries no enrollment is handed no broker URL now, as it was handed none when it started
 // (Runtime.enrollsIn), so moving the broker's URL leaves such a generation alive and its pod to
-// its update round. A Sandbox with no record of role, or a record of another generation, has
+// its update round. A Sandbox with no record of the slot, or a record of another generation, has
 // nothing to compare: a generation started before records existed is never read as stale for want
 // of one. A record that cannot be read is an error, which proves nothing about the generation's
 // addresses: evaluate reads it as stale, and the relaunch that follows writes a fresh one. A
@@ -527,9 +529,10 @@ type driftedFacet struct {
 //
 // The exchange identity's kind is decided here, for role: it breaks
 // (runtime.DriftExchangeIdentity) only where a launch of role into the pod is refused until a
-// round replaces it — the deployment sets dispatch_token_broker, names no
-// dispatch_token_transition_file, and the pod carries no identity the exchange trades for role
-// (awaitsPodRound over tradesIn, the condition dispatchCredential refuses on) — since a round
+// round replaces it — the pod carries no identity the exchange trades for role, and the
+// deployment sets dispatch_token_broker and names no dispatch_token_transition_file, or the daemon
+// holds no Envoy bearer (awaitsPodRound over tradesIn, the condition dispatchCredential and
+// listenerCredential refuse on) — since a round
 // that kept such a pod would leave a claim that waits on it, where it is the issue's only claim,
 // with no way to run again (runtime.ErrAwaitingPodRound). A launch of a role the pod lacks is
 // refused before that condition is read (relaunch's lacksRole), and its wait is the pod's roles
@@ -1202,11 +1205,9 @@ func volumeFillName(volumes []corev1.Volume, name string) string {
 // would carry, so no pod outlives a change of store; ok is whether they differ. A generation
 // started under a database store names a URL file no pod created under another store has: the
 // providers volume's projection of the Secret key under postgres, the proxy the pod's launcher
-// serves under cloudsql-iam. A pod created under another store or key is drift (driftedInPod): an
-// issue pod is replaced by its update round, and a launch into it before that keeps the pod and
-// tells its generation the store the pod itself carries (keptPod), so no generation starts against
-// a URL file its Oh My Pi cannot read; the controller's pod, which no round covers (roundCovers),
-// is replaced at the next launch into it. Under
+// serves under cloudsql-iam. A pod created under another store or key is drift (driftedInPod).
+// A role waits for its issue pod's update round instead of starting on the old store (relaunch).
+// The controller's pod has no update round and its next launch replaces it. Under
 // cloudsql-iam the instance, the database, the login, the service account the launcher
 // impersonates and the writer audience it impersonates that account with are all compared — an
 // account or an audience named where the pod has none, none where it has one, or another one —

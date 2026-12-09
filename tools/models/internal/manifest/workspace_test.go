@@ -294,7 +294,7 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 		name  string
 		files map[string]string
 		want  string
-		dirs  []string // the modules the walk reaches, in its order
+		dirs  []string
 		// the declared paths the walk read, and what it found missing: none
 		// of a non-member's replacement
 		inputs, missing []string
@@ -733,7 +733,7 @@ func TestWorkspaceCopiesDirectoryLeftByDotDot(t *testing.T) {
 		t.Errorf("Inputs are %v, want deep/dir, the directory the \"..\" leaves", w.Inputs)
 	}
 	tree := t.TempDir()
-	for _, directory := range w.Directories { // The runner copies each module.
+	for _, directory := range w.Directories {
 		data, err := os.ReadFile(filepath.Join(f.root, directory, "go.mod"))
 		if err != nil {
 			t.Fatal(err)
@@ -758,7 +758,7 @@ func TestWorkspaceCopiesDirectoryLeftByDotDot(t *testing.T) {
 func TestWorkspaceRefusesDotDotThroughOutsideLink(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		up, text string // up is the middle link's text, if any; text is linkedlib's
+		up, text string
 	}{
 		{"absolute middle link", "{outside}/inner", "up/../lib"},
 		{"relative middle link", "{relative}/inner", "up/../lib"},

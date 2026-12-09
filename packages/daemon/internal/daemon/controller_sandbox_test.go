@@ -367,6 +367,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 		})
 	kube.onPodReady = r.pods.podReady
 	kube.onPodGone = r.pods.launchers.podGone
+	kube.onSecret = r.pods.launchers.project
 	kube.run(t)
 	// Registered before any boot, so it runs after every daemon's stop: the logs it prints carry
 	// the shutdown's own lines.

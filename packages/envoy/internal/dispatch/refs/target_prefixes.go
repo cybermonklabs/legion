@@ -8,12 +8,10 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// ShortID is one id written short as ResolvePrefixes is asked it: the kind of item it names, the
-// owner it is resolved within, and the prefix itself. These are the three values PrefixScope
-// reads out of a reference.
 type ShortID struct {
 	Kind   string
 	Scope  Scope
@@ -55,7 +53,7 @@ type ShortID struct {
 // Thus no direct message is ever a candidate, and this function needs no part that decides
 // which session can read the first line of a direct message, as ResolvePrefix has. A message id
 // whose scope names no issue is no match.
-func ResolvePrefixes(ctx context.Context, q Queryer, who *model.Actor, ids []ShortID, origins text.Origins) (whole map[ShortID]Candidate, ambiguous map[ShortID]bool, err error) {
+func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, origins text.Origins) (whole map[ShortID]Candidate, ambiguous map[ShortID]bool, err error) {
 	var asks, comments, messages, documents, latest, pinned, order []ShortID
 	seen := make(map[ShortID]bool, len(ids))
 	for _, id := range ids {
@@ -64,7 +62,6 @@ func ResolvePrefixes(ctx context.Context, q Queryer, who *model.Actor, ids []Sho
 		}
 		seen[id] = true
 		scope := id.Scope
-		// The scopes each kind can have, as the query of that kind in prefix.go reads them.
 		item := CanStartUUID(id.Prefix) && scope.Version == 0
 		switch {
 		case id.Kind == "ask" && item && (scope.IssueKey == "" || scope.Document == ""):
@@ -100,8 +97,6 @@ func ResolvePrefixes(ctx context.Context, q Queryer, who *model.Actor, ids []Sho
 	whole = make(map[ShortID]Candidate, len(order))
 	var many *ErrPrefixAmbiguous
 	for _, id := range order {
-		// choosePrefixCandidate answers one item, ErrPrefixAmbiguous, or pgx.ErrNoRows for an
-		// id that nothing carries, which has no entry in either answer.
 		candidate, err := choosePrefixCandidate(id.Kind, id.Prefix, found[id])
 		switch {
 		case err == nil:
@@ -116,12 +111,7 @@ func ResolvePrefixes(ctx context.Context, q Queryer, who *model.Actor, ids []Sho
 	return whole, ambiguous, nil
 }
 
-// itemShortIDCandidates reads into found, under each of ids, the asks or the comments that its
-// prefix names, oldest id first, as itemPrefixCandidates reads them for one id: within the issue
-// or the document that its scope names, or among every item of the kind where its scope names
-// neither. An item who may not see is none of them. Each carries the marks its row's
-// postMarkColumns read, as itemPrefixCandidates' do.
-func itemShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, kind string, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -172,11 +162,7 @@ func itemShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, kin
 	return rows.Err()
 }
 
-// messageShortIDCandidates reads into found, under each of ids, the messages of its issue that
-// its prefix names, oldest id first, as messagePrefixCandidates reads them for one id within an
-// issue, each with its marks. Every id names an issue (ResolvePrefixes), so no direct message is
-// read. A message who may not see is none of them.
-func messageShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -216,11 +202,7 @@ func messageShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, 
 	return rows.Err()
 }
 
-// artifactShortIDCandidates reads into found, under each of ids, the documents and the files
-// that its prefix names, oldest id first, as artifactPrefixCandidates reads them for one id:
-// within the issue that its scope names, or among every document where its scope names none. A
-// document who may not see is none of them.
-func artifactShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -262,7 +244,7 @@ func artifactShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor,
 // latest of those texts each, and none at all unless a block-aware build indexed that version.
 // A block who may not see is none of them, at its node's id, the document's ref_key, '#' and the
 // block id, whichever version names it.
-func blockShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, ids []ShortID, pinned bool, origins text.Origins, found map[ShortID][]Candidate) error {
+func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, pinned bool, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}

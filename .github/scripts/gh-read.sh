@@ -129,7 +129,6 @@ gh_wait_reset() {
           reset=0
         fi
         ;;
-      # Read off the rate_limit route already, for a command whose answer the helper cannot read.
       budget\ *) reset=${kind#budget } kind=budget ;;
       secondary\ *) seconds=${kind#secondary } kind=secondary ;;
     esac
@@ -178,7 +177,6 @@ gh_wait_reset() {
       fi
     fi
   fi
-  # The run it ended on: its words, then the helper's own refusal or its stdout.
   if [ -n "$into" ]; then
     cat "$dir/err" > "$into"
   else
@@ -234,10 +232,6 @@ _gh_read_shim() {
   chmod +x "$1/bin/gh"
 }
 
-# _gh_read_run <dir> <command>...: one run, its stdout kept in <dir>/out and its stderr in
-# <dir>/err, with <dir>/bin first on PATH, so the last gh the command ran by name writes
-# <dir>/answer (_gh_read_gh). The answer is emptied first, so a run whose command ran no gh that
-# way leaves it empty.
 _gh_read_run() {
   local dir=$1 status=0
   shift
@@ -433,7 +427,6 @@ _gh_read_refusal() {
   fi
 }
 
-# _gh_read_header <name> <answer file>: the value of that header (any case), its trailing CR off.
 _gh_read_header() {
   local value
   value=$(awk -F': *' -v name="$1" 'NR > 2 && tolower($1) == name { value = $2 } END { print value }' "$2")
@@ -459,10 +452,6 @@ _gh_read_reset() {
   echo "$reset"
 }
 
-# _gh_read_deadline: prints `<epoch> job` or `<epoch> step`, the earlier of the limits
-# JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES set and which of the two it is; or prints why there
-# is none and fails. `tools/quality/internal/busy/busy.go#WorkerStart` reads the job's start from
-# the Runner.Worker process the same way.
 _gh_read_deadline() {
   local job=${JOB_TIMEOUT_MINUTES:-} step=${STEP_TIMEOUT_MINUTES:-} name value
   local pid=$$ child='' line comm worker='' boot ticks job_end step_end
@@ -509,7 +498,6 @@ _gh_read_deadline() {
   fi
 }
 
-# _gh_read_stat_after_comm <pid>: the fields of /proc/<pid>/stat after its comm.
 _gh_read_stat_after_comm() {
   local line
   read -r line < "/proc/$1/stat"

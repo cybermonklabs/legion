@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `release-build-legion.sh`. With no argument, as release.yaml's legion_build job runs it,
-# it packs one archive per legion target of .github/go-release-targets.json, each holding that
-# target's static binary, built with the target's CGO_ENABLED=0, GOOS and GOARCH, and the
-# THIRD_PARTY_NOTICES the notices script writes under the same environment, and it stops, packing
-# nothing, when release-push.sh legion-targets refuses the list. It links in the stamp
-# $LEGION_CONTRACT_ORDER, and refuses to start, writing nothing, when the stamp is unset or empty.
-# Its modes, which check-legion-release-paths.sh asks: `list`, go list over ./cmd/legion in
-# packages/daemon with a target's environment; `env`, go env with that environment; and
-# `modules`, the go.mod of each main module. And `link`, which go-release-notices.sh runs: the
-# build's go build of ./cmd/legion for a target, with the build's -X names given placeholder
-# values, into /dev/null, which fails where the linker refuses an -X whose variable is no string.
-# The modes read none of the build's variables, the stamp among them, so they run with none of
-# them set, as lint runs them; and a mode it does not know, one without its target, or one given
-# more than it takes, is refused.
-#
-# Each case builds a miniature repository under a temporary directory: a daemon module with a
-# legion command, the target list, and a stand-in scripts/go-third-party-notices.sh that writes
-# where it ran, its environment and its arguments to the file the notices go to. The real script,
-# and release-push.sh, whose legion-targets it runs, are symlinked into it, so the scripts under
-# test are the files the release runs. Needs Go and jq.
-#
-# Run from anywhere: .github/scripts/release-build-legion.test.sh
-# CI runs it in ci.yaml's test job, after setup-go.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -33,8 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree whose target list names a linux and a darwin target for legion, as the
-# real one does. Echoes its root.
 fixture() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/scripts" "$root/packages/daemon/cmd/legion"
@@ -64,9 +39,6 @@ SH
 # The stamp the build cases give, in the form scripts/daemon-contract-order.sh --stamp prints.
 stamp='v1:entry-one,entry-two'
 
-# run_build <root> [<stamp>]: the build, from <root>, with the six variables release.yaml's step
-# gives it. <stamp> is $LEGION_CONTRACT_ORDER: $stamp when it is omitted, and the variable is not
-# set at all when it is the word unset. Leaves its exit code in status and its output in out.
 run_build() {
   local root=$1
   local -a order=("LEGION_CONTRACT_ORDER=$stamp")
@@ -85,8 +57,6 @@ run_build() {
   set -e
 }
 
-# run_mode <root> <arg>...: the script with <arg>..., from <root>, with none of the build's six
-# variables set. Leaves its exit code in status, its stdout in out and its stderr in err.
 run_mode() {
   local root=$1
   shift
@@ -195,7 +165,6 @@ check "modules with more than its target: exits 2 printing nothing, with the usa
   "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: modules takes a target alone; usage: release-build-legion.sh ')" '2||true')"
 
 echo "case: link builds ./cmd/legion for the target as the build does, with placeholder -X values"
-# The brackets show the -ldflags value reaches go as one argument.
 root=$(fixture link)
 mkdir -p "$root/bin"
 cat > "$root/bin/go" <<'SH'
@@ -225,7 +194,6 @@ build_call=$(grep -F ' GOOS=linux GOARCH=amd64 ' "$root/bin/go.calls" || true)
 : > "$root/bin/go.calls"
 PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
 link_call=$(cat "$root/bin/go.calls")
-# normalise <call>: <call> with each -X <name>=<value> as -X <name>, and the output as OUT.
 normalise() { sed -E 's/-X ([^ =]+)=[^] ]*/-X \1/g; s/\[-o]\[[^]]*]/[-o][OUT]/' <<<"$1"; }
 build_call=$(normalise "$build_call")
 link_call=$(normalise "$link_call")

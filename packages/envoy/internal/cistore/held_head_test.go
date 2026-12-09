@@ -186,7 +186,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			record: func(r *heldRig, h head) {
 				r.record(finishedChecks(h)...)
 				r.record(actionsSuites(h)...)
-				r.record(suiteObservation(h, "120620537894", githubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+				r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
 			},
 			level:  "WARN",
 			fields: heldFields(3, []any{}, []any{queuedApp}),
@@ -197,7 +197,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			record: func(r *heldRig, h head) {
 				r.record(finishedChecks(h)...)
 				r.record(actionsSuites(h)...)
-				r.record(suiteObservation(h, "120620537894", githubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+				r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
 				r.record(suiteObservation(h, "120620537895", "", "requested", "", "2026-11-19T15:56:08Z"))
 			},
 			level:  "WARN",
@@ -284,14 +284,14 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		r := newHeldRig(t)
 		h := head{"example-org", "example-repo", "47", "5e1d000000000000000000000000000000000007"}
 		r.record(finishedChecks(h)...)
-		r.record(suiteObservation(h, "120620537894", githubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+		r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
 		first := cachedAsStored(t, r.store, h)
 		bound := first.LastEventAt + heldBound.Milliseconds()
 		r.pass(bound - 1)
 		r.pass(bound)
 		r.wantHeldLines(1, "at the first bound")
 
-		r.record(suiteObservation(h, "120620537894", githubActionsAppID, "in_progress", "", "2026-11-19T16:10:00Z"))
+		r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "in_progress", "", "2026-11-19T16:10:00Z"))
 		second := cachedAsStored(t, r.store, h)
 		next := second.LastEventAt + heldBound.Milliseconds()
 		r.pass(next - 1)
@@ -354,12 +354,12 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		// A record named while held that then settles drops what was logged of it.
 		later := head{"example-org", "example-repo", "50", "5e1d00000000000000000000000000000000000a"}
 		r.record(finishedChecks(later)...)
-		r.record(suiteObservation(later, "120620537894", githubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+		r.record(suiteObservation(later, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
 		held := cachedAsStored(t, r.store, later)
 		heldAt := max(held.LastEventAt+heldBound.Milliseconds(), bound+day+1)
 		r.pass(heldAt)
 		r.wantHeldLines(1, "the held record at its bound")
-		r.record(suiteObservation(later, "120620537894", githubActionsAppID, "completed", "success", "2026-11-19T16:20:00Z"))
+		r.record(suiteObservation(later, "120620537894", contracts.GithubActionsAppID, "completed", "success", "2026-11-19T16:20:00Z"))
 		cachedAsStored(t, r.store, later)
 		r.pass(heldAt + 1)
 		if got := r.pub.count(); got != 2 {

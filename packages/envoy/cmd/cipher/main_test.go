@@ -15,12 +15,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1733,14 +1735,85 @@ func fakeLoginHelper(t *testing.T, code string, states []string) string {
 // fakeLoginHelperAt is fakeLoginHelper whose login answer names verificationURI.
 func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []string) string {
 	t.Helper()
+	answers := make([]loginAnswer, len(states))
+	for i, state := range states {
+		answers[i] = loginAnswer{state: state}
+	}
+	return fakeLoginHelperAnswering(t, code, verificationURI, answers, nil)
+}
+
+// The causes for which a helper drops the launcher credential it holds, as login-status's
+// credential_dropped carries them: this package's own copies of internal/cipher/helper's
+// unexported texts, each named for its constant there, so a fake login helper answers a dropped
+// credential in the real helper's words.
+const (
+	dropRefused        = "the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch)"
+	dropRefreshRefused = "the broker refused the machine login's refresh: it was revoked, lapsed, or its refresh token was reused"
+	dropExpired        = "the launcher credential reached its expiry"
+)
+
+// loginAnswer is one login-status answer of a fake login helper (fakeLoginHelperAnswering): the
+// most recent login's state, and the fields the real helper's reply carries beside it
+// (helper.Server's loginStatus over Broker.LoginStatus): held is CredentialHeld, a launcher
+// credential an earlier login installed; refused and dropped are LoginRefused and
+// CredentialDropped, a credential the helper dropped and why.
+type loginAnswer struct {
+	state   string
+	held    bool
+	refused bool
+	dropped string
+}
+
+// shape is what the answer carries beside its state, as a trace names it: "held" for a held
+// credential, "refused: <cause>" for a dropped one, both joined by ", ", and "" for an answer
+// that carries its state alone.
+func (a loginAnswer) shape() string {
+	var parts []string
+	if a.held {
+		parts = append(parts, "held")
+	}
+	if a.refused {
+		parts = append(parts, "refused: "+a.dropped)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// loginTrace is the ordered list of what a row's fakes answered a `machine login` command, one
+// entry for each answer, in the order the fakes gave them. Each fake answers on a goroutine of its
+// own, so the list is held by a mutex. The fakes add an entry before they write the answer, so
+// once the command has exited the list holds every answer it read.
+type loginTrace struct {
+	mu      sync.Mutex
+	entries []string
+}
+
+func (tr *loginTrace) add(entry string) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.entries = append(tr.entries, entry)
+}
+
+func (tr *loginTrace) list() []string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return slices.Clone(tr.entries)
+}
+
+// fakeLoginHelperAnswering is fakeLoginHelperAt whose login-status answers are answers, in order,
+// the last one again for every read past them, each with the fields it carries. Where trace is not
+// nil, each login-status answer adds "status <n>: <state>" to it before it is written, n counting
+// the reads from 1, with " (<shape>)" after the state where the answer carries more than its state
+// (loginAnswer.shape).
+func fakeLoginHelperAnswering(t *testing.T, code, verificationURI string, answers []loginAnswer, trace *loginTrace) string {
+	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	var calls int32
 	go func() {
+		reads := 0
 		for {
 			conn, err := ln.AcceptUnix()
 			if err != nil {
@@ -1754,12 +1827,16 @@ func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []stri
 			case "login":
 				resp = helper.Response{OK: true, Code: code, LoginState: "pending", VerificationURI: verificationURI}
 			case "login-status":
-				idx := int(atomic.AddInt32(&calls, 1)) - 1
-				state := states[len(states)-1]
-				if idx < len(states) {
-					state = states[idx]
+				reads++
+				answer := answers[min(reads, len(answers))-1]
+				resp = helper.Response{OK: true, Code: code, LoginState: answer.state, CredentialHeld: answer.held, LoginRefused: answer.refused, CredentialDropped: answer.dropped}
+				if trace != nil {
+					entry := fmt.Sprintf("status %d: %s", reads, answer.state)
+					if shape := answer.shape(); shape != "" {
+						entry += " (" + shape + ")"
+					}
+					trace.add(entry)
 				}
-				resp = helper.Response{OK: true, Code: code, LoginState: state}
 			}
 			data, _ := json.Marshal(resp)
 			_, _ = conn.Write(append(data, '\n'))
@@ -1769,22 +1846,101 @@ func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []stri
 	return sock
 }
 
-// TestMachineLoginPrintsTheCodeAndWaits pins the socket-based machine login: it prints the
-// confirmation code and, since AGENT_SECRETS_APPROVE_URL is unset, the generic Dispatch-page
-// line, then polls login-status through two pending answers before exiting 0 on "issued".
-func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv).
-	t.Setenv("AGENT_SECRETS_APPROVE_URL", "")
-	binary := buildAgentSecrets(t)
-	sock := fakeLoginHelper(t, "KQ7M-X4PZ", []string{"pending", "pending", "issued"})
+// tracedLogin is one `machine login` run of tracedMachineLogin: its exit status and streams, the
+// trace of what its fakes answered it, in order, and the sleeps its build's pollBackoff recorded,
+// one to a line ("" for none).
+type tracedLogin struct {
+	exit           int
+	stdout, stderr string
+	trace          []string
+	backoffs       string
+}
+
+// tracedMachineLogin runs `agent-secrets machine login` from binary, a build with backoffHook
+// (buildRecordingBackoff), with AGENT_SECRETS_APPROVE_URL empty, against a fake login helper whose
+// login-status answers are answers (fakeLoginHelperAnswering). The build's pollBackoff records
+// each sleep it asks for in a file of the run's own (backoffLogEnv), and in place of the sleep
+// posts it to a server of the run's own (backoffClockEnv), which adds "backoff <d>" to the
+// helper's trace and answers 204 at once; it moves no clock, so the command goes on at once. The
+// one trace so orders each status read against each sleep between two reads. The command runs as
+// runAgentSecrets runs it, so one that never exits fails t naming it.
+func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) tracedLogin {
+	t.Helper()
+	trace := &loginTrace{}
+	sock := fakeLoginHelperAnswering(t, "KQ7M-X4PZ", "", answers, trace)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /advance", func(w http.ResponseWriter, r *http.Request) {
+		trace.add("backoff " + r.URL.Query().Get("by"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	clockServer := httptest.NewServer(mux)
+	t.Cleanup(clockServer.Close)
+	backoffs := filepath.Join(t.TempDir(), "backoffs")
 	stdout, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "machine", "login")
-	if exit != 0 {
-		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q", exit, stdout, stderr)
+		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_APPROVE_URL=", backoffLogEnv + "=" + backoffs, backoffClockEnv + "=" + clockServer.URL + "/advance"},
+		"machine", "login")
+	logged, err := os.ReadFile(backoffs)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return tracedLogin{exit: exit, stdout: stdout, stderr: stderr, trace: trace.list(), backoffs: string(logged)}
+}
+
+// TestMachineLoginPrintsTheCodeAndWaits pins the socket-based machine login and its poll loop: it
+// prints the confirmation code and, since AGENT_SECRETS_APPROVE_URL is empty, the generic
+// Dispatch-page line, then reads login-status through two pending answers, sleeping 2 s after the
+// first and 4 s after the second (pollBackoff, then nextBackoff's doubling), before exiting 0 on
+// "issued". Its build records each sleep and, in place of it, posts it to a server of the row's
+// own, which records it in the trace and answers at once, moving no clock (tracedMachineLogin), so
+// the row waits on no sleep, and the ordered trace of the helper's answers and the sleeps fails a
+// loop that succeeds on a pending read, one that does not sleep, one that sleeps 2 s each time,
+// and one that reads once more.
+//
+// Then four re-logins, each a first read of a pending login that the helper answers beside the
+// credential an earlier login installed (held), or beside one it dropped, for each of the three
+// causes it drops one for (refused), and a second read of "denied". Each exits 1 saying denied
+// after one 2 s sleep, so a command that takes a held or a dropped credential for the outcome of
+// the pending login fails its case. The real helper gives the command these pending answers in a
+// re-login (TestLoginStatusFollowsTheCredentialTheHelperHolds,
+// TestADeniedReLoginSaysDeniedWhenTheOldCredentialIsRefusedMeanwhile), whose rows hold the
+// command's reads until the helper has settled the login (holdLoginStatus), so this row is the one
+// that shows the command each of them.
+func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
+	t.Parallel()
+	binary := buildRecordingBackoff(t)
+	run := tracedMachineLogin(t, binary, []loginAnswer{{state: "pending"}, {state: "pending"}, {state: "issued"}})
+	if run.exit != 0 {
+		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q, the helper's answers and the sleeps between them %q", run.exit, run.stdout, run.stderr, run.trace)
 	}
 	want := "machine login code: KQ7M-X4PZ\nenter it on the Dispatch credential page\n"
-	if stdout != want {
-		t.Fatalf("stdout = %q, want %q", stdout, want)
+	if run.stdout != want {
+		t.Fatalf("stdout = %q, want %q", run.stdout, want)
+	}
+	if want := []string{"status 1: pending", "backoff 2s", "status 2: pending", "backoff 4s", "status 3: issued"}; !slices.Equal(run.trace, want) {
+		t.Fatalf("the helper's answers and the sleeps between them, in order: %q; want %q", run.trace, want)
+	}
+	if want := "2s\n4s\n"; run.backoffs != want {
+		t.Fatalf("pollBackoff recorded %q, want %q", run.backoffs, want)
+	}
+
+	for _, relogin := range []struct {
+		name, shape string
+		pending     loginAnswer
+	}{
+		{"held", "held", loginAnswer{state: "pending", held: true}},
+		{"refused: dropRefused", "refused: " + dropRefused, loginAnswer{state: "pending", refused: true, dropped: dropRefused}},
+		{"refused: dropRefreshRefused", "refused: " + dropRefreshRefused, loginAnswer{state: "pending", refused: true, dropped: dropRefreshRefused}},
+		{"refused: dropExpired", "refused: " + dropExpired, loginAnswer{state: "pending", refused: true, dropped: dropExpired}},
+	} {
+		t.Run(relogin.name, func(t *testing.T) {
+			run := tracedMachineLogin(t, binary, []loginAnswer{relogin.pending, {state: "denied"}})
+			const wantStderr, wantBackoffs = "agent-secrets machine login: denied\n", "2s\n"
+			wantTrace := []string{"status 1: pending (" + relogin.shape + ")", "backoff 2s", "status 2: denied"}
+			if run.exit != 1 || run.stderr != wantStderr || !slices.Equal(run.trace, wantTrace) || run.backoffs != wantBackoffs {
+				t.Fatalf("a re-login read pending (%s), then denied: exit %d, stdout %q, stderr %q, the helper's answers and the sleeps between them %q, pollBackoff recorded %q; want exit 1, stderr %q, %q, recorded %q",
+					relogin.name, run.exit, run.stdout, run.stderr, run.trace, run.backoffs, wantStderr, wantTrace, wantBackoffs)
+			}
+		})
 	}
 }
 

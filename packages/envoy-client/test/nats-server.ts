@@ -4,11 +4,25 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import sessionGrantFixture from "../../contracts/fixtures/session-grant.json";
 
 /**
- * The NATS server image the tests run; CI pulls it before the tests.
+ * The NATS server image the tests run. The envoy-client and claude-envoy jobs pull it before their
+ * tests; the pi-envoy job pulls none, so there the start's `docker run` pulls it, within the
+ * start's deadline.
  * ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml).
  */
 const NATS_IMAGE =
   "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
+
+/**
+ * How long the test server waits for a client's authentication, in seconds: a hang guard, which
+ * decides no verdict, since no row using these configurations asserts it. nats-server's 2 s
+ * default refused a client under CPU load before the reply-grant scenario began. Under the
+ * calibrated load (the 96 rung: Job infra-6556-t2-au-5qv7h of the cluster's `builds` namespace,
+ * two CPUs, 8 GiB, 109 busy loops, row A 38.4 s, at 1d69eeb2, with the native nats-server
+ * v2.10.29 in the image's place), a connect to the reply-grant row's server as its session or its
+ * requester user, from the dial to the server's answer to the client's CONNECT, took at most
+ * 4 769.13 ms over 600 connects. 30 s is 6.29 times that.
+ */
+const NATS_AUTH_TIMEOUT_SECONDS = 30;
 
 /**
  * A NATS server container of its own, uniquely named, with JetStream. A test file makes it at
@@ -21,19 +35,33 @@ const NATS_IMAGE =
 export interface NatsServer {
   /** The container's name, which every error of `start` and `stop` names. */
   readonly name: string;
-  /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` has returned. */
+  /** The server's client URL, `nats://127.0.0.1:<port>`. It throws until `start` reads the client
+   *  port. A later monitor-port read can still fail the start after this URL becomes available. */
   readonly url: string;
   /**
    * Writes the server's configuration file, runs the container, waits until the server logs that
-   * it is ready, and reads its port. Each docker call is killed at `deadline` (a
-   * `performance.now()` reading); a start that fails throws naming the container and the step it
+   * it is ready, and reads its client and monitor ports. Each docker call is killed at `deadline`
+   * (a `performance.now()` reading); a start that fails throws naming the container and the step it
    * was in, with the error it wraps, which says whether docker failed or the time ran out.
    */
   start(deadline: number): Promise<void>;
   /**
-   * Removes the container with its volume and the configuration file, whatever `start` got to.
-   * The removal is killed at `deadline`; one that exits non-zero, with what docker printed, or is
-   * killed throws naming the container.
+   * Reads the server's own clients (its monitor's /connz) until none is left, then removes the
+   * container with its volume and the configuration file, whatever `start` got to. The read ends
+   * {@link NATS_REMOVAL_MS} before `deadline`, so the removal keeps its own bound, and the removal
+   * is killed at `deadline`. A removal that exits non-zero, with what docker printed, or is killed
+   * throws naming the container. After the removal, a stop whose server still had a client when
+   * the read ended throws naming the container and each client: the server listens on 127.0.0.1,
+   * on a port Docker takes from the kernel's ephemeral range, so a client a test left open would
+   * keep reconnecting to that address after the container is gone, and Docker can publish another
+   * test's server on the same port, which the stray client then reaches. Every client a test opens
+   * is closed before its server stops.
+   *
+   * If the first monitor response cannot be read, cleanup still runs before the stop throws.
+   * Once the first stop's read settles, it retires the monitor address before removal can release
+   * its port. Later stops still remove the container by its unique name and the configuration
+   * file, without reading the retired address. A removal error takes precedence over a read or
+   * leak error.
    */
   stop(deadline: number): Promise<void>;
   /**
@@ -87,6 +115,7 @@ export function sessionGrantConfig(options: {
   const subscribe = rules(fixture.subscribe, fixture.subscribe_deny);
   return `jetstream {}
 authorization {
+  timeout: ${NATS_AUTH_TIMEOUT_SECONDS}
   users = [
     { nkey: ${JSON.stringify(requesterKey)} }
     { nkey: ${JSON.stringify(sessionKey)}, permissions: { publish: ${publish}, subscribe: ${subscribe} } }
@@ -191,11 +220,57 @@ export function natsHookDeadline(hookMs: number): number {
 export const NATS_START_HOOK_MS = 510_000;
 
 /**
- * The bound of a hook that stops a file's servers, side by side, and the removals' only bound: a
- * hang guard too. `docker rm -f -v` took 133.1 s, 26.1 s and 8.9 s after those same three starts,
- * and a removal has 270 s of it, twice the slowest.
+ * The bound of a removal: a hang guard. `docker rm -f -v` took 133.1 s, 26.1 s and 8.9 s after
+ * those same three starts, and a removal has 270 s, twice the slowest.
  */
-export const NATS_STOP_HOOK_MS = 280_000;
+const NATS_REMOVAL_MS = 270_000;
+
+/**
+ * The bound of a stop's read of the server's clients, a hang guard that no correct close comes
+ * near. A client a test closed leaves the server's /connz as soon as the server reads its close;
+ * one left open never does, so the read runs to this bound and the stop fails naming it. On the
+ * shared development machine, at a one-minute load of 1,091 to 1,114, 600 clients
+ * of this image's server, each closed as a test closes it, left its /connz 0.3 ms after the close
+ * returned at the median and 10.8 ms at the slowest; the read has 30 s, over 2,700 times that.
+ */
+const NATS_CLIENTS_READ_MS = 30_000;
+
+/**
+ * The bound of a hook that stops a file's servers, side by side, and the stops' only bound: the
+ * read of each server's clients, then its removal, then the hook's room.
+ */
+export const NATS_STOP_HOOK_MS = NATS_CLIENTS_READ_MS + NATS_REMOVAL_MS + HOOK_ROOM_MS;
+
+/**
+ * The names of the clients still connected to the server whose monitor is at `monitor`
+ * (`host:port`), read from its /connz once none is left or once `window` aborts. A client's close
+ * is asynchronous, so one closed a moment ago can still be counted: the read polls the server's own
+ * count, which no fake clock advances, until none is left or the window ends. A client with no name
+ * is named by its connection id. `stop` passes a window that ends {@link NATS_REMOVAL_MS} before its
+ * deadline.
+ *
+ * Each poll's request is cut when `window` aborts. A poll the window cuts after an earlier poll
+ * answered gives that earlier answer, so a client left open is named rather than lost to "could not
+ * be read"; a first poll that fails throws.
+ */
+async function connectedClients(monitor: string, window: AbortSignal): Promise<string[]> {
+  let last: string[] | undefined;
+  for (;;) {
+    let open: string[];
+    try {
+      const response = await fetch(`http://${monitor}/connz`, { signal: window });
+      if (!response.ok) throw new Error(`http://${monitor}/connz answered ${response.status}`);
+      const connz = (await response.json()) as { connections?: { cid: number; name?: string }[] };
+      open = (connz.connections ?? []).map((c) => c.name || `connection ${c.cid}`);
+    } catch (error) {
+      if (last !== undefined && window.aborted) return last;
+      throw error;
+    }
+    if (open.length === 0 || window.aborted) return open;
+    last = open;
+    await Bun.sleep(100);
+  }
+}
 
 /**
  * A NATS server container, not started, whose only user is the nkey user `nkeyUser` when given;
@@ -209,7 +284,7 @@ export function natsServer(directory: string, nkeyUser?: string): NatsServer {
     directory,
     nkeyUser === undefined
       ? "jetstream {}\n"
-      : `jetstream {}\nauthorization {\n  users = [ { nkey: ${JSON.stringify(nkeyUser)} } ]\n}\n`
+      : `jetstream {}\nauthorization {\n  timeout: ${NATS_AUTH_TIMEOUT_SECONDS}\n  users = [ { nkey: ${JSON.stringify(nkeyUser)} } ]\n}\n`
   );
 }
 
@@ -222,6 +297,10 @@ export function natsServerWithConfig(directory: string, configuration: string): 
   const name = `legion-nats-test-${crypto.randomUUID()}`;
   const config = path.join(directory, `${name}.conf`);
   let url: string | undefined;
+  // The server's monitor, `host:port`, which the first `stop` reads its clients from; set once
+  // `start` read it. That stop retires it as soon as its read has ended, before its removal can
+  // release the port to another server, so a later stop reads no retired address.
+  let monitor: string | undefined;
   return {
     name,
     get url() {
@@ -250,11 +329,16 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         "512m",
         "-p",
         "127.0.0.1::4222",
+        "-p",
+        "127.0.0.1::8222",
         "-v",
         `${config}:/etc/nats/test.conf:ro`,
         NATS_IMAGE,
         "-c",
-        "/etc/nats/test.conf"
+        "/etc/nats/test.conf",
+        // The monitoring endpoint on 8222, whatever the configuration says, for `stop`'s read.
+        "-m",
+        "8222"
       ).catch((error: unknown) => {
         throw new Error(`NATS container ${name}: its docker run failed: ${reason(error)}`);
       });
@@ -274,8 +358,29 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         })
       ).stdout.split("\n")[0];
       url = `nats://${port}`;
+      monitor = (
+        await docker(deadline, "the start's", "port", name, "8222/tcp").catch((error: unknown) => {
+          throw new Error(
+            `NATS container ${name}: its docker port of the monitor failed: ${reason(error)}`
+          );
+        })
+      ).stdout.split("\n")[0];
     },
     async stop(deadline) {
+      // The read ends before the removal's own bound, and the removal runs whatever the read gave.
+      const clients =
+        monitor === undefined
+          ? []
+          : await connectedClients(
+              monitor,
+              AbortSignal.timeout(
+                Math.max(1, Math.ceil(deadline - NATS_REMOVAL_MS - performance.now()))
+              )
+            ).catch(
+              (error: unknown) => new Error(`its clients could not be read: ${reason(error)}`)
+            );
+      // The read has ended; the removal below can release the monitor's port.
+      monitor = undefined;
       try {
         // With -v, since the image declares a VOLUME a plain `docker rm -f` leaves on the host
         // (docs/testing.md). With -f, a container that is not there, one a start never made or
@@ -285,6 +390,14 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         throw new Error(`NATS container ${name}: its docker rm failed: ${reason(error)}`);
       } finally {
         rmSync(config, { force: true });
+      }
+      if (clients instanceof Error) throw new Error(`NATS container ${name}: ${clients.message}`);
+      if (clients.length > 0) {
+        throw new Error(
+          `NATS container ${name}: the NATS server at ${url} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
+            "a client left open keeps reconnecting to that address after the container is gone, and Docker can publish " +
+            "another test's server on the same port; close every client before stopping its server"
+        );
       }
     },
     async log(deadline) {

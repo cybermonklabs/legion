@@ -367,20 +367,66 @@ func rawConnect(t *testing.T, b *resultsBroker, password string) *http.Response 
 	return answer
 }
 
-// TestAnExpiredResultGrantEndsTheProxysUse: with a grant of two seconds, a write passes; once the
-// grant has ended, a CONNECT on a new connection and a write on the connection already open are
-// each answered 407 GRANT_NOT_LIVE by the proxy itself, and the token the pod minted for the
-// grant introspects inactive.
+// TestAnExpiredResultGrantEndsTheProxysUse: once a result grant has ended, a CONNECT on a new
+// connection and a write on the connection already open are each answered 407 GRANT_NOT_LIVE by
+// the proxy itself, the stand-in for Dispatch has only the write inside the grant, and the token
+// the pod minted for the grant introspects inactive.
+//
+// The grant lives a minute (BROKER_RESULT_GRANT_TEST_SECONDS), shorter than the 15-minute
+// production lifetime and the proxy's five-minute margin for minting again, so the proxy mints
+// for it as it does for any short grant. The row checks that the setting reached the grant's row,
+// which lives 900 s on a broker that ignores it, and that each access token minted for the
+// grant's session is stored to end at the grant's end, which a token minted to outlive its grant
+// fails. It then ends the grant and its tokens in the database, as a lapse does, rather than
+// waiting for them to lapse: nothing it checks rests on a real time, so it runs beside the others.
 func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its first write must land inside a 2 s grant, `BROKER_RESULT_GRANT_TEST_SECONDS=2`).
-	e := newResultsEnvironment(t, "BROKER_RESULT_GRANT_TEST_SECONDS=2")
+	t.Parallel()
+	e := newResultsEnvironment(t, "BROKER_RESULT_GRANT_TEST_SECONDS=60")
 	b := e.start(t)
 	g := e.grant(t, b, "7")
 	client := g.client(t, b)
 	answer, body := g.write(t, client)
 	assertResultStored(t, "the write inside the grant", answer, body)
 	token := e.dispatch.tokens(t)[0]
-	time.Sleep(3 * time.Second)
+	conn := connectToBroker(t, e.databaseURL)
+	ctx := t.Context()
+	hash := placeholder.Hash(g.placeholder)
+	var session string
+	var createdAt, expiresAt time.Time
+	if err := conn.QueryRow(ctx, `select session, created_at, expires_at from result_grants
+		where placeholder_sha256 = $1`, hash).Scan(&session, &createdAt, &expiresAt); err != nil {
+		t.Fatalf("read the result grant: %v", err)
+	}
+	// created_at is Postgres's now() at the start of the exchange transaction, while expires_at
+	// comes from the provider's time.Now() later in it. Allow the same 10-second tolerance as
+	// internal/cipher/oauth/result_grant_test.go.
+	if lifetime := expiresAt.Sub(createdAt); (lifetime - time.Minute).Abs() > 10*time.Second {
+		t.Fatalf("result grant lifetime = %v, want 60s within 10s (BROKER_RESULT_GRANT_TEST_SECONDS)", lifetime)
+	}
+
+	var tokens, mismatches int
+	if err := conn.QueryRow(ctx, `select count(*), count(*) filter (
+		where expires_at is distinct from $2
+		   or (request #>> '{session,expires_at,access_token}')::timestamptz is distinct from $2)
+		from oauth_access_tokens where request #>> '{session,extra,session}' = $1`,
+		session, expiresAt).Scan(&tokens, &mismatches); err != nil {
+		t.Fatalf("read the session's stored access token ends: %v", err)
+	}
+	if tokens == 0 {
+		t.Fatal("no access token row for the result grant's session")
+	}
+	if mismatches != 0 {
+		t.Fatalf("%d of %d access token rows do not end with the result grant at %s in both the row and its request", mismatches, tokens, expiresAt)
+	}
+
+	grantUpdate, err := conn.Exec(ctx, `update result_grants set expires_at = now() - interval '1 second'
+		where placeholder_sha256 = $1`, hash)
+	if err != nil || grantUpdate.RowsAffected() != 1 {
+		t.Fatalf("expire the result grant = %v, %v; want one row updated", grantUpdate, err)
+	}
+	if rows := endAccessTokens(t, conn, "request #>> '{session,extra,session}' = $1", session, time.Now()); rows < 1 {
+		t.Fatalf("ending the session's access tokens updated %d rows, want at least one", rows)
+	}
 	connect := rawConnect(t, b, g.placeholder)
 	if connect.StatusCode != http.StatusProxyAuthRequired || connect.Header.Get("Cipher-Proxy-Forwarded") != "false" || connect.Header.Get("Cipher-Proxy-Code") != "GRANT_NOT_LIVE" {
 		t.Errorf("a CONNECT after the grant ended = %d, Cipher-Proxy-Forwarded %q, Cipher-Proxy-Code %q; want 407, false, GRANT_NOT_LIVE", connect.StatusCode, connect.Header.Get("Cipher-Proxy-Forwarded"), connect.Header.Get("Cipher-Proxy-Code"))

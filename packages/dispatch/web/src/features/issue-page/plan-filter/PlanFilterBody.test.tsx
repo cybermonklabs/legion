@@ -249,7 +249,7 @@ function Place(): ReactNode {
   return <output data-focused={focused?.id ?? ""} data-path={`${pathname}${hash}`} data-place="" />;
 }
 
-/** What the page publishes for `tasks`, by its own rule (`issue-tree.ts`'s `chipNaming`, as
+/** What the page publishes for `tasks`, by its own rule (`target-naming.ts`'s `chipNaming`, as
  *  `targetNaming` names the read's targets): each task, and each statement a task serves as its
  *  parent, by the chip the tree names it by from the reads the page names them from
  *  (`tasksReads`, `treeContext`'s `chipOf`), whose reading the names store projects the line a
@@ -570,8 +570,9 @@ test("a cycle names a task by its projected line, not its stored marks", async (
 // A step's line is the task's own one line, read as the outline reads the same task's folded
 // line (`useTaskLine`, `node-line.tsx`'s `useNodeLine`), and no title over one record: an
 // address of another node in it reads by the name the page published for that node from its
-// batched read, an issue's key and then its title, and not as its short form, as the line the
-// names store projects beside the task's name reads it (`KnownReferences.lines`).
+// batched read - an issue, once named, by its key alone, as plain text writes an issue reference -
+// and not as the address its author wrote, as the line the names store projects beside the task's
+// name reads it (`KnownReferences.lines`).
 test("a step's line reads a reference by its target's name, as the task's folded line does", async () => {
   setViewport(1440);
   const cited = "dispatch://CORE-2";
@@ -589,7 +590,7 @@ test("a step's line reads a reference by its target's name, as the task's folded
     asked: new Set([...plan.asked, ...issueName.asked]),
     readings: new Map([...plan.readings, ...issueName.readings]),
   };
-  const line = "Wait for CORE-2 Ship the release to land.";
+  const line = "Wait for CORE-2 to land.";
   const view = renderBody(root, { published });
   try {
     await waitFor(() =>

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -45,8 +46,14 @@ type Deps struct {
 	// (PlatformTokens, over the identity registry's NATS verifiers) and answers the caller it
 	// names: its account, and when the token was issued and expires.
 	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
-	// Now is time.Now unless a test replaces it.
+	// Now is the wall clock for proofs, token and hold expiries, operator lifetime and the
+	// issueless allowance. It is time.Now unless a test replaces it.
 	Now func() time.Time
+	// Clock times requests (arrival, budget deadline and remaining budget, the hub's wait, and
+	// recorded duration), the heartbeat, Livez and the tally log intervals. Nil, which every
+	// deployment leaves it, is clock.Real(). A fake's deadline context reports no deadline for
+	// hold.Gate.checkUntil to read, so a test that passes a fake uses no hold gate.
+	Clock clock.Clock
 	// Log is where the service's reporter writes the refusals, failed answers and drops it
 	// counted: a line for each kind at most once a minute and one more as the replica closes, each
 	// key with its first event's detail, which for a refusal names the connection's host, and never
@@ -75,6 +82,14 @@ func (d Deps) now() time.Time {
 		return time.Now()
 	}
 	return d.Now()
+}
+
+// clock is Clock, or clock.Real() where Clock is nil.
+func (d Deps) clock() clock.Clock {
+	if d.Clock == nil {
+		return clock.Real()
+	}
+	return d.Clock
 }
 
 // Request is what the server asks about one connection, read from its authorization request.
@@ -188,8 +203,14 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The leader step-down service's is natsgrant.StepDown, which asks
 // the leader of the notification stream or of one of its consumers to step down and reads
 // nothing, and is held to no project: config.ParseNATSServices takes a stepdown entry only with
-// *, so scopeGrant passes it whole. The operator's is the hold row's phase's, which
-// decideOperator reads, and is none of this function's.
+// *, so scopeGrant passes it whole. The OSS Verify find-index runner's is natsgrant.OSSVFind,
+// which reads the info of its one durable of the notification stream, pulls its messages and
+// acknowledges them, and creates no consumer; the Job that makes that durable is answered with
+// natsgrant.OSSVFindConsumers, which creates or updates it and reads its info. Each names a
+// consumer of the notification stream, which serves every project, and is held to no project:
+// config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry only with *, so
+// scopeGrant passes it whole. The operator's is the hold row's phase's, which decideOperator
+// reads, and is none of this function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -209,6 +230,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.JSRead()
 	case config.NATSStepDown:
 		return natsgrant.StepDown()
+	case config.NATSOSSVFind:
+		return natsgrant.OSSVFind()
+	case config.NATSOSSVFindConsumers:
+		return natsgrant.OSSVFindConsumers()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}

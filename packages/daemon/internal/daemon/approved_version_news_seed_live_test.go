@@ -81,7 +81,7 @@ func (r *versionNewsLive) standAtTheirEntries() {
 // standingEntry is the entry c stands at, and fails the run unless c stands where the daemon's
 // start path leaves every claim it starts: at an entry of 1 or more of its role's phases row, given
 // that entry. Whether a holder takes its news directly compares those two entries
-// (newsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
+// (record.NewsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
 // and both numbers.
 func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 	r.t.Helper()
@@ -97,7 +97,7 @@ func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 
 // claimEntries reads the entry role's phases row on issue names and the entry token's claim was
 // given, each 0 where its row does not exist: the two numbers whose comparison decides whether a
-// holder takes its news directly (newsClaimTakes).
+// holder takes its news directly (record.NewsClaimTakes).
 func claimEntries(ctx context.Context, db *store.Pool, issue string, role claim.Role, token claim.Token) (entry, given int64, err error) {
 	err = db.QueryRow(ctx, `select coalesce((select entry from phases where issue = $1 and role = $2), 0),
 		coalesce((select given_entry from claims where token = $3), 0)`, issue, string(role), string(token)).Scan(&entry, &given)
@@ -279,7 +279,11 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 				return err
 			}
 		case role == phase.RoleFor(issue.Phase):
-			if _, err := engine.StartPromotedWorker(ctx, tx, issue, role, false); err != nil {
+			s, err := engine.PromotedScope(ctx, tx, issue, role)
+			if err != nil {
+				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
+			}
+			if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
 				return fmt.Errorf("start the %s of %s: %w", role, issue.Key, err)
 			}
 		default:
@@ -424,7 +428,11 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		planning := member
 		planning.Phase = phase.Planning
 		fact := engine.OpenFact(ctx)
-		if _, err := engine.StartPromotedWorker(fact, probe, planning, claim.RolePlanner, false); err != nil {
+		s, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
+		if err != nil {
+			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
+		}
+		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner, false, nil); err != nil {
 			return versionNewsTold{}, fmt.Errorf("raise the planner's entry on %s: %w", member.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {

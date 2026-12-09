@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -129,21 +130,24 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-// An open head an event moved, which no webhook reached, is read once its grace has run out and
-// settles: the pass finds no record in the CI bucket, reads GitHub's own listings of the head, and
-// records the completed run and the completed suite. No webhook writes that record, so the head is
-// left unread for a read after a wait, and the pass after it, inside the wait, holds it and reads
-// nothing. The control is a pass that forgets the wait, which reads the head again at once.
+// Beside a listener that marks records (besideAListenerThatMarksRecords), an open head an event
+// moved, which no webhook reached, is read once its grace has run out and settles: the pass finds
+// no record in the CI bucket, reads GitHub's own listings of the head, and records the completed
+// runs and the completed Actions suite, but not another App's suite. No webhook writes that record,
+// so the head is left unread for a read after a wait, and the pass after it, inside the wait, holds
+// it and reads nothing. The control is a pass that forgets the wait, which reads the head again at once.
 func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "failure", otherApp, "2026-11-05T03:01:00Z"),
 		checkRun(2, "pr-title", "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "failure", otherApp, "2026-11-05T03:01:20Z"),
+		checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-05T03:01:20Z"),
+		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:30Z"),
 	)
 	settlements := h.subscribe()
 
@@ -156,6 +160,7 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	if settled.Failed.Count != 1 || len(settled.FailingChecks) != 1 || settled.FailingChecks[0].Name != "ci-ok" {
 		t.Fatalf("settlement = %+v, want ci-ok among its failing checks", settled)
 	}
+	requireActionsSuiteOnly(t, h, "900", "901")
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
 		t.Fatalf("a head whose record no webhook writes is stamped read at %q", read)
 	}
@@ -223,9 +228,15 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 		run := atHead(gitHubRepository, pull.sha, checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
 		h.post("check_run", webhookFor("check_run", run, fresh.number), fmt.Sprintf("d%d", pull.number))
 	}
-	h.seedHead(gitHubRepository, fresh.number, fresh.sha, "open", time.Now())
-	h.seedHead(gitHubRepository, closed.number, closed.sha, "closed", longAgo)
-	h.seedHead(gitHubRepository, merged.number, merged.sha, "merged", longAgo)
+	// Both sides of the ten-minute grace are the database's clock: the pass judges an event's age
+	// by its now() (headsQueryOrder), and each event below is read from that same now(), the fresh
+	// one at it and each one past the grace an hour more than UnreadGrace before it. So the test
+	// judges no moment of its own clock against another clock.
+	justNow := h.databaseTime(0)
+	pastGrace := h.databaseTime(UnreadGrace + time.Hour)
+	h.seedHead(gitHubRepository, fresh.number, fresh.sha, "open", justNow)
+	h.seedHead(gitHubRepository, closed.number, closed.sha, "closed", pastGrace)
+	h.seedHead(gitHubRepository, merged.number, merged.sha, "merged", pastGrace)
 
 	h.pass()
 
@@ -239,7 +250,7 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 	// The grace runs out. An older event's write is refused as stale (UpsertPullRequestHead keeps
 	// the newest event), so the row's event is moved back as time passing would.
 	if _, err := h.pool.Exec(h.ctx, `update pull_request_heads set event_at = $3 where repo = $1 and number = $2`,
-		gitHubRepository, fresh.number, longAgo); err != nil {
+		gitHubRepository, fresh.number, pastGrace); err != nil {
 		t.Fatalf("move the head's event back past its grace: %v", err)
 	}
 	h.pass()
@@ -250,8 +261,9 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 		t.Fatalf("the pass past the grace took up %v heads, want one", line["heads_unread"])
 	}
 
-	// The pull request is pushed to: a new head commit is unread again.
-	h.seedHead(gitHubRepository, fresh.number, pushed.sha, "open", longAgo.Add(time.Hour))
+	// The pull request is pushed to: a new head commit is unread again. Its event is a minute after
+	// the row's, so the write is the newer and applies, and it is still past the grace.
+	h.seedHead(gitHubRepository, fresh.number, pushed.sha, "open", pastGrace.Add(time.Minute))
 	if read := h.ciReadSHA(gitHubRepository, fresh.number); read != fresh.sha {
 		t.Fatalf("the head write touched the CI read: %q, want it left at %q", read, fresh.sha)
 	}
@@ -265,10 +277,10 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 }
 
 // A read of an unread head records by the record's own rules, which every read shares (record):
-// a run GitHub has not finished is recorded and holds the head, so it does not settle; a suite
-// that has not completed is not recorded; a verdict check another App created is not recorded;
-// and the head's commit statuses are recorded where the token holds Commit statuses. No webhook
-// writes the record, so the head is left unread for the pass's next read, counted waiting.
+// a run GitHub has not finished holds the head. The read records completed Actions suites,
+// not queued suites or suites of another App. It drops untrusted verdict checks and records
+// commit statuses if the token can read them. No webhook writes the record, so the head
+// stays unread for the next pass and the pass counts it as waiting.
 func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -280,8 +292,9 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 		checkRun(3, "tester", "completed", "success", otherApp, "2026-11-05T03:03:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "queued", "", otherApp, "2026-11-05T03:00:00Z"),
-		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:05Z"),
+		checkSuite(900, "queued", "", githubActionsApp, "2026-11-05T03:00:00Z"),
+		checkSuite(901, "completed", "success", githubActionsApp, "2026-11-05T03:01:05Z"),
+		checkSuite(902, "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
 	)
 	h.github.setStatuses(gitHubRepository, headSHA,
 		object{"context": "ci", "state": "failure", "created_at": "2026-11-05T03:01:30Z", "target_url": "https://example.invalid/ci", "description": "red"},
@@ -305,7 +318,10 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 		t.Fatalf("the record holds the suite that has not completed: %+v", state.Suites)
 	}
 	if _, held := state.Suites["901"]; !held {
-		t.Fatalf("the record lacks the completed suite: %+v", state.Suites)
+		t.Fatalf("the record lacks the completed Actions suite: %+v", state.Suites)
+	}
+	if _, held := state.Suites["902"]; held {
+		t.Fatalf("the record holds a completed suite of another App: %+v", state.Suites)
 	}
 	if got := state.Statuses["ci"]; got.State != "failure" {
 		t.Fatalf("the record holds the ci status as %+v, want failure", got)
@@ -330,10 +346,13 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
-	h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z"))
+	h.github.setCheckSuites(gitHubRepository, headSHA,
+		checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T03:01:05Z"),
+		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
+	)
 	h.failWrites(1)
 
 	h.pass()
@@ -357,8 +376,23 @@ func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 	advance(verifyRetryAfter(1))
 	h.pass()
 	h.settlement(settlements, "after the pass whose write landed")
+	requireActionsSuiteOnly(t, h, "900", "901")
 	if line := h.passLine(); number(t, line, "heads_failed") != 0 || number(t, line, "records") != 1 {
 		t.Fatalf("the pass whose write landed is %v, want the head's record written and nothing failed", line)
+	}
+}
+
+func requireActionsSuiteOnly(t *testing.T, h *harness, actions, other string) {
+	t.Helper()
+	state, _, ok := h.record()
+	if !ok {
+		t.Fatal("the pass left no record")
+	}
+	if _, held := state.Suites[actions]; !held {
+		t.Fatalf("the record lacks the completed Actions suite %s: %+v", actions, state.Suites)
+	}
+	if _, held := state.Suites[other]; held {
+		t.Fatalf("the record holds completed suite %s of another App: %+v", other, state.Suites)
 	}
 }
 
@@ -366,11 +400,13 @@ func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 // the commit) gives the head up: it is stamped, named at WARN and counted, so it does not hold the
 // front of every pass. Both are failures of the pass's attempt (githubreads). The head GitHub
 // answered 502 for is read once, then by no pass until the verify loop's wait after one failure
-// has passed, and then read again and recorded.
+// has passed, and then read again and recorded. The passes run beside a listener that marks
+// records (besideAListenerThatMarksRecords).
 func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
+	h.besideAListenerThatMarksRecords()
 	reads := &readRecorder{}
 	h.reconciler.GitHubReads = reads.record
 	gaveUp, refused := head(71), head(72)
@@ -445,17 +481,19 @@ func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 	}
 }
 
-// A fork's head whose CI starts late -- a workflow waiting for a person to approve the run -- has
-// no record (its webhooks name no pull request) and its first read finds no check run. The pass
-// leaves it unread rather than stamping it, holds it out of the passes inside UnrecordedRetry,
-// and reads it again once the wait has passed; GitHub then holds a completed run, which that read
-// records, and the head settles. It stays unread, read again on the doubled wait, since no webhook
-// writes its record. The control is a stamp after any read that landed, under which no later pass
-// reads the head and no record appears.
+// Beside a listener that marks records (besideAListenerThatMarksRecords), a fork's head whose CI
+// starts late -- a workflow waiting for a person to approve the run -- has no record (its webhooks
+// name no pull request) and its first read finds no check run. The pass leaves it unread rather
+// than stamping it, holds it out of the passes inside UnrecordedRetry, and reads it again once the
+// wait has passed; GitHub then holds a completed run, which that read records, and the head
+// settles. It stays unread, read again on the doubled wait, since no webhook writes its record.
+// The control is a stamp after any read that landed, under which no later pass reads the head and
+// no record appears.
 func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
+	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	settlements := h.subscribe()
 
@@ -500,16 +538,18 @@ func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	}
 }
 
-// A head no webhook reached whose read finds a check run GitHub has not finished is recorded and
-// left unread: no webhook has marked its record (cistore's State.Webhook), so no webhook will write
-// the run's end, and the listener asks no read of it. A pass inside the wait sends GitHub nothing;
-// the pass after it reads the head again, finds the run ended, and the head settles. It is still
-// not stamped, since no webhook has marked its record yet. The control is a pass that stamps a
-// head once its record holds a check run, under which the run's end never reaches the record.
+// Beside a listener that marks records (besideAListenerThatMarksRecords), a head no webhook reached
+// whose read finds a check run GitHub has not finished is recorded and left unread: no webhook has
+// marked its record (cistore's State.Webhook), so no webhook will write the run's end, and the
+// listener asks no read of it. A pass inside the wait sends GitHub nothing; the pass after it reads
+// the head again, finds the run ended, and the head settles. It is still not stamped, since no
+// webhook has marked its record yet. The control is a pass that stamps a head once its record holds
+// a check run, under which the run's end never reaches the record.
 func TestAHeadWhoseRecordNoWebhookWritesIsReadAgainOnThePassesWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
+	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	settlements := h.subscribe()
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "ci-ok", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -549,7 +589,7 @@ func TestAHeadWhoseRecordNoWebhookWritesIsReadAgainOnThePassesWait(t *testing.T)
 func TestAForkHeadsRerunReachesTheRecordAtThePassesNextRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	settlements := h.subscribe()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "test", "completed", "failure", otherApp, "2026-11-05T03:01:00Z"))
@@ -580,9 +620,15 @@ func TestAForkHeadsRerunReachesTheRecordAtThePassesNextRead(t *testing.T) {
 func TestAHeadWhoseRecordNoWebhookMarkedIsReadRatherThanStamped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
-	h.putUnmarkedRecord(1, "failure")
+	h.putOlderListenerRecord(cistore.State{
+		Checks: map[string]cistore.Check{
+			"test": {Name: "test", CheckRunID: 1, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-05T03:01:00Z"},
+		},
+		Suites:      map[string]cistore.Suite{},
+		LastEventAt: h.ciClock.Now().UnixMilli(),
+	})
 	rerun := checkRun(2, "test", "completed", "success", otherApp, "2026-11-05T04:01:00Z")
 	h.github.setCheckRuns(gitHubRepository, headSHA, rerun)
 
@@ -628,7 +674,7 @@ const githubActionsApp = 15368
 func TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	settlements := h.subscribe()
 	waiting := checkSuite(900, "completed", "action_required", githubActionsApp, "2026-11-30T05:32:05Z")
@@ -706,7 +752,7 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
 	// Job names at the envelope text cap, in a character that costs six bytes in the record: 60 of
 	// them pass the record's 384 KiB bound.
@@ -738,7 +784,9 @@ func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T
 func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	counter := githubrate.NewCounter()
+	// The counter judges each window by the reset the stand-in names, stamped from the stand-in's
+	// clock: on the wall clock that reset is long past, and the counter would count no call.
+	counter := githubrate.NewCounterWithClock(h.github.clock.Now)
 	h.github.countable = true
 	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateCounter(counter))
 	h.listHead()
@@ -825,7 +873,7 @@ func (h *harness) projects() int {
 func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.projectDefault("acme/widgets")
 	h.projectDefault("acme/gone")
@@ -858,7 +906,7 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(time.Now())
+	advance := h.clockAt(h.ciClock.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.github.suspendInstallation(2, "Frozen")
 	h.projectDefault("acme/widgets")

@@ -29,23 +29,9 @@ import type { CaseNeighbours, Endpoint, JudgementRow } from "../round-io";
 import { type SendBackCase, sendBackFiguresOf } from "../send-back";
 import { MINIMUM_DECIDED, mcnemarExact } from "../stats";
 
-/**
- * The report over hand-written rows: nothing of it reads a corpus directory, a round directory
- * or Dispatch, and nothing makes a call. What it holds the reading to is the rules the plan
- * names - the mode and its tie, the floor of three judgements that returned, the paired
- * comparison with the baseline, a threshold fitted on the fit slice and applied to the report
- * slice, the winner rule with its cost tie-break and its usefulness floor, the class table the
- * corpus alone answers, and the arm too short of judgements to carry a bound.
- *
- * The last block is the command rather than the reading, and writes a corpus into a scratch
- * directory: a file it cannot read is a refusal that returns 2, never an error thrown past it.
- */
-
-/** The two labels every case of this file offers, which is what a verdict is one of. */
 const APPROVE = "Approve";
 const CHANGES = "Request changes";
 
-/** One case of the corpus, with only the fields the reading and the class table read named. */
 function caseRow(
   caseId: string,
   options: {
@@ -113,7 +99,6 @@ function caseRow(
   };
 }
 
-/** One judgement row, with only the fields the reading reads named. */
 function judgementRow(
   arm: string,
   caseId: string,
@@ -129,7 +114,6 @@ function judgementRow(
     endpoint?: Endpoint;
     /** The endpoint's own stated probability of what it chose, which only Jev states. */
     confidence?: number;
-    /** The model the arm is on, which is the endpoint's own where the caller names none. */
     model?: string;
   } = {}
 ): JudgementRow {
@@ -140,7 +124,6 @@ function judgementRow(
     arm,
     recipe: options.recipe ?? "bare",
     model,
-    // The model the gateway answers under, which is the asked one, as a round now records it.
     servedModel: model,
     endpoint,
     caseId,
@@ -166,7 +149,6 @@ function judgementRow(
   };
 }
 
-/** Five judgements of one case: `agreeing` of them chose the first label and the rest the other. */
 function fiveRows(
   arm: string,
   caseId: string,
@@ -195,7 +177,6 @@ function fiveRows(
   );
 }
 
-/** A corpus as `analyseRound` is handed one, built from rows alone. */
 function corpusOf(rows: readonly CaseRow[]): Corpus {
   return {
     directory: "/nowhere/corpus",
@@ -284,7 +265,6 @@ describe("one case as one arm judged it", () => {
 
 describe("the paired comparison with the baseline", () => {
   test("McNemar's exact test over a hand-computed table", () => {
-    // 20 cases both got right, 8 the arm alone, 2 the baseline alone, 5 neither.
     const cases = [
       ...Array.from({ length: 20 }, () => ({ armAgreed: true, otherAgreed: true })),
       ...Array.from({ length: 8 }, () => ({ armAgreed: true, otherAgreed: false })),
@@ -316,12 +296,6 @@ describe("the paired comparison with the baseline", () => {
   });
 });
 
-/**
- * One arm over a fit slice that fits a threshold of 1.0 and a report slice that is read at it:
- * 45 fit cases its five judgements all agreed on and the person agreed with, 20 it split three
- * to two on, five of which the person answered the other way; then 60 report cases of the first
- * shape and 40 of the second.
- */
 function fittedArm(
   arm: string,
   options: { faulted?: number } = {}
@@ -403,8 +377,6 @@ describe("the threshold, fitted on the fit slice and applied to the report slice
   });
 
   test("the adjusted bound is read wherever the bound is, on that same decided count", () => {
-    // The count a bound needs is the only thing either of them turns on: an arm whose bound is
-    // read always has one of those too, and an arm whose bound is not read has neither.
     const at = arm?.approval.atThreshold;
     expect(at?.decided).toBeGreaterThanOrEqual(MINIMUM_DECIDED);
     expect(at?.bound).not.toBeNull();
@@ -464,7 +436,6 @@ describe("an arm missing more than 5 percent of its judgements", () => {
 });
 
 describe("the winner rule", () => {
-  /** One arm as the rule reads it, the fields it does not read left at nothing. */
   function covered(
     arm: string,
     coverage: number,
@@ -576,14 +547,12 @@ describe("the class table, which the corpus alone answers", () => {
   });
 });
 
-/** An analysis over hand-written cases, rows, slices and evidence, and nothing read off a disk. */
 function analysisOf(options: {
   cases: readonly CaseRow[];
   rows: readonly JudgementRow[];
   slices?: Record<string, string[]> | null;
   groupKey?: string | null;
   evidence?: CaseNeighbours[];
-  /** How many cache entries the reader refused, which the proof names where there were any. */
   evidenceUnreadable?: number;
   confidenceTable?: boolean;
   confidenceArm?: string | null;
@@ -699,8 +668,6 @@ describe("an issue whose cases sit in the report slice and the anchor slice", ()
 describe("false approvals and false requests for changes, over a hand table", () => {
   const cases: CaseRow[] = [];
   const rows: JudgementRow[] = [];
-  // Three the person asked changes of and the arm approved, two the person approved and the arm
-  // asked changes of, and four both approved.
   for (let index = 0; index < 3; index += 1) {
     cases.push(caseRow(`let-through-${index}`, { selected: [CHANGES] }));
     rows.push(...fiveRows("bare-opus", `let-through-${index}`, 5));
@@ -843,10 +810,6 @@ describe("the proof that retrieval returned no neighbour on the judged case's ow
 });
 
 describe("the arm the confidence table is read on", () => {
-  // Six approval cases of the report slice, four the person approved and two the person asked
-  // for changes on, judged by two recipes on a generative model and the same two on Jev. The
-  // bare arm agrees on two of the six and the many-shot arm on five, which is the one thing
-  // the default reads, and the bare arm is the first of the two by name, which it no longer is.
   const cases = [
     caseRow("a1"),
     caseRow("a2"),
@@ -856,7 +819,6 @@ describe("the arm the confidence table is read on", () => {
     caseRow("c2", { selected: [CHANGES] }),
   ];
 
-  /** One arm over all six cases, `chose[at]` of each case's five judgements approving. */
   function armRows(
     arm: string,
     recipe: RecipeName,
@@ -885,7 +847,6 @@ describe("the arm the confidence table is read on", () => {
     expect(table.arm).toBe("many-shot-opus-5-5");
     expect(table.armChoice).toBe("best");
     expect(table.recipe).toBe("many-shot");
-    // Five of the six approval cases of the report slice, against two of six for the bare arm.
     expect(table.armAgreement?.count).toBe(5);
     expect(table.armAgreement?.total).toBe(6);
     expect(confidenceTableOf(arms, null, null, "bare-opus-5-5").armAgreement?.count).toBe(2);
@@ -930,13 +891,10 @@ describe("the arm the confidence table is read on", () => {
     const table = confidenceTableOf(arms, null, null, null);
     expect(table.sliceLines.map((line) => line.name)).toEqual(["0.60", "0.80", "1.00"]);
     expect(table.sliceBaselines.map((one) => one.name)).toEqual(["0.60", "0.80", "1.00"]);
-    // Four of the six cases took 1.00: two the person approved and two he asked for changes
-    // on, of which the arm agreed on three, so approving all four would have scored 0.500.
     const highest = table.sliceBaselines[2];
     expect(highest?.agreement).toBeCloseTo(0.75, 12);
     expect(highest?.baseline).toEqual({ approvals: 2, counted: 4, share: 0.5 });
     expect(highest?.bounded).toBe(false);
-    // Over the whole slice, four of the six cases the person approved.
     expect(table.sliceBaseline).toEqual({ approvals: 4, counted: 6, share: 4 / 6 });
   });
 
@@ -958,9 +916,6 @@ describe("the arm the confidence table is read on", () => {
 });
 
 describe("an arm whose judgements are identical on every case", () => {
-  // Fifty report-slice approval cases, forty of which the person approved, put to one arm that
-  // approves every one of them: its counted confidence takes one value, over enough cases to
-  // carry a bound, and its agreement is the always-approve baseline itself.
   const cases = Array.from({ length: 50 }, (_, at) =>
     caseRow(`case-${at}`, { selected: at < 40 ? [APPROVE] : [CHANGES] })
   );
@@ -1020,21 +975,18 @@ describe("an arm that decided nothing", () => {
   });
 });
 
-/** The directories this file's last block made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "analyze-"));
   made.push(directory);
   return directory;
 }
 
-/** What one run of the command printed on stderr, with the status it returned. */
 async function run(argv: readonly string[]): Promise<{ printed: string; exitCode: number }> {
   const lines: string[] = [];
   const error = spyOn(console, "error").mockImplementation((line?: unknown) => {
@@ -1051,7 +1003,6 @@ async function run(argv: readonly string[]): Promise<{ printed: string; exitCode
   return { printed: lines.join("\n"), exitCode };
 }
 
-/** What one run of the command printed on stdout, with the status it returned. */
 async function runReading(argv: readonly string[]): Promise<{ printed: string; exitCode: number }> {
   const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation((line?: unknown) => {
@@ -1299,7 +1250,6 @@ function claimFixture(faulted = 0): {
   return { cases, rows, trees };
 }
 
-/** `count` trees of one request each, in report, which the arm decides at 1.0 and gets right. */
 function decidedTrees(count: number): {
   readings: CaseReading[];
   byCaseId: Map<string, CaseRow>;
@@ -1324,18 +1274,13 @@ describe("the claim's measure, over the final test's trees", () => {
     expect(claim?.thresholdFrom).toBe("fitted");
     expect(claim?.trees).toBe(5);
     expect(claim?.withoutApproval).toBe(1);
-    // T1 and T2: four decided requests, but two trees, of which T2 disagrees once.
     expect(claim?.decided).toBe(2);
     expect(claim?.disagreeing).toBe(1);
-    // T3, under the threshold, T4, held, and T6, a question alone, decided no approval request:
-    // three never-decide trees of the five, as item 8 counts them, and two of the four trees
-    // holding an approval request, the share to read beside the one decided on development data.
     expect(claim?.neverDecide).toEqual({
       count: 3,
       share: 0.6,
       withApproval: { count: 2, share: 0.5 },
     });
-    // One disagreeing tree of two: the bound solves 1 - p ^ 2 = 0.10.
     expect(claim?.bound).toBeCloseTo(Math.sqrt(0.9), 10);
     expect(claim?.withinRate).toBe(false);
     expect(claim?.missing).toBeNull();
@@ -1354,7 +1299,6 @@ describe("the claim's measure, over the final test's trees", () => {
     const claim = named.arms[0]?.claim;
     expect(claim?.threshold).toBe(0);
     expect(claim?.thresholdFrom).toBe("named");
-    // T3's split verdict now counts; T4, held, and T6, a question alone, still decided nothing.
     expect(claim?.decided).toBe(3);
     expect(claim?.disagreeing).toBe(1);
     expect(claim?.neverDecide).toEqual({
@@ -1362,7 +1306,6 @@ describe("the claim's measure, over the final test's trees", () => {
       share: 0.4,
       withApproval: { count: 1, share: 0.25 },
     });
-    // The arm's own report reading is unchanged by the claim's threshold.
     expect(named.arms[0]?.approval.fit.threshold).toBe(1);
   });
 
@@ -1372,7 +1315,6 @@ describe("the claim's measure, over the final test's trees", () => {
     expect(of45.decided).toBe(45);
     expect(of45.bound).toBeCloseTo(0.049_881, 5);
     expect(of45.withinRate).toBe(true);
-    // Below the 45 the registration names, the bound is still printed, and is above 5 percent.
     const at44 = decidedTrees(44);
     const of44 = claimMeasureOf(at44.trees, at44.readings, at44.byCaseId, 1, "named", null);
     expect(of44.bound).toBeCloseTo(0.050_986, 5);
@@ -1392,7 +1334,6 @@ describe("the claim's measure, over the final test's trees", () => {
 
   test("with no decided tree the bound is 1, and it is still reported", () => {
     const { trees, readings, byCaseId } = decidedTrees(3);
-    // An arm the fit slice fitted no threshold for decides nothing.
     const claim = claimMeasureOf(trees, readings, byCaseId, null, "fitted", null);
     expect(claim.decided).toBe(0);
     expect(claim.neverDecide).toEqual({
@@ -1435,13 +1376,8 @@ describe("the claim's measure, over the final test's trees", () => {
   });
 });
 
-/** How many trees `sendBackCases` has named, so each request it makes alone is in a new one. */
 let sendBackTrees = 0;
 
-/**
- * `times` requests as the send-back figures read them: each in a tree of its own, or every one
- * of them in the tree `tree` names.
- */
 function sendBackCases(
   times: number,
   person: CaseVerdict,
@@ -1469,9 +1405,7 @@ describe("the send-back figures beside item 8", () => {
     ]);
     expect(figures.label).toBe("chosen option");
     expect(figures.requests).toBe(18);
-    // Another option the person chose is no send-back, and is counted in the figures.
     expect(figures.otherAnswers).toBe(1);
-    // Another option the arm decided is no send-back; a request it did not decide is wrong.
     expect(figures.caught).toBe(3);
     expect(figures.missed).toBe(3);
     expect(figures.cleared).toBe(8);
@@ -1504,7 +1438,6 @@ describe("the send-back figures beside item 8", () => {
     expect(figures.alwaysApprove.agreement.count).toBe(12);
     expect(figures.alwaysApprove.agreement.interval?.lower).toBeCloseTo(0.409_925, 5);
     expect(figures.alwaysApprove.agreement.interval?.upper).toBeCloseTo(0.866_573, 5);
-    // One request to a tree: the effective size is the count, and both intervals are one.
     expect(figures.recall.effectiveTotal).toBe(6);
     expect(figures.recall.treeInterval?.lower).toBeCloseTo(0.118_117, 5);
     expect(figures.balancedAccuracy.treeInterval?.upper).toBeCloseTo(0.913_644, 5);
@@ -1515,7 +1448,6 @@ describe("the send-back figures beside item 8", () => {
       ...sendBackCases(10, "request_changes", "request_changes"),
       ...sendBackCases(10, "approve", "request_changes"),
     ]);
-    // 10 of 10: the lower end is 0.025 ^ (1 / 10); 0 of 10: the upper end is 1 minus that.
     expect(figures.recall.interval?.lower).toBeCloseTo(0.025 ** 0.1, 10);
     expect(figures.recall.interval?.upper).toBe(1);
     expect(figures.specificity.interval?.lower).toBe(0);
@@ -1559,7 +1491,6 @@ describe("the send-back figures beside item 8", () => {
       effectiveTotal: null,
       treeInterval: null,
     });
-    // The arm sent nothing back, so precision is over nothing too.
     expect(figures.precision.share).toBeNull();
     expect(figures.specificity.share).toBe(1);
     expect(figures.balancedAccuracy).toEqual({ value: null, interval: null, treeInterval: null });
@@ -1586,14 +1517,12 @@ describe("the send-back figures beside item 8", () => {
     expect(figures?.balancedAccuracy.value).toBeCloseTo(0.3, 10);
     expect(figures?.balancedAccuracy.interval?.lower).toBeCloseTo(0.057_167, 5);
     expect(figures?.balancedAccuracy.interval?.upper).toBeCloseTo(0.975_406, 5);
-    // Specificity's five requests sit in trees of two, one, one and one: 25 / 7 of a request.
     expect(figures?.specificity.effectiveTotal).toBeCloseTo(25 / 7, 10);
     expect(figures?.specificity.treeInterval?.lower).toBeCloseTo(0.093_239, 5);
     expect(figures?.specificity.treeInterval?.upper).toBeCloseTo(0.972_682, 5);
     expect(figures?.balancedAccuracy.treeInterval?.lower).toBeCloseTo(0.033_307, 5);
     expect(figures?.balancedAccuracy.treeInterval?.upper).toBeCloseTo(0.985_421, 5);
     expect(figures?.alwaysApprove.agreement.share).toBeCloseTo(5 / 6, 10);
-    // At a named threshold of 0, T3's split verdict is decided, and only T4 is left undecided.
     const named = analysisOf({ cases, rows, finalTestTrees: trees, claimThreshold: 0 });
     const atZero = named.arms[0]?.claim?.sendBack;
     expect(atZero?.cleared).toBe(4);

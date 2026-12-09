@@ -163,7 +163,7 @@ func TestFaultOfAStageTheRunLeavesOutIsNotRun(t *testing.T) {
 func TestFaultsAreRoutedWhereNoSearchRuns(t *testing.T) {
 	s, m := searchFixture(t)
 	ci := m.Depths["ci"]
-	ci.Simulate = nil // A depth with TLC alone.
+	ci.Simulate = nil
 	m.Depths["ci"] = ci
 	m.Properties = []manifest.Property{
 		{Name: "live", Kind: "hold", Temporal: true},

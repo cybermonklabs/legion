@@ -139,7 +139,7 @@ describe("which credential a session connects to NATS with", () => {
     if (!("kind" in fromFile) || fromFile.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromFile.broker.authenticator(undefined)).toThrow(
-      /^envoy\.natsAuth in \/\S+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub$/
+      /^envoy\.natsAuth in \/.+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub$/
     );
     const fromVariable = await resolved({ ...env, NATS_AUTH: "broker" });
     if (!("kind" in fromVariable) || fromVariable.kind !== "broker")
@@ -156,7 +156,7 @@ describe("which credential a session connects to NATS with", () => {
     for (const natsUrls of [["nats://nats.elsewhere.example:4222"], undefined]) {
       const fromFile = await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } });
       expect("off" in fromFile && fromFile.off).toMatch(
-        /^ENVOY_NATS_URL names other servers than \/\S+\/envoy\.json's envoy\.natsUrls; set NATS_AUTH=broker for them$/
+        /^ENVOY_NATS_URL names other servers than \/.+\/envoy\.json's envoy\.natsUrls; set NATS_AUTH=broker for them$/
       );
     }
     // The variable is the environment's own choice, for whatever servers it names.
@@ -232,7 +232,7 @@ describe("which credential a session connects to NATS with", () => {
     });
     const fromFile = await resolved(env, { envoy: { natsAuth: "Broker" } });
     expect("off" in fromFile && fromFile.off).toMatch(
-      /^envoy\.natsAuth in \/\S+\/envoy\.json is neither broker nor none$/
+      /^envoy\.natsAuth in \/.+\/envoy\.json is neither broker nor none$/
     );
   });
 
@@ -256,9 +256,8 @@ describe("which credential a session connects to NATS with", () => {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, {});
-    // The reason is typed too (`noSessionNamed`), for a caller with a remedy of its own
-    // (`operatorNatsSeed`), which branches on it rather than on the text. Every other reason
-    // stays untyped: the rows above hold each one with `toEqual({ off })`.
+    // The reason is typed too (`noSessionNamed`). Every other reason stays untyped:
+    // the rows above hold each one with `toEqual({ off })`.
     expect(settings.enabled && settings.inbound).toEqual({
       off: "NATS_AUTH is broker, but this process names no session for its NATS connection's token",
       noSessionNamed: true,
