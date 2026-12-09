@@ -9,6 +9,12 @@ body: |-
   credentials. Boot distinguishes an unset owner, a written seed and an already present seed
   without changing an earlier grant. Token and consent forms stop offering or delegating Force
   start after a failed scope refresh, even when the query cache retains an earlier grant.
+  GET /auth/whoami answers force_start as true or false from the signed-in person's current stored
+  grant, using the same grant read as the cookie's Force start POST. Its cookie or trusted-header
+  authentication is unchanged, and a bearer-only caller is still refused. A failed grant read
+  returns 503 EVENT_HEAD_READ_FAILED rather than an authorization answer. The shared issue control
+  observes the existing auth query without another HTTP read, and hides after a failed refresh or
+  when an older server omits the field. Token scope reads and POST authorization stay unchanged.
 time: 2026-12-08T11:03:00Z
 custom:
     Issue: pr8049

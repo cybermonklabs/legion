@@ -5,14 +5,23 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError, api, type WriteRequest } from "../../api/client";
-import { whoAmIScopesQueryKey } from "../settings/dispatch-scope-choices";
+import { whoAmIQuery } from "../../api/queries";
+import type { AuthenticatedUser } from "../../api/types";
 import { ForceStartControl } from "./ForceStartControl";
 
 const ID = "01234567-0000-4000-8000-000000000001";
 const path = "/api/v2/issues/CORE-1/force-start-requests";
-function draw() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["whoami"], { kind: "user", login: "operator@example.com" });
+const signedIn: AuthenticatedUser = {
+  event_head: "0",
+  kind: "user",
+  login: "operator@example.com",
+};
+const grantedUser: AuthenticatedUser = { ...signedIn, force_start: true };
+function draw(
+  user: AuthenticatedUser | null = grantedUser,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
+  if (user !== null) client.setQueryData(whoAmIQuery().queryKey, user);
   render(
     <QueryClientProvider client={client}>
       <ForceStartControl issueKey="CORE-1" />
@@ -21,43 +30,52 @@ function draw() {
   return client;
 }
 
-for (const [label, scopes, visible] of [
-  ["force-start alone", ["force-start"], true],
-  ["person with force-start", ["person", "force-start"], true],
-  ["person without the scope", ["person", "p0"], false],
-  ["read-only", ["read", "force-start"], false],
-  ["no scope", [], false],
+for (const [label, forceStart, visible] of [
+  ["explicit stored grant", true, true],
+  ["without a stored grant", false, false],
+  ["older server without the field", undefined, false],
 ] as const) {
-  test(`Force start visibility: ${label}`, async () => {
-    const read = spyOn(api, "whoAmIScopes").mockResolvedValue([...scopes]);
-    const client = draw();
+  test(`Force start visibility: ${label}`, () => {
+    const authRead = spyOn(api, "whoAmI").mockResolvedValue(grantedUser);
+    const scopeRead = spyOn(api, "whoAmIScopes").mockResolvedValue(["force-start"]);
+    const client = draw(
+      forceStart === undefined ? signedIn : { ...signedIn, force_start: forceStart }
+    );
     try {
-      await waitFor(() =>
-        expect(client.getQueryState(whoAmIScopesQueryKey)?.status).toBe("success")
-      );
       expect(screen.queryByRole("button", { name: "Force start CORE-1" }) !== null).toBe(visible);
+      expect(authRead).not.toHaveBeenCalled();
+      expect(scopeRead).not.toHaveBeenCalled();
     } finally {
       cleanup();
       client.clear();
-      read.mockRestore();
+      authRead.mockRestore();
+      scopeRead.mockRestore();
     }
   });
 }
 
-test("a pending scope read offers no control, then a failed refresh hides cached authority", async () => {
-  const answer = Promise.withResolvers<string[]>();
-  const read = spyOn(api, "whoAmIScopes").mockReturnValue(answer.promise);
-  const client = draw();
+test("a pending sign-in read offers no control, then a failed refresh hides cached authority", async () => {
+  const answer = Promise.withResolvers<AuthenticatedUser>();
+  const read = spyOn(api, "whoAmI").mockReturnValue(answer.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // AuthGate owns the fetch. The control only observes its answer.
+  const first = client.fetchQuery(whoAmIQuery());
+  draw(null, client);
   try {
     expect(screen.queryByRole("button", { name: "Force start CORE-1" })).toBeNull();
-    await act(async () => answer.resolve(["force-start"]));
-    expect(await screen.findByRole("button", { name: "Force start CORE-1" })).toBeDefined();
-    read.mockRejectedValue(new Error("scope read failed"));
+    expect(read).toHaveBeenCalledTimes(1);
     await act(async () => {
-      await client.invalidateQueries({ queryKey: whoAmIScopesQueryKey });
+      answer.resolve(grantedUser);
+      await first;
     });
-    expect(client.getQueryState(whoAmIScopesQueryKey)?.status).toBe("error");
-    expect(client.getQueryData<string[]>(whoAmIScopesQueryKey)).toEqual(["force-start"]);
+    expect(await screen.findByRole("button", { name: "Force start CORE-1" })).toBeDefined();
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockRejectedValue(new Error("sign-in read failed"));
+    await act(async () => {
+      await client.fetchQuery(whoAmIQuery()).catch(() => undefined);
+    });
+    expect(client.getQueryState(whoAmIQuery().queryKey)?.status).toBe("error");
+    expect(client.getQueryData<AuthenticatedUser>(whoAmIQuery().queryKey)).toEqual(grantedUser);
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Force start CORE-1" })).toBeNull()
     );
@@ -70,7 +88,6 @@ test("a pending scope read offers no control, then a failed refresh hides cached
 
 for (const state of ["started", "refused", "pending"] as const) {
   test(`the keyed create sends one request and shows ${state} truthfully`, async () => {
-    const read = spyOn(api, "whoAmIScopes").mockResolvedValue(["force-start"]);
     const answer = Promise.withResolvers<unknown>();
     const send = spyOn(api, "send").mockImplementation(() => answer.promise as never);
     const client = draw();
@@ -114,14 +131,12 @@ for (const state of ["started", "refused", "pending"] as const) {
     } finally {
       cleanup();
       client.clear();
-      read.mockRestore();
       send.mockRestore();
     }
   });
 }
 
 test("pending recovery reads the original request and shows the daemon's later result", async () => {
-  const read = spyOn(api, "whoAmIScopes").mockResolvedValue(["force-start"]);
   const answer = Promise.withResolvers<unknown>();
   const send = spyOn(api, "send").mockImplementation(() => answer.promise as never);
   const recovery = Promise.withResolvers<ForceStartRequestState>();
@@ -145,14 +160,12 @@ test("pending recovery reads the original request and shows the daemon's later r
   } finally {
     cleanup();
     client.clear();
-    read.mockRestore();
     send.mockRestore();
     recover.mockRestore();
   }
 });
 
 test("an unconfigured project shows Dispatch's named refusal and no started result", async () => {
-  const read = spyOn(api, "whoAmIScopes").mockResolvedValue(["force-start"]);
   const answer = Promise.withResolvers<never>();
   const send = spyOn(api, "send").mockImplementation(() => answer.promise);
   const client = draw();
@@ -175,7 +188,6 @@ test("an unconfigured project shows Dispatch's named refusal and no started resu
   } finally {
     cleanup();
     client.clear();
-    read.mockRestore();
     send.mockRestore();
   }
 });

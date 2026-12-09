@@ -1498,7 +1498,7 @@ GROUPS = [
         "TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule",
         "TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk",
         "TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree",
-        "TestARootWaitingOnItsGateAtDeployKeepsItsRow",
+        "TestARootWaitingOnItsGateAtDeployReleasesItsRowOnlyOnThePersonsTurn",
         "TestARoundOpenAtBootOverDrainingDriftEnds",
         "TestARoundOverTheAccountFollowsTheKeepOfARoundOpenWhenTheAccountDrifted",
         "TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused",

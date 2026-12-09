@@ -411,17 +411,22 @@ func shotLiveViews(issue string) map[string]LiveView {
 // shotAuthReads is, for each sign-in route the list names, what the server runs when a page reads
 // it: GET /auth/whoami (routes.authWhoami, internal/dispatch/routes/router.go) resolves the caller
 // through the deployment's identity, a session cookie here as in the suite, and answers the event
-// feed's head (Background.EventHead, which is eventFeedHead). The routes package mounts the route
-// over this package's server and is no import of it, so the test runs those two calls themselves.
+// feed's head (Background.EventHead, which is eventFeedHead) and the person's current force-start
+// grant. The routes package mounts the route over this package's server and is no import of it,
+// so the test runs those three calls themselves.
 func shotAuthReads(served *server, cookies identity.CookieIdentity, cookie *http.Cookie) map[string]func(context.Context) error {
 	return map[string]func(context.Context) error{
 		"/auth/whoami": func(ctx context.Context) error {
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/whoami", nil)
 			request.AddCookie(cookie)
-			if _, err := cookies.Login(request); err != nil {
+			login, err := cookies.Login(request)
+			if err != nil {
 				return err
 			}
-			_, err := served.eventFeedHead(ctx)
+			if _, err := served.eventFeedHead(ctx); err != nil {
+				return err
+			}
+			_, err = served.deps.Store.PersonHoldsForceStart(ctx, model.CanonicalLogin(login))
 			return err
 		},
 	}
@@ -555,14 +560,16 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		}
 		served.detached.wait()
 		ran := statements.stop()
-		// Both halves of the read are seen: the cookie's resolution reads the person's session
-		// generation, and the feed's head marks the event log (events.Horizon.Mark), so a write by
-		// either is caught too.
+		// Every part of the read is seen: the cookie's session generation, the event-log mark
+		// (events.Horizon.Mark) and the current force-start grant, so a write by any is caught too.
 		if !slices.ContainsFunc(ran, func(statement string) bool { return strings.Contains(statement, "from user_sessions") }) {
 			t.Errorf("the tracer saw no read of user_sessions among the %d statements %s ran: the cookie's resolution ran on a pool it does not watch", len(ran), route)
 		}
 		if !slices.ContainsFunc(ran, func(statement string) bool { return strings.Contains(statement, "pg_current_xact_id()") }) {
 			t.Errorf("the tracer saw no mark of the event log among the %d statements %s ran: it did not see the feed's head", len(ran), route)
+		}
+		if !slices.ContainsFunc(ran, func(statement string) bool { return strings.Contains(statement, "from explicit_scope_grants") }) {
+			t.Errorf("the tracer saw no force-start grant read among the %d statements %s ran", len(ran), route)
 		}
 		violations, seen := shotWriteViolations(shotAuthChannel, "GET "+route, ran)
 		for _, violation := range violations {

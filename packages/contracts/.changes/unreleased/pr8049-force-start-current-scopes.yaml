@@ -3,6 +3,10 @@ body: |-
   Document whoami scopes as the current credential's permissions, including explicit force-start
   grants, separate from historical act.scopes. Describe the configured owner seed and holder-only
   delegation without adding force-start to any default grant set.
+  Add optional AuthenticatedUser.force_start to GET /auth/whoami for the signed-in person's current
+  stored grant. New servers always answer a boolean. Older servers omit it, so the dashboard hides
+  Force start without a fallback request. The existing auth query supplies the control's answer.
+  The field describes no token's permission. Token callers keep their own whoami scope path.
 time: 2026-12-08T09:34:14Z
 custom:
     Issue: pr8049

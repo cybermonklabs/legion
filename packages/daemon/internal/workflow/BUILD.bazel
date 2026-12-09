@@ -454,17 +454,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "waiting_line_words_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)
-
 # The sources of this package's test binary and of everything it imports, which
 # packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
 # host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.

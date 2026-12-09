@@ -139,7 +139,7 @@ The text-checks job likewise has no label term and no database; it is one of the
 
 ## text_checks: The shipped-text extracts that readExtract reads
 
-The committed shipped-text extracts read through `readExtract` in `packages/daemon/internal/textcheck/waiting_line_texts_test.go` are:
+The committed shipped-text extracts read through `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` are:
 
 - The two upgrade way backs, checked by `packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheWayBackExtractIsTheGuidesWayBackBlock` and `packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`.
 

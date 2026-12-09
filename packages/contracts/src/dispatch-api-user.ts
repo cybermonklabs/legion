@@ -11,10 +11,15 @@ import type { WhoamiAgent, WhoamiUser } from "./dispatch-api.generated";
 export interface AuthenticatedUser {
   readonly kind: "user";
   readonly login: string;
+  /** Whether this signed-in person currently holds the explicit force-start grant.
+   *  Always true or false on a server that supports the field. Older servers omit it.
+   *  A missing field hides the dashboard control without another request.
+   *  This describes the browser sign-in only. Tokens read their own scopes from
+   *  `/api/v1/whoami`, and the Force start POST checks its credential's scope again. */
+  readonly force_start?: boolean;
   /** The server's origins: the canonical one (`DISPATCH_SERVER_URL`) first, then each served
    *  address (`DISPATCH_SERVED_ORIGINS`) and each former address (`DISPATCH_FORMER_ORIGINS`).
-   *  Absent where the server is configured with neither list, so the answer of a server at one
-   *  address is the one it always was. */
+   *  Absent where the server is configured with neither list. */
   readonly origins?: readonly string[];
   /** The decimal id at or below which every event is final (committed or rolled back for good)
    *  when Dispatch answered. Every read the page makes after this answer holds every event at or

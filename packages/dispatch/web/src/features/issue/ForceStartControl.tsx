@@ -2,26 +2,19 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, apiErrorMessage, forceStartRequest } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl } from "../../theme/classes";
-import { FORCE_START, READ_ONLY, whoAmIScopesQueryKey } from "../settings/dispatch-scope-choices";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
-/** Current authority only: a failed refresh can retain an earlier scoped answer. */
+/** Observe AuthGate's cookie-authority answer without starting another read.
+ *  A failed refresh can retain cached authority, so only a successful answer grants visibility. */
 export function ForceStartControl({ issueKey }: { issueKey: string }): ReactNode {
-  const callerScopes = useQuery({
-    queryFn: () => api.whoAmIScopes(),
-    queryKey: whoAmIScopesQueryKey,
-  });
-  if (
-    !callerScopes.isSuccess ||
-    !callerScopes.data.includes(FORCE_START.id) ||
-    callerScopes.data.includes(READ_ONLY.id)
-  )
-    return null;
+  const signedIn = useQuery({ ...whoAmIQuery(), enabled: false });
+  if (!signedIn.isSuccess || signedIn.data.force_start !== true) return null;
   return <ForceStartAction issueKey={issueKey} key={issueKey} />;
 }
 
