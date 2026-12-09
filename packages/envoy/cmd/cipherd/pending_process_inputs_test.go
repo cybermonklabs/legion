@@ -278,7 +278,7 @@ func pendingControlFailures(label string) map[string][]string {
 	case "truncated-continuation":
 		return map[string][]string{"pending": {"go-client/251", "dispatch/v1", "dispatch/v2", "browser/fake/ids-urls", "browser/fake/needs-you", "browser/real/ids-urls", "browser/real/needs-you", "browser/envoy/credentialPending-inbox"}, "skew": {"new_new_new", "new_then_old_complete", "dispatch/new_new_new", "dispatch/new_then_old_complete", "later_failure", "dispatch/later_failure", "caller_cancellation"}}
 	case "capped-legacy":
-		return map[string][]string{"pending": {"legacy/complete", "visibility/hidden-candidates", "browser/approval/100-151-current-once"}}
+		return map[string][]string{"pending": {"browser/approval/100-151-current-once"}}
 	case "appended-mixed-prefix":
 		return map[string][]string{"skew": {"new_then_old_complete", "dispatch/new_then_old_complete"}}
 	default:
@@ -292,7 +292,7 @@ func pendingBuildAll(t *testing.T, root, capture string) {
 	controls := []struct{ label, path, before, after string }{
 		{"truncated-continuation", "internal/dispatch/cipher/client.go", "if after == \"\" {", "if after == \"\" || len(entries) >= 100 {"},
 		{"capped-legacy", "internal/cipher/requests/machine_read.go", "return m.pendingRows(ctx, login, states, query, args, nil)", "rows, err := m.pendingRows(ctx, login, states, query, args, nil)\n\tif len(rows) > 100 { rows = rows[:100] }\n\treturn rows, err"},
-		{"appended-mixed-prefix", "internal/dispatch/cipher/client.go", "return body, nil\n\t\t}", "var legacy []json.RawMessage\n\t\t\tif err := json.Unmarshal(answer[\"pending\"], &legacy); err != nil { return nil, err }\n\t\t\tall, err := json.Marshal(append(entries, legacy...))\n\t\t\tif err != nil { return nil, err }\n\t\t\tanswer[\"pending\"] = all\n\t\t\treturn json.Marshal(answer)\n\t\t}"},
+		{"appended-mixed-prefix", "internal/dispatch/cipher/client.go", "return body, PendingTraversal{Rows: traversal.Rows + len(complete), Pages: traversal.Pages + 1}, nil", "all, err := json.Marshal(append(entries, complete...))\n\t\t\tif err != nil { return nil, traversal, err }\n\t\t\tanswer[\"pending\"] = all\n\t\t\tbody, err = json.Marshal(answer)\n\t\t\treturn body, PendingTraversal{Rows: traversal.Rows + len(complete), Pages: traversal.Pages + 1}, err"},
 	}
 	for _, control := range controls {
 		dir := filepath.Join(capture, control.label)

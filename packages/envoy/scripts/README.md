@@ -235,7 +235,7 @@ No released Dispatch serves the access/person or access/projects APIs; the proof
 
 Only `visibility/hidden-candidates` and `visibility/provider-refusal` use extra actual head/control broker processes with the existing `projectaccesstest` HTTP provider.
 The provider supplies synthetic project and person facts, never pending rows; each extra broker keeps the supplied executable identity, actual database, public audience and account authentication.
-The first row retains 151 newer hidden candidates and requires exact 100/100/51 visible pages and complete unmarked legacy responses, both without a state filter and with pending plus expired.
+The first row retains 151 newer hidden candidates and requires exact 100/100/51 visible pages and unmarked `409 PENDING_PAGING_REQUIRED` responses with neither `pending` nor `next_after`, both without a state filter and with pending plus expired.
 The second row takes only the provider's project route down and starts a fresh process so its successful visibility cache cannot answer the refusal check.
 The production client refuses its kept hidden answer during that outage, so both explicit filter selections must answer `500 INTERNAL`, with neither pending rows nor a cursor.
 Both rows require an actual project-provider read and identify the synthetic dependency in their safe evidence.
@@ -334,10 +334,10 @@ The field explains an UNKNOWN run and never changes its verdict.
 | Control label | Required failures; every other named row must pass |
 | --- | --- |
 | `truncated-continuation` | Pending: `go-client/251`, `dispatch/v1`, `dispatch/v2`, browser fake/real ids-URLs and Needs-you, and installed Envoy Inbox. Skew: `new_new_new`, `new_then_old_complete`, their `dispatch/` counterparts, `later_failure`, `dispatch/later_failure` and `caller_cancellation`. |
-| `capped-legacy` | Pending: `legacy/complete`, `visibility/hidden-candidates` and browser `approval/100-151-current-once`. Skew: none; all rows must pass. |
+| `capped-legacy` | Pending: browser `approval/100-151-current-once`; unmarked overflow and visibility rows must pass because their bounded probe is independent of the capped `PendingForApprover`; skew: none, all rows must pass. |
 | `appended-mixed-prefix` | Skew: `new_then_old_complete` and `dispatch/new_then_old_complete`. Pending: none; all rows must pass. |
 
-The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete legacy answers, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
+The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete unmarked 200 answers through 100 and `409 PENDING_PAGING_REQUIRED` above 100 with neither `pending` nor `next_after` under both state selections, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
 The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed Envoy client/Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
 Skew separately requires old-complete without a cursor, head/head/head and head/base prefix replacement through both the Go client and actual Dispatch, a full terminal 100-row page, whole-read later failure and cancellation errors on the frozen canonical corpus.
 Direct timestamp/state fixture preparation proves read semantics only; it is not evidence for an ending writer or notification.

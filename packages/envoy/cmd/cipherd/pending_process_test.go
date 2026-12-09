@@ -44,6 +44,7 @@ var pendingRequired = map[string][]string{
 		"explicit/sizes",
 		"explicit/251",
 		"legacy/complete",
+		"legacy/sizes",
 		"go-client/251",
 		"dispatch/v1",
 		"dispatch/v2",
@@ -352,22 +353,36 @@ func pendingWalk(t *testing.T, stack *pendingStack, approver string, states []st
 	}
 }
 
+// pendingPagingRequired accepts only a truthful unmarked overflow refusal. Membership
+// checks reject null members too, which a zero-valued PendingResponse cannot distinguish.
+func pendingPagingRequired(status int, raw []byte) bool {
+	var answer map[string]json.RawMessage
+	if status != http.StatusConflict || json.Unmarshal(raw, &answer) != nil {
+		return false
+	}
+	_, listed := answer["pending"]
+	_, cursor := answer["next_after"]
+	var code string
+	return !listed && !cursor && json.Unmarshal(answer["code"], &code) == nil && code == "PENDING_PAGING_REQUIRED"
+}
+
 func pendingReaders(t *testing.T, stack *pendingStack, pods podclient.Pods, pod podclient.Pod, ids []string, e *pendingEvidence, capture string) {
 	origin := stack.exports["AGENT_SECRETS_URL"]
 	pendingSizes(t, stack, ids, e)
 	all, pages, ok := pendingWalk(t, stack, "alice@example.com", []string{"pending", "expired"}, "1000")
 	e.row(t, "explicit/251", ok && len(pages) == 3 && pendingSame(all, ids, origin, true), pages)
 	legacyOK := true
-	var legacyAnswers []wire.PendingResponse
+	var legacyAnswers []map[string]any
 	for _, states := range [][]string{nil, {"pending", "expired"}} {
-		status, answer, _ := pendingDirect(t, stack, pendingQuery("alice@example.com", states, ""))
-		legacyOK = legacyOK && status == 200 && answer.NextAfter == nil && pendingSame(answer.Pending, ids, origin, false)
-		legacyAnswers = append(legacyAnswers, answer)
+		status, _, raw := pendingDirect(t, stack, pendingQuery("alice@example.com", states, ""))
+		refused := pendingPagingRequired(status, raw)
+		legacyOK = legacyOK && refused
+		legacyAnswers = append(legacyAnswers, map[string]any{"states": states, "status": status, "paging_required": refused})
 	}
 	e.row(t, "legacy/complete", legacyOK, legacyAnswers)
 	client := dispatchcipher.New(stack.front.server.URL, stack.exports["AGENT_SECRETS_ACCOUNT_TOKEN_FILE"])
 	stack.front.selectMode("head")
-	raw, err := client.Pending(t.Context(), "alice@example.com")
+	raw, _, err := client.Pending(t.Context(), "alice@example.com")
 	var complete wire.PendingResponse
 	decoded := json.Unmarshal(raw, &complete) == nil
 	e.row(t, "go-client/251", err == nil && decoded && pendingSame(complete.Pending, ids, origin, true) && len(stack.front.observations()) == 3,
@@ -531,11 +546,12 @@ func pendingHidden(t *testing.T, stack *pendingStack, ids []string, e *pendingEv
 	var answers []map[string]any
 	for _, states := range [][]string{nil, {"pending", "expired"}} {
 		all, pages, ok := pendingWalk(t, &checked, "alice@example.com", states, "100")
-		status, legacy, _ := pendingDirect(t, &checked, pendingQuery("alice@example.com", states, ""))
+		status, _, raw := pendingDirect(t, &checked, pendingQuery("alice@example.com", states, ""))
+		refused := pendingPagingRequired(status, raw)
 		visible = visible && ok && len(pages) == 3 && len(pages[0].Pending) == 100 && len(pages[1].Pending) == 100 && len(pages[2].Pending) == 51 &&
 			pendingSame(all, ids, stack.exports["AGENT_SECRETS_URL"], true) &&
-			status == 200 && legacy.NextAfter == nil && pendingSame(legacy.Pending, ids, stack.exports["AGENT_SECRETS_URL"], false)
-		answers = append(answers, map[string]any{"states": states, "pages": pages, "legacy": legacy})
+			refused
+		answers = append(answers, map[string]any{"states": states, "pages": pages, "legacy_status": status, "paging_required": refused})
 	}
 	e.row(t, "visibility/hidden-candidates", visible && access.ProjectCalls() > before,
 		map[string]any{"dependency": dependency, "physical_destination": checked.pendingURL, "hidden_ids": hiddenIDs, "answers": answers})
@@ -669,7 +685,7 @@ func pendingSkew(t *testing.T, stack *pendingStack, ids []string, e *pendingEvid
 				name = "dispatch/" + name
 				status, raw, err = pendingFetch(t.Context(), person, "GET", stack.exports["DISPATCH_URL"]+"/api/v1/credential-requests?approver=me", "", nil)
 			} else {
-				raw, err = client.Pending(t.Context(), "alice@example.com")
+				raw, _, err = client.Pending(t.Context(), "alice@example.com")
 			}
 			var answer wire.PendingResponse
 			ok := err == nil && status == 200 && json.Unmarshal(raw, &answer) == nil && pendingSame(answer.Pending, ids, origin, row.mode == "head")
@@ -698,7 +714,7 @@ func pendingSkew(t *testing.T, stack *pendingStack, ids []string, e *pendingEvid
 		}
 	}
 	stack.front.selectMode("failure")
-	raw, err := client.Pending(t.Context(), "alice@example.com")
+	raw, _, err := client.Pending(t.Context(), "alice@example.com")
 	e.row(t, "later_failure", err != nil && raw == nil && len(stack.front.observations()) == 2, map[string]any{"partial": raw != nil, "error": err != nil, "hops": stack.front.observations()})
 	stack.front.selectMode("failure")
 	status, failedBody, failedErr := pendingFetch(t.Context(), person, "GET", stack.exports["DISPATCH_URL"]+"/api/v1/credential-requests?approver=me", "", nil)
@@ -713,7 +729,7 @@ func pendingSkew(t *testing.T, stack *pendingStack, ids []string, e *pendingEvid
 		err error
 	}
 	finished := make(chan result, 1)
-	go func() { raw, err := client.Pending(ctx, "alice@example.com"); finished <- result{raw, err} }()
+	go func() { raw, _, err := client.Pending(ctx, "alice@example.com"); finished <- result{raw, err} }()
 	var answer result
 	entered := false
 	select {
@@ -760,7 +776,7 @@ func pendingSkew(t *testing.T, stack *pendingStack, ids []string, e *pendingEvid
 		t.Fatal(err)
 	}
 	stack.front.selectMode("head")
-	raw, err = client.Pending(t.Context(), "alice@example.com")
+	raw, _, err = client.Pending(t.Context(), "alice@example.com")
 	var terminal wire.PendingResponse
 	ok := err == nil && json.Unmarshal(raw, &terminal) == nil && pendingSame(terminal.Pending, ids[:100], origin, true)
 	hops := stack.front.observations()
@@ -1026,6 +1042,8 @@ func pendingBrowserReport(t *testing.T, path string, failedIDs []string) bool {
 func pendingSizes(t *testing.T, stack *pendingStack, ids []string, e *pendingEvidence) {
 	t.Helper()
 	ok := true
+	unmarkedOK := true
+	var unmarked []map[string]any
 	type sizeAnswer struct {
 		Count  int                    `json:"count"`
 		Limit  string                 `json:"requested_limit"`
@@ -1036,6 +1054,21 @@ func pendingSizes(t *testing.T, stack *pendingStack, ids []string, e *pendingEvi
 	for _, count := range []int{0, 1, 99, 100, 101, 251} {
 		if _, err := stack.store.Pool.Exec(t.Context(), `update requests set state=case when record_id=any($1::text[]) then 'pending' else 'cancelled' end where record_id=any($2::text[])`, ids[:count], ids); err != nil {
 			t.Fatal("set canonical size fixture")
+		}
+		for _, states := range [][]string{nil, {"pending", "expired"}} {
+			status, answer, raw := pendingDirect(t, stack, pendingQuery("alice@example.com", states, ""))
+			valid := false
+			if count <= 100 {
+				var fields map[string]json.RawMessage
+				decoded := json.Unmarshal(raw, &fields) == nil
+				_, cursor := fields["next_after"]
+				valid = status == 200 && decoded && !cursor && answer.NextAfter == nil &&
+					pendingSame(answer.Pending, ids[:count], stack.exports["AGENT_SECRETS_URL"], true)
+			} else {
+				valid = pendingPagingRequired(status, raw)
+			}
+			unmarkedOK = unmarkedOK && valid
+			unmarked = append(unmarked, map[string]any{"count": count, "states": states, "status": status, "answer": answer, "valid": valid})
 		}
 		for _, limit := range []string{"0", "1000"} {
 			for _, states := range [][]string{nil, {"pending", "expired"}} {
@@ -1049,4 +1082,5 @@ func pendingSizes(t *testing.T, stack *pendingStack, ids []string, e *pendingEvi
 		}
 	}
 	e.row(t, "explicit/sizes", ok, observed)
+	e.row(t, "legacy/sizes", unmarkedOK, unmarked)
 }
