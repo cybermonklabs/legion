@@ -402,7 +402,7 @@ below 1280 px in place of the list, for a question anchored on a quote and a que
 document, and in the document itself for an ask block. The drawer draws it in the ask's own
 row.
 
-![An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
+![An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.](/legion/media/dispatch/ask-card.png)
 
 1. Read the question. The line above it shows the kind of ask, who asked, and when, and the
    question uses the full width of the card. The copy button at the end of that line copies the
