@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "claim": {
+      "type": "string"
+    },
+    "claim_issue": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    },
+    "work_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "work_id",
+    "kind",
+    "session",
+    "claim",
+    "claim_issue",
+    "revision"
+  ],
+  "type": "object"
+}

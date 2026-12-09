@@ -12,6 +12,9 @@ import (
 // GetOperation reads the durable decision. The API checks the returned actor and
 // source visibility before exposing it to an authenticated caller.
 func GetOperation(ctx context.Context, q Queryer, operationID string) (Operation, error) {
+	if err := checkOperationID(operationID); err != nil {
+		return Operation{}, err
+	}
 	return readRecord[Operation](ctx, q, `select to_jsonb(o) from canonical_work_operations o where operation_id = $1`, operationID)
 }
 
@@ -29,6 +32,21 @@ func LookupOperation(ctx context.Context, q Queryer, operationID, actorLogin, pa
 		return Operation{}, ErrOperationConflict
 	}
 	return held, nil
+}
+
+// SelectionRegistrations reads the immutable source coordinates and writers from
+// the durable intent, including originals that a pending selection has not created.
+func SelectionRegistrations(operation Operation) ([]WorkRegistration, error) {
+	if operation.OperationKind != "selection" {
+		return nil, nil
+	}
+	var intent struct {
+		Decision SelectionInput `json:"decision"`
+	}
+	if err := json.Unmarshal(operation.Intent, &intent); err != nil {
+		return nil, fmt.Errorf("decode canonical selection registrations: %w", err)
+	}
+	return intent.Decision.Registrations, nil
 }
 
 // ReadIssueWork reads a consistent snapshot in one statement, including works

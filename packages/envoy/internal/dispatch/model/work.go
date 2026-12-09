@@ -34,6 +34,7 @@ type WorkBindingRecord struct {
 	SourceWriter         string    `json:"source_writer"`
 	ManagerSession       string    `json:"manager_session"`
 	ManagerClaim         string    `json:"manager_claim"`
+	ManagerClaimIssue    string    `json:"manager_claim_issue"`
 	ManagementRevision   int64     `json:"management_revision"`
 	AssignedAllocation   string    `json:"assigned_allocation"`
 	Active               bool      `json:"active"`
@@ -42,18 +43,18 @@ type WorkBindingRecord struct {
 }
 
 type WorkReservationRecord struct {
-	ReservationID  string    `json:"reservation_id"`
-	WorkID         string    `json:"work_id"`
-	Kind           string    `json:"kind"`
-	HolderSession  string    `json:"holder_session"`
-	HolderClaim    string    `json:"holder_claim"`
-	Allocation     string    `json:"allocation"`
-	Revision       int64     `json:"revision"`
-	StepRef        string    `json:"step_ref"`
-	State          string    `json:"state"`
-	AcknowledgedBy string    `json:"acknowledged_by"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ReservationID    string    `json:"reservation_id"`
+	WorkID           string    `json:"work_id"`
+	Kind             string    `json:"kind"`
+	HolderSession    string    `json:"holder_session"`
+	HolderClaim      string    `json:"holder_claim"`
+	HolderClaimIssue string    `json:"holder_claim_issue"`
+	Allocation       string    `json:"allocation"`
+	Revision         int64     `json:"revision"`
+	StepRef          string    `json:"step_ref"`
+	State            string    `json:"state"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // WorkSelectionRecord keeps the source-version vector and agreed checks as public
@@ -99,6 +100,17 @@ type IssueWorkView struct {
 	MergeInclusions []WorkMergeInclusionRecord `json:"merge_inclusions"`
 }
 
+// WorkConsent names one exact participant in a prepared operation. The server
+// records acknowledgements only from credentials that prove this session and claim.
+type WorkConsent struct {
+	WorkID     string `json:"work_id"`
+	Kind       string `json:"kind"`
+	Session    string `json:"session"`
+	Claim      string `json:"claim"`
+	ClaimIssue string `json:"claim_issue"`
+	Revision   int64  `json:"revision"`
+}
+
 // WorkOperationReceipt is a durable decision, including its exact public result.
 // A pending transition has not activated its prepared disposition.
 type WorkOperationReceipt struct {
@@ -109,7 +121,11 @@ type WorkOperationReceipt struct {
 	PayloadSHA256     string          `json:"payload_sha256"`
 	ExpectedRevisions json.RawMessage `json:"expected_revisions"`
 	PreparedState     json.RawMessage `json:"prepared_state"`
-	Acknowledgements  []string        `json:"acknowledgements"`
+	Intent            json.RawMessage `json:"intent"`
+	WorkIDs           []string        `json:"work_ids"`
+	ScopeIssues       []string        `json:"scope_issues"`
+	Required          []WorkConsent   `json:"required"`
+	Acknowledgements  []WorkConsent   `json:"acknowledgements"`
 	Status            string          `json:"status"`
 	HTTPStatus        int             `json:"http_status"`
 	ErrorCode         string          `json:"error_code"`

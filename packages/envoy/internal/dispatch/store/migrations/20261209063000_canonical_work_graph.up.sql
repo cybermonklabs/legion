@@ -6,10 +6,13 @@
 -- writes none of them. An image-only downgrade to an incapable writer is safe only
 -- before activation and while no canonical records or work history exist.
 --
--- The supertag declares no block_type: canonical work is not a document block, and the
--- installed block schema stays at version 17. As in 20261122230406_interaction_source,
--- the node and its two base-attribute tuples are bounded literal VALUES inserts, with
--- no SELECT, CTE or ON CONFLICT on the graph tables. No event records this declaration.
+-- Operations retain their immutable prepared intent, exact full-claim consent and
+-- receipt scope beside their graph facts; HTTP request-key expiry removes none of them.
+--
+-- Neither supertag declares block_type: canonical work and operations are not document blocks.
+-- The installed block schema stays at version 17. As in 20261122230406_interaction_source,
+-- each node and its two base-attribute tuples are bounded literal VALUES inserts, with
+-- no SELECT, CTE or ON CONFLICT on the graph tables. No event records these declarations.
 --
 -- Rolling deploy and rollback
 --
@@ -79,11 +82,14 @@
 -- and exact-route evidence; proving this migration needs no live rollback or restore.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values
+  ('supertag', 'canonical_work_operation', 'supertag', 'project', 'live', '{}'::jsonb, '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0),
   ('supertag', 'canonical_work', 'supertag', 'project', 'live', '{}'::jsonb, '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0);
 
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
 values
   ('supertag', 'canonical_work', 'state', 'value', 'live', '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0, null, true),
+  ('supertag', 'canonical_work_operation', 'state', 'value', 'live', '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0, null, true),
+  ('supertag', 'canonical_work_operation', 'visibility', 'value', 'project', '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0, null, true),
   ('supertag', 'canonical_work', 'visibility', 'value', 'project', '2026-12-09 06:30:00+00', '{"id": "canonical-work-graph", "kind": "system"}', 0, null, true);
 
 create table canonical_works (
@@ -109,6 +115,7 @@ create table canonical_work_bindings (
     source_writer text not null default '',
     manager_session text not null default '',
     manager_claim text not null default '',
+    manager_claim_issue text not null default '',
     management_revision bigint not null default 0,
     assigned_allocation text not null default '',
     active boolean not null default true,
@@ -124,11 +131,11 @@ create table canonical_work_reservations (
     kind text not null check (kind in ('management', 'execution')),
     holder_session text not null,
     holder_claim text not null,
+    holder_claim_issue text not null default '',
     allocation text not null default '',
     revision bigint not null,
     step_ref text not null default '',
     state text not null check (state in ('active', 'consumed', 'released')),
-    acknowledged_by text not null default '',
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
@@ -175,6 +182,10 @@ create table canonical_work_operations (
     payload_sha256 text not null,
     expected_revisions jsonb not null default '{}'::jsonb,
     prepared_state jsonb not null default '{}'::jsonb,
+    intent jsonb not null,
+    work_ids uuid[] not null,
+    scope_issues text[] not null default '{}',
+    required jsonb not null default '[]'::jsonb,
     acknowledgements jsonb not null default '[]'::jsonb,
     status text not null check (status in ('pending', 'committed', 'refused')),
     http_status int not null,
@@ -183,3 +194,5 @@ create table canonical_work_operations (
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
+-- The scope gate finds an unregistered original's pending selection by membership.
+create index canonical_work_operations_work_ids_idx on canonical_work_operations using gin (work_ids);

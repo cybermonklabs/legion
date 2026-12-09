@@ -137,6 +137,14 @@ func storeKinds() []StoreKind {
 		Driver: "canonical_works.created_at in the window, one node for each original work created; zero before canonical work exists",
 		count:  "0::bigint",
 	}, {
+		Name: "canonical_work_operation", MovedBy: movedHere, Tuples: 1,
+		Driver: "graph_tuples.at in the window, each canonical_work_operation tuple actually appended; zero before canonical work exists",
+		count:  "0::bigint",
+	}, {
+		Name: "canonical_work_operation_created", MovedBy: movedHere, Nodes: 1,
+		Driver: "canonical_work_operations.created_at in the window, one node for every durable operation, including a refused first selection",
+		count:  "0::bigint",
+	}, {
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties",
 		count:  `(select count(*) from sized_comments)`,
@@ -683,9 +691,10 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		return nil, err
 	}
 	kinds := storeKinds()
-	var canonicalWorksHeld, graphTuplesHeld bool
+	var canonicalWorksHeld, canonicalOperationsHeld, graphTuplesHeld bool
 	if err := tx.QueryRow(ctx, `select to_regclass('canonical_works') is not null,
-		to_regclass('graph_tuples') is not null`).Scan(&canonicalWorksHeld, &graphTuplesHeld); err != nil {
+		to_regclass('canonical_work_operations') is not null,
+		to_regclass('graph_tuples') is not null`).Scan(&canonicalWorksHeld, &canonicalOperationsHeld, &graphTuplesHeld); err != nil {
 		return nil, fmt.Errorf("read whether canonical sizing tables exist: %w", err)
 	}
 	for index := range kinds {
@@ -694,6 +703,10 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 			kinds[index].count = `(select count(*) from graph_tuples where from_kind = 'canonical_work' and at > ` + sizingWindow + `)`
 		case kinds[index].Name == "canonical_work_created" && canonicalWorksHeld:
 			kinds[index].count = `(select count(*) from canonical_works where created_at > ` + sizingWindow + `)`
+		case kinds[index].Name == "canonical_work_operation" && graphTuplesHeld:
+			kinds[index].count = `(select count(*) from graph_tuples where from_kind = 'canonical_work_operation' and at > ` + sizingWindow + `)`
+		case kinds[index].Name == "canonical_work_operation_created" && canonicalOperationsHeld:
+			kinds[index].count = `(select count(*) from canonical_work_operations where created_at > ` + sizingWindow + `)`
 		}
 	}
 	counts := make([]string, 0, len(kinds))

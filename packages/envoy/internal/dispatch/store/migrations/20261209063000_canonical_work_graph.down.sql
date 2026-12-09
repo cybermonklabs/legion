@@ -87,9 +87,12 @@ begin
         or exists (select 1 from canonical_work_dispositions)
         or exists (select 1 from canonical_work_merge_inclusions)
         or exists (select 1 from canonical_work_operations)
-        or exists (select 1 from graph_nodes where kind = 'canonical_work' or supertag = 'canonical_work')
-        or exists (select 1 from graph_tuples where from_kind = 'canonical_work' or to_kind = 'canonical_work')
-        or exists (select 1 from graph_tuples where to_kind = 'supertag' and to_id = 'canonical_work') then
+        or exists (select 1 from graph_nodes where kind in ('canonical_work', 'canonical_work_operation')
+            or supertag in ('canonical_work', 'canonical_work_operation'))
+        or exists (select 1 from graph_tuples where from_kind in ('canonical_work', 'canonical_work_operation')
+            or to_kind in ('canonical_work', 'canonical_work_operation'))
+        or exists (select 1 from graph_tuples where to_kind = 'supertag'
+            and to_id in ('canonical_work', 'canonical_work_operation')) then
         raise exception using
             errcode = 'object_not_in_prerequisite_state',
             message = 'Canonical work or its durable history exists. Nothing was changed. '
@@ -100,15 +103,20 @@ begin
 
     -- Only this migration's untouched type declaration may be removed. Any later
     -- schema fact also needs the compatible fix-forward path, not an erased history.
-    if not exists (
-        select 1 from graph_nodes where kind = 'supertag' and id = 'canonical_work'
+    if (select count(*) from graph_nodes where kind = 'supertag'
+            and id in ('canonical_work', 'canonical_work_operation')
             and supertag = 'supertag' and visibility = 'project' and state = 'live'
             and attributes = '{}'::jsonb and project_key is null and parties is null
             and made_at = '2026-12-09 06:30:00+00'
-            and made_by = '{"id": "canonical-work-graph", "kind": "system"}'::jsonb and source_event = 0)
-        or (select count(*) from graph_tuples where from_kind = 'supertag' and from_id = 'canonical_work') <> 2
+            and made_by = '{"id": "canonical-work-graph", "kind": "system"}'::jsonb and source_event = 0) <> 2
         or exists (
-            select 1 from graph_tuples where from_kind = 'supertag' and from_id = 'canonical_work'
+            select 1 from (values ('canonical_work'), ('canonical_work_operation')) expected(id)
+            where (select count(*) from graph_tuples where from_kind = 'supertag' and from_id = expected.id) <> 2
+                or (select count(distinct (kind, to_id)) from graph_tuples
+                    where from_kind = 'supertag' and from_id = expected.id) <> 2)
+        or exists (
+            select 1 from graph_tuples where from_kind = 'supertag'
+                and from_id in ('canonical_work', 'canonical_work_operation')
                 and not (to_kind = 'value' and asserted and source_event = 0 and legacy_source_seq is null
                     and at = '2026-12-09 06:30:00+00'
                     and who = '{"id": "canonical-work-graph", "kind": "system"}'::jsonb
@@ -122,7 +130,7 @@ begin
     drop table canonical_work_operations, canonical_work_selections,
         canonical_work_merge_inclusions, canonical_work_dispositions,
         canonical_work_reservations, canonical_work_bindings, canonical_works;
-    delete from graph_tuples where from_kind = 'supertag' and from_id = 'canonical_work';
-    delete from graph_nodes where kind = 'supertag' and id = 'canonical_work';
+    delete from graph_tuples where from_kind = 'supertag' and from_id in ('canonical_work', 'canonical_work_operation');
+    delete from graph_nodes where kind = 'supertag' and id in ('canonical_work', 'canonical_work_operation');
     delete from schema_migrations where version = 20261209063000;
 end $$;

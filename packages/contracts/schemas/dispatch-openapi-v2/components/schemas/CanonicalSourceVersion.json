@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "document": {
+      "type": "string"
+    },
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

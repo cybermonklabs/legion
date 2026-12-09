@@ -148,6 +148,25 @@ func NewestPlan(ctx context.Context, q Queryer, issue string) (*Plan, error) {
 	return &newest.Plan, nil
 }
 
+// PlanWriter answers the newest plan node's recorded writer at this generation,
+// or an empty session when the issue has no plan at that generation.
+func PlanWriter(ctx context.Context, q Queryer, issue string, generation int64) (string, error) {
+	rows, err := q.Query(ctx, `select coalesce(made_by->>'id', '') from workflow_nodes
+		where kind = '`+KindPlan+`' and attributes->>'issue' = $1 and attributes->>'generation' = $2
+		order by made_at desc, id desc limit 1`, issue, fmt.Sprint(generation))
+	if err != nil {
+		return "", fmt.Errorf("read the plan writer of %s at generation %d: %w", issue, generation, err)
+	}
+	writer, err := pgx.CollectOneRow(rows, pgx.RowTo[string])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the plan writer of %s at generation %d: %w", issue, generation, err)
+	}
+	return writer, nil
+}
+
 // compareRuns is the order the runs of an issue happened in: by generation, then by start, a run
 // whose start never arrived first, then by id.
 func compareRuns(left, right Step) int {

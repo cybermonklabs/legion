@@ -23,10 +23,10 @@ func EnsureWork(ctx context.Context, tx pgx.Tx, in EnsureWorkInput) (Work, error
 		in.DefinitionVersion < 0 || (in.Kind == KindTask && in.OriginBlock == "") {
 		return Work{}, invalid("work requires a kind, source project/issue and nonnegative generation/version; a task also requires its original block")
 	}
-	if err := checkActor(in.Actor, in.OriginProject); err != nil {
+	if err := checkActor(in.Actor); err != nil {
 		return Work{}, err
 	}
-	if !in.Actor.Daemon {
+	if !slices.Contains(in.Actor.Sources, in.OriginIssue) {
 		return Work{}, ErrUnauthorized
 	}
 	if in.WorkID == "" {
@@ -94,7 +94,7 @@ func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch
 	if in.ContainingWorkflowID != nil {
 		ids = append(ids, *in.ContainingWorkflowID)
 	}
-	works, err := lockWorks(ctx, tx, ids)
+	works, err := lockWorks(ctx, tx, ids, nil)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -122,11 +122,11 @@ func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch
 	}
 	binding, err := readRecord[Binding](ctx, tx, `insert into canonical_work_bindings
 		(binding_id, work_id, view_issue, containing_workflow_id, definition_document, definition_version,
-		 source_writer, manager_session, manager_claim, assigned_allocation)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict do nothing
+		 source_writer, manager_session, manager_claim, manager_claim_issue, assigned_allocation)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict do nothing
 		returning to_jsonb(canonical_work_bindings)`, in.BindingID, in.WorkID, in.ViewIssue,
 		in.ContainingWorkflowID, in.DefinitionDocument, in.DefinitionVersion, in.SourceWriter,
-		in.ManagerSession, in.ManagerClaim, in.AssignedAllocation)
+		in.ManagerSession, in.ManagerClaim, in.ManagerClaimIssue, in.AssignedAllocation)
 	if errors.Is(err, ErrNotFound) {
 		return Binding{}, ErrBindingConflict
 	}
@@ -148,8 +148,9 @@ func validateBinding(in BindWorkInput) error {
 			return err
 		}
 	}
-	if in.ViewIssue == "" || in.DefinitionVersion < 0 || (in.ManagerSession == "") != (in.ManagerClaim == "") {
-		return invalid("binding requires a view, a nonnegative version and both manager session and claim or neither")
+	if in.ViewIssue == "" || in.DefinitionVersion < 0 || (in.ManagerSession == "") != (in.ManagerClaim == "") ||
+		(in.ManagerSession == "") != (in.ManagerClaimIssue == "") {
+		return invalid("binding requires a view, a nonnegative version and a complete manager session, claim issue and opaque claim reference, or no manager")
 	}
 	if in.ContainingWorkflowID != nil {
 		return checkID(*in.ContainingWorkflowID)
@@ -179,7 +180,7 @@ func checkBindingAvailable(ctx context.Context, q Queryer, in BindWorkInput) err
 			!sameOptionalID(held.ContainingWorkflowID, in.ContainingWorkflowID) ||
 			held.DefinitionDocument != in.DefinitionDocument || held.DefinitionVersion != in.DefinitionVersion ||
 			held.SourceWriter != in.SourceWriter || held.ManagerSession != in.ManagerSession ||
-			held.ManagerClaim != in.ManagerClaim || held.AssignedAllocation != in.AssignedAllocation {
+			held.ManagerClaim != in.ManagerClaim || held.ManagerClaimIssue != in.ManagerClaimIssue || held.AssignedAllocation != in.AssignedAllocation {
 			return ErrBindingConflict
 		}
 	}
@@ -197,21 +198,22 @@ func activeBinding(ctx context.Context, q Queryer, workID string) (*Binding, err
 	return &binding, nil
 }
 
-func checkActor(actor Actor, project string) error {
-	if actor.Login == "" || actor.Session == "" || actor.Project == "" || actor.Project != project {
+func checkActor(actor Actor) error {
+	if actor.Login == "" || actor.Session == "" {
 		return ErrUnauthorized
 	}
 	return nil
 }
 
 func authorizeSource(actor Actor, work Work, binding *Binding) error {
-	if err := checkActor(actor, work.OriginProject); err != nil {
+	if err := checkActor(actor); err != nil {
 		return err
 	}
-	if actor.Daemon {
+	if slices.Contains(actor.Sources, work.OriginIssue) {
 		return nil
 	}
-	if binding == nil || actor.Claim == "" || binding.ManagerSession != actor.Session || binding.ManagerClaim != actor.Claim {
+	if binding == nil || binding.ManagerSession != actor.Session || binding.ManagerClaim == "" || binding.ManagerClaimIssue == "" ||
+		!slices.Contains(actor.Claims, ClaimReference{Issue: binding.ManagerClaimIssue, Reference: binding.ManagerClaim}) {
 		return ErrUnauthorized
 	}
 	return nil
@@ -238,13 +240,18 @@ func sameOptionalID(a, b *string) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
-// lockWorks takes row locks in UUID order, including source and destination works.
-// The caller owns ids, so sorting does not change a request's slices.
-func lockWorks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]Work, error) {
+// lockWorks serializes originals in UUID order, including absent originals named
+// by validated registrations. Their coordinates are not written before consent.
+func lockWorks(ctx context.Context, tx pgx.Tx, ids []string, registrations []WorkRegistration) (map[string]Work, error) {
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 	for _, id := range ids {
 		if err := checkID(id); err != nil {
+			return nil, err
+		}
+	}
+	if len(registrations) != 0 {
+		if err := lockKeys(ctx, tx, "work", ids); err != nil {
 			return nil, err
 		}
 	}
@@ -268,6 +275,14 @@ func lockWorks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]Work, e
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for _, registration := range registrations {
+		if _, exists := works[registration.WorkID]; exists {
+			continue
+		}
+		if _, requested := slices.BinarySearch(ids, registration.WorkID); requested {
+			works[registration.WorkID] = registration.Work()
+		}
 	}
 	if len(works) != len(ids) {
 		return nil, ErrNotFound
@@ -388,7 +403,7 @@ func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected in
 	}
 	if held.ViewIssue != in.ViewIssue || !sameOptionalID(held.ContainingWorkflowID, in.ContainingWorkflowID) ||
 		held.SourceWriter != in.SourceWriter || held.ManagerSession != in.ManagerSession ||
-		held.ManagerClaim != in.ManagerClaim || held.AssignedAllocation != in.AssignedAllocation {
+		held.ManagerClaim != in.ManagerClaim || held.ManagerClaimIssue != in.ManagerClaimIssue || held.AssignedAllocation != in.AssignedAllocation {
 		return ErrBindingConflict
 	}
 	if held.DefinitionDocument == in.DefinitionDocument && held.DefinitionVersion == in.DefinitionVersion {
@@ -403,4 +418,11 @@ func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected in
 		return err
 	}
 	return writeFact(ctx, tx, in.WorkID, "canonical_binding", updated, in.Actor, in.SourceEvent, facts)
+}
+
+func checkOperationID(id string) error {
+	if strings.TrimSpace(id) == "" || !graphstore.AddressFits(id) || strings.ContainsRune(id, 0) {
+		return invalid("operation_id must be nonblank, contain no NUL and fit the graph address bound")
+	}
+	return nil
 }

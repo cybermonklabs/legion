@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -887,9 +888,33 @@ func seededDrives(database *store.Store) []StoreDrive {
 			}
 		},
 		Drive: func(t *testing.T) {
-			actor := workgraph.Actor{Login: "alice", Session: "source-daemon:ACME", Project: "ACME", Daemon: true}
+			actor := workgraph.Actor{Login: "alice", Session: "source-daemon:ACME", Sources: []string{"ACME-1", "ACME-3"}}
 			operation := func(id string) workgraph.OperationInput {
-				return workgraph.OperationInput{ID: id, Actor: actor, PayloadSHA256: strings.Repeat("a", 64)}
+				return workgraph.OperationInput{ID: id, Actor: actor,
+					SourceIssues: actor.Sources, PreparedState: json.RawMessage(`{"source_state":"prepared"}`)}
+			}
+			refusal := workgraph.SelectionInput{Operation: operation("first-refusal"), CompositionIssue: "ACME-3",
+				CompositionWorkID: uuid.NewString(), ExpectedCompositionRevision: 1, SelectedVersions: json.RawMessage(`[]`)}
+			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if _, err := workgraph.EnsureWork(ctx, tx, workgraph.EnsureWorkInput{WorkID: refusal.CompositionWorkID, Kind: workgraph.KindWorkflow,
+					OriginProject: "ACME", OriginIssue: "ACME-3", Actor: actor}); err != nil {
+					return err
+				}
+				_, err := workgraph.CommitSelection(ctx, tx, refusal)
+				return err
+			})
+			if !errors.Is(err, workgraph.ErrRevisionConflict) {
+				t.Fatalf("first selection refusal = %v", err)
+			}
+			intent, err := workgraph.Intent(refusal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := workgraph.RecordRefusal(ctx, tx, intent, "selection", 409, "WORK_REVISION_CONFLICT", map[string]string{"code": "WORK_REVISION_CONFLICT"})
+				return err
+			}); err != nil {
+				t.Fatal(err)
 			}
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				composition, err := workgraph.EnsureWork(ctx, tx, workgraph.EnsureWorkInput{Kind: workgraph.KindWorkflow,
@@ -903,7 +928,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 					return err
 				}
 				if _, err := workgraph.BindWork(ctx, tx, workgraph.BindWorkInput{WorkID: work.WorkID, ViewIssue: "ACME-2",
-					ManagerSession: "manager", ManagerClaim: "manager-claim", Actor: actor}); err != nil {
+					ManagerSession: "manager", ManagerClaim: "manager-claim", ManagerClaimIssue: "ACME-1", SourceWriter: actor.Session, Actor: actor}); err != nil {
 					return err
 				}
 				for _, kind := range []string{workgraph.ReservationManagement, workgraph.ReservationExecution} {
@@ -912,40 +937,67 @@ func seededDrives(database *store.Store) []StoreDrive {
 						holder, claim = "worker", "worker-claim"
 					}
 					if _, err := workgraph.ApplyReservation(ctx, tx, workgraph.ReservationInput{Operation: operation("acquire-" + kind),
-						WorkID: work.WorkID, Kind: kind, Action: "acquire", HolderSession: holder, HolderClaim: claim}); err != nil {
+						WorkID: work.WorkID, Kind: kind, Action: "acquire", HolderSession: holder, HolderClaim: claim, HolderClaimIssue: "ACME-1"}); err != nil {
 						return err
 					}
 				}
 				op := operation("cancel-selection")
-				op.Acknowledgements = []string{"manager", "worker"}
-				_, err = workgraph.CommitSelection(ctx, tx, workgraph.SelectionInput{Operation: op,
+				selection := workgraph.SelectionInput{Operation: op,
 					CompositionIssue: "ACME-3", CompositionWorkID: composition.WorkID,
 					SelectedVersions: json.RawMessage(`[]`), ExpectedManagementRevisions: map[string]int64{work.WorkID: 1},
 					Reservations: []workgraph.ReservationInput{
 						{WorkID: work.WorkID, Kind: workgraph.ReservationManagement, Action: "release", ExpectedRevision: 1},
 						{WorkID: work.WorkID, Kind: workgraph.ReservationExecution, Action: "release", ExpectedRevision: 1},
 					},
-					Dispositions: []workgraph.Disposition{{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required"}}})
+					Dispositions: []workgraph.Disposition{{WorkID: work.WorkID, Kind: "cancel", Reason: "No longer required"}}}
+				pending, err := workgraph.CommitSelection(ctx, tx, selection)
+				if err != nil {
+					return err
+				}
+				for _, participant := range pending.Required {
+					if slices.Contains(pending.Acknowledgements, participant) {
+						continue
+					}
+					_, err := workgraph.AcknowledgeOperation(ctx, tx, workgraph.AcknowledgementInput{OperationID: pending.OperationID,
+						Digest: pending.PayloadSHA256, WorkID: participant.WorkID, Kind: participant.Kind, Claim: participant.Claim, ClaimIssue: participant.ClaimIssue,
+						Actor: workgraph.Actor{Login: actor.Login, Session: participant.Session, Claims: []workgraph.ClaimReference{{Issue: participant.ClaimIssue, Reference: participant.Claim}}}})
+					if err != nil {
+						return err
+					}
+				}
+				_, err = workgraph.CommitSelection(ctx, tx, selection)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
 		},
 		Counts: map[StoredKind][]string{
-			{workgraph.KindNode, "visibility"}:             {"canonical_work"},
-			{workgraph.KindNode, "state"}:                  {"canonical_work"},
-			{workgraph.KindNode, "project"}:                {"canonical_work"},
-			{workgraph.KindNode, "work_kind"}:              {"canonical_work"},
-			{workgraph.KindNode, "origin_issue"}:           {"canonical_work"},
-			{workgraph.KindNode, "origin_block"}:           {"canonical_work"},
-			{workgraph.KindNode, "origin_generation"}:      {"canonical_work"},
-			{workgraph.KindNode, "definition_document"}:    {"canonical_work"},
-			{workgraph.KindNode, "definition_version"}:     {"canonical_work"},
-			{workgraph.KindNode, "canonical_binding"}:      {"canonical_work"},
-			{workgraph.KindNode, "management_reservation"}: {"canonical_work"},
-			{workgraph.KindNode, "execution_reservation"}:  {"canonical_work"},
-			{workgraph.KindNode, "composition_selection"}:  {"canonical_work"},
-			{workgraph.KindNode, "canonical_disposition"}:  {"canonical_work"},
+			{workgraph.KindNode, "visibility"}:                   {"canonical_work"},
+			{workgraph.KindNode, "state"}:                        {"canonical_work"},
+			{workgraph.KindNode, "project"}:                      {"canonical_work"},
+			{workgraph.KindNode, "work_kind"}:                    {"canonical_work"},
+			{workgraph.KindNode, "origin_issue"}:                 {"canonical_work"},
+			{workgraph.KindNode, "origin_block"}:                 {"canonical_work"},
+			{workgraph.KindNode, "origin_generation"}:            {"canonical_work"},
+			{workgraph.KindNode, "definition_document"}:          {"canonical_work"},
+			{workgraph.KindNode, "definition_version"}:           {"canonical_work"},
+			{workgraph.KindNode, "canonical_binding"}:            {"canonical_work"},
+			{workgraph.KindNode, "management_reservation"}:       {"canonical_work"},
+			{workgraph.KindNode, "execution_reservation"}:        {"canonical_work"},
+			{workgraph.KindNode, "composition_selection"}:        {"canonical_work"},
+			{workgraph.KindNode, "canonical_disposition"}:        {"canonical_work"},
+			{workgraph.KindOperationNode, "visibility"}:          {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "state"}:               {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "project"}:             {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "operation_kind"}:      {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "canonical_operation"}: {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "operation_status"}:    {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "operation_receipt"}:   {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "expected_revisions"}:  {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "prepared_state"}:      {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "intent_digest"}:       {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "acknowledgements"}:    {"canonical_work_operation"},
+			{workgraph.KindOperationNode, "required_consent"}:    {"canonical_work_operation"},
 		},
 	}}
 }
@@ -1204,6 +1256,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	}
 	want := map[string]sizedTerm{
 		"canonical_work": {tuples: 1, writes: 27}, "canonical_work_created": {tuples: 0, writes: 2},
+		"canonical_work_operation": {tuples: 1, writes: 80}, "canonical_work_operation_created": {tuples: 0, writes: 4},
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role

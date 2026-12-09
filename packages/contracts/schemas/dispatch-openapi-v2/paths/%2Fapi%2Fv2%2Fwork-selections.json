@@ -1,0 +1,121 @@
+{
+  "post": {
+    "description": "Atomically select original public source coordinates and definitions, bindings, reservations and dispositions under the expected composition and per-work revisions. The existing original composition workflow receives one selection fact, including an empty selection. New entry is disabled by default (409 CANONICAL_WORKFLOWS_DISABLED, with no canonical mutation). The credential must prove its session. Source-daemon consent additionally requires legion-status and authority for the recorded source writer; direct managers use the complete recorded claim under its proven session, including legitimate sub-owners. operation_id is an opaque, nonblank key within the existing graph address bound and binds one immutable canonical intent digest, including source, destination, action, every expected revision and prepared_state. Missing operation-bound consent returns a durable 202 without structural mutation; liveness supplies no consent and there is no forced release. Reusing an HTTP Idempotency-Key replays that request's exact 202/4xx answer. A fresh HTTP key may re-evaluate the same pending intent. A committed durable operation replays its stored receipt without a second structural write. A different intent under its operation_id is refused. All originals, views, destinations and claim owners must be accessible under the owner locks. Final fact application and scheduling stay in the source daemon.",
+    "operationId": "postApiV2WorkSelections",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSelectionInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WorkOperationReceipt"
+            }
+          }
+        }
+      },
+      "202": {
+        "description": "Accepted",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WorkOperationReceipt"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CANONICAL_WORKFLOWS_DISABLED": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401,
+      "WORK_BINDING_CONFLICT": 409,
+      "WORK_CONSENT_REQUIRED": 409,
+      "WORK_INPUT": 400,
+      "WORK_NOT_FOUND": 404,
+      "WORK_OPERATION_CONFLICT": 409,
+      "WORK_RESERVATION_CONFLICT": 409,
+      "WORK_REVISION_CONFLICT": 409,
+      "WORK_UNAUTHORIZED": 403
+    },
+    "x-write-scope": "project-in-body"
+  }
+}

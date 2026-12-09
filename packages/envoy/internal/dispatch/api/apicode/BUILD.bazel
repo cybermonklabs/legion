@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "codes.go",
         "conditions.go",
+        "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
     visibility = ["//packages/envoy:__subpackages__"],

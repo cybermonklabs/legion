@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "action": {
+      "enum": [
+        "acquire",
+        "consume",
+        "release"
+      ],
+      "type": "string"
+    },
+    "allocation": {
+      "type": "string"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "holder_claim": {
+      "type": "string"
+    },
+    "holder_claim_issue": {
+      "type": "string"
+    },
+    "holder_session": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "management",
+        "execution"
+      ],
+      "type": "string"
+    },
+    "step_ref": {
+      "type": "string"
+    },
+    "work_id": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

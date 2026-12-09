@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "definition_document": {
+      "type": "string"
+    },
+    "definition_version": {
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "origin_block": {
+      "type": "string"
+    },
+    "origin_generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "origin_issue": {
+      "type": "string"
+    },
+    "origin_project": {
+      "type": "string"
+    },
+    "work_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "work_id",
+    "kind",
+    "origin_project",
+    "origin_issue",
+    "origin_block",
+    "origin_generation",
+    "definition_document",
+    "definition_version",
+    "created_at"
+  ],
+  "type": "object"
+}

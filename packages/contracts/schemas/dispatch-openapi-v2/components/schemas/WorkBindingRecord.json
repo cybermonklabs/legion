@@ -1,0 +1,74 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "assigned_allocation": {
+      "type": "string"
+    },
+    "binding_id": {
+      "type": "string"
+    },
+    "containing_workflow_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "definition_document": {
+      "type": "string"
+    },
+    "definition_version": {
+      "type": "integer"
+    },
+    "management_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "manager_claim": {
+      "type": "string"
+    },
+    "manager_claim_issue": {
+      "type": "string"
+    },
+    "manager_session": {
+      "type": "string"
+    },
+    "source_writer": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "view_issue": {
+      "type": "string"
+    },
+    "work_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "binding_id",
+    "work_id",
+    "view_issue",
+    "containing_workflow_id",
+    "definition_document",
+    "definition_version",
+    "source_writer",
+    "manager_session",
+    "manager_claim",
+    "manager_claim_issue",
+    "management_revision",
+    "assigned_allocation",
+    "active",
+    "created_at",
+    "updated_at"
+  ],
+  "type": "object"
+}
